@@ -17,9 +17,9 @@ iOS 原生客户端、Windows 原生客户端及同一 App 内的 Node 运行器
   严禁将双端表混装到同一份产物中，也严禁在 `cache` 库建立指向 `data` 库的跨库外键。
 - 唯一生成与静态校验入口为 `scripts/storage/generate-schema.py`（支持 `--check` 门禁，在内存 SQLite 中验证可执行性、外键合法性、核心表 `storage_identity` / `owner_revisions`、全表 `STRICT`、全部含 `node_id` 表的 value-tree 主键末列与复合父外键，以及经 `SAVEPOINT` 写入验证的根节点／边拓扑、父节点存在性、非负数组索引和值类型互斥约束、`snake_case` 命名、全部外键子列被非部分索引前缀覆盖和零冗余前导重复显式索引）。表归属从各源文件所在目录层推导：外键不得指向目标顺序中更上层的表，`windows_`／`ios_` 表前缀与对应平台目录层双向一致。门禁拒绝 `shape_mask`／`null_mask` 列、`*_extensions` 列或表、`ALTER`／`DROP`／`PRAGMA user_version`，以及缺少 `_ms` 的 `_at`／`_until`／`_time` 时间点列；`*_at_ms`／`*_until_ms` 必须为 `INTEGER`。日历日与时长列不按时间点列处理。
 - 固定输出六份独立产物（并同步两份 iOS 镜像）：
-  - `packages/storage/generated/schema-data-standalone.sql`（40 表 / 12 索引）、`schema-cache-standalone.sql`（5 表 / 3 索引）（`core + runtime`）：独立 Node 运行器与验收工具使用。
-  - `packages/storage/generated/schema-data-windows.sql`（120 表 / 54 索引）、`schema-cache-windows.sql`（30 表 / 26 索引）（`core + runtime + shared + music + windows`）：Windows 原生客户端嵌入资源与 Windows Node 运行器校验使用，不得包含任何 `ios_*` 表。
-  - `packages/storage/generated/schema-data-ios.sql`（120 表 / 54 索引）、`schema-cache-ios.sql`（28 表 / 13 索引）（`core + runtime + shared + music + ios`，同步镜像至 `native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql` 与 `storage-cache-schema.sql`）：iOS 原生客户端与 iOS Node 运行器校验使用，不得包含任何 `windows_*` 表。
+  - `packages/storage/generated/schema-data-standalone.sql`（40 表 / 12 索引）、`schema-cache-standalone.sql`（8 表 / 6 索引）（`core + runtime`）：独立 Node 运行器与验收工具使用。
+  - `packages/storage/generated/schema-data-windows.sql`（120 表 / 54 索引）、`schema-cache-windows.sql`（36 表 / 35 索引）（`core + runtime + shared + music + windows`）：Windows 原生客户端嵌入资源与 Windows Node 运行器校验使用，不得包含任何 `ios_*` 表。
+  - `packages/storage/generated/schema-data-ios.sql`（120 表 / 54 索引）、`schema-cache-ios.sql`（34 表 / 28 索引）（`core + runtime + shared + music + ios`，同步镜像至 `native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql` 与 `storage-cache-schema.sql`）：iOS 原生客户端与 iOS Node 运行器校验使用，不得包含任何 `windows_*` 表。
 - `@meowfilm/storage`（目录按职责分为 `packages/storage/src/{engine,schema,query,values}/`）由运行器装配根调用 `createStorageHost({ driver, initialize, target, observer })` 构造宿主（`target` 为 `standalone | windows | ios`，schema SQL 缓存归宿主实例），宿主按 `openDatabase(dataRoot, { role: 'data' | 'cache' })` 分别打开与校验双库，`close()` 等待全部连接排空；运行时业务模块由装配根显式注入 `openDatabase` 函数给各自构造入口。任一库的根 schema identity（`application_id`、`user_version = 1` 与 `storage_identity.schema_hash`）不匹配即启动失败，不执行数据库升级。
 
 ## 存储格式与边界
@@ -57,7 +57,7 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 
 | `owner_revisions.owner` | 关系 | App 中的写入所有权 |
 | --- | --- | --- |
-| `app.cache` | `app_cache_settings` | 原生通用「缓存控制 / 缓存管理」写入全局图片缓存容量上限（`0` 为不限制），带 `owner_revisions('app.cache')` CAS |
+| `app.cache` | `app_cache_settings` | 原生通用「缓存控制 / 缓存管理」写入图片与影视视频容量上限（`image_cache_limit_mb` 默认 `0` 且 `0` 为不限制；`film_video_cache_limit_mb` 默认 `1024` 且 `0` 为关闭视频硬盘缓存），带 `owner_revisions('app.cache')` CAS |
 | `cat.sources` | `cat_settings`、`cat_providers`、`cat_mappings`、`cat_mapping_aliases`、`cat_scripts` | App 由原生写入来源意图；Node 直读并与 `cat_installations` 安装事实合并，安装事实归 `cat.native` |
 | `pan.accounts` | `pan_accounts` | 原生手动保存／清空；Node 扫码及刷新凭据按账号与行 revision CAS 回写 |
 | `tmdb` | `tmdb_settings` | 原生写入，Node 直读 |

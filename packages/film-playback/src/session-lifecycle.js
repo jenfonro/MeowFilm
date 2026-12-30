@@ -181,6 +181,21 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       const previousHistory = await library.history(session.identity.targetId);
       if (!admitted()) return;
       session.entry.initialHistory = previousHistory ?? null;
+      if (session.entry.hydrated) {
+        if (!session.playback.activePlayIntent) session.playback.activePlayIntent = null;
+        session.entry.resolution = 'matched';
+        session.browsing.loading = false;
+        session.browsing.refreshing = false;
+        session.browsing.error = null;
+        if (session.metadata.sources.length && !session.browsing.sourceId) {
+          session.browsing.sourceId = session.metadata.playbackSourceId;
+        }
+        session.candidates.discoveryComplete = true;
+        session.candidates.noSources = computeNoSources(session);
+        if (session.playback.stage === 'loading') session.playback.stage = session.candidates.noSources ? 'unavailable' : 'idle';
+        runtime.publish(session);
+        return;
+      }
       if (!session.metadata.tmdbSlot && object(previousHistory?.tmdb) &&
           ['movie', 'tv'].includes(previousHistory.tmdb.kind) &&
           Number.isSafeInteger(previousHistory.tmdb.id) && previousHistory.tmdb.id > 0) {
@@ -569,6 +584,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     });
     session.sse.attachmentId = randomUUID();
     session.entry.siteEntryKey = siteEntryKey;
+    session.entry.hydrated = object(input.hydrate) ? input.hydrate : null;
     session.playback.previewEpisodes = (library.read().previewTargets ?? []).includes(targetId);
     for (const source of liveSources) {
       session.candidates.search.set(source.key, {
@@ -576,6 +592,33 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       });
     }
 
+    const hydrate = object(input.hydrate) ? input.hydrate : null;
+    if (hydrate) {
+      for (const [provider, slot] of [['tmdb', hydrate.tmdb], ['douban', hydrate.douban]]) {
+        if (!object(slot) || !['movie', 'tv'].includes(slot.kind) || !isIdentifier(slot.id)) continue;
+        const target = { kind: slot.kind, metadataProvider: provider, metadataId: String(slot.id) };
+        const cached = await data.cachedTargetMetadataEntry(target);
+        if (cached?.value) metadata.installMetadataRow(session, provider, slot.kind, slot.id, cached.value, cached.value.seasons);
+      }
+      if (object(hydrate.browsing)) {
+        if (typeof hydrate.browsing.sourceId === 'string') session.browsing.sourceId = hydrate.browsing.sourceId;
+        if (hydrate.browsing.lineId !== undefined && hydrate.browsing.lineId !== null) session.browsing.lineId = String(hydrate.browsing.lineId);
+        if (Number.isSafeInteger(hydrate.browsing.season) && hydrate.browsing.season > 0) session.browsing.season = hydrate.browsing.season;
+      }
+      if (object(hydrate.playIntent)) session.playback.playIntent = { ...session.playback.playIntent, ...hydrate.playIntent };
+      if (object(hydrate.affinity)) session.playback.affinity = { ...hydrate.affinity };
+      session.playback.shortVideo = hydrate.shortVideo === true;
+      if (Number.isFinite(hydrate.position) && hydrate.position >= 0) {
+        session.playback.position = hydrate.position;
+        session.playback.resumePosition = hydrate.position;
+      }
+      if (typeof hydrate.paused === 'boolean') session.playback.paused = hydrate.paused;
+      for (const receipt of Array.isArray(hydrate.siteResults) ? hydrate.siteResults : []) {
+        if (!object(receipt) || typeof receipt.sourceKey !== 'string' || !Array.isArray(receipt.items)) continue;
+        const source = liveSources.find(value => value.key === receipt.sourceKey);
+        if (source) await candidates.addResults(session, source, receipt.items, { kind: 'result', attachedDisplayOnly: true });
+      }
+    }
     const entryIntent = await ingestEntryContext(session, rawEntry, searchEntry, { isReentry: false });
     session.candidates.noSources = computeNoSources(session);
     sessions.set(session.identity.id, session);

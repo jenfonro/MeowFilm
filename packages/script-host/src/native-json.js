@@ -16,8 +16,8 @@ function bootstrap(source) {
   return `(() => {
     const { parseJSONText: parse, stringifyJSONValue: stringify } =
       (${createJSONCodec.toString()})(() => { throw { code: 'INVALID_ARGUMENT' }; }, { unlimitedDepth: true });
-    for (const name of ['__meowHost', '__meowEmit', '__meowNative', '__meowTaskContext',
-      '__meowGuest', '__meowCore', '__meowHostArgs', 'setTimeout', 'setInterval',
+    for (const name of ['__meowHost', '__meowHostSync', '__meowEmit', '__meowNative', '__meowTaskContext',
+      '__meowHostArgs', 'setTimeout', 'setInterval',
       'clearTimeout', 'clearInterval']) delete globalThis[name];
     (0, eval)(${JSON.stringify(source)});
     delete globalThis.__meowRunWithDeadline;
@@ -131,6 +131,7 @@ export class NativeJsonProgram {
           if (!engine) {
             engine = NativeEngine.create({
               source: this.#source,
+              jsStackBytes: 1024 * 1024, threadStackBytes: 1536 * 1024,
               allowDeadlineControl: this.#allowDeadlineControl,
               timeoutMs: entry.timeoutMs, cleanupTimeoutMs: 1,
               onEvent: (eventName, eventValue) => {

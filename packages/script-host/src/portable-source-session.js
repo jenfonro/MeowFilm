@@ -1,200 +1,242 @@
+import { SourceSession, sourceFault, sourceSafeError } from '@meowfilm/source-runtime';
 import { fault, requireValue } from './errors.js';
 import { NativeEngine } from './native-engine.js';
-import { loadPortableRealm, loadSourceSDK } from './native-loader.js';
+import { loadPortableRealm } from './native-loader.js';
 import { raceSignal, waitWithTimeout } from './scope.js';
-import { parseJSONText, stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
+import { sourceCapabilitySync } from './source-capabilities.js';
 
 const hostError = error => fault(error?.code);
 
-class PortableSourceSession {
-  constructor({ installationId, generation, revision, capabilities, metadata = {},
-    onDiagnostic, onScriptError, onFailure, limits }) {
-    Object.assign(this, {
-      installationId, generation, revision, capabilitiesClient: capabilities,
-      metadata, onDiagnostic, onScriptError, onFailure, limits,
+class RealmSandbox {
+  constructor(owner, engine, onCapability, onSync, onScriptError) {
+    Object.assign(this, { owner, engine, onCapability, onSync, onScriptError });
+    this.tasks = new Map();
+    this.callbacks = new Map();
+    this.nextCallback = 0;
+    this.live = true;
+    this.ready = new Promise((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject; });
+    this.ready.catch(() => {});
+  }
+
+  async load(kind, source, metadata) {
+    await this.engine.call('load', [kind, source, { ...metadata,
+      observeScriptErrors: Boolean(this.onScriptError) }], {
+      scope: 0, timeoutMs: this.owner.limits.initTimeoutMs,
     });
+    const deadline = AbortSignal.timeout(this.owner.limits.initTimeoutMs);
+    return raceSignal(AbortSignal.any([this.owner.lifecycle.signal, deadline]), this.ready, 'TIMEOUT');
+  }
+
+  activate() { this.activated = true; }
+
+  context(id) {
+    requireValue(this.live, 'STALE_SESSION');
+    if (id === 0) {
+      const { signal } = this.owner.lifecycle;
+      requireValue(!signal.aborted && !this.activated, 'STALE_SESSION');
+      return { context: { startup: true }, signal };
+    }
+    const task = this.tasks.get(id);
+    requireValue(task && !task.signal?.aborted, 'STALE_SESSION');
+    return task;
+  }
+
+  async hostCall(operation, payload, scopeId) {
+    requireValue(operation === 'bridge' && Array.isArray(payload), 'CAPABILITY_UNAVAILABLE');
+    const [name, ...args] = payload;
+    switch (name) {
+      case 'ready':
+        this.capabilities = args[0] ?? {};
+        this.resolveReady(this.capabilities);
+        return null;
+      case 'startupFailure':
+        this.rejectReady(sourceFault(args[0]));
+        return null;
+      case 'result': {
+        const [id, ok, value] = args;
+        const entry = this.tasks.get(id);
+        if (!entry || entry.signal?.aborted) return null;
+        if (ok) entry.resolve(value ?? null);
+        else entry.reject(sourceFault(value));
+        return null;
+      }
+      case 'capability': {
+        const [id, callbackId, capability, ...parameters] = args;
+        const task = this.context(id);
+        const input = capability === 'bridge.call'
+          ? { name: parameters[0], args: parameters.slice(1) }
+          : Object.fromEntries(parameters[0].map((key, index) => [key, parameters[index + 1]]));
+        await Promise.resolve().then(() => this.onCapability(capability, input, {
+          ...task.context, signal: task.signal,
+        })).then(
+          value => this.settle(callbackId, true, value ?? null),
+          error => this.settle(callbackId, false, sourceSafeError(error, 'CAPABILITY_UNAVAILABLE').code),
+        ).catch(() => {});
+        return null;
+      }
+      case 'scriptError': {
+        const [id, detail] = args;
+        this.onScriptError?.({ scopeId: id, ...detail });
+        return null;
+      }
+      case 'callbackDone': return null;
+      case 'callbackFailure': {
+        const task = this.tasks.get(scopeId);
+        task?.reject(sourceFault(args[1]));
+        return null;
+      }
+      default: throw sourceFault('UNSUPPORTED_OPTION');
+    }
+  }
+
+  hostCallSync(operation, payload) {
+    if (operation === 'source.utility') return sourceCapabilitySync(operation, payload);
+    requireValue(operation === 'bridge' && Array.isArray(payload), 'CAPABILITY_UNAVAILABLE');
+    const [name, ...args] = payload;
+    if (name === 'source.utility') return sourceCapabilitySync(name, args);
+    requireValue(name === 'sync', 'CAPABILITY_UNAVAILABLE');
+    const [id, capability, keys, ...values] = args;
+    const task = this.context(id);
+    const input = Object.fromEntries(keys.map((key, index) => [key, values[index]]));
+    return this.onSync(capability, input, { ...task.context, signal: task.signal }) ?? null;
+  }
+
+  settle(id, ok, value) {
+    if (!this.live) return;
+    this.engine.call('settle', [id, ok, value], { timeoutMs: this.owner.limits.cleanupTimeoutMs }).catch(() => {});
+  }
+
+  execute(method, args, { signal, context = {} } = {}) {
+    requireValue(this.live && this.activated, 'PERMISSION_DENIED');
+    const id = context.invocationId;
+    requireValue(Number.isSafeInteger(id) && id > 0 && !this.tasks.has(id), 'SCRIPT_PROTOCOL_ERROR');
+    let resolve, reject;
+    const result = new Promise((yes, no) => { resolve = yes; reject = no; });
+    result.catch(() => {});
+    this.tasks.set(id, { context, signal, resolve, reject });
+    const abort = () => reject(sourceSafeError(signal.reason, 'CANCELLED'));
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort', abort, { once: true });
+    this.engine.call(method, [id, ...args], { scope: id, signal,
+      timeoutMs: this.owner.limits.requestTimeoutMs }).catch(reject);
+    return result.finally(() => {
+      if (this.tasks.get(id)?.resolve === resolve) this.tasks.delete(id);
+      signal?.removeEventListener('abort', abort);
+      this.engine.call('releaseTask', [id], { timeoutMs: this.owner.limits.cleanupTimeoutMs }).catch(() => {});
+    });
+  }
+
+  invoke(action, payload, options) { return this.execute('invoke', [action, payload ?? {}], options); }
+  evaluate(source, bindings, options) { return this.execute('evaluate', [source, bindings ?? {}], options); }
+  close(reason = sourceFault('STALE_SESSION')) {
+    this.live = false;
+    this.rejectReady(reason);
+    for (const task of this.tasks.values()) task.reject(reason);
+    this.tasks.clear();
+  }
+  stats() { return { live: this.live, invocations: this.tasks.size, timers: 0,
+    networkRequests: 0, pendingAdapterTasks: 0 }; }
+}
+
+class PortableSourceSession {
+  constructor({ installationId, generation, revision, capabilities, metadata = {}, startupResource,
+    onDiagnostic, onScriptError, onFailure, limits }) {
+    Object.assign(this, { installationId, generation, revision, capabilities,
+      metadata, startupResource, onDiagnostic, onScriptError, onFailure, limits });
     this.live = true;
     this.activated = false;
-    this.capabilities = {};
     this.lifecycle = new AbortController();
-    this.calls = new Map();
-    this.adapterTasks = new Set();
-    this.adapters = new Set();
-    this.nextScope = 0;
   }
 
   diagnostic(operation, code, phase, extra = null) {
-    try {
-      this.onDiagnostic?.({
-        installationId: this.installationId, generation: this.generation,
-        protocol: this.revision.protocol, operation, code, phase,
-        ...(extra ?? {}),
-      });
-    } catch { /* Diagnostics do not own the session. */ }
-  }
-
-  reportScriptError(detail, scopeId = 0) {
-    if (typeof this.onScriptError !== 'function' || !detail || typeof detail !== 'object') return;
-    const message = typeof detail.message === 'string' ? detail.message : String(detail.code ?? 'SCRIPT_EXCEPTION');
-    const raw = { message };
-    for (const key of ['name', 'stack', 'code']) {
-      if (typeof detail[key] === 'string' && detail[key]) raw[key] = detail[key];
-    }
-    try {
-      this.onScriptError(Object.freeze({
-        installationId: this.installationId,
-        generation: this.generation,
-        protocol: this.revision.protocol,
-        requestId: scopeId || null,
-        kind: detail.kind || detail.name || 'Error',
-        reason: detail.reason || 'script',
-        code: hostError(detail).code,
-        ...(detail.operation ? { operation: detail.operation } : {}),
-        message,
-        raw,
-      }));
-    } catch { /* Script error observation does not own the session. */ }
+    try { this.onDiagnostic?.({ installationId: this.installationId, generation: this.generation,
+      protocol: this.revision.protocol, operation, code, phase, ...(extra ?? {}) }); } catch {}
   }
 
   async start() {
     try {
-      const source = await loadSourceSDK();
-      const guestSource = await loadPortableRealm();
-      requireValue(this.live, 'STALE_SESSION');
-      this.engine = NativeEngine.create({
-        source,
-        guestSource,
-        guestHelpers: ['bridge', 'utility'],
-        signal: this.lifecycle.signal,
-        timeoutMs: this.limits.initTimeoutMs,
-        cleanupTimeoutMs: this.limits.cleanupTimeoutMs,
-        onHostCall: (...args) => this.hostCall(...args),
-        onEvent: (name, value, scope) => {
-          if (name === 'failure') {
-            const error = hostError(value);
-            this.nativeFailure = { scope, code: error.code };
-            this.fail(error, value?.stats ?? null);
-          } else if (name === 'diagnostic' && value && typeof value === 'object' && value.kind === 'timer') {
-            this.diagnostic(value.operation || 'setTimeout', hostError(value).code,
-              this.activated ? 'running' : 'initialization', { kind: 'timer', reason: 'script', requestId: scope || null });
-            this.reportScriptError(value, scope);
-          } else if (name === 'source.diagnostic') {
-            try {
-              this.onDiagnostic?.({
-                installationId: this.installationId,
-                generation: this.generation,
-                protocol: this.revision.protocol,
-                ...value,
-              });
-            } catch {}
-          } else if (name === 'source.scriptError') {
-            this.reportScriptError(value, value?.scopeId ?? scope);
-          }
-        },
-      });
-      this.engine.exited.then(result => {
-        this.nativeExit = result;
-        if (this.live) this.fail(hostError(result), result);
-      });
-      await this.engine.ready;
-      const description = await this.engine.call('start', [{
-        installationId: this.installationId,
-        generation: this.generation,
-        source: this.revision.source,
-        protocol: this.revision.protocol,
+      this.sourceSession = new SourceSession({
+        installationId: this.installationId, generation: this.generation,
+        source: this.revision.source, protocol: this.revision.protocol,
+        capabilities: this.capabilities,
+        startupResource: this.startupResource && ((kind, identity, load, signal) =>
+          this.startupResource({ installationId: this.installationId, generation: this.generation, signal },
+            kind, identity, load)),
         metadata: { ...this.metadata, ...this.revision.metadata, adapterVersion: this.revision.version },
-        observeScriptErrors: typeof this.onScriptError === 'function',
-        limits: {
-          cleanupTimeoutMs: this.limits.cleanupTimeoutMs,
+        limits: { cleanupTimeoutMs: this.limits.cleanupTimeoutMs },
+        onDiagnostic: event => this.onDiagnostic?.({ installationId: this.installationId,
+          generation: this.generation, protocol: this.revision.protocol, ...event }),
+        createSandbox: async ({ onCapability, onSync, onScriptError }) => {
+          const engine = await this.ensureEngine();
+          this.sandbox = new RealmSandbox(this, engine, onCapability, onSync,
+            detail => this.onScriptError?.({ installationId: this.installationId,
+              generation: this.generation, protocol: this.revision.protocol, ...detail }));
+          return this.sandbox;
         },
-      }], { scope: 0, signal: this.lifecycle.signal, timeoutMs: this.limits.initTimeoutMs });
+      });
+      this.description = await this.sourceSession.start();
       requireValue(this.live, 'STALE_SESSION');
-      this.capabilities = { source: description };
       return this;
     } catch (error) {
       const failure = this.failure ?? (!this.live ? fault('STALE_SESSION') : hostError(error));
-      if (failure.code === 'TIMEOUT' && !this.failure) {
-        this.diagnostic('native.unresponsive', 'TIMEOUT', 'initialization');
-      }
       await this.stop().catch(() => {});
       throw failure;
     }
   }
 
-  async activate() {
-    requireValue(this.live && this.engine, 'STALE_SESSION');
-    await this.engine.call('activate', [], { timeoutMs: this.limits.initTimeoutMs, signal: this.lifecycle.signal });
-    requireValue(this.live, 'STALE_SESSION');
+  async ensureEngine() {
+    if (this.engine) return this.engine;
+    if (this.engineStarting) return this.engineStarting;
+    this.engineStarting = (async () => {
+      const source = await loadPortableRealm();
+      requireValue(this.live, 'STALE_SESSION');
+      this.engine = NativeEngine.create({ source, jsStackBytes: 256 * 1024,
+        threadStackBytes: 512 * 1024, signal: this.lifecycle.signal,
+        timeoutMs: this.limits.initTimeoutMs, cleanupTimeoutMs: this.limits.cleanupTimeoutMs,
+        onHostCall: (operation, payload, scope) => this.sandbox?.hostCall(operation, payload, scope),
+        onHostCallSync: (operation, payload) => this.sandbox?.hostCallSync(operation, payload),
+        onEvent: (name, value, scope) => {
+          if (name === 'failure') this.fail(hostError(value), value?.stats ?? null);
+          else if (name === 'diagnostic') this.diagnostic(value?.operation ?? 'script', value?.code ?? 'SCRIPT_EXCEPTION',
+            this.activated ? 'running' : 'initialization', { requestId: scope || null });
+        },
+      });
+      this.engine.exited.then(result => { if (this.live) this.fail(hostError(result), result); });
+      await this.engine.ready;
+      return this.engine;
+    })();
+    try { return await this.engineStarting; }
+    finally { this.engineStarting = undefined; }
+  }
+
+  activate() {
+    requireValue(this.live && this.sourceSession, 'STALE_SESSION');
+    this.sourceSession.activate();
     this.activated = true;
   }
 
-  hostCall(operation, payload, scopeId, { signal }) {
-    requireValue(operation === 'source.capability' && Array.isArray(payload));
-    const [name, scope, keys, ...values] = payload;
-    requireValue(typeof name === 'string' && Array.isArray(keys) && keys.length === values.length);
-    requireValue(this.live, 'STALE_SESSION');
-    requireValue(scope?.installationId === this.installationId &&
-      scope?.generation === this.generation && scope?.siteId === 'source',
-    'PERMISSION_DENIED');
-    const input = Object.fromEntries(keys.map((key, index) => [key, values[index]]));
-    if (name === 'storage.set') input.value = parseJSONText(input.value);
-    if (name === 'reader.values.apply') input.entries = parseJSONText(input.entries, { maxDepth: 66 });
-    const controller = new AbortController();
-    const abort = () => controller.abort(hostError(signal.reason));
-    if (signal.aborted) abort();
-    else signal.addEventListener('abort', abort, { once: true });
-    this.adapters.add(controller);
-    const enrichedScope = { ...scope, protocol: this.revision.protocol, requestId: scopeId || null, callId: this.calls.get(scopeId)?.callId ?? null };
-    const task = Promise.resolve().then(async () => {
-      if (controller.signal.aborted) throw controller.signal.reason;
-      const result = await this.capabilitiesClient.call(name, input, {
-        signal: controller.signal, scope: enrichedScope,
-      });
-      if (name === 'reader.values.read') return stringifyJSONValue(result);
-      return name === 'storage.get' ? stringifyJSONValue(result) : result;
-    }).finally(() => {
-      signal.removeEventListener('abort', abort);
-      this.adapters.delete(controller);
-      this.adapterTasks.delete(task);
-    });
-    this.adapterTasks.add(task);
-    return task;
-  }
-
   async invoke(request, { signal, timeoutMs } = {}) {
-    requireValue(this.live && this.activated, 'STALE_SESSION');
-    requireValue(request?.siteId === 'source');
-    const effectiveTimeout = timeoutMs ?? this.limits.requestTimeoutMs;
-    requireValue(Number.isSafeInteger(effectiveTimeout) && effectiveTimeout > 0 &&
-      effectiveTimeout <= this.limits.requestTimeoutMs);
-    const scope = ++this.nextScope;
+    requireValue(this.live && this.activated && request?.siteId === 'source', 'STALE_SESSION');
     const controller = new AbortController();
-    this.calls.set(scope, { controller, callId: request.callId ?? null });
+    const abort = () => controller.abort(signal.reason);
+    if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+    const timeout = timeoutMs ?? this.limits.requestTimeoutMs;
+    requireValue(Number.isSafeInteger(timeout) && timeout > 0 && timeout <= this.limits.requestTimeoutMs);
+    const timer = setTimeout(() => controller.abort(fault('TIMEOUT')), timeout);
     try {
-      if (controller.signal.aborted) throw controller.signal.reason ?? fault('CANCELLED');
-      const pending = this.engine.call('invoke', [
-        request.operation, request.payload ?? {},
-      ], { scope, signal: controller.signal, timeoutMs: effectiveTimeout });
-      pending.catch(() => {});
-      const result = await raceSignal(signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
-        pending, 'CANCELLED');
-      requireValue(this.live, 'STALE_SESSION');
-      if (controller.signal.aborted) throw fault('CANCELLED');
-      return result;
-    } catch (error) {
-      if (!this.live) throw this.failure ?? fault('STALE_SESSION');
-      throw hostError(error);
-    } finally {
-      this.calls.delete(scope);
-    }
+      return await raceSignal(controller.signal,
+        this.sourceSession.invoke(request.operation, request.payload ?? {}, { signal: controller.signal }),
+        'CANCELLED');
+    } catch (error) { throw hostError(error); }
+    finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }
 
-  fail(error, nativeStats = null) {
+  fail(error, stats = null) {
     if (!this.live) return;
     const ready = this.activated;
     this.failure = hostError(error);
     this.diagnostic('native.unresponsive', this.failure.code, ready ? 'running' : 'initialization',
-      nativeStats ? { stats: nativeStats } : null);
+      stats ? { stats } : null);
     this.stop(this.failure).catch(() => {});
     try { this.onFailure?.(this.failure, { ready }); } catch {}
   }
@@ -203,89 +245,37 @@ class PortableSourceSession {
     if (this.stopping) return this.stopping;
     this.live = false;
     this.activated = false;
-    this.stopRequested = true;
     this.lifecycle.abort(reason);
-    for (const [scope, entry] of this.calls) {
-      entry.controller.abort(reason);
-      this.engine?.call('cancel', [scope, reason.code]).catch(() => {});
-    }
-    for (const controller of this.adapters) controller.abort(reason);
-    const deadline = Date.now() + this.limits.cleanupTimeoutMs;
     this.stopping = (async () => {
-      if (!this.engine) return;
-      const closeScope = ++this.nextScope;
-      let closeError, rejectedAfterExit = false;
-      if (!this.engine.closing) {
-        try {
-          await this.engine.call('close', [], {
-            scope: closeScope, timeoutMs: this.limits.cleanupTimeoutMs,
-          });
-        } catch (error) {
-          closeError = error;
-          rejectedAfterExit = this.nativeExit !== undefined;
-        }
-      }
-      this.engine.stop(reason.code).catch(() => {});
-      const exit = await this.engine.exited;
-      await this.drainAdapters(Math.max(0, deadline - Date.now()));
-      if (closeError) {
-        const interruption = this.nativeFailure;
-        const interrupted = interruption &&
-          Number.isSafeInteger(interruption.scope) &&
-          interruption.scope >= 0 && interruption.scope < closeScope &&
-          ['CANCELLED', 'TIMEOUT'].includes(interruption.code) &&
-          exit.code === interruption.code &&
-          (closeError.code === 'STALE_SESSION' ||
-            rejectedAfterExit && closeError.code === interruption.code);
-        if (!interrupted) {
-          const failure = closeError.code === 'TIMEOUT' ? fault('SCRIPT_CLEANUP') : hostError(closeError);
-          this.cleanupError = failure.code;
-          throw failure;
-        }
-      }
+      this.sandbox?.close(reason);
+      const sourceClosing = this.sourceSession?.close();
+      const engineClosing = this.engine?.stop(reason.code);
+      await Promise.all([sourceClosing, engineClosing]);
     })();
     this.stopping.catch(() => {});
     return this.stopping;
   }
 
-  async drainAdapters(timeoutMs = this.stopping ? 0 : this.limits.cleanupTimeoutMs) {
-    if (!this.adapterTasks.size) return;
-    if (timeoutMs <= 0) { this.cleanupError ??= 'SCRIPT_CLEANUP'; return; }
-    await waitWithTimeout(Promise.allSettled([...this.adapterTasks]), timeoutMs);
-    if (this.adapterTasks.size) this.cleanupError ??= 'SCRIPT_CLEANUP';
+  async drainAdapters() {
+    const retirement = this.adapterRetirement();
+    if (!retirement.pendingAdapterTasks()) return;
+    await waitWithTimeout(retirement.idle, this.limits.cleanupTimeoutMs);
+    if (retirement.pendingAdapterTasks()) this.cleanupError = 'SCRIPT_CLEANUP';
   }
 
-  async whenAdaptersIdle() {
-    while (this.adapterTasks.size) await Promise.allSettled([...this.adapterTasks]);
-  }
-
-  adapterRetirement() {
-    return { pendingAdapterTasks: () => this.adapterTasks.size, idle: this.whenAdaptersIdle() };
-  }
-
-  async drain() {
-    if (this.live && this.engine && !this.engine.closing) {
-      await this.engine.call('drain', [], { timeoutMs: this.limits.cleanupTimeoutMs });
-    }
-    await this.drainAdapters();
-  }
+  adapterRetirement() { return this.sourceSession?.adapterRetirement() ?? { pendingAdapterTasks: () => 0, idle: Promise.resolve() }; }
 
   stats() {
-    const native = this.engine?.stats();
-    return {
-      live: this.live,
-      invocations: this.calls.size,
-      timers: native?.timers ?? 0,
-      networkRequests: this.adapterTasks.size,
-      pendingAdapterTasks: this.adapterTasks.size,
-      cleanupError: this.cleanupError ?? null,
-      ...(native ? { native } : {}),
-    };
+    const source = this.sourceSession?.stats();
+    return { live: this.live, invocations: source?.invocations ?? 0,
+      timers: source?.timers ?? 0, networkRequests: source?.networkRequests ?? 0,
+      pendingAdapterTasks: source?.pendingAdapterTasks ?? 0, cleanupError: this.cleanupError,
+      ...(this.engine ? { native: this.engine.stats() } : {}) };
   }
 }
 
-export function createPortableSourceAdapter({ capabilities, metadata = {} } = {}) {
+export function createPortableSourceAdapter({ capabilities, metadata = {}, startupResource } = {}) {
   requireValue(capabilities && typeof capabilities.call === 'function');
   requireValue(metadata && typeof metadata === 'object' && !Array.isArray(metadata));
-  return input => new PortableSourceSession({ ...input, capabilities, metadata });
+  return input => new PortableSourceSession({ ...input, capabilities, metadata, startupResource });
 }

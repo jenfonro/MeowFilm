@@ -9,87 +9,178 @@ public actor MusicLyricService {
     private let scripts: NativeMusicScriptService
     private let presentationCache: MusicNativePresentationCache
     private let songs: MusicSongService
+    private let matcher: MusicSongMatcher
     private let preferences: MusicPreferencesService
-    private var pending: [String: Task<MusicLyricsResult, Error>] = [:]
+    private struct AutomaticRead {
+        let access: MusicQueueAuthorization
+        var consumer: MusicQueueAuthorization
+        let task: Task<MusicLyricsResult, Error>
+    }
+    private var pending: [String: AutomaticRead] = [:]
+    private var activeReads: Set<Task<MusicLyricsResult, Error>> = []
+    private var inspections: Set<Task<[MusicLyricsResult], Error>> = []
     private var closed = false
 
     public init(platformCatalog: MusicPlatformCatalog, scripts: NativeMusicScriptService,
                 presentationCache: MusicNativePresentationCache, songs: MusicSongService,
-                preferences: MusicPreferencesService) {
+                preferences: MusicPreferencesService, matcher: MusicSongMatcher) {
+        self.matcher = matcher
         self.platformCatalog = platformCatalog
         self.scripts = scripts
         self.presentationCache = presentationCache
         self.songs = songs
         self.preferences = preferences
     }
-    public func lyrics(songID: String, sourceKey: String, occurrenceID: String = "") async throws -> MusicLyricsResult {
+
+    public func lyrics(songID: String, occurrenceID: String, consumer: MusicQueueAuthorization) async throws -> MusicLyricsResult {
         guard !closed else { throw MusicServiceError.closed }
         guard try preferences.playbackPreferencesSync().lyricsEnabled else {
             return .init(songID: songID, occurrenceID: occurrenceID, state: .disabled)
         }
-        let authorization = MusicQueueAuthorization()
-        if var cached = try await presentationCache.lyrics(songID: songID, authorization: authorization), cached.sourceKey == sourceKey {
-            cached.occurrenceID = occurrenceID
+        try consumer.check()
+        let read: AutomaticRead
+        if var current = pending[songID], current.access.isActive, current.consumer.isActive {
+            current.consumer = consumer
+            pending[songID] = current
+            read = current
+        } else {
+            pending[songID]?.access.revoke()
+            let access = MusicQueueAuthorization()
+            let task = Task {
+                try await automaticLyrics(songID: songID, access: access)
+            }
+            activeReads.insert(task)
+            read = AutomaticRead(access: access, consumer: consumer, task: task)
+            pending[songID] = read
+        }
+        let outcome = await read.task.result
+        activeReads.remove(read.task)
+        if pending[songID]?.access === read.access { pending[songID] = nil }
+        await presentationCache.finishAutomaticRead(songID: songID, authorization: read.access)
+        try consumer.check()
+        var result = try outcome.get()
+        try read.access.check()
+        result.occurrenceID = occurrenceID
+        return result
+    }
+
+    private func automaticLyrics(songID: String, access: MusicQueueAuthorization) async throws -> MusicLyricsResult {
+        if let cached = try await presentationCache.lyrics(songID: songID, authorization: access, automatic: true) {
             return cached
         }
-        let key = songID + sourceKey
-        let result: MusicLyricsResult
-        if let task = pending[key] { result = try await task.value }
-        else {
-            let song = try songs.readSongSync(songID)
-            guard song.sources.contains(where: { $0.sourceKey == sourceKey }) else { throw MusicServiceError.sourceRequired }
-            let lyricPreferences = try preferences.metadataPreferencesSync()
-            let orderedSources = lyricPreferences.platforms.filter { lyricPreferences.enabledPlatforms.contains($0) }
-                .flatMap { platform in song.sources.filter { $0.platform == platform.rawValue } }
-            let catalog = platformCatalog
-            let scripts = scripts
-            let cache = presentationCache
-            let task = Task {
-                var matchedSourceKey: String?
-                var lines: [MusicLyricLine] = []
-                for candidate in orderedSources {
-                    do {
-                        let value = try await catalog.lyrics(candidate)
-                        let parsed = try MusicLyricParser.parse(value, duration: song.durationSeconds)
-                        if !parsed.isEmpty { lines = parsed; matchedSourceKey = candidate.sourceKey; break }
-                    } catch {
-                        let failure = MusicServiceError.sanitized(error)
-                        guard MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) else { throw error }
-                        DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "official.failed", error: error)
-                    }
-                }
-                if lines.isEmpty {
-                    let declarations: [MusicScriptDeclaration]
-                    do { declarations = try await scripts.sources() } catch { DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "scripts.failed", error: error); declarations = [] }
-                    for candidate in orderedSources {
-                        for declaration in declarations where declaration.item.enabled && [.idle, .ready].contains(declaration.item.state) && declaration.capabilities.contains(where: {
-                            $0.siteID == candidate.platform && $0.actions.contains("lyric")
-                        }) {
-                            do {
-                                let value = try await scripts.lyrics(source: declaration, songSource: candidate)
-                                let parsed = try MusicLyricParser.parse(value, duration: song.durationSeconds)
-                                if !parsed.isEmpty { lines = parsed; matchedSourceKey = candidate.sourceKey; break }
-                            } catch { DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "script.failed", error: error); continue }
-                        }
-                        if !lines.isEmpty { break }
-                    }
-                }
-                if !lines.isEmpty, let matchedSourceKey {
-                    try await cache.storeLyrics(lines, sourceKey: matchedSourceKey, songID: songID, authorization: authorization)
-                }
-                return MusicLyricsResult(songID: songID, sourceKey: matchedSourceKey ?? sourceKey, state: lines.isEmpty ? .none : .ready, lines: lines)
-            }
-            pending[key] = task
-            defer { pending.removeValue(forKey: key) }
-            result = try await task.value
-        }
-        var display = result
-        display.occurrenceID = occurrenceID
-        return display
+        let matches = try await discover(songID: songID, automatic: true, access: access)
+        try access.check()
+        guard let match = matches.first else { return MusicLyricsResult(songID: songID, state: .none) }
+        try await presentationCache.storeLyrics(match, authorization: access, automatic: true)
+        return match
     }
+
+    public func candidates(songID: String, occurrenceID: String, access: MusicQueueAuthorization) async throws -> [MusicLyricsResult] {
+        guard !closed else { throw MusicServiceError.closed }
+        let task = Task { try await discover(songID: songID, automatic: false, access: access) }
+        inspections.insert(task)
+        defer { inspections.remove(task) }
+        return try await task.value.map { match in
+            var value = match
+            value.occurrenceID = occurrenceID
+            return value
+        }
+    }
+
+    private func discover(songID: String, automatic: Bool, access: MusicQueueAuthorization) async throws -> [MusicLyricsResult] {
+        var song = try songs.readSongSync(songID)
+        let policy = try preferences.metadataPreferencesSync()
+        let platforms = policy.platforms.filter(policy.enabledPlatforms.contains)
+        var sources: [(MusicPlatformID, MusicSongSource)] = []
+        func checkDispatch() throws {
+            try access.check()
+            guard !closed else { throw MusicServiceError.closed }
+            if automatic {
+                guard let read = pending[songID], read.access === access else { throw CancellationError() }
+                try read.consumer.check()
+            }
+        }
+        var matches: [MusicLyricsResult] = []
+        func accept(_ match: MusicLyricsResult) -> Bool {
+            if automatic && match.hasKaraoke { matches = [match]; return true }
+            if !automatic || matches.isEmpty { matches.append(match) }
+            return false
+        }
+        for platform in platforms {
+            try checkDispatch()
+            if !song.sources.contains(where: { $0.platform == platform.rawValue }) {
+                _ = try await matcher.discover(song, platforms: [platform])
+                try checkDispatch()
+                song = try songs.readSongSync(songID)
+            }
+            let ordered = song.sources.filter { $0.platform == platform.rawValue }.sorted { $0.sourceKey < $1.sourceKey }
+            for source in ordered {
+                try checkDispatch()
+                sources.append((platform, source))
+                if let match = try await fetch(song: song, platform: platform, source: source, script: nil),
+                   accept(match) { return matches }
+            }
+        }
+        try checkDispatch()
+        guard !sources.isEmpty else { return matches }
+        let declarations: [MusicScriptDeclaration]
+        do { declarations = try await scripts.sources() }
+        catch {
+            DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: "scripts.failed", error: error)
+            if matches.isEmpty { throw error }
+            return matches
+        }
+        for (platform, source) in sources {
+            for script in declarations where script.item.enabled && [.idle, .starting, .ready].contains(script.item.state)
+                && script.capabilities.contains(where: { $0.siteID == source.platform && $0.actions.contains("lyric") }) {
+                try checkDispatch()
+                if let match = try await fetch(song: song, platform: platform, source: source, script: script),
+                   accept(match) { return matches }
+            }
+        }
+        return matches
+    }
+
+    private func fetch(song: MusicSong, platform: MusicPlatformID, source: MusicSongSource,
+                       script: MusicScriptDeclaration?) async throws -> MusicLyricsResult? {
+        do {
+            let raw: MusicLyricsResult
+            let key: String
+            let label: String
+            if let script {
+                raw = try await scripts.lyrics(source: script, songSource: source)
+                key = "script:\(script.item.id.utf8.count):\(script.item.id):\(source.sourceKey)"
+                label = "\(script.item.name) · \(platform.title)"
+            } else {
+                raw = try await platformCatalog.lyrics(source)
+                key = source.sourceKey
+                label = platform.title
+            }
+            let lines = try MusicLyricParser.parse(raw, duration: song.durationSeconds)
+            guard !lines.isEmpty else { return nil }
+            return MusicLyricsResult(songID: song.songID, sourceKey: key, providerLabel: label, lines: lines)
+        } catch {
+            let failure = MusicServiceError.sanitized(error)
+            guard script != nil || MusicSourceFailureClassifier.mayTryAnother(failure)
+                    || MusicSourceFailureClassifier.isContentFailure(failure)
+                    || failure.isAuthenticationFailure || failure == .verificationRequired
+                    || [.invalidLyricResponse, .lyricFetchFailed, .lyricTimeout].contains(failure) else { throw error }
+            DebugRuntime.logError(.musicPlayback, sub: "lyrics", event: script == nil ? "official.failed" : "script.failed", error: error)
+            return nil
+        }
+    }
+
+    public func select(_ result: MusicLyricsResult, access: MusicQueueAuthorization) async throws {
+        guard !closed else { throw MusicServiceError.closed }
+        try await presentationCache.storeLyrics(result, authorization: access, automatic: false)
+    }
+
     public func close() async {
         closed = true
-        for task in Array(pending.values) { _ = await task.result }
+        let reads = activeReads
+        let candidates = inspections
+        for read in reads { _ = await read.result }
+        for task in candidates { _ = await task.result }
     }
 }
 

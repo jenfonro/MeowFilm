@@ -8,13 +8,11 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const artifactFile = new URL('../build/Release/script_host_native.node', import.meta.url);
 const manifestFile = new URL('../build/Release/script-host-native.json', import.meta.url);
-const sdkFile = new URL('../build/Release/source-sdk.js', import.meta.url);
 const portableRealmFile = new URL('../build/Release/portable-realm.js', import.meta.url);
 const catWebValuesFile = new URL('../build/Release/cat-web-values.cjs', import.meta.url);
 
 let binding;
 let cachedManifest;
-let sdkSource;
 let portableRealmSource;
 let catWebValues;
 
@@ -45,12 +43,6 @@ function isValidIOSTarget(platform, arch, manifest) {
     && typeof target.minimumOS === 'string'
     && (target.sdk !== 'iphoneos' || target.arch === 'arm64')
     && ['arm64', 'x64'].includes(target.arch);
-}
-
-function sourceSDKPath(platform, arch, manifest) {
-  return isValidIOSTarget(platform, arch, manifest)
-    ? `.cache/ios-native/${manifest.target.sdk}-${manifest.target.xcframeworkArchitecture}/build/Release/source-sdk.js`
-    : 'packages/script-host/build/Release/source-sdk.js';
 }
 
 export function nativeKernelIdentity() {
@@ -105,17 +97,6 @@ export function loadBinding() {
   if (loaded.abi !== 1 || loaded.napi !== 8) throw nativeFault('NATIVE_ABI_MISMATCH');
   binding = loaded;
   return binding;
-}
-
-export function loadSourceSDK() {
-  return sdkSource ??= (async () => {
-    const manifest = readReceiptSync();
-    if (manifest.sdk?.path !== sourceSDKPath(process.platform, process.arch, manifest)) {
-      throw nativeFault('NATIVE_ARTIFACT_INVALID');
-    }
-    try { return await readFile(sdkFile, 'utf8'); }
-    catch { throw nativeFault('NATIVE_ARTIFACT_INVALID'); }
-  })().catch(error => { sdkSource = undefined; throw error; });
 }
 
 export function loadPortableRealm() {

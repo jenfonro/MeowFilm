@@ -12,7 +12,8 @@ import MeowUI
 @MainActor
 public final class MusicMetadataController: ObservableObject {
     @Published public private(set) var track: MusicSong?
-    @Published public private(set) var lyricLines: [MusicLyricLine] = []
+    @Published private(set) var currentLyrics: MusicLyricsResult?
+    public var lyricLines: [MusicLyricLine] { currentLyrics?.lines ?? [] }
     @Published public private(set) var lyricState = "idle"
     @Published public private(set) var artwork: UIImage?
     @Published public private(set) var artworkURL: URL?
@@ -28,11 +29,10 @@ public final class MusicMetadataController: ObservableObject {
     private var observations: Set<AnyCancellable> = []
     private var reads: [UUID: Task<Void, Never>] = [:]
     private var currentRead: Task<Void, Never>?
-    private var currentReadIdentity: AnyObject?
+    private var currentReadIdentity: MusicQueueAuthorization?
     private var artworkRead: Task<Void, Never>?
     private var chorusRead: Task<Void, Never>?
     private var closed = false
-    private let lyricsCache = AsyncValueCache<String, MusicLyricsResult>(capacity: 64)
     private lazy var projection = MusicSongProjectionObserver(songs: services.songs, apply: { [weak self] rows in
         guard let self, let id = self.track?.songID, let song = rows[id] else { return }
         self.track = song
@@ -52,10 +52,11 @@ public final class MusicMetadataController: ObservableObject {
         queue.$preferences.map(\.lyricsEnabled).removeDuplicates().receive(on: RunLoop.main).sink { [weak self] enabled in
             guard let self else { return }
             if !enabled {
+                self.currentReadIdentity?.revoke()
                 self.currentRead?.cancel()
                 self.currentRead = nil
                 self.currentReadIdentity = nil
-                self.lyricLines = []
+                self.currentLyrics = nil
                 self.lyricState = "disabled"
             } else {
                 self.selectCurrent(force: true)
@@ -76,14 +77,15 @@ public final class MusicMetadataController: ObservableObject {
         let entry = queue.current
         guard force || occurrenceID != entry?.id else { return }
         occurrenceID = entry?.id
+        currentReadIdentity?.revoke()
         currentRead?.cancel()
         currentRead = nil
-        let readIdentity = NSObject()
+        let readIdentity = MusicQueueAuthorization()
         currentReadIdentity = readIdentity
         artworkRead = nil
         chorusRead = nil
         chorus = nil
-        lyricLines = []
+        currentLyrics = nil
         guard let entry else {
             track = nil
             artwork = nil
@@ -124,41 +126,18 @@ public final class MusicMetadataController: ObservableObject {
                       self.accounts.snapshots == access, self.occurrenceID == entry.id else { return }
                 self.lyricState = enabled ? "loading" : "disabled"
                 guard enabled else { return }
+                let result: MusicLyricsResult?
                 if restoreOnly {
-                    let cached = try await self.services.presentationCache.lyrics(songID: entry.songID, authorization: .init())
-                    guard !Task.isCancelled, self.currentReadIdentity === readIdentity,
-                          self.accounts.snapshots == access, self.occurrenceID == entry.id,
-                          queue.preferences.lyricsEnabled else { return }
-                    self.lyricLines = cached?.lines ?? []
-                    self.lyricState = self.lyricLines.isEmpty ? "none" : "ready"
-                    return
+                    result = try await self.services.presentationCache.lyrics(songID: entry.songID, authorization: readIdentity)
+                } else {
+                    result = try await self.services.lyrics.lyrics(songID: entry.songID, occurrenceID: entry.id, consumer: readIdentity)
                 }
-                let candidates = try await self.services.playbackSession.metadataCandidates(occurrenceID: entry.id)
-                for candidate in candidates {
-                    guard !Task.isCancelled, self.currentReadIdentity === readIdentity,
-                              self.accounts.snapshots == access, self.occurrenceID == entry.id,
-                              queue.preferences.lyricsEnabled, !self.closed else { return }
-                    do {
-                        let service = self.services.lyrics
-                        let result = try await self.lyricsCache.value(for: entry.songID + candidate.source.sourceKey, lifetime: 300) {
-                            try await service.lyrics(songID: entry.songID, sourceKey: candidate.source.sourceKey, occurrenceID: entry.id)
-                        }
-                        guard !Task.isCancelled, self.currentReadIdentity === readIdentity,
-                              self.accounts.snapshots == access, self.occurrenceID == entry.id,
-                              queue.preferences.lyricsEnabled, !self.closed else { return }
-                        if !result.lines.isEmpty {
-                            self.lastError = nil
-                            self.lyricLines = result.lines
-                            self.lyricState = "ready"
-                            return
-                        }
-                    } catch {
-                        let failure = MusicServiceError.sanitized(error)
-                        guard MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) else { throw error }
-                        self.lastError = failure.localizedDescription
-                    }
-                }
-                self.lyricState = "none"
+                guard !Task.isCancelled, self.currentReadIdentity === readIdentity,
+                      self.accounts.snapshots == access, self.occurrenceID == entry.id,
+                      queue.preferences.lyricsEnabled, !self.closed else { return }
+                self.lastError = nil
+                self.currentLyrics = result
+                self.lyricState = result?.state.rawValue ?? "none"
             } catch {
                 guard !Task.isCancelled, self.currentReadIdentity === readIdentity,
                               self.accounts.snapshots == access, self.occurrenceID == entry.id,
@@ -168,9 +147,27 @@ public final class MusicMetadataController: ObservableObject {
             }
         }
         currentRead = task
-        currentReadIdentity = readIdentity
         reads[id] = task
         loadChorus()
+    }
+
+    func lyricCandidates(access: MusicQueueAuthorization) async throws -> [MusicLyricsResult] {
+        guard let entry = queue.current, entry.id == occurrenceID, queue.preferences.lyricsEnabled, !closed else { return [] }
+        return try await services.lyrics.candidates(songID: entry.songID, occurrenceID: entry.id, access: access)
+    }
+
+    func persistLyricsSelection(_ result: MusicLyricsResult, access: MusicQueueAuthorization) async throws {
+        guard queue.current?.id == result.occurrenceID, queue.current?.songID == result.songID,
+              queue.preferences.lyricsEnabled, !closed else { throw MusicServiceError.lyricSessionChanged }
+        try await services.lyrics.select(result, access: access)
+        guard result.occurrenceID == occurrenceID, queue.current?.id == occurrenceID,
+              queue.preferences.lyricsEnabled, !closed else { return }
+        currentReadIdentity?.revoke()
+        currentReadIdentity = nil
+        currentRead = nil
+        lastError = nil
+        currentLyrics = result
+        lyricState = "ready"
     }
 
     public func currentLyricText(at position: Double) -> String? {
@@ -255,19 +252,14 @@ public final class MusicMetadataController: ObservableObject {
     }
 
     public func reloadPreferences() { selectCurrent(force: true) }
-    public func clearMemoryCache() async { await lyricsCache.invalidate() }
-    public func debugCacheStats() async -> DebugJSONValue {
-        let stats = await lyricsCache.stats()
-        return .object(["entryCount": .int(stats.entryCount), "inFlightCount": .int(stats.inFlightCount),
-            "totalCost": .int(stats.totalCost), "capacity": stats.capacity.map(DebugJSONValue.int) ?? .null,
-            "maximumCost": .int(stats.maximumCost)])
-    }
+    public func clearMemoryCache() async { await services.presentationCache.clearMemory() }
+    public func debugCacheStats() async -> DebugJSONValue { await services.presentationCache.memoryStats() }
     public func close() async {
         closed = true
+        currentReadIdentity?.revoke()
         projection.close()
         observations = []
         for read in Array(reads.values) { await read.value }
-        await lyricsCache.invalidate()
     }
 }
 #endif

@@ -4,6 +4,7 @@ import { normalizeTitleKey as sharedNormalizeTitleKey } from '@meowfilm/film-rul
 import { normalizeDetail } from './recognition.js';
 import { createRecognitionRules } from './rules.js';
 import { createMetadataCache } from './metadata-cache.js';
+import { createPlayRouteCache, playRouteKey } from './play-route-cache.js';
 import { checkSource, clone, fail, identity, isIdentifier, object, parseSourceValue, requireValue,
   sourceRevision, text } from './identity.js';
 
@@ -220,6 +221,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
   };
   const metadataCache = createMetadataCache({ dataRoot, openDatabase, cache, owner: cacheOwner, normalizeError: safeError,
     decodeValue: metadataValue, debug });
+  const playRoutes = createPlayRouteCache(dataRoot, openDatabase);
   let closed = false, closing;
 
   function open(signal) {
@@ -588,6 +590,11 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       ? `/3/${target.kind}/${target.metadataId}` : `/rexxar/api/v2/${target.kind}/${target.metadataId}`,
     target.metadataProvider === 'tmdb' ? { append_to_response: 'credits,similar,images', include_image_language: 'zh,cn,en,null' } : {});
   }
+  async function cachedTargetMetadataEntry(target) {
+    requireValue(['movie', 'tv'].includes(target.kind) && /^[1-9]\d*$/.test(String(target.metadataId)));
+    const request = targetRequest(target);
+    return metadataCache.entry(request, { minimumCompleteness: 'partial' });
+  }
   async function targetMetadataEntry(target, { signal, canSchedule, rules, refresh = false } = {}) {
     if (!target?.metadataProvider) { open(signal); return null; }
     const request = targetRequest(target);
@@ -909,12 +916,59 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
   function candidateDependencies(candidate, source) {
     return candidate.share ? [...sourceDependencies(source), accountDependency(candidate.share.provider)] : scriptDependencies(source);
   }
-  async function resolve(candidate, { signal, canSchedule, mode } = {}) {
+  async function resolve(candidate, { signal, canSchedule, mode, refresh = false } = {}) {
     requireValue(object(candidate));
     requireValue(mode === undefined || ['streaming', 'download'].includes(mode));
     const source = playbackSource(candidate.source);
-    return execute(candidateDependencies(candidate, source), { signal, canSchedule },
-      (ownedSignal, checkSchedule) => resolveValue(candidate, source, ownedSignal, checkSchedule));
+    const resolveInScope = async (ownedSignal, checkSchedule) => {
+      let accountRevision = '';
+      if (candidate.share) {
+        const accounts = await readAccounts(ownedSignal, [accountDependency(candidate.share.provider)], checkSchedule);
+        accountRevision = String(selectedAccount(accounts, candidate.share.provider).revision);
+      }
+      const routeKey = playRouteKey(source, candidate, accountRevision);
+      const scope = { ...scopeOf(source), ...(candidate.share ? { accountProvider: candidate.share.provider, accountRevision } : {}) };
+      if (!refresh) {
+        const saved = await playRoutes.read(routeKey);
+        if (saved && saved.sourceKey === source.key && saved.siteKey === (source.siteId ?? source.detailId ?? '') &&
+            saved.accountRevision === accountRevision) return { url: saved.urls.length === 1 ? saved.urls[0].url :
+              saved.urls.map(item => ({ name: item.name, url: item.url, headers: item.headers })),
+            headers: saved.urls[0]?.headers ?? {}, format: saved.format, routeKey, routeCacheHit: true,
+            probeMeta: saved.probeMeta, entityId: saved.entityId, needsCleaner: saved.needsCleaner, expiresAt: saved.expiresAt, scope };
+      }
+      const resolved = await resolveValue(candidate, source, ownedSignal, checkSchedule, { refresh });
+      const actualRevision = String(resolved.scope?.accountRevision ?? accountRevision);
+      return { ...resolved, routeKey: playRouteKey(source, candidate, actualRevision), routeCacheHit: false,
+        accountRevision: actualRevision };
+    };
+    return execute(candidateDependencies(candidate, source), { signal, canSchedule }, resolveInScope);
+  }
+  async function savePlayRoute(candidate, descriptor, cleaned) {
+    if (descriptor.routeCacheHit || descriptor.drm != null) return;
+    const source = playbackSource(candidate.source);
+    const rawValue = descriptor.url ?? descriptor.playUrl ?? descriptor.play_url;
+    const rawRows = Array.isArray(rawValue) ? rawValue.map(item => typeof item === 'string' ? { url: item } : item)
+      : typeof rawValue === 'string' ? [{ url: rawValue, headers: descriptor.headers ?? descriptor.header ?? {} }] : [];
+    const urls = rawRows.filter(item => object(item) && typeof item.url === 'string' &&
+      /^https?:\/\//i.test(item.url) && !item.url.startsWith('http://127.0.0.1:'))
+      .map(item => ({ name: item.name ?? '', url: item.url, headers: item.headers ?? item.header ?? {},
+        format: cleaned.format ?? descriptor.format ?? 'unknown' }));
+    if (!urls.length) return;
+    await playRoutes.save({ routeKey: playRouteKey(source, candidate, descriptor.scope?.accountRevision ?? descriptor.accountRevision ?? ''), sourceKey: source.key,
+      siteKey: source.siteId ?? source.detailId ?? '', accountRevision: descriptor.scope?.accountRevision ?? descriptor.accountRevision ?? '',
+      format: cleaned.format ?? descriptor.format ?? 'unknown', needsCleaner: Boolean(cleaned.ownerId),
+      entityId: cleaned.entityId ?? descriptor.entityId ?? null, probeMeta: cleaned.probeMeta ?? descriptor.probeMeta, urls,
+      expiresAt: descriptor.expiresAt ?? Date.now() + ADDRESS });
+  }
+
+  async function updatePlayRouteIdentity(routeKey, entityId, probeMeta) {
+    requireValue(text(routeKey) && text(entityId));
+    await playRoutes.updateIdentity(routeKey, entityId, probeMeta);
+  }
+  async function invalidatePlayRoute(candidate, routeKey) {
+    requireValue(object(candidate));
+    const source = playbackSource(candidate.source);
+    await playRoutes.invalidate(text(routeKey) || playRouteKey(source, candidate, candidate.share?.accountRevision ?? ''));
   }
   async function invalidateResolvedAddress(candidate, { signal, canSchedule } = {}) {
     requireValue(object(candidate));
@@ -988,9 +1042,10 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       data: { scope, abortedJobs: selected.length } });
     const drained = cache.invalidate(entry => entry.dependencies?.some(matches));
     const disk = metadataCache.invalidate(matches);
+    const routeInvalidation = playRoutes.invalidateScope(scope);
     for (const work of selected) work.controller.abort(fail('CANCELLED'));
-    const results = await Promise.allSettled([drained, disk, ...selected.map(work => work.done)]);
-    for (const result of results.slice(0, 2)) if (result.status === 'rejected') throw result.reason;
+    const results = await Promise.allSettled([drained, disk, routeInvalidation, ...selected.map(work => work.done)]);
+    for (const result of results.slice(0, 3)) if (result.status === 'rejected') throw result.reason;
   }
   function close() {
     if (closing) return closing;
@@ -1001,7 +1056,11 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     try { drained = cache.invalidate(entry => entry.dependencies?.some(dep => dep.domain === cacheOwner.domain && dep.owner === cacheOwner.owner)); }
     catch (error) { if (error.code !== 'CLOSED') throw error; }
     closing = Promise.allSettled([...selected.map(work => work.done), drained])
-      .then(() => metadataCache.close());
+      .then(async () => {
+        const results = await Promise.allSettled([metadataCache.close(), playRoutes.close()]);
+        const failed = results.find(result => result.status === 'rejected');
+        if (failed) throw failed.reason;
+      });
     return closing;
   }
   function diagnostics() {
@@ -1014,8 +1073,8 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
   return {
     catalog, search, detail, detailEntry, expand, interceptionSettings, invalidateInterception,
     cachedSearch, cachedInterceptionRevision,
-    metadata, metadataEntry, targetMetadataEntry, tmdbTargetEntry, doubanTargetEntry,
+    metadata, metadataEntry, cachedTargetMetadataEntry, targetMetadataEntry, tmdbTargetEntry, doubanTargetEntry,
     seasonMetadataEntry, metadataSources, isMetadataConfigured, hasDoubanCookie,
-    resolve, refresh, invalidateAddress, invalidateResolvedAddress, report, invalidate, diagnostics, close,
+    resolve, refresh, invalidateAddress, invalidateResolvedAddress, savePlayRoute, updatePlayRouteIdentity, invalidatePlayRoute, playRoutes, report, invalidate, diagnostics, close,
   };
 }

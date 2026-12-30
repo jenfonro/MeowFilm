@@ -12,6 +12,7 @@ CREATE INDEX idx_cached_images_updated ON cached_images(updated_at_ms, resource_
 CREATE TABLE cached_music_lyrics (
     song_id TEXT PRIMARY KEY NOT NULL,
     source_key TEXT NOT NULL,
+    provider_label TEXT NOT NULL DEFAULT '',
     updated_at_ms INTEGER NOT NULL,
     stored_bytes INTEGER NOT NULL CHECK (stored_bytes >= 0)
 ) STRICT;

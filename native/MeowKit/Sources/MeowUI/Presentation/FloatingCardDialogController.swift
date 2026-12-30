@@ -168,10 +168,11 @@ open class FloatingCardDialogController: UIViewController, DebugDialogControllab
         headerContainer.addSubview(headerDivider)
         registerThemeable(headerDivider)
 
-        let headerVerticalInset: CGFloat = usesCompactHeader ? 12 : 16
+        let headerTopInset: CGFloat = usesCompactHeader ? 10 : 14
+        let headerBottomInset: CGFloat = showsHeaderDivider ? 6 : (usesCompactHeader ? 2 : 6)
         NSLayoutConstraint.activate([
-            headerStack.topAnchor.constraint(equalTo: headerContainer.topAnchor, constant: headerVerticalInset),
-            headerStack.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor, constant: -headerVerticalInset),
+            headerStack.topAnchor.constraint(equalTo: headerContainer.topAnchor, constant: headerTopInset),
+            headerStack.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor, constant: -headerBottomInset),
             headerStack.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor, constant: 20),
             headerStack.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor, constant: showsCloseButton ? -10 : -20),
             headerDivider.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),

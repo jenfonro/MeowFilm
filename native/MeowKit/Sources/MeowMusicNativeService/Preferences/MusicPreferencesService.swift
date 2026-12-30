@@ -146,7 +146,7 @@ public final class MusicPreferencesService: Sendable {
             value.revision = row.0
             value.mode = mode
             value.lyricsEnabled = row.2
-            value.requestQuality = row.3 ?? "flac"
+            value.requestQuality = row.3 ?? "auto"
         }
         value.showTranslation = try db.queryOne("SELECT show_translation FROM ios_music_playback_state WHERE scope=?", [.text(scope)]) { try $0.bool(0) } ?? true
         let lists = try Self.lists(db, scope: scope)

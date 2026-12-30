@@ -43,7 +43,7 @@ function responseEncoding(headers, fallback) {
   return match?.[1] || fallback || '';
 }
 
-function normalizeUrl(value, baseUrl) {
+export function normalizeUrl(value, baseUrl) {
   let input = String(value ?? '').trim();
   if (input.startsWith('http2://')) input = `http://${input.slice(8)}`;
   else if (input.startsWith('https2://')) input = `https://${input.slice(9)}`;

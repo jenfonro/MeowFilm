@@ -41,6 +41,8 @@ struct MeowfilmResources: Sendable {
     let musicAudioCache: NativeMusicAudioFileCache?
     let musicPresentationCache: MusicNativePresentationCache
     let artworkByteCache: SQLiteArtworkByteCache
+    let filmVideoDiskCache: FilmVideoDiskCache
+    let filmVideoLoopbackProxy: FilmVideoLoopbackProxy
     let musicPlatform: MusicPlatformClient
     let scriptSession: RuntimeSession
     let filmSettings: FilmSettingsRepository
@@ -70,14 +72,23 @@ struct MeowfilmResources: Sendable {
         backupValues.isExcludedFromBackup = true
         try resources.setResourceValues(backupValues)
         #endif
-        let initialImageCacheLimitMb = try database.readSync { db in
+        let initialCacheLimits = try database.readSync { db in
             try db.queryOne(
-                "SELECT image_cache_limit_mb FROM app_cache_settings WHERE singleton = 1",
+                "SELECT image_cache_limit_mb, film_video_cache_limit_mb FROM app_cache_settings WHERE singleton = 1",
                 [],
-                map: { Int(try $0.int64(0)) }
-            ) ?? 0
+                map: { (Int(try $0.int64(0)), Int(try $0.int64(1))) }
+            ) ?? (0, 1024)
         }
-        artworkByteCache = SQLiteArtworkByteCache(database: cacheDatabase, limitMegabytes: initialImageCacheLimitMb)
+        artworkByteCache = SQLiteArtworkByteCache(database: cacheDatabase, limitMegabytes: initialCacheLimits.0)
+        var filmVideoDirectory = resources.appendingPathComponent("film-video", isDirectory: true)
+        try FileManager.default.createDirectory(at: filmVideoDirectory, withIntermediateDirectories: true)
+        #if os(iOS)
+        var filmVideoValues = URLResourceValues(); filmVideoValues.isExcludedFromBackup = true
+        try filmVideoDirectory.setResourceValues(filmVideoValues)
+        #endif
+        let filmVideoDiskCache = try FilmVideoDiskCache(database: cacheDatabase, directory: filmVideoDirectory, limitMb: initialCacheLimits.1)
+        self.filmVideoDiskCache = filmVideoDiskCache
+        self.filmVideoLoopbackProxy = FilmVideoLoopbackProxy(cache: filmVideoDiskCache)
         musicPresentationCache = MusicNativePresentationCache(database: cacheDatabase)
         musicAudioCache = NativeMusicAudioFileCache(database: cacheDatabase,
             rootURL: resources.appendingPathComponent("music-audio", isDirectory: true), validator: AudioFileValidator())
@@ -182,6 +193,7 @@ struct MeowfilmResources: Sendable {
         await perform { try await musicAudioCache?.close() }
         await musicPresentationCache.close()
         await artworkByteCache.close()
+        await filmVideoLoopbackProxy.close()
         await beforeDatabases()
         await perform { try await cacheDatabase.close() }
         await perform { try await database.close() }

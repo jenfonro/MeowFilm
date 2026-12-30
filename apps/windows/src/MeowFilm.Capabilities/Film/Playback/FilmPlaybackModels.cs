@@ -555,7 +555,8 @@ internal sealed record FilmSourceInfo(string SourceKey, JsonElement DetailId, Js
 
 internal sealed record FilmPlayResolution(Guid SessionId, string OccurrenceId, string CandidateId,
     string Mode, IReadOnlyList<MeowFilm.Media.FilmPlaybackCandidate> Candidates, FilmSourceInfo SourceInfo,
-    double ResumePosition, bool Paused, FilmPlaybackSnapshot Snapshot)
+    double ResumePosition, bool Paused, FilmPlaybackSnapshot Snapshot, string? RouteKey,
+    JsonElement ProbeMeta, string? EntityId)
 {
     internal static FilmPlayResolution Read(JsonElement value)
     {
@@ -573,7 +574,8 @@ internal sealed record FilmPlayResolution(Guid SessionId, string OccurrenceId, s
             PlayPayloadResolver.Read(FilmJson.Member(value, "play")),
             FilmSourceInfo.Read(FilmJson.Member(value, "sourceInfo")),
             FilmJson.Number(value, "resumePosition"), current.Paused,
-            snapshot);
+            snapshot, FilmJson.Text(value, "routeKey") is { Length: > 0 } routeKey ? routeKey : null,
+            FilmJson.Member(value, "probeMeta"), FilmJson.Text(value, "entityId") is { Length: > 0 } entityId ? entityId : null);
     }
 }
 
@@ -613,6 +615,8 @@ internal sealed class FilmPlaybackSnapshot
             FilmJson.Member(value, "player").ValueKind != JsonValueKind.Object)
             throw new FilmPlaybackException("INVALID_RESPONSE");
 
+        Raw = value.Clone();
+
         SessionId = id;
         Sequence = sequence;
         TargetId = FilmJson.RequiredText(value, "targetId");
@@ -631,6 +635,9 @@ internal sealed class FilmPlaybackSnapshot
         Directory = FilmDirectorySnapshot.Read(FilmJson.Member(value, "directory"));
         Player = FilmPlayerSnapshot.Read(FilmJson.Member(value, "player"));
     }
+
+    internal JsonElement Raw { get; }
+    internal JsonElement Hydrate => FilmJson.Member(Raw, "hydrate");
 
     internal Guid SessionId { get; }
     internal long Sequence { get; }

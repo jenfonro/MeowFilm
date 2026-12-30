@@ -911,6 +911,46 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
     await owner.revoking;
   }
 
+  async function probeUnknownCandidate(candidate, scope) {
+    const owner = { agents, isProtectedAddress, isProtectedUrl: protectedUrl, controller: new AbortController() };
+    const first = await upstream({ owner, headers: candidate.headers }, candidate.url, 'GET', { range: 'bytes=0-511' });
+    let incoming = first.incoming, finalUrl = first.url, responseMethod = 'GET';
+    if (incoming.statusCode === 405 || incoming.statusCode === 416) {
+      incoming.destroy();
+      const head = await upstream({ owner, headers: candidate.headers }, candidate.url, 'HEAD', {});
+      incoming = head.incoming; finalUrl = head.url; responseMethod = 'HEAD';
+      if ([405, 416, 501].includes(incoming.statusCode)) {
+        incoming.destroy();
+        const fallback = await upstream({ owner, headers: candidate.headers }, candidate.url, 'GET', {});
+        incoming = fallback.incoming; finalUrl = fallback.url; responseMethod = 'GET';
+      }
+    }
+    const status = incoming.statusCode;
+    const contentType = String(incoming.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
+    const contentRange = /^bytes\s+\d+-\d+\/(\d+)$/i.exec(String(incoming.headers['content-range'] ?? ''));
+    const unsatisfiedRange = /^bytes\s+\*\/(\d+)$/i.exec(String(incoming.headers['content-range'] ?? ''));
+    const totalBytes = contentRange ? Number(contentRange[1]) : unsatisfiedRange ? Number(unsatisfiedRange[1]) : Number(incoming.headers['content-length']);
+    const acceptRanges = String(incoming.headers['accept-ranges'] ?? '').toLowerCase() === 'bytes' || Boolean(contentRange);
+    const chunks = [];
+    if (status !== 405 && status !== 416 && status !== 501 && status !== 304 && responseMethod !== 'HEAD') {
+      let size = 0;
+      for await (const chunk of incoming) {
+        const part = Buffer.from(chunk.subarray(0, Math.max(0, 512 - size)));
+        chunks.push(part); size += part.length;
+        if (size >= 512) break;
+      }
+      incoming.destroy();
+    } else incoming.destroy();
+    const prefix = Buffer.concat(chunks).subarray(0, 512).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+    const hls = hlsContentType(contentType) || /^#EXTM3U/i.test(prefix);
+    const dash = /<MPD(?:\s|>)/i.test(prefix) || /dash\+xml/i.test(contentType) && /<MPD/i.test(prefix);
+    const direct = /^(?:video|audio)\//i.test(contentType) ||
+      Boolean(Number.isSafeInteger(totalBytes) && totalBytes > 0 && status >= 200 && status < 300);
+    return { format: hls ? 'hls' : dash ? 'dash' : direct ? 'direct' : 'unknown',
+      probeMeta: { contentType, totalBytes: Number.isSafeInteger(totalBytes) && totalBytes >= 0 ? totalBytes : null,
+        acceptRanges, finalUrl, statusCode: status } };
+  }
+
   async function cleanPlayPayload(play, { scope } = {}) {
     if (!play || typeof play !== 'object' || Array.isArray(play)) throw failure('MEDIA_INVALID_PLAY');
     const topHeaders = normalizeHeaders(play.header, play.headers);
@@ -920,14 +960,21 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
     if (drm != null && !isClearKey) {
       const passthrough = fromObjects ? candidates.map(c => ({ name: c.name, url: c.url, headers: playableHeaders(c.headers) }))
         : { ...play, url: play.url, header: {}, headers: playableHeaders(topHeaders) };
-      return { play: fromObjects ? { ...play, url: passthrough, header: {}, headers: {} } : passthrough, ownerId: null, lastError: () => null, release() {} };
+      return { play: fromObjects ? { ...play, url: passthrough, header: {}, headers: {} } : passthrough, ownerId: null, lastError: () => null,
+        format: classifyMediaFormat(candidates[0]?.url ?? '', play.format), probeMeta: null, release() {} };
     }
-    const classified = candidates.map(c => ({ ...c, format: classifyMediaFormat(c.url, play.format) }));
-    const needsOwner = classified.some(c => isClearKey || c.format === 'hls' || c.format === 'unknown');
+    const classified = await Promise.all(candidates.map(async candidate => {
+      const hinted = classifyMediaFormat(candidate.url, play.format);
+      if (isClearKey || hinted === 'hls' || hinted === 'dash') return { ...candidate, format: hinted, probeMeta: null };
+      const probe = await probeUnknownCandidate(candidate, scope && typeof scope === 'object' ? scope : {});
+      return { ...candidate, ...probe, format: probe.format === 'unknown' && hinted === 'direct' ? 'direct' : probe.format };
+    }));
+    const needsOwner = classified.some(c => isClearKey || c.format === 'hls');
     if (!needsOwner) {
       const payload = fromObjects ? classified.map(c => ({ name: c.name, url: c.url, headers: playableHeaders(c.headers) }))
         : { ...play, url: play.url, header: {}, headers: playableHeaders(topHeaders) };
-      return { play: fromObjects ? { ...play, url: payload, header: {}, headers: {} } : payload, ownerId: null, lastError: () => null, release() {} };
+      return { play: fromObjects ? { ...play, url: payload, header: {}, headers: {} } : payload, ownerId: null, lastError: () => null,
+        format: classified[0]?.format ?? 'direct', probeMeta: classified[0]?.probeMeta ?? null, release() {} };
     }
     const clearKeys = isClearKey ? parseClearKeys(drm) : undefined;
     await start();
@@ -940,17 +987,15 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
     const outputEntries = [];
     for (const candidate of classified) {
       const { name, url, headers, format } = candidate;
-      if (!isClearKey && format === 'direct') {
+      if (!isClearKey && (format === 'direct' || format === 'dash')) {
         outputEntries.push({ name, url, headers: playableHeaders(headers) });
       } else if (!isClearKey && format === 'hls') {
         const id = addResource(owner, { url, format: 'hls', headers }, 'hls', 'pl');
         outputEntries.push({ name: name || '清洗m3u8', url: `${origin}/hls/${owner.id}/${id}/index.m3u8`, headers: {} },
           { name: 'raw', url, headers: playableHeaders(headers) });
       } else if (!isClearKey && format === 'unknown') {
-        const id = addResource(owner, { url, format: null, detectedFormat: null, headers }, 'hls', 'probe');
-        outputEntries.push({ name: name || '清洗流', url: `${origin}/hls/${owner.id}/${id}/probe`, headers: {} },
-          { name: 'raw', url, headers: playableHeaders(headers) });
-      } else if (format === 'dash') {
+        outputEntries.push({ name: name || '未知流', url, headers: playableHeaders(headers) });
+      } else if (isClearKey && format === 'dash') {
         const id = addResource(owner, { url, format: 'dash', headers }, 'cenc-manifest', 'mpd');
         outputEntries.push({ name: name || '解密流', url: `${origin}/cenc/${owner.id}/${id}/manifest.mpd`, headers: {} },
           { name: 'raw', url, headers: playableHeaders(headers) });
@@ -962,7 +1007,9 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
       }
     }
     let released = false;
-    return { play: { ...play, url: outputEntries, header: {}, headers: {} }, ownerId: owner.id, lastError: () => owner.lastErrorCode, release() {
+    return { play: { ...play, url: outputEntries, header: {}, headers: {} }, ownerId: owner.id,
+      format: classified.some(item => item.format === 'hls') ? 'hls' : classified[0]?.format ?? 'unknown',
+      probeMeta: classified[0]?.probeMeta ?? null, lastError: () => owner.lastErrorCode, release() {
       if (released) return Promise.resolve();
       released = true;
       return revoke(owner);

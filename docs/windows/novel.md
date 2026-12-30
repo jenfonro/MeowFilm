@@ -106,3 +106,7 @@ Web 交互由 `/v1/source/events/{sessionId}` SSE 快照驱动，以 `web.respon
 小说搜索以小说专属 `search_concurrency` 偏好（默认 64）控制来源请求并发；页面离开只停止后续新派发，已在途短请求按原会话结算。封面地址携带书源真实 `revision`，历史页在可见时订阅书源变更并按新身份刷新。书源地址互换在同一事务中完成，保留各自安装身份与私有状态；纯调序不推进单源 `revision`。
 
 需要 Web 验证的搜索请求通过不透明 `callId` 关联 SSE 待办。切换搜索或来源后，迟到待办不得呈现在新会话；同一快照中的多个待办按完成顺序继续调度。
+
+## 受控网页与书源登录
+
+自动请求使用隐藏的 `CoreWebView2Controller`，不挂载 `DesktopModalHost`、不抢焦点并允许有界并发；搜索路径禁止交互弹窗，需登录时由书源管理显式打开。Legado 与仅配置 `bookSourceUrl` 的 QYSG 书源均声明 `login` 动作；Cookie 按完整回执与基线做 diff，不按重定向域名误删。

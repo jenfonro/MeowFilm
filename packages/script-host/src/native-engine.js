@@ -8,8 +8,8 @@ function fault(code) {
  * NativeEngine.create() returns immediately so initialization can be stopped.
  * Await .ready before publishing a session; call() also waits for initialization.
  *
- * source and optional guestSource evaluate to method objects in separate contexts
- * of one runtime. call(method, args, {scope, signal, timeoutMs}) spreads args.
+ * source evaluates to method objects in one QuickJS context. call(method, args,
+ * {scope, signal, timeoutMs}) spreads args.
  * onHostCall(op, input, scope, {signal}) may return a value or a Promise.
  * For positional host calls, input is the owned array of independently checked arguments.
  * onEvent(name, value, scope) receives owned typed data, including Node Buffers.
@@ -20,7 +20,8 @@ export class NativeEngine {
   }
 
   constructor({
-    source, guestSource, guestHelpers = [],
+    source, onHostCallSync,
+    jsStackBytes = 512 * 1024, threadStackBytes = 768 * 1024,
     allowDeadlineControl = false, onHostCall, onEvent, signal, timeoutMs = 0, cleanupTimeoutMs = 100,
   }) {
     if (timeoutMs !== 0 && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0)) throw fault('INVALID_ARGUMENT');
@@ -29,6 +30,7 @@ export class NativeEngine {
     this.hostTasks = new Set();
     this.hostControllers = new Map();
     this.onHostCall = onHostCall;
+    this.onHostCallSync = onHostCallSync;
     this.onEvent = onEvent;
     this.nextId = 0;
     this.closing = false;
@@ -39,7 +41,7 @@ export class NativeEngine {
     this.exited = new Promise(resolve => { this.resolveExit = resolve; });
     try {
       this.native = loadBinding().create({
-        source, guestSource, guestHelpers,
+        source, jsStackBytes, threadStackBytes,
         allowDeadlineControl: Boolean(allowDeadlineControl), timeoutMs, cleanupTimeoutMs,
       }, message => this.receive(message));
     } catch (error) {
@@ -89,6 +91,18 @@ export class NativeEngine {
         this.hostTasks.delete(task);
       });
       this.hostTasks.add(task);
+      return;
+    }
+    if (message.type === 'hostSync') {
+      if (this.closing) return;
+      try {
+        if (!this.onHostCallSync) throw fault('CAPABILITY_UNAVAILABLE');
+        const value = this.onHostCallSync(message.name, message.value, message.scope, {});
+        if (value && typeof value.then === 'function') throw fault('UNSUPPORTED_OPTION');
+        this.native.completeSync(message.id, true, value ?? null);
+      } catch (error) {
+        if (!this.closing) this.native.completeSync(message.id, false, error?.code ?? 'SCRIPT_EXCEPTION');
+      }
       return;
     }
     if (message.type === 'cancelScope') {

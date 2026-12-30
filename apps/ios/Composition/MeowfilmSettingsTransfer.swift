@@ -221,6 +221,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         return [
             "format": "meowfilm.settings", "version": 1,
             "general": ["imageCacheLimitMb": assembly.cachePreferences.imageCacheLimitMb,
+                "filmVideoCacheLimitMb": assembly.cachePreferences.filmVideoCacheLimitMb,
                 "musicAppearance": appearance.appearance,
                 "musicCatalogSource": try await resources.music.preferences.homeSourceSelection().selected.rawValue,
                 "playbackVolumes": assembly.volumeStore.exportedVolumes()],
@@ -274,7 +275,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             }
             if touchedDomains.contains("appearance") { await assembly.appearance.reload() }
             if touchedDomains.contains("cachePreferences") {
-                await reload("cachePreferences") { try await assembly.cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache) }
+                await reload("cachePreferences") { try await assembly.cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache, filmVideoDiskCache: resources.filmVideoDiskCache) }
             }
             if touchedDomains.contains("volumeStore") {
                 await reload("volumeStore") { try await assembly.volumeStore.reload() }

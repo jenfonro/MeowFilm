@@ -285,15 +285,12 @@ public actor NativeMusicScriptService {
         }
     }
     private func execute(_ source: MusicScriptDeclaration, operation: String, parameters: RuntimeObject) async throws -> RuntimeValue {
-        guard source.item.enabled, [.idle, .ready].contains(source.item.state) else { throw MusicServiceError.sourceUnavailable }
+        guard source.item.enabled, [.idle, .starting, .ready].contains(source.item.state) else { throw MusicServiceError.sourceUnavailable }
         let value = try await call(operation, parameters)
-        let after = try Self.declaration(await row("sources.detail", ["installationId": .string(source.item.id)]))
-        guard after.identity == source.identity, after.item.enabled, after.item.state == .ready,
-              source.generation == 0 || source.generation == after.generation else { throw MusicServiceError.sourceUnavailable }
         if operation == "resolve" {
             guard value[music: "installationId"] == .string(source.item.id),
                   value[music: "contentHash"] == .string(source.identity.contentHash),
-                  value[music: "generation"].intValue == after.generation else { throw MusicServiceError.sourceUnavailable }
+                  let generation = value[music: "generation"].intValue, generation > 0 else { throw MusicServiceError.sourceUnavailable }
         }
         return value
     }

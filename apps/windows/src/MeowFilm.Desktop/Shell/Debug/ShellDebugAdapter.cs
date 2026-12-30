@@ -287,6 +287,12 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
                     await cachePrefs.ClearImageCacheAsync(cancellationToken);
                     outcome = new { executed = true, command = cmd, stats = loader.GetStats() };
                 }
+                else if (string.Equals(cmd, "clear_film_video_cache", StringComparison.OrdinalIgnoreCase))
+                {
+                    var cachePrefs = shell.CachePreferences ?? throw DebugApiException.InvalidState("Cache preferences are not attached.");
+                    await cachePrefs.ClearFilmVideoCacheAsync(cancellationToken);
+                    outcome = new { executed = true, command = cmd };
+                }
                 else if (string.Equals(cmd, "export_settings", StringComparison.OrdinalIgnoreCase) ||
                          string.Equals(cmd, "import_settings", StringComparison.OrdinalIgnoreCase))
                 {

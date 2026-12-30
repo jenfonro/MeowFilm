@@ -53,7 +53,7 @@ internal static class NovelSourceStore
                         AND c.prop_key='payAction' AND c.kind='text' AND c.text_value<>'')
             FROM novel_source_definition_nodes n
             WHERE n.parent_id=0 AND n.prop_key IN
-                ('searchUrl','exploreUrl','ruleBookInfo','ruleToc','ruleContent','loginUrl','loginUi',
+                ('searchUrl','exploreUrl','ruleBookInfo','ruleToc','ruleContent','loginUrl','loginUi','bookSourceUrl',
                  'weight','lastUpdateTime','respondTime')
             """, row => (Id: row.GetString(0), Key: row.GetString(1), Kind: row.GetString(2),
                 Text: row.GetNullableString(3), Integer: row.GetNullableInt64(4), Real: row.GetNullableDouble(5),
@@ -91,7 +91,7 @@ internal static class NovelSourceStore
                     actions.Add("content");
                     if (values["ruleContent"].Kind == "object" && values["ruleContent"].Pay) actions.Add("payAction");
                 }
-                if (Has("loginUrl") || Has("loginUi")) actions.Add("login");
+                if (Has("loginUrl") || Has("loginUi") || Has("bookSourceUrl")) actions.Add("login");
             }
             return source with { Projection = new(source.InstallationId, source.Revision, source.Name, source.SourceUrl,
                 source.Group, source.Order, source.Enabled, source.EnabledExplore, source.Protocol, actions.ToArray(),

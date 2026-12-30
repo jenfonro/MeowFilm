@@ -291,7 +291,7 @@ final class MeowfilmAssembly: ObservableObject {
         async let runtimeError = Self.settleRuntimeStartup(resources.scriptSession)
         do { try await appearance.bind(database: resources.database, cacheDatabase: resources.cacheDatabase) }
         catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "appearance.bind.failed", error: error) }
-        do { try await cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache) }
+        do { try await cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache, filmVideoDiskCache: resources.filmVideoDiskCache) }
         catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "cachePreferences.bind.failed", error: error) }
         do { try await volumeStore.bind(database: resources.database) }
         catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "volumeStore.bind.failed", error: error) }
@@ -721,8 +721,8 @@ extension MeowfilmAssembly {
         let model = FilmPlaybackModel(transport: FilmPlaybackTransport {
             try await resources.scriptSession.connection()
         }, media: filmSessionOwner.media!, searchContext: searchContext, playerPreferences: playerPreferences,
-           playbackPreferences: filmSettings?.playback, temporaryDirectory: resources.tempDirectory.rootURL,
-           request: request)
+           playbackPreferences: filmSettings?.playback,
+           videoCache: resources.filmVideoDiskCache, videoProxy: resources.filmVideoLoopbackProxy, request: request)
         return model
     }
 

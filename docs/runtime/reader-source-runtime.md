@@ -1,6 +1,6 @@
 # Reader 书源运行时
 
-Reader adapter 位于 `@meowfilm/source-runtime`，由 `source@0.3.0`／`source.runtime.v2` 管理，与 `music@0.8.0`、`cat@0.2.0` 一同装配。规则包不依赖 Node 或 Windows API；通用 script-host 为每个 source 分配一个原生线程、一个 QuickJS Runtime 和可信 core/用户 realm 两个 Context。平台能力和清理语义以[来源 capability ABI](source-capability-abi.md)为唯一来源，不另建运行器。
+Reader adapter 位于 `@meowfilm/source-runtime`，由 `source@0.3.0`／`source.runtime.v2` 管理，与 `music@0.8.0`、`cat@0.2.0` 一同装配。规则包不依赖 Node 或 Windows API；通用 script-host 为每个 source 分配一个原生线程、一个 QuickJS Runtime 和单一 Context；Node 规则层共享同一套 source-runtime 依赖。平台能力和清理语义以[来源 capability ABI](source-capability-abi.md)为唯一来源，不另建运行器。
 
 ## 协议
 
@@ -94,7 +94,7 @@ load 必填 `installationId,sourceRevision,revision,expectedRevision`；protocol
 
 卸载清理失败仍报告 `SOURCE_CLEANUP`；host 已移除的实例不再保留 RPC binding，其他实例的状态与调用不受影响。退休 profile 和物理任务的清理债务独立保留，不因 binding 删除冒充完成。应用关闭同时检查模块抛错与失败信封，仍等待全部模块清理，并以公共 `INVALID_RESPONSE` 报告失败；重复关闭复用同一结果。
 
-每个实例的原生 Runtime、两个 Context、profile、DOM registry、变量和虚拟路由独立。源码不设字节配额，QuickJS 栈边界保留；不设脚本内存配额、普通响应/state 累计配额或 OOM 自动重启。初始化/请求默认 60 秒、清理 3 秒，不设单段同步时限或固定实例/并发/timer/网络/profile 数量。主控可取消卡死执行并等待真实原生线程退出。
+每个实例的原生 Runtime、Context、profile、DOM registry、变量和虚拟路由独立。源码不设字节配额，QuickJS 栈边界保留；不设脚本内存配额、普通响应/state 累计配额或 OOM 自动重启。初始化/请求默认 60 秒、清理 3 秒，不设单段同步时限或固定实例/并发/timer/网络/profile 数量。主控可取消卡死执行并等待真实原生线程退出。
 
 初始化整体受同一截止信号约束，候选 HTML 和外部脚本请求按实际 I/O 所有权登记。同一安装的执行生命周期事务有序，永久仓库管理事务统一串行提交；动作可在 await 等待期间交错推进，各自保留请求身份、阶段上下文和取消 fence，status 不等待慢实例。HTTP abort/未完成 response close fence 结果，正常 finish 不取消完成工作。Reader DOM 文档/节点/字符串、HTML 候选、外部脚本及规则解析预算保留；目录与正文分页使用去重队列，不设固定页数截断，仍可取消或超时。`maximumParseBytes` 只用于解析，不限制普通 HTTP body、变量、Cookie、storage 或路由状态。
 

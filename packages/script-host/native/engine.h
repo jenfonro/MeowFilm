@@ -17,7 +17,6 @@ namespace meow {
 constexpr size_t kThreadStackBytes = 2 * 1024 * 1024;
 constexpr size_t kDefaultStackBytes = kThreadStackBytes - 512 * 1024;
 constexpr size_t kPortableStackBytes = 256 * 1024;
-constexpr size_t kPreprocessStackBytes = 1024 * 1024;
 int64_t Now();
 struct Control {
   uint64_t scope = 0;
@@ -78,10 +77,11 @@ class Engine : public std::enable_shared_from_this<Engine> {
   void Start();
   void Join();
   void Admit(Command command);
+  void CompleteSync(uint64_t id, bool ok, Value value);
   void Stop(const std::string& reason);
   std::string StopReason();
-  void Send(std::unique_ptr<Message> message);
-  static void SendOwned(napi_threadsafe_function& sender, std::unique_ptr<Message> message);
+  bool Send(std::unique_ptr<Message> message);
+  static bool SendOwned(napi_threadsafe_function& sender, std::unique_ptr<Message> message);
   static void ReleaseSender(napi_threadsafe_function& sender, napi_threadsafe_function_release_mode mode);
   bool TryJoinAsync() noexcept;
   void RemoveCleanupHook() noexcept;
@@ -90,7 +90,6 @@ class Engine : public std::enable_shared_from_this<Engine> {
   void CheckCancelled();
   static void CallNode(napi_env env, napi_value callback, void* context, void* data);
   static JSValue Bridge(JSContext*, JSValueConst, int, JSValueConst*, int);
-  static JSValue CrossResult(JSContext*, JSValueConst, int, JSValueConst*, int, JSValueConst*);
   static int Interrupt(JSContext*, void*);
 
  private:
@@ -103,6 +102,13 @@ class Engine : public std::enable_shared_from_this<Engine> {
   Value spec;
   std::mutex mutex;
   std::condition_variable changed;
+  // Synchronous host capability rendezvous.  Requests are completed by the
+  // Node owner through completeSync; the worker always wakes on completion,
+  // cancellation, timeout or shutdown.
+  struct SyncResult { bool done = false, ok = false, cancelled = false; Value value; };
+  std::mutex syncMutex;
+  std::condition_variable syncCond;
+  std::map<uint64_t, SyncResult> syncResults;
   std::deque<Command> commands;
   std::map<uint64_t, std::shared_ptr<Control>> controls;
   std::atomic<Control*> admissionWatch{nullptr};  // controls owns published pointers; only the owner retires them.
@@ -111,14 +117,13 @@ class Engine : public std::enable_shared_from_this<Engine> {
   JSHostTaskContext* interruptedTask = nullptr;  // Retains a generator owner after its frame unwinds.
   Control* interrupted = nullptr;  // interruptedTask/controls retains the cause until EndExecution.
   bool completingHost = false;
-  bool preprocessing = false, crossingGuest = false;
   bool allowDeadlineControl = false;
   size_t baseStackBytes = kDefaultStackBytes;
+  size_t threadStackBytes = kThreadStackBytes;
   int64_t cleanupTimeoutMs;
   std::string stopReason = "STALE_SESSION";
   JSRuntime* runtime = nullptr;
-  std::unique_ptr<Context> core, guest;
-  std::set<std::string> guestHelpers;
+  std::unique_ptr<Context> core;
   uint64_t nextHostId = 0, nextTimerId = 0;
 
   struct Call {
@@ -165,8 +170,8 @@ class Engine : public std::enable_shared_from_this<Engine> {
   void Revoke(Control* control);
   void FinishCall(std::map<uint64_t, Call>::iterator entry, Value value, const std::string& code);
   void ReleaseTimer(Timer& timer);
-  JSValue CrossCall(Context& from, Context& to, int argc, JSValueConst* argv, bool synchronous);
   JSValue HostCall(Context&, int argc, JSValueConst* argv, bool positional);
+  JSValue HostSync(Context&, int argc, JSValueConst* argv);
   JSValue SetTimer(Context&, int argc, JSValueConst* argv, bool repeat);
   std::string CurrentError(JSContext* ctx);
 };
@@ -175,6 +180,5 @@ struct Context {
   JSContext* ctx;
   JSValue methods = JS_UNDEFINED;
   JSValue promiseThen = JS_UNDEFINED;
-  bool guest;
 };
 }  // namespace meow

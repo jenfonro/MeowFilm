@@ -59,6 +59,45 @@ CREATE TABLE metadata_cache_value_nodes (
 
 CREATE INDEX idx_metadata_cache_value_nodes_parent ON metadata_cache_value_nodes(cache_key, slot_name, parent_id);
 
+-- module: cache/runtime/11_film_play_routes.sql
+CREATE TABLE film_play_routes (
+    route_key TEXT PRIMARY KEY NOT NULL,
+    source_key TEXT NOT NULL,
+    site_key TEXT NOT NULL DEFAULT '',
+    account_revision TEXT NOT NULL DEFAULT '',
+    format TEXT NOT NULL CHECK (format IN ('direct', 'hls', 'dash', 'cenc', 'unknown')),
+    needs_cleaner INTEGER NOT NULL DEFAULT 0 CHECK (needs_cleaner IN (0, 1)),
+    entity_id TEXT,
+    probe_content_type TEXT NOT NULL DEFAULT '',
+    probe_total_bytes INTEGER CHECK (probe_total_bytes IS NULL OR probe_total_bytes >= 0),
+    probe_accept_ranges INTEGER NOT NULL DEFAULT 0 CHECK (probe_accept_ranges IN (0, 1)),
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0),
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms > 0),
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > 0)
+) STRICT;
+
+CREATE INDEX idx_film_play_routes_source ON film_play_routes(source_key, site_key);
+CREATE INDEX idx_film_play_routes_expires ON film_play_routes(expires_at_ms, route_key);
+CREATE INDEX idx_film_play_routes_updated ON film_play_routes(updated_at_ms, route_key);
+
+CREATE TABLE film_play_route_urls (
+    route_key TEXT NOT NULL REFERENCES film_play_routes(route_key) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    url TEXT NOT NULL CHECK (length(url) > 0),
+    label TEXT NOT NULL DEFAULT '',
+    format TEXT NOT NULL DEFAULT 'unknown' CHECK (format IN ('direct', 'hls', 'dash', 'cenc', 'unknown')),
+    PRIMARY KEY (route_key, position)
+) STRICT;
+
+CREATE TABLE film_play_route_headers (
+    route_key TEXT NOT NULL,
+    url_position INTEGER NOT NULL CHECK (url_position >= 0),
+    header_name TEXT NOT NULL CHECK (length(header_name) > 0),
+    header_value TEXT NOT NULL,
+    PRIMARY KEY (route_key, url_position, header_name),
+    FOREIGN KEY (route_key, url_position) REFERENCES film_play_route_urls(route_key, position) ON DELETE CASCADE
+) STRICT;
+
 -- module: cache/shared/20_media_cache.sql
 -- Shared rebuildable media presentation caches: images, online lyrics, and chorus timestamps (Windows & iOS).
 CREATE TABLE cached_images (
@@ -74,6 +113,7 @@ CREATE INDEX idx_cached_images_updated ON cached_images(updated_at_ms, resource_
 CREATE TABLE cached_music_lyrics (
     song_id TEXT PRIMARY KEY NOT NULL,
     source_key TEXT NOT NULL,
+    provider_label TEXT NOT NULL DEFAULT '',
     updated_at_ms INTEGER NOT NULL,
     stored_bytes INTEGER NOT NULL CHECK (stored_bytes >= 0)
 ) STRICT;
@@ -117,6 +157,42 @@ CREATE TABLE cached_music_chorus (
 
 CREATE INDEX idx_cached_music_chorus_updated ON cached_music_chorus(updated_at_ms);
 CREATE INDEX idx_cached_music_chorus_expiry ON cached_music_chorus(expires_at_ms);
+
+-- module: cache/shared/21_film_video_cache.sql
+CREATE TABLE film_video_cache_entities (
+    entity_id TEXT PRIMARY KEY NOT NULL,
+    total_bytes INTEGER NOT NULL CHECK (total_bytes > 0),
+    block_size_bytes INTEGER NOT NULL CHECK (block_size_bytes > 0),
+    head_sha256 TEXT NOT NULL,
+    tail_sha256 TEXT NOT NULL,
+    content_type TEXT NOT NULL DEFAULT '',
+    stored_bytes INTEGER NOT NULL DEFAULT 0 CHECK (stored_bytes >= 0),
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0),
+    last_accessed_at_ms INTEGER NOT NULL CHECK (last_accessed_at_ms > 0)
+) STRICT;
+
+CREATE INDEX idx_film_video_cache_entities_accessed ON film_video_cache_entities(last_accessed_at_ms, entity_id);
+
+CREATE TABLE film_video_cache_blocks (
+    entity_id TEXT NOT NULL REFERENCES film_video_cache_entities(entity_id) ON DELETE CASCADE,
+    block_index INTEGER NOT NULL CHECK (block_index >= 0),
+    filename TEXT NOT NULL CHECK (length(filename) > 0),
+    byte_length INTEGER NOT NULL CHECK (byte_length > 0),
+    pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+    last_accessed_at_ms INTEGER NOT NULL CHECK (last_accessed_at_ms > 0),
+    PRIMARY KEY (entity_id, block_index)
+) STRICT;
+
+CREATE INDEX idx_film_video_cache_blocks_lru ON film_video_cache_blocks(pinned, last_accessed_at_ms, entity_id, block_index);
+CREATE INDEX idx_film_video_cache_blocks_filename ON film_video_cache_blocks(filename);
+
+CREATE TABLE film_video_route_entities (
+    route_key TEXT PRIMARY KEY NOT NULL,
+    entity_id TEXT NOT NULL REFERENCES film_video_cache_entities(entity_id) ON DELETE CASCADE,
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms > 0)
+) STRICT;
+
+CREATE INDEX idx_film_video_route_entities_entity ON film_video_route_entities(entity_id);
 
 -- module: cache/windows/30_windows_cache.sql
 -- Windows-specific rebuildable caches: account profile/rights details, playback sources, audio file index, source matches, and music home display snapshot.

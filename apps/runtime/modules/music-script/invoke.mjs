@@ -150,12 +150,14 @@ export function lxInfo(musicInfo) {
 export function createMusicInvoker({
   host,
   catalogApi,
-  operations,
   failures,
-  temporaryUse,
   observations,
   live,
   retire,
+  retireIfIdle,
+  releaseCall,
+  beginEngineUse,
+  endEngineUse,
   cleanup,
   locked,
   guard,
@@ -163,6 +165,7 @@ export function createMusicInvoker({
 }) {
   /** Cold startup is lazy; only an explicit management command may retry a failed owner. */
   async function ensureLoaded(item, signal, explicit = false) {
+    await beginEngineUse(item.id);
     const current = live(item.id);
     if (current?.state === 'ready' && current.contentHash === item.current.contentHash) return current;
     const failed = failures.get(item.id);
@@ -214,7 +217,7 @@ export function createMusicInvoker({
           catalogApi.sameDeclaration(target.declared, declared)) return false;
       target.declared = declared;
     });
-    observations.set(item.id, host.observe(item.id));
+    if (item.enabled) observations.set(item.id, host.observe(item.id));
   }
 
   /** Caller owns this installation's operation; catalog publication is synchronous. */
@@ -224,13 +227,19 @@ export function createMusicInvoker({
     const item = catalogApi.find(id);
     if (item.current.contentHash === current.contentHash) {
       if (finalEnabled === false && (item.enabled || live(id))) {
-        temporaryUse.delete(id); observations.delete(id); await retire(id); cleanup(id); failures.delete(id);
-      } else if (finalEnabled === true && !item.enabled) {
-        await ensureLoaded(item, signal, true);
-        observations.set(id, host.observe(id));
+        observations.delete(id); await retire(id); cleanup(id); failures.delete(id);
       }
+      const record = finalEnabled && !item.enabled ? await ensureLoaded(item, signal, true) : null;
       if ((origin && (item.origin.kind !== origin.kind || item.origin.url !== origin.url)) || finalEnabled !== item.enabled) {
-        await catalogApi.edit(id, target => { if (origin) target.origin = origin; target.enabled = finalEnabled; });
+        await catalogApi.edit(id, target => {
+          if (origin) target.origin = origin;
+          target.enabled = finalEnabled;
+          if (record) target.declared = catalogApi.declaredOf(record);
+        });
+      }
+      if (record) {
+        observations.set(id, host.observe(id));
+        await endEngineUse(id);
       }
       return { item: catalogApi.view(catalogApi.find(id)) };
     }
@@ -241,7 +250,7 @@ export function createMusicInvoker({
     try {
       if (finalEnabled === true) record = await ensureLoaded(candidate, signal, true);
       else {
-        temporaryUse.delete(id); observations.delete(id);
+        observations.delete(id);
         await retire(id); cleanup(id); failures.delete(id);
       }
       guard(signal);
@@ -283,6 +292,7 @@ export function createMusicInvoker({
       throw error;
     }
     failures.delete(id);
+    if (record) await endEngineUse(id);
     return { item: catalogApi.view(catalogApi.find(id)) };
   }
 
@@ -293,57 +303,49 @@ export function createMusicInvoker({
       const loaded = await ensureLoaded(item, scoped);
       await remember(item, loaded);
       return loaded;
-    });
-    const invocation = host.invoke({ installationId: id, generation: record.generation, siteId, operation, payload });
-    invocation.catch(() => {});
-    let onAbort, value;
+    }, { admitCall: true });
+    let value, result, invocationFailure;
     try {
-      value = signal ? await Promise.race([invocation, new Promise((_, reject) => {
-        onAbort = () => reject(new Failure('CANCELLED'));
-        if (signal.aborted) onAbort();
-        else signal.addEventListener('abort', onAbort, { once: true });
-      })]) : await invocation;
-    } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort);
+      const invocation = host.invoke({ installationId: id, generation: record.generation, siteId, operation, payload });
+      invocation.catch(() => {});
+      value = await invocation;
+    } catch (error) {
+      invocationFailure = error;
     }
-    guard(signal);
-    const now = live(id), item = catalogApi.find(id);
-    requireValue(item.enabled && now?.state === 'ready' && now.generation === record.generation &&
-      item.current.contentHash === record.contentHash, 'STALE_SOURCE');
-    return accept(value ?? null, record);
-  }
-
-  function releaseTemporary(id, generation) {
-    const use = temporaryUse.get(id);
-    if (use?.generation !== generation) return false;
-    if (use.count > 1) { use.count--; return false; }
-    return temporaryUse.delete(id);
+    if (!invocationFailure) {
+      try {
+        guard(signal);
+        const now = live(id), item = catalogApi.find(id);
+        requireValue(item.enabled && now?.state === 'ready' && now.generation === record.generation &&
+          item.current.contentHash === record.contentHash, 'STALE_SOURCE');
+        result = accept(value ?? null, record);
+      } catch (error) {
+        invocationFailure = error;
+      }
+    }
+    let cleanupFailure;
+    try {
+      if (releaseCall(id) === 0 && !isClosed()) await retireIfIdle(id);
+    } catch (error) {
+      cleanupFailure = error;
+    }
+    if (invocationFailure) throw invocationFailure;
+    if (cleanupFailure) throw cleanupFailure;
+    return result;
   }
 
   /** Light check: one public sample per declared platform, its basic declared quality,
    * the musicUrl result contract only. Never downloads audio or changes enablement. */
   async function check(id, signal) {
-    let loaded;
+    let record;
     try {
-      loaded = await locked(id, signal, async scoped => {
+      record = await locked(id, signal, async scoped => {
         guard(scoped);
         const item = catalogApi.find(id);
         const record = await ensureLoaded(item, scoped);
-        try { await remember(item, record); }
-        catch (error) {
-          if (!item.enabled && !temporaryUse.has(id)) {
-            await retire(id);
-            cleanup(id);
-          }
-          throw error;
-        }
-        if (!item.enabled) {
-          const use = temporaryUse.get(id);
-          temporaryUse.set(id, { generation: record.generation,
-            count: use?.generation === record.generation ? use.count + 1 : 1 });
-        }
-        return { item, record };
-      });
+        await remember(item, record);
+        return record;
+      }, { admitCall: true });
     } catch (error) {
       const code = errorCode(error);
       if (['CANCELLED', 'CLOSED', 'STALE_SOURCE', 'SOURCE_NOT_FOUND', 'CORRUPT_STORAGE', 'STORAGE_ERROR', 'SCRIPT_CLEANUP'].includes(code)) throw error;
@@ -355,11 +357,10 @@ export function createMusicInvoker({
       });
       return { item: catalogApi.view(catalogApi.find(id)) };
     }
-    const { item, record } = loaded;
     const checkedAt = Date.now();
-    let results;
+    let checked;
     try {
-      results = await Promise.all(musicPlatforms.map(async platform => {
+      const results = await Promise.all(musicPlatforms.map(async platform => {
         const capability = record.capabilities[platform];
         const qualitys = Array.isArray(capability?.qualitys) ? capability.qualitys : [];
         const quality = capability?.actions?.includes('musicUrl') && qualitys.length > 0
@@ -391,27 +392,20 @@ export function createMusicInvoker({
           return [platform, { state: 'failed', quality, sample, code: errorCode(error) }];
         }
       }));
-    } finally {
-      if (!isClosed()) await operations.run(id, async () => {
-        const now = live(id);
-        const owner = catalogApi.catalog().installations.find(entry => entry?.id === id);
-        if (releaseTemporary(id, record.generation) && now?.generation === record.generation && !owner?.enabled) {
-          observations.delete(id);
-          await retire(id);
-          cleanup(id);
-        }
-        // Another lifecycle command replaced this generation: its results are not this content's facts.
-        if (results) requireValue(now?.state === 'ready' && now.generation === record.generation, 'STALE_SOURCE');
+      guard(signal);
+      const now = live(id);
+      requireValue(now?.state === 'ready' && now.generation === record.generation, 'STALE_SOURCE');
+      const outcome = { contentHash: record.contentHash, checkedAt, failure: null, sites: Object.fromEntries(results) };
+      await catalogApi.edit(id, target => {
+        requireValue(target.current.contentHash === outcome.contentHash, 'STALE_SOURCE');
+        target.check = outcome;
+        if (target.declared?.contentHash !== record.contentHash) target.declared = catalogApi.declaredOf(record);
       });
+      checked = catalogApi.find(id);
+    } finally {
+      if (releaseCall(id) === 0 && !isClosed()) await retireIfIdle(id);
     }
-    guard(signal);
-    const outcome = { contentHash: record.contentHash, checkedAt, failure: null, sites: Object.fromEntries(results) };
-    await catalogApi.edit(id, target => {
-      if (target.current.contentHash !== outcome.contentHash) return false;
-      target.check = outcome;
-      if (target.declared?.contentHash !== record.contentHash) target.declared = catalogApi.declaredOf(record);
-    });
-    return { item: catalogApi.view(catalogApi.find(item.id)) };
+    return { item: catalogApi.view(checked) };
   }
 
   return { ensureLoaded, remember, replace, run, check };

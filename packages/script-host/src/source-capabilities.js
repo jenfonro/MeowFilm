@@ -4,7 +4,31 @@ import { createNodeNetwork } from './node-network.js';
 import { ResourceScope } from './scope.js';
 import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { CookieJar } from '@meowfilm/runtime-bridge/cookies';
+import iconv from 'iconv-lite';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 const version = 2;
+const nativeEncodings = new Set([
+  'utf8', 'utf-8', 'utf16le', 'utf-16le', 'ucs2', 'ucs-2', 'hex', 'base64',
+  'base64url', 'latin1', 'binary', 'ascii',
+]);
+
+export function sourceCapabilitySync(operation, args) {
+  requireValue(operation === 'source.utility' && Array.isArray(args) && args.length === 2 &&
+    Array.isArray(args[1]) && args[1].length >= 2,
+    'CAPABILITY_UNAVAILABLE');
+  const [kind, values] = args;
+  const [value, rawEncoding = 'utf8', start = 0, end] = values;
+  requireValue(kind === 'encode' || kind === 'decode', 'CAPABILITY_UNAVAILABLE');
+  const encoding = String(rawEncoding).toLowerCase();
+  requireValue(!nativeEncodings.has(encoding), 'INVALID_ARGUMENT');
+  requireValue(iconv.encodingExists(encoding), 'UNSUPPORTED_OPTION');
+  if (kind === 'encode') return iconv.encode(String(value), encoding);
+  requireValue(value instanceof Uint8Array, 'INVALID_ARGUMENT');
+  const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  const bound = (index, fallback) => index === null || index === undefined ? fallback
+    : Math.max(0, Math.min(bytes.length, Math.trunc(Number(index))));
+  return iconv.decode(bytes.subarray(bound(start, 0), bound(end, bytes.length)), encoding);
+}
 function shouldReleaseProfile(name, prefix, except = '') {
   const kept = except && (name === except || name.startsWith(`${except}:`));
   return name.startsWith(prefix) && !kept;
@@ -27,6 +51,36 @@ function responseHeaders(value) {
     result[key.toLowerCase()] = values.filter(item => item !== undefined).map(String);
   }
   return result;
+}
+
+function sourceCapabilityLocal(name, input) {
+  switch (name) {
+    case 'encoding.encode': {
+      const encoding = input.encoding.toLowerCase();
+      return nativeEncodings.has(encoding) ? Buffer.from(String(input.text), encoding)
+        : iconv.encodingExists(encoding) ? iconv.encode(String(input.text), encoding)
+          : (() => { throw fault('UNSUPPORTED_OPTION'); })();
+    }
+    case 'encoding.decode': {
+      const encoding = input.encoding.toLowerCase();
+      const bytes = Buffer.from(input.body.buffer, input.body.byteOffset, input.body.byteLength);
+      return nativeEncodings.has(encoding) ? bytes.toString(encoding)
+        : iconv.encodingExists(encoding) ? iconv.decode(bytes, encoding)
+          : (() => { throw fault('UNSUPPORTED_OPTION'); })();
+    }
+    case 'crypto.digest':
+      return createHash(input.algorithm).update(input.data).digest();
+    case 'crypto.hmac':
+      return createHmac(input.algorithm, input.key).update(input.data).digest();
+    case 'crypto.random':
+      return randomBytes(input.length);
+    case 'crypto.aes': {
+      const method = input.operation === 'encrypt' ? createCipheriv : createDecipheriv;
+      const cipher = method(input.algorithm, input.key, input.iv.length ? input.iv : null);
+      return Buffer.concat([cipher.update(input.data), cipher.final()]);
+    }
+    default: return undefined;
+  }
 }
 
 function webRequestURL(mode, request) {
@@ -262,6 +316,12 @@ export function createNodeSourceCapabilities({
       if (activeSignal.aborted) throw safeError(activeSignal.reason, 'CANCELLED');
       try {
         switch (name) {
+          case 'encoding.encode':
+          case 'encoding.decode':
+          case 'crypto.digest':
+          case 'crypto.hmac':
+          case 'crypto.random':
+          case 'crypto.aes': return sourceCapabilityLocal(name, input);
           case 'http.request': return await httpRequest(input, activeSignal, scope);
           case 'cookie.get': return cookies.get(input.profile, input.url);
           case 'cookie.set': return await mutate(input.profile, activeSignal, () => {

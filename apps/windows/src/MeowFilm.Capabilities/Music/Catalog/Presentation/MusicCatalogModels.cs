@@ -318,7 +318,7 @@ public enum MusicCatalogSectionPresentation
 }
 public sealed record MusicCatalogSection(string Title, IReadOnlyList<MusicCatalogCard> Items,
     string Id = "", string Type = "", MusicCatalogCard? Action = null, string Layout = "",
-    bool IsLoading = false, IReadOnlyList<MusicCatalogTab>? Tabs = null, string SelectedTab = "", string ErrorCode = "") : INotifyPropertyChanged
+    bool IsLoading = false, IReadOnlyList<MusicCatalogTab>? Tabs = null, string SelectedTab = "", string ErrorCode = "", bool ShowMore = true) : INotifyPropertyChanged
 {
     public string Title { get; } = Title;
     public string Id { get; } = Id;
@@ -328,6 +328,7 @@ public sealed record MusicCatalogSection(string Title, IReadOnlyList<MusicCatalo
     public bool IsLoading { get; } = IsLoading;
     public IReadOnlyList<MusicCatalogTab>? Tabs { get; } = Tabs;
     public string ErrorCode { get; } = ErrorCode;
+    public bool ShowMore { get; } = ShowMore;
 
     public event PropertyChangedEventHandler? PropertyChanged;
     private IReadOnlyList<MusicCatalogCard> items = Items;
@@ -372,7 +373,7 @@ public sealed record MusicCatalogSection(string Title, IReadOnlyList<MusicCatalo
     public bool IsArtistUpdatesSection => Layout == "artist-updates";
     internal MusicCatalogSection WithItems(IReadOnlyList<MusicCatalogCard> items,
         IReadOnlyList<MusicCatalogTab>? tabs, string selectedTab, MusicCatalogCard? action, double horizontalOffset) =>
-        new(Title, items, Id, Type, action, Layout, IsLoading, tabs, selectedTab, ErrorCode) { HorizontalOffset = horizontalOffset };
+        new(Title, items, Id, Type, action, Layout, IsLoading, tabs, selectedTab, ErrorCode, ShowMore) { HorizontalOffset = horizontalOffset };
     public MusicCatalogSection DisplayableCards(bool includeAccountEntries = true) => WithItems(
         Items.Where(item => item.Display && (includeAccountEntries || !item.RequiresAccount)).ToArray(),
         Tabs?.Select(tab => new MusicCatalogTab(tab.Id, tab.Title,

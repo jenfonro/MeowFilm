@@ -110,7 +110,7 @@ public final class MusicPlatformCatalog: Sendable {
         let value = try await call(platform.rawValue, "audio", ["id": .string(nativeID), "quality": .string(quality)])
         guard let url = URL(string: try value[music: "url"].musicRequiredText()) else { throw MusicServiceError.upstreamInvalid }
         let measured = value[music: "actualQuality"].stringValue.flatMap { $0.isEmpty ? nil : $0 }
-        return .init(url: url, expiresAt: MusicWireCodec.date(value[music: "expiresAt"]), fileCachePolicy: value[music: "full"].musicBool,
+        return .init(url: url, expiresAt: MusicWireCodec.date(value[music: "expiresAt"]), fileCachePolicy: value[music: "full"] != .bool(false),
             delivery: measured.map { .init(quality: $0, evidence: .officialResponse, bitrate: value[music: "bitrate"].musicNumber,
                 sampleRate: value[music: "sampleRate"].musicNumber, duration: value[music: "duration"].musicNumber) },
             duration: value[music: "duration"].musicNumber)

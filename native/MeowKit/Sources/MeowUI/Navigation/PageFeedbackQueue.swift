@@ -319,7 +319,7 @@ public final class PageNoticeBannerView: UIView, PageThemeable {
         }
         if !item.persistent {
             dismissTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(2.4))
+                try? await Task.sleep(for: .seconds(3.0))
                 guard !Task.isCancelled else { return }
                 self?.settle()
             }

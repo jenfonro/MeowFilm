@@ -32,7 +32,7 @@ public final class MusicSystemMetadataCoordinator {
         let changes: [AnyPublisher<Void, Never>] = [
             playback.$phase.map { _ in () }.eraseToAnyPublisher(),
             metadata.$track.map { _ in () }.eraseToAnyPublisher(),
-            metadata.$lyricLines.map { _ in () }.eraseToAnyPublisher(),
+            metadata.$currentLyrics.map { _ in () }.eraseToAnyPublisher(),
             library.$favoriteSongIDs.map { _ in () }.eraseToAnyPublisher(),
             appearance.$preferences.map { _ in () }.eraseToAnyPublisher(),
             appearance.nowPlayingArtwork.$displayedArtwork.map { _ in () }.eraseToAnyPublisher(),

@@ -2,6 +2,33 @@ import Foundation
 import MeowPlayback
 import MeowRuntime
 
+/// Bounded parsed payload reuse for adjacent short-video episodes.
+@MainActor
+public final class FilmPlayPayloadCache {
+    private struct Entry { let payload: FilmPlayPayload; var access: UInt64 }
+    private var episodes: [String: Entry] = [:]
+    private var clock: UInt64 = 0
+
+    public init(sessionID: UUID) {}
+
+    public func payload(for occurrenceID: String) -> FilmPlayPayload? {
+        guard var entry = episodes[occurrenceID] else { return nil }
+        clock &+= 1; entry.access = clock; episodes[occurrenceID] = entry
+        return entry.payload
+    }
+
+    public func insert(_ payload: FilmPlayPayload, for occurrenceID: String) {
+        clock &+= 1
+        episodes[occurrenceID] = Entry(payload: payload, access: clock)
+        while episodes.count > 24, let oldest = episodes.min(by: { $0.value.access < $1.value.access }) {
+            episodes.removeValue(forKey: oldest.key)
+        }
+    }
+
+    public func invalidate(occurrenceID: String) { episodes.removeValue(forKey: occurrenceID) }
+    public func close() throws { episodes.removeAll() }
+}
+
 public protocol NeighborPreResolveProvider: Sendable {
     func prefetchNeighbor(sessionID: UUID, direction: Int) async throws -> FilmPrefetchedNeighbor?
 }
@@ -24,14 +51,14 @@ public struct FilmShortVideoNeighborProvider: NeighborPreResolveProvider {
 
 @MainActor
 public final class ShortVideoPreloadCoordinator {
-    public let cache: ShortVideoEpisodeCache
+    public let cache: FilmPlayPayloadCache
     public var neighborProvider: (any NeighborPreResolveProvider)?
     private let media: FilmPlaybackMedia
     private var warmSlots: [String: PlaybackVideoLease.WarmSlot] = [:]
     private var neighborIDs: [Int: String] = [:]
     private var anchorOccurrenceID: String?
 
-    public init(cache: ShortVideoEpisodeCache, media: FilmPlaybackMedia,
+    public init(cache: FilmPlayPayloadCache, media: FilmPlaybackMedia,
                 neighborProvider: (any NeighborPreResolveProvider)? = nil) {
         self.cache = cache; self.media = media; self.neighborProvider = neighborProvider
     }
@@ -51,10 +78,11 @@ public final class ShortVideoPreloadCoordinator {
             cache.insert(payload, for: neighbor.occurrenceID)
         }
         var lastError: Error = FilmPlaybackError(code: "MEDIA_UNAVAILABLE")
-        for rawInput in payload.inputs {
+        let inputs = try await model.playbackInputs(for: payload, routeKey: neighbor.routeKey,
+                                                    probeMeta: neighbor.probeMeta)
+        for rawInput in inputs {
             try Task.checkCancellation()
-            let input = try cache.cachedInput(for: rawInput)
-            Task { try? await cache.cacheDirectMediaBytes(for: rawInput) }
+            let input = rawInput
             do {
                 let slot = try await media.prewarmSlot(
                     input: input,

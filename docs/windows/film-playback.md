@@ -75,3 +75,7 @@ Windows 历史页的分页唯一调用是 `history.get`；当页任一历史卡�
 播放处于 preparing 状态时，暂停意图立即更新 `DesiredPlaying=false` 并在首帧提交后保持暂停；继续播放设置 `DesiredPlaying=true`，不被准备阶段的旧快照覆盖。短视频纵向手势切集使用 `prev`／`cur`／`next` 三槽预缓冲环，切换只重绑槽位并复用跨集管线。Season 选择器的 `CommonStates` 为单选状态，切集不复制播放器 owner。
 
 播放控制在已有媒体输出时直接将暂停态下发至 libmpv；播放尚未产生输出且不在转换期时，播放意图触发正常起播。自然完播上报 `play.progress` 的 `ended:true`，末集没有下一集时停驻。播放候选逐条解析 `header`／`headers`，本地逐候选 CENC 地址必须匹配 `/cenc/<ownerId>/<resourceId>/(manifest.mpd|stream.mp4)`。预缓冲任务由自身释放 `CancellationTokenSource`，环清理只撤销并等待任务结束。
+
+## 视频磁盘缓存与路由
+
+影视能力在 `<dataRoot>/resources-v1/film-video/` 持有分块视频缓存及 LRU 元数据，按滑窗预读复用同文件的跨路由数据；路由回执写入 `film_play_routes` 并在重启后按来源与账号 revision 恢复。明确 HTTP(S) 直链不进入 Node 回环代理，`MeowFilm.Media` 仅接收中性的 URL 与 headers。

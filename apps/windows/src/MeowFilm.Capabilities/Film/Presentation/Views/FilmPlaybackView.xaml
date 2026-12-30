@@ -44,7 +44,8 @@
           <StackPanel.Background>
            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
             <GradientStop Color="#00000000" />
-            <GradientStop Color="#8C000000" Offset="1" />
+            <GradientStop Color="#99000000" Offset="0.55" />
+            <GradientStop Color="#E0000000" Offset="1" />
            </LinearGradientBrush>
           </StackPanel.Background>
            <desktop:SeekBar x:Name="SeekSlider" Style="{StaticResource Film.PlayerSeek}" Margin="2,0,2,6" TrackHeight="4" Minimum="0" IsEnabled="{x:Bind Page.Session.CanSeek, Mode=OneWay, FallbackValue=False}" SmallChange=".1" LargeChange="5" ScrubStarted="Seek_Begin" ScrubCommitted="Seek_End" ScrubCancelled="Seek_Cancelled" ValueChanged="Seek_Preview" AutomationProperties.Name="播放进度" />
@@ -52,7 +53,7 @@
            <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
            </Grid.RowDefinitions>
-           <Border x:Name="LeftPill" Style="{StaticResource Film.PlayerPill}" HorizontalAlignment="Left">
+           <StackPanel x:Name="LeftPill" Orientation="Horizontal" HorizontalAlignment="Left">
             <StackPanel Orientation="Horizontal">
              <Button x:Name="PlayButton" Click="PauseOrResume_Click" Style="{StaticResource Film.PlayerButton}" IsEnabled="{x:Bind Page.CanTogglePlayback, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="播放或暂停">
               <desktop:DesktopIcon x:Name="PlayIcon" Kind="Play" Size="15" />
@@ -71,8 +72,8 @@
              </StackPanel>
              <TextBlock x:Name="PlayerTime" Style="{StaticResource Film.PlayerTime}" Margin="10,0,6,0" VerticalAlignment="Center" />
             </StackPanel>
-           </Border>
-           <Border x:Name="RightPill" Style="{StaticResource Film.PlayerPill}" HorizontalAlignment="Right">
+           </StackPanel>
+           <StackPanel x:Name="RightPill" Orientation="Horizontal" HorizontalAlignment="Right">
             <StackPanel Orientation="Horizontal">
               <Button x:Name="PanButton" Content="{x:Bind Page.PlayerPanLabel, Mode=OneWay}" Click="Pan_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="0,0,8,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="切换网盘" />
               <Button x:Name="QualityButton" Content="{x:Bind Page.PlayerQualityLabel, Mode=OneWay}" Click="Quality_Click" Style="{StaticResource Film.PlayerTextButton}" Margin="0,0,8,0" IsEnabled="{x:Bind Page.CanPlay, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="切换画质" />
@@ -91,16 +92,16 @@
               <desktop:DesktopIcon x:Name="FullscreenIcon" Kind="Fullscreen" Size="15" />
              </Button>
             </StackPanel>
-           </Border>
+           </StackPanel>
           </Grid>
          </StackPanel>
          <Grid x:Name="ShortVideoChrome" Visibility="Collapsed" IsHitTestVisible="True" PointerWheelChanged="ShortVideo_Wheel">
-          <Grid x:Name="ShortVideoTop" VerticalAlignment="Top" Padding="14,12" ColumnSpacing="10" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped"><Grid.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#99000000"/><GradientStop Color="#00000000" Offset="1"/></LinearGradientBrush></Grid.Background>
+          <Grid x:Name="ShortVideoTop" VerticalAlignment="Top" Padding="14,12" ColumnSpacing="10" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped"><Grid.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#D9000000"/><GradientStop Color="#99000000" Offset="0.55"/><GradientStop Color="#00000000" Offset="1"/></LinearGradientBrush></Grid.Background>
            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-           <Button x:Name="ExitShortVideoButton" Click="ExitShortVideo_Click" Style="{StaticResource Film.PlayerButton}" AutomationProperties.Name="退出短视频模式"><desktop:DesktopIcon x:Name="ExitShortVideoIcon" Kind="ChevronLeft" Size="15" /></Button>
+           <Button x:Name="ExitShortVideoButton" Click="ExitShortVideo_Click" Style="{StaticResource Film.PlayerFramelessButton}" AutomationProperties.Name="退出短视频模式"><desktop:DesktopIcon x:Name="ExitShortVideoIcon" Kind="ChevronLeft" Size="22" /></Button>
            <TextBlock x:Name="ShortVideoTitle" Grid.Column="1" Text="{x:Bind Page.ShortVideoTitle, Mode=OneWay}" Foreground="#EBFFFFFF" FontSize="16" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
           </Grid>
-          <StackPanel x:Name="ShortVideoBottom" SizeChanged="ShortVideoBottom_SizeChanged" VerticalAlignment="Bottom" Padding="14,12" Spacing="12" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped"><StackPanel.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#00000000"/><GradientStop Color="#A6000000" Offset="1"/></LinearGradientBrush></StackPanel.Background>
+          <StackPanel x:Name="ShortVideoBottom" SizeChanged="ShortVideoBottom_SizeChanged" VerticalAlignment="Bottom" Padding="14,12" Spacing="12" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped"><StackPanel.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#00000000"/><GradientStop Color="#99000000" Offset="0.45"/><GradientStop Color="#E0000000" Offset="1"/></LinearGradientBrush></StackPanel.Background>
            <Grid ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock x:Name="ShortVideoTime" Style="{StaticResource Film.PlayerTime}" VerticalAlignment="Center" />
             <Button x:Name="ShortVideoRateButton" Grid.Column="1" Content="1×" Click="ShortVideoRate_Click" Style="{StaticResource Film.PlayerTextButton}" AutomationProperties.Name="播放速度" />

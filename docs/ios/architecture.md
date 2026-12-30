@@ -246,3 +246,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 数据管理同时提供本地文件导入与 `http`/`https` 网络导入；导入只更新文件中出现的配置块，缺省块保持原值，只有显式空标记才清除（包括 `pan.accounts`、音乐账号与同步选择）。
 
 影视收藏 owner 使用 `film.playback.library`；运行器历史与会话状态继续由 `film.playback.session` 持有。
+
+## 运行器与受控网页现状
+
+iOS 与共用 Node 规则层使用单上下文 QuickJS 宿主；基础编码与密码学在原生线程执行，非基础编码经可中断同步宿主桥交给 Node 共享能力。小说自动网页由 `NovelSilentWebRunner` 以不可见 WebView 执行，交互 WebView 仅在显式允许的页面呈现。音源选择与更换歌词共用 `FloatingCardDialogController` 的紧凑页头布局。

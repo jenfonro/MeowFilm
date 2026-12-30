@@ -22,7 +22,7 @@ internal sealed class NoticeEntry(
 
     public string Id { get; } = Guid.NewGuid().ToString("N");
     public object Source { get; } = source;
-    public DateTimeOffset ExpiresAtUtc { get; set; } = DateTimeOffset.UtcNow.AddSeconds(8);
+    public DateTimeOffset ExpiresAtUtc { get; set; } = DateTimeOffset.UtcNow.AddSeconds(3);
     public bool Hovered { get; set; }
     public bool Presented { get; set; }
     public Border? Card { get; set; }
@@ -79,7 +79,7 @@ public sealed partial class NoticeStack : UserControl
 {
     private IDisposable? themeObservation;
     private readonly ObservableCollection<NoticeEntry> items = [];
-    private readonly DispatcherTimer expiryTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer expiryTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
 
     public IReadOnlyList<NoticeSnapshot> ActiveNotices =>
         items.Select(item => new NoticeSnapshot(item.Id, item.Level, item.Message)).ToArray();
@@ -117,7 +117,7 @@ public sealed partial class NoticeStack : UserControl
             existing.Message = message;
             existing.Level = resolvedLevel;
             existing.Persistent = persistent;
-            existing.ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(8);
+            existing.ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(3);
             while (items.Count(item => !item.Persistent) > 3)
                 RemoveCore(items.First(item => !item.Persistent && !ReferenceEquals(item, existing)));
             SyncTimer();
@@ -163,7 +163,7 @@ public sealed partial class NoticeStack : UserControl
         {
             if (entry.Hovered || (entry.Card is not null && DesktopVisual.ContainsFocus(entry.Card)))
             {
-                entry.ExpiresAtUtc = now.AddSeconds(4);
+                entry.ExpiresAtUtc = now.AddSeconds(3);
                 continue;
             }
             RemoveCore(entry);

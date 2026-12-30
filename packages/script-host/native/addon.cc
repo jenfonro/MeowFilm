@@ -126,6 +126,18 @@ static napi_value Complete(napi_env env, napi_callback_info info) {
     call.engine->Admit(std::move(command)); return Undefined(env);
   });
 }
+// Synchronous host bridge completion writes the result directly under
+// syncMutex and notifies syncCond to wake the blocked worker thread without
+// going through the command queue.
+static napi_value CompleteSync(napi_env env, napi_callback_info info) {
+  return Protect(env, [&] {
+    Invocation call(env, info);
+    auto id = call.Arg(0).Integer();
+    Value ok = call.Arg(1); Check(ok.kind == Value::Boolean);
+    call.engine->CompleteSync(id, ok.boolean, call.Arg(2));
+    return Undefined(env);
+  });
+}
 static napi_value Stop(napi_env env, napi_callback_info info) {
   return Protect(env, [&] {
     Invocation call(env, info); call.engine->Stop(call.Arg(0).Text()); return Undefined(env);
@@ -144,6 +156,7 @@ static napi_value Create(napi_env env, napi_callback_info info) {
     napi_property_descriptor methods[] = {
       {"invoke", nullptr, Invoke, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"complete", nullptr, Complete, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"completeSync", nullptr, CompleteSync, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"stats", nullptr, Stats, nullptr, nullptr, nullptr, napi_default, nullptr},
     };

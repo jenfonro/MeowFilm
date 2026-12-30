@@ -86,18 +86,20 @@ Value Snapshot::Read() const {
 }
 Engine::Engine(Value options) : spec(std::move(options)), initialization(std::make_shared<Control>()) {
   Check(spec.Get("source").kind == Value::String);
-  Check(spec.Get("guestSource").kind == Value::String || spec.Get("guestSource").kind == Value::Null);
   auto ms = spec.Get("timeoutMs").Integer();
   if (ms) initialization->deadline = Now() + static_cast<int64_t>(ms);
   cleanupTimeoutMs = static_cast<int64_t>(spec.Get("cleanupTimeoutMs").Integer());
   Check(cleanupTimeoutMs > 0);
-  const auto& helpers = spec.Get("guestHelpers");
-  Check(helpers.kind == Value::Array);
-  for (const auto& helper : helpers.array) guestHelpers.insert(helper.Text());
   const auto& deadlineControl = spec.Get("allowDeadlineControl");
   if (deadlineControl.kind != Value::Null) {
     Check(deadlineControl.kind == Value::Boolean);
     allowDeadlineControl = deadlineControl.boolean;
+  }
+  auto configuredStack = spec.Get("threadStackBytes");
+  if (configuredStack.kind != Value::Null) {
+    auto bytes = configuredStack.Integer();
+    Check(bytes >= 256 * 1024 && bytes <= 8 * 1024 * 1024);
+    threadStackBytes = static_cast<size_t>(bytes);
   }
 }
 Engine::~Engine() {
@@ -107,7 +109,7 @@ Engine::~Engine() {
 void Engine::Start() {
   // Cover the largest supported 1 MiB JS budget plus native entry/unwind
   // headroom. Darwin's default secondary thread has only 512 KiB in total.
-  constexpr size_t stackBytes = 2 * 1024 * 1024;
+  const size_t stackBytes = threadStackBytes;
   auto owner = std::make_unique<std::shared_ptr<Engine>>(shared_from_this());
 #ifdef _WIN32
   auto handle = _beginthreadex(nullptr, stackBytes, [](void* data) -> unsigned {
@@ -143,9 +145,10 @@ void Engine::Join() {
   threadStarted = false;
 }
 void Engine::Admit(Command command) {
-  std::lock_guard<std::mutex> lock(mutex);
+  std::unique_lock<std::mutex> lock(mutex);
   Check(!stopping.load(), "STALE_SESSION");
-  if (command.kind == Command::Invoke) {
+  const bool invoke = command.kind == Command::Invoke;
+  if (invoke) {
     Check(!controls.count(command.id));
     auto control = command.control;
     uint64_t id = command.id;
@@ -164,6 +167,21 @@ void Engine::Admit(Command command) {
     WatchAdmission(control.get());
   } else commands.push_back(std::move(command));
   changed.notify_one();
+  lock.unlock();
+  if (invoke) {
+    // A newly watched admission may shorten an unowned script turn.
+    std::lock_guard<std::mutex> syncLock(syncMutex);
+    syncCond.notify_all();
+  }
+}
+void Engine::CompleteSync(uint64_t id, bool ok, Value value) {
+  std::lock_guard<std::mutex> lock(syncMutex);
+  auto it = syncResults.find(id);
+  if (it == syncResults.end() || it->second.done || it->second.cancelled || stopping.load()) return;
+  it->second.done = true;
+  it->second.ok = ok;
+  it->second.value = std::move(value);
+  syncCond.notify_all();
 }
 void Engine::WatchAdmission(Control* control) {
   auto* watched = admissionWatch.load(std::memory_order_relaxed);
@@ -182,25 +200,31 @@ void Engine::DispatchAdmission(Control* control) {
     if (entry.second->awaitingExecution) WatchAdmission(entry.second.get());
 }
 void Engine::Stop(const std::string& reason) {
-  std::lock_guard<std::mutex> lock(mutex);
-  if (!stopping.exchange(true)) stopReason = SafeCode(reason) ? reason : "STALE_SESSION";
-  changed.notify_one();
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!stopping.exchange(true)) stopReason = SafeCode(reason) ? reason : "STALE_SESSION";
+    changed.notify_one();
+  }
+  std::lock_guard<std::mutex> syncLock(syncMutex);
+  for (auto& entry : syncResults) entry.second.cancelled = true;
+  syncCond.notify_all();
 }
 std::string Engine::StopReason() {
   std::lock_guard<std::mutex> lock(mutex);
   return stopReason;
 }
-void Engine::Send(std::unique_ptr<Message> message) {
-  SendOwned(producerMessages, std::move(message));
+bool Engine::Send(std::unique_ptr<Message> message) {
+  return SendOwned(producerMessages, std::move(message));
 }
-void Engine::SendOwned(napi_threadsafe_function& sender, std::unique_ptr<Message> message) {
-  if (!sender) return;
+bool Engine::SendOwned(napi_threadsafe_function& sender, std::unique_ptr<Message> message) {
+  if (!sender) return false;
   auto* data = message.release();
   napi_status status = napi_call_threadsafe_function(sender, data, napi_tsfn_nonblocking);
   if (status != napi_ok) delete data;
   // Node consumes this participant's usage right when Push reports closing.
   // Neither another Push nor Release is legal afterwards, even during cleanup.
   if (status == napi_closing) sender = nullptr;
+  return status == napi_ok;
 }
 void Engine::ReleaseSender(napi_threadsafe_function& sender, napi_threadsafe_function_release_mode mode) {
   auto owned = sender; sender = nullptr;
@@ -292,44 +316,41 @@ std::string Engine::CurrentError(JSContext* ctx) {
 void Engine::Initialize() {
   runtime = JS_NewRuntime();
   Check(runtime != nullptr, "RESOURCE_LIMIT"); snapshot.runtimeCount = 1;
-  const bool isPortable = spec.Get("guestSource").kind == Value::String;
-  baseStackBytes = isPortable ? kPortableStackBytes : kDefaultStackBytes;
+  baseStackBytes = kPortableStackBytes;
+  auto configuredJsStack = spec.Get("jsStackBytes");
+  if (configuredJsStack.kind != Value::Null) {
+    auto bytes = configuredJsStack.Integer();
+    Check(bytes >= 128 * 1024 && bytes <= 4 * 1024 * 1024);
+    baseStackBytes = static_cast<size_t>(bytes);
+  }
   JS_SetMaxStackSize(runtime, baseStackBytes);
   JS_SetInterruptHandler(runtime, Interrupt, this);
   JS_SetHostExecutionOwnerSelector(runtime, JobExecutionTask);
   auto* initTask = NewTask(runtime, initialization);
   TaskScope scope(runtime, initTask); JS_FreeHostTaskContext(runtime, initTask);
   BeginExecution(JS_GetHostTaskContext(runtime));
-  const char* names[] = {"__meowHost", "__meowEmit", "__meowNative", "__meowTaskContext",
-                        "__meowGuest", "__meowCore", "setTimeout", "setInterval",
-                        "clearTimeout", "clearInterval", "__meowHostArgs"};
-  auto build = [&](bool isGuest, const Value& source) {
+    const char* names[] = {"__meowHost", "__meowEmit", "__meowNative", "__meowTaskContext",
+                          "", "", "setTimeout", "setInterval",
+                          "clearTimeout", "clearInterval", "__meowHostArgs", "__meowHostSync"};
+  auto build = [&](const Value& source) {
     auto context = std::make_unique<Context>();
-    context->engine = this; context->guest = isGuest; context->ctx = JS_NewContext(runtime);
+    context->engine = this; context->ctx = JS_NewContext(runtime);
     Check(context->ctx != nullptr, "RESOURCE_LIMIT"); ++snapshot.contextCount;
     // Publish ownership before evaluating code so every partial failure is reclaimable.
     Context* current = context.get();
-    if (isGuest) guest = std::move(context); else core = std::move(context);
+    core = std::move(context);
     JS_SetContextOpaque(current->ctx, current);
     QValue global(current->ctx, JS_GetGlobalObject(current->ctx));
     QValue promise(current->ctx, QCheck(current->ctx, JS_GetPropertyStr(current->ctx, global.value, "Promise")));
     QValue prototype(current->ctx, QCheck(current->ctx, JS_GetPropertyStr(current->ctx, promise.value, "prototype")));
     current->promiseThen = QCheck(current->ctx, JS_GetPropertyStr(current->ctx, prototype.value, "then"));
-    for (int i = 0; i < 11; ++i) {
-      if ((i == 4 && isGuest) || (i == 5 && !isGuest)) continue;
+    for (int i = 0; i < 12; ++i) {
+      if (i == 4 || i == 5) continue;
       JSValue fn = JS_NewCFunctionMagic(current->ctx, Bridge, names[i], 0, JS_CFUNC_generic_magic, i);
       if (JS_DefinePropertyValueStr(current->ctx, global.value, names[i], fn, JS_PROP_CONFIGURABLE) < 0)
         throw Fault(CurrentError(current->ctx));
     }
-    // Only a two-realm owner's trusted core can capture this capability.
-    // Single-realm LX/JSON programs and the guest never receive it.
-    if (!isGuest && spec.Get("guestSource").kind == Value::String) {
-      JSValue fn = JS_NewCFunctionMagic(current->ctx, Bridge, "__meowPreprocess", 1,
-        JS_CFUNC_generic_magic, 11);
-      if (JS_DefinePropertyValueStr(current->ctx, global.value, "__meowPreprocess", fn,
-          JS_PROP_CONFIGURABLE) < 0) throw Fault(CurrentError(current->ctx));
-    }
-    if (!isGuest && allowDeadlineControl) {
+    if (allowDeadlineControl) {
       JSValue fn = JS_NewCFunctionMagic(current->ctx, Bridge, "__meowRunWithDeadline", 2,
         JS_CFUNC_generic_magic, 12);
       if (JS_DefinePropertyValueStr(current->ctx, global.value, "__meowRunWithDeadline", fn,
@@ -337,7 +358,7 @@ void Engine::Initialize() {
     }
     std::string text = source.Text();
     current->methods = JS_Eval(current->ctx, text.data(), text.size(),
-      isGuest ? "guest-bootstrap.js" : "core-bootstrap.js", JS_EVAL_TYPE_GLOBAL);
+      "bootstrap.js", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(current->methods)) {
       current->methods = JS_UNDEFINED;
       throw Fault(CurrentError(current->ctx));
@@ -346,8 +367,7 @@ void Engine::Initialize() {
     CheckCancelled();
     if (initialization->Status()) throw Fault(CancelCode(initialization->Status()));
   };
-  build(false, spec.Get("source"));
-  if (spec.Get("guestSource").kind == Value::String) build(true, spec.Get("guestSource"));
+  build(spec.Get("source"));
   initialization->deadline = 0;
   initialization->executionActive = false;
   EndExecution();
@@ -593,6 +613,11 @@ void Engine::Refresh() {
 }
 void Engine::Cleanup() {
   if (!runtime) return;
+  {
+    std::lock_guard<std::mutex> lock(syncMutex);
+    syncResults.clear();
+    syncCond.notify_all();
+  }
   for (auto& entry : calls) {
     JS_FreeValue(entry.second.ctx, entry.second.promise);
     JS_FreeHostTaskContext(runtime, entry.second.task);
@@ -607,11 +632,11 @@ void Engine::Cleanup() {
   timers.clear();
   JS_SetHostTaskContext(runtime, nullptr);
   EndExecution();
-  for (auto* context : {guest.get(), core.get()}) if (context) {
+  for (auto* context : {core.get()}) if (context) {
     JS_FreeValue(context->ctx, context->promiseThen);
     JS_FreeValue(context->ctx, context->methods); JS_FreeContext(context->ctx);
   }
-  guest.reset(); core.reset(); JS_FreeRuntime(runtime); runtime = nullptr;
+  core.reset(); JS_FreeRuntime(runtime); runtime = nullptr;
   snapshot.runtimeCount = 0; snapshot.contextCount = 0; snapshot.activeCalls = 0;
   snapshot.hostCalls = 0; snapshot.timers = 0; snapshot.heapBytes = 0; snapshot.heapObjects = 0;
   snapshot.byteBuffers = 0; snapshot.byteBufferBytes = 0; snapshot.jobsPending = 0;
@@ -728,6 +753,61 @@ JSValue Engine::HostCall(Context& context, int argc, JSValueConst* argv, bool po
   Send(std::move(message));
   return held.Release();
 }
+JSValue Engine::HostSync(Context& context, int argc, JSValueConst* argv) {
+  Check(argc >= 2); CheckCancelled();
+  auto name = Utf8(QString(context.ctx, argv[0]));
+  auto budget = MakeBudget();
+  auto input = FromQuick(context.ctx, argv[1], 0, &budget);
+  auto* current = JS_GetHostTaskContext(runtime);
+  auto* control = TaskControl(current);
+  uint64_t scope = control ? control->scope : 0;
+  if (argc >= 3 && !JS_IsUndefined(argv[2])) Check(FromQuick(context.ctx, argv[2]).Integer() == scope, "STALE_SESSION");
+  uint64_t id = ++nextHostId;
+  auto message = std::make_unique<Message>(); message->type = "hostSync";
+  message->id = id; message->scope = scope; message->name = std::move(name); message->value = std::move(input);
+  {
+    std::lock_guard<std::mutex> lock(syncMutex);
+    syncResults.emplace(id, SyncResult{});
+  }
+  if (stopping.load() || !Send(std::move(message))) {
+    std::lock_guard<std::mutex> cleanup(syncMutex); syncResults.erase(id);
+    throw Fault("STALE_SESSION");
+  }
+  std::unique_lock<std::mutex> lock(syncMutex);
+  auto it = syncResults.find(id);
+  auto* executing = TaskControl(JS_GetHostExecutionOwner(runtime));
+  if (executing && !executing->ExecutionActive()) executing = nullptr;
+  const bool watchAdmission = !executing && JS_HasActiveScriptFrame(runtime);
+  const auto limit = Now() + 1000;
+  auto finished = [&] {
+    return stopping.load() || it->second.cancelled || it->second.done ||
+      (control && control->Status()) || ShouldInterrupt();
+  };
+  while (!finished()) {
+    auto* watched = watchAdmission ? admissionWatch.load(std::memory_order_acquire) : nullptr;
+    auto deadline = limit;
+    for (auto* owner : {control, executing, watched}) {
+      for (; owner; owner = owner->parent.get()) {
+        auto end = owner->deadline.load(std::memory_order_relaxed);
+        if (end) deadline = std::min(deadline, end);
+      }
+    }
+    auto wake = [&] {
+      return finished() || (watchAdmission && admissionWatch.load(std::memory_order_acquire) != watched);
+    };
+    const auto until = std::chrono::steady_clock::time_point(std::chrono::milliseconds(deadline));
+    if (!syncCond.wait_until(lock, until, wake)) break;
+  }
+  SyncResult result = std::move(it->second); syncResults.erase(it); lock.unlock();
+  if (stopping.load() || result.cancelled) throw Fault("STALE_SESSION");
+  if (!result.done) {
+    if (control && control->Status()) throw Fault(CancelCode(control->Status()));
+    if (interrupted) throw Fault(CancelCode(interrupted->Status()));
+    throw Fault("TIMEOUT");
+  }
+  if (!result.ok) throw Fault(SafeCode(result.value.Text()) ? result.value.Text() : "SCRIPT_EXCEPTION");
+  return ToQuick(context.ctx, result.value);
+}
 JSValue Engine::SetTimer(Context& context, int argc, JSValueConst* argv, bool repeat) {
   Check(argc >= 1 && JS_IsFunction(context.ctx, argv[0]));
   double delay = 0;
@@ -746,99 +826,19 @@ JSValue Engine::SetTimer(Context& context, int argc, JSValueConst* argv, bool re
   catch (...) { ReleaseTimer(timer); throw; }
   return JS_NewFloat64(context.ctx, id);
 }
-JSValue Engine::CrossCall(Context& from, Context& to, int argc, JSValueConst* argv, bool synchronous) {
-  // A guest-origin helper must not borrow the core's preprocessing budget.
-  FlagScope crossing(crossingGuest);
-  Check(argc >= 2 && !JS_IsUndefined(to.methods), "STALE_SESSION");
-  auto method = Utf8(QString(from.ctx, argv[0]));
-  if (synchronous) Check(guestHelpers.count(method) != 0, "UNSUPPORTED_OPTION");
-  auto budget = MakeBudget();
-  auto args = ArgsFromQuick(from.ctx, argv[1], &budget);
-  // Protect the caller's task context even when a trusted helper changes its own context.
-  TaskScope scope(runtime, JS_GetHostTaskContext(runtime));
-  QValue result(to.ctx, MethodCall(to, method, args));
-  if (JS_IsException(result.value)) throw Fault(CurrentError(to.ctx));
-  CheckCancelled();
-  if (!JS_IsPromise(result.value)) {
-    auto returnBudget = MakeBudget();
-    return ToQuick(from.ctx, FromQuick(to.ctx, result.value, 0, &returnBudget));
-  }
-  Check(!synchronous);
-  JSValue resolve[2];
-  QValue promise(from.ctx, QCheck(from.ctx, JS_NewPromiseCapability(from.ctx, resolve)));
-  QValue fulfill(from.ctx, resolve[0]), reject(from.ctx, resolve[1]);
-  JSValue data[] = { fulfill.value, reject.value };
-  int baseMagic = from.guest ? 2 : 0;
-  QValue onFulfilled(to.ctx, QCheck(to.ctx, JS_NewCFunctionData(to.ctx, CrossResult, 1, baseMagic, 2, data)));
-  QValue onRejected(to.ctx, QCheck(to.ctx, JS_NewCFunctionData(to.ctx, CrossResult, 1, baseMagic | 1, 2, data)));
-  JSValue callbacks[] = { onFulfilled.value, onRejected.value };
-  QValue reaction(to.ctx, QCheck(to.ctx, JS_Call(to.ctx, to.promiseThen, result.value, 2, callbacks)));
-  return promise.Release();
-}
-JSValue Engine::CrossResult(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv,
-                           int magic, JSValueConst* data) {
-  auto& context = *static_cast<Context*>(JS_GetContextOpaque(ctx));
-  auto& engine = *context.engine;
-  bool rejected = (magic & 1) != 0;
-  bool toGuest = (magic & 2) != 0;
-  JSContext* destination = toGuest && engine.guest ? engine.guest->ctx : engine.core->ctx;
-  try {
-    engine.CheckCancelled();
-    QValue value(destination, JS_UNDEFINED);
-    if (rejected) {
-      JS_Throw(ctx, JS_DupValue(ctx, argc ? argv[0] : JS_UNDEFINED));
-      Value detail = ExceptionDetail(ctx);
-      std::string code = detail.Get("code").Text();
-      if (engine.stopping.load()) code = "STALE_SESSION";
-      else if (engine.interrupted) code = CancelCode(engine.interrupted->Status());
-      else {
-        auto* control = TaskControl(JS_GetHostTaskContext(engine.runtime));
-        if (control && control->Status()) code = CancelCode(control->Status());
-      }
-      value.value = QError(destination, code);
-      if (!JS_IsException(value.value)) {
-        const auto& msg = detail.Get("message");
-        if (msg.kind == Value::String && !msg.string.empty()) {
-          QValue msgVal(destination, JS_NewStringUTF16(destination,
-            reinterpret_cast<const uint16_t*>(msg.string.data()), msg.string.size()));
-          if (JS_IsException(msgVal.value)) {
-            if (JS_HasException(destination)) { QValue ignored(destination, JS_GetException(destination)); }
-          } else if (JS_DefinePropertyValueStr(destination, value.value, "message",
-              msgVal.Release(), JS_PROP_C_W_E | JS_PROP_THROW) < 0) {
-            if (JS_HasException(destination)) { QValue ignored(destination, JS_GetException(destination)); }
-          }
-        }
-      }
-    } else {
-      auto budget = engine.MakeBudget();
-      value.value = ToQuick(destination, FromQuick(ctx, argc ? argv[0] : JS_UNDEFINED, 0, &budget));
-    }
-    if (JS_IsException(value.value)) { value.value = JS_GetException(destination); rejected = true; }
-    QValue result(destination, JS_Call(destination, data[rejected ? 1 : 0], JS_UNDEFINED, 1, &value.value));
-    if (JS_IsException(result.value)) { QValue ignored(destination, JS_GetException(destination)); }
-  } catch (const std::exception& error) {
-    QValue value(destination, QError(destination, ErrorCode(error)));
-    if (JS_IsException(value.value)) value.value = JS_GetException(destination);
-    QValue result(destination, JS_Call(destination, data[1], JS_UNDEFINED, 1, &value.value));
-    if (JS_IsException(result.value)) { QValue ignored(destination, JS_GetException(destination)); }
-  }
-  if (engine.interrupted) engine.Failure(engine.interrupted, CancelCode(engine.interrupted->Status()));
-  return JS_UNDEFINED;
-}
 JSValue Engine::Bridge(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int operation) {
   auto& context = *static_cast<Context*>(JS_GetContextOpaque(ctx)); auto& engine = *context.engine;
   try {
     engine.CheckCancelled();
     // Preprocessing is pure and synchronous: no host calls, timers, context
-    // switches, nested scopes or guest re-entry while the larger budget is live.
-    Check(!engine.preprocessing, "UNSUPPORTED_OPTION");
+    Check(!engine.stopping.load(), "STALE_SESSION");
     auto* authority = TaskControl(JS_GetHostTaskContext(engine.runtime));
-    if ((operation == 0 || operation == 2 || operation == 4 || operation == 5 || operation == 11 ||
-         operation == 12 || operation == 6 || operation == 7 || operation == 10) && authority && authority->Status())
+    if ((operation == 0 || operation == 2 || operation == 6 || operation == 7 || operation == 10 || operation == 11 || operation == 12) && authority && authority->Status())
       throw Fault("STALE_SESSION");
     switch (operation) {
       case 0: return engine.HostCall(context, argc, argv, false);
       case 10: return engine.HostCall(context, argc, argv, true);
+      case 11: return engine.HostSync(context, argc, argv);
       case 1: {
         Check(argc >= 1);
         auto message = std::make_unique<Message>(); message->type = "event";
@@ -905,36 +905,8 @@ JSValue Engine::Bridge(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
         }
         return JS_NewFloat64(ctx, control ? control->scope : 0);
       }
-      case 4: Check(engine.guest != nullptr, "UNSUPPORTED_OPTION");
-        return engine.CrossCall(context, *engine.guest, argc, argv, false);
-      case 5: Check(engine.core != nullptr, "UNSUPPORTED_OPTION");
-        return engine.CrossCall(context, *engine.core, argc, argv, true);
-      case 11: {
-        Check(!context.guest && !engine.crossingGuest, "UNSUPPORTED_OPTION");
-        Check(argc == 1 && JS_IsFunction(ctx, argv[0]) && !JS_IsAsyncFunction(argv[0]));
-        struct StackScope {
-          JSRuntime* runtime;
-          size_t previous;
-          StackScope(JSRuntime* rt, size_t next, size_t prev) : runtime(rt), previous(prev) {
-            JS_SetMaxStackSize(runtime, next);
-          }
-          ~StackScope() { JS_SetMaxStackSize(runtime, previous); }
-        };
-        QValue result(ctx, JS_UNDEFINED);
-        {
-          FlagScope active(engine.preprocessing);
-          StackScope stack(engine.runtime, kPreprocessStackBytes, engine.baseStackBytes);
-          result.value = JS_Call(ctx, argv[0], JS_UNDEFINED, 0, nullptr);
-        }
-        // Restore before inspecting errors or returning to any caller. Never
-        // assimilate a Promise/thenable or run pending jobs inside the scope.
-        if (JS_IsException(result.value)) throw Fault(engine.CurrentError(ctx));
-        engine.CheckCancelled();
-        Check(JS_IsString(result.value));
-        return result.Release();
-      }
       case 12: {
-        Check(!context.guest && engine.allowDeadlineControl, "UNSUPPORTED_OPTION");
+        Check(engine.allowDeadlineControl, "UNSUPPORTED_OPTION");
         Check(argc == 2 && JS_IsFunction(ctx, argv[1]) && !JS_IsAsyncFunction(argv[1]));
         auto ms = FromQuick(ctx, argv[0]).Integer();
         Check(ms > 0 && ms <= 600000);

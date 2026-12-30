@@ -575,6 +575,11 @@ public final class MusicPlaybackController: ObservableObject {
         endTransitionBackgroundTask()
         transport.releasePreservedSession()
         queue.cancelHomePlayback()
+        if automatic, let noCopyright = error as? MusicNoCopyrightError {
+            publishError(noCopyright.localizedDescription)
+            if let occurrence = selectionIdentity { beginNoCopyrightSkip(occurrence: occurrence) }
+            return true
+        }
         if automatic, let occurrence = selectionIdentity, let restricted = restrictedFailure(error),
            beginRestrictedSkip(failure: restricted, occurrence: occurrence) {
             return true
@@ -589,6 +594,35 @@ public final class MusicPlaybackController: ObservableObject {
             }
         }
         return false
+    }
+
+    private func beginNoCopyrightSkip(occurrence: String) {
+        guard !isClosed, !isClosing, restrictedSkipIdentity == nil else { return }
+        restrictedFailed.insert(occurrence)
+        let excluded = restrictedFailed
+        let access = accounts.snapshots
+        let identity = NSObject()
+        restrictedSkipIdentity = identity
+        isNavigating = true
+        restrictedSkip = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.restrictedSkipIdentity === identity {
+                    self.restrictedSkipIdentity = nil
+                    self.restrictedSkip = nil
+                    if self.navigation == nil { self.isNavigating = false }
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                try self.accounts.check(access)
+                let selected = try await self.queue.advanceSkippingRestricted(excluding: excluded)
+                if selected == nil { self.phase = .failed }
+            } catch {
+                let failure = MusicServiceError.sanitized(error)
+                if failure != .cancelled { self.report(failure) }
+            }
+        }
     }
 
     private func cancelRestrictedSkip() {

@@ -18,7 +18,8 @@ public partial class GeneralSettingsView : UserControl
     private readonly IDesktopCachePreferences? cachePreferences;
     private readonly Action? resetUserData;
     private ComboBoxItem? customImageCacheLimitItem;
-    private bool restoringImageCacheLimit, restoringCloseBehavior;
+    private ComboBoxItem? customFilmVideoCacheLimitItem;
+    private bool restoringImageCacheLimit, restoringFilmVideoCacheLimit, restoringCloseBehavior;
     private string currentArea = "appearance";
     internal string CurrentArea => currentArea;
     internal IDesktopDataManagement? DataManagement => dataManagement;
@@ -43,6 +44,7 @@ public partial class GeneralSettingsView : UserControl
         DataTransferSection.Visibility = dataManagement is not null ? Visibility.Visible : Visibility.Collapsed;
         UserDataSection.Visibility = resetUserData is not null ? Visibility.Visible : Visibility.Collapsed;
         ImageCacheSection.Visibility = cachePreferences is not null ? Visibility.Visible : Visibility.Collapsed;
+        FilmVideoCacheSection.Visibility = cachePreferences is not null ? Visibility.Visible : Visibility.Collapsed;
         ThemeSelection.Presets = [new(AppearanceColors.DefaultColor, "浅蓝", AppearanceColors.DefaultColor)];
         WindowBehaviorPage.DataContext = closePreferences;
         Unloaded += (_, _) =>
@@ -77,6 +79,7 @@ public partial class GeneralSettingsView : UserControl
                 cachePreferences.PropertyChanged -= CachePreferenceChanged;
                 cachePreferences.PropertyChanged += CachePreferenceChanged;
                 RestoreImageCacheLimit();
+                RestoreFilmVideoCacheLimit();
             };
         }
         DataContext = appearance;
@@ -103,6 +106,8 @@ public partial class GeneralSettingsView : UserControl
         if (cachePreferences is null) return;
         if (args.PropertyName is null or "" or nameof(IDesktopCachePreferences.ImageCacheLimitMb))
             RestoreImageCacheLimit();
+        if (args.PropertyName is null or "" or nameof(IDesktopCachePreferences.FilmVideoCacheLimitMb))
+            RestoreFilmVideoCacheLimit();
     }
     private void RestoreCloseBehavior()
     {
@@ -137,6 +142,28 @@ public partial class GeneralSettingsView : UserControl
             ImageCacheLimitSelection.SelectedItem = match;
         }
         finally { restoringImageCacheLimit = false; }
+    }
+    private void RestoreFilmVideoCacheLimit()
+    {
+        if (cachePreferences is null) return;
+        restoringFilmVideoCacheLimit = true;
+        try
+        {
+            int limit = cachePreferences.FilmVideoCacheLimitMb;
+            if (customFilmVideoCacheLimitItem is not null) { FilmVideoCacheLimitSelection.Items.Remove(customFilmVideoCacheLimitItem); customFilmVideoCacheLimitItem = null; }
+            string tag = limit.ToString(CultureInfo.InvariantCulture);
+            var match = FilmVideoCacheLimitSelection.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, tag));
+            if (match is null)
+            {
+                string label = $"{limit} MB";
+                customFilmVideoCacheLimitItem = new ComboBoxItem { Content = label, Tag = tag };
+                AutomationProperties.SetName(customFilmVideoCacheLimitItem, label);
+                FilmVideoCacheLimitSelection.Items.Add(customFilmVideoCacheLimitItem);
+                match = customFilmVideoCacheLimitItem;
+            }
+            FilmVideoCacheLimitSelection.SelectedItem = match;
+        }
+        finally { restoringFilmVideoCacheLimit = false; }
     }
     private void Area_Checked(object sender, RoutedEventArgs e)
     {
@@ -198,6 +225,7 @@ public partial class GeneralSettingsView : UserControl
             cache = cachePreferences is null ? null : new
             {
                 imageCacheLimitMb = cachePreferences.ImageCacheLimitMb,
+                filmVideoCacheLimitMb = cachePreferences.FilmVideoCacheLimitMb,
                 canEdit = cachePreferences.CanEdit,
                 hasLoadError = cachePreferences.HasLoadError
             },
@@ -243,6 +271,12 @@ public partial class GeneralSettingsView : UserControl
                 await cachePreferences.SaveImageCacheLimitAsync(limitMb);
                 RestoreImageCacheLimit();
                 return cachePreferences.ImageCacheLimitMb == limitMb;
+            case "filmvideocachelimitmb" or "film_video_cache_limit_mb":
+                if (cachePreferences is null || value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int videoLimitMb) || videoLimitMb is < 0 or > 1048576) return false;
+                if (!cachePreferences.CanEdit) await cachePreferences.LoadAsync();
+                await cachePreferences.SaveFilmVideoCacheLimitAsync(videoLimitMb);
+                RestoreFilmVideoCacheLimit();
+                return cachePreferences.FilmVideoCacheLimitMb == videoLimitMb;
             default:
                 return false;
         }
@@ -331,6 +365,22 @@ public partial class GeneralSettingsView : UserControl
         }
         finally { DesktopButton.SetIsBusy(ClearImageCacheButton, false); }
     }
+    private void FilmVideoCacheLimit_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (restoringFilmVideoCacheLimit || cachePreferences is null ||
+            FilmVideoCacheLimitSelection.SelectedItem is not ComboBoxItem { Tag: string tag } ||
+            !int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out int limitMb) || limitMb == cachePreferences.FilmVideoCacheLimitMb) return;
+        _ = RunPersistentAsync(async () => { try { await cachePreferences.SaveFilmVideoCacheLimitAsync(limitMb); } finally { RestoreFilmVideoCacheLimit(); } }, cachePreferences, "视频缓存设置保存失败");
+    }
+    private async void ClearFilmVideoCache_Click(object sender, RoutedEventArgs e)
+    {
+        if (cachePreferences is null) return;
+        var request = new DesktopDialogRequest { Title = "清空视频缓存", Message = "确定清空全部已缓存视频吗？", PrimaryButtonText = "清空", CloseButtonText = "取消", DefaultButton = DesktopDialogDefaultButton.Close,
+            OnPrimaryAsync = async () => { await cachePreferences.ClearFilmVideoCacheAsync(); return true; } };
+        DesktopButton.SetIsBusy(ClearFilmVideoCacheButton, true);
+        try { if (await DesktopModalHost.ShowDialogAsync(this, request) == DesktopDialogResult.Primary) { NoticeOutlet.Clear(XamlRoot?.Content as UIElement, cachePreferences); NoticeOutlet.Post(this, "已清空视频缓存"); } }
+        finally { DesktopButton.SetIsBusy(ClearFilmVideoCacheButton, false); }
+    }
     private void SetDataTransferEnabled(bool enabled)
     {
         ImportSettingsButton.IsEnabled = enabled;
@@ -351,6 +401,7 @@ public partial class GeneralSettingsView : UserControl
                     ThemeSelection.RestoreSelection();
                     if (closePreferences is not null) RestoreCloseBehavior();
                     if (cachePreferences is not null) RestoreImageCacheLimit();
+                    if (cachePreferences is not null) RestoreFilmVideoCacheLimit();
                     NoticeOutlet.Post(this, receipt.SummaryText());
                 }
             },
@@ -373,6 +424,7 @@ public partial class GeneralSettingsView : UserControl
                     ThemeSelection.RestoreSelection();
                     if (closePreferences is not null) RestoreCloseBehavior();
                     if (cachePreferences is not null) RestoreImageCacheLimit();
+                    if (cachePreferences is not null) RestoreFilmVideoCacheLimit();
                     NoticeOutlet.Post(this, receipt.SummaryText());
                 }
             }, "导入失败，请检查 URL 后重试");

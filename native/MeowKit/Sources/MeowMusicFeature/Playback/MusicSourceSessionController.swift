@@ -140,7 +140,7 @@ public final class MusicSourceSessionController: ObservableObject {
         preparing?.cancel()
         let permission = MusicQueueAuthorization()
         selection = permission
-        isResolving = true
+        isResolving = false
         lastError = nil
         var committed = false
         var prepared: PlaybackPreparedReplacement?
@@ -164,24 +164,36 @@ public final class MusicSourceSessionController: ObservableObject {
             matching = nil
             if case .success(let old)? = await oldPreparation?.result { old.cancel() }
             try check()
-            let value = try await currentSession()
-            try check()
-            if !recovering {
-                await value.beginSelection()
-                renewed = []
+            var value: MusicSourceSession?
+            if case .automatic = requested, !recovering {
+                candidate = try await services.playbackSession.prepareAnyCachedSource(occurrenceID: occurrence)
+                try check()
+                if candidate != nil { isResolving = false }
+            }
+            if candidate == nil {
+                isResolving = true
+                value = try await currentSession()
+                try check()
+                if !recovering {
+                    await value?.beginSelection()
+                    renewed = []
+                }
             }
             while true {
                 try check()
-                let request = Task {
-                    switch requested {
-                    case .automatic: return try await value.match(quality: nil)
-                    case .quality(let quality): return try await value.match(quality: quality)
-                    case .candidate(let id): return try await value.adopt(sourceID: id)
+                if candidate == nil {
+                    guard let session = value else { throw MusicServiceError.staleResult }
+                    let request = Task {
+                        switch requested {
+                        case .automatic: return try await session.match(quality: nil)
+                        case .quality(let quality): return try await session.match(quality: quality)
+                        case .candidate(let id): return try await session.adopt(sourceID: id)
+                        }
                     }
+                    matching = request
+                    candidate = try await request.value
                 }
-                matching = request
-                let resolved = try await request.value
-                candidate = resolved
+                guard let resolved = candidate else { throw MusicServiceError.sourceUnavailable }
                 try check()
                 let start = pendingFailure?.position ?? position
                 var selected = start.map { resolved.starting(at: $0) } ?? resolved
@@ -257,11 +269,15 @@ public final class MusicSourceSessionController: ObservableObject {
                     candidate = nil
                     let failure = MusicServiceError.sanitized(error)
                     guard MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) || error is NativePlaybackError || error is PlaybackNetworkError else { throw error }
+                    if value == nil {
+                        value = try await currentSession()
+                        await value?.beginSelection()
+                    }
                     // Media rejection exhausts peers within this selection; a healthy donor remains untouched.
-                    await value.rejectMedia(selected)
+                    await value?.rejectMedia(selected)
                     if case .candidate = requested { throw error }
                     if let pendingFailure, let oldCandidate {
-                        await value.rejectMedia(oldCandidate)
+                        await value?.rejectMedia(oldCandidate)
                     }
                 }
             }

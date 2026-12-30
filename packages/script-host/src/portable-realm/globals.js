@@ -1,11 +1,15 @@
 export const state = { nextId: 0, protocol: '', exportsObject: null, realm: undefined, observeScriptErrors: false, NodeHandle: null, MiniQuery: null, JsoupSelection: null, requestObject: null, makeResponse: null, makeBrowserResponse: null, guarded: null, hydrateValue: null, AsyncFunction: null };
-export const bridge = globalThis.__meowCore;
+const hostAsync = globalThis.__meowHost;
+export const bridge = (operation, ...args) => hostAsync('bridge', [operation, ...args]);
 export const native = globalThis.__meowNative;
+export const hostSync = globalThis.__meowHostSync;
+const nativeEncodings = new Set(['utf8','utf-8','utf16le','utf-16le','ucs2','ucs-2',
+    'hex','base64','base64url','latin1','binary','ascii']);
 export const nativeSetTimeout = globalThis.setTimeout;
 export const nativeSetInterval = globalThis.setInterval;
 export const nativeClearTimeout = globalThis.clearTimeout;
 export const nativeClearInterval = globalThis.clearInterval;
-for (const name of ['__meowCore','__meowNative','__meowHost','__meowHostArgs','__meowEmit','__meowGuest',
+for (const name of ['__meowNative','__meowHostSync','__meowHost','__meowHostArgs','__meowEmit',
     'setTimeout','setInterval','clearTimeout','clearInterval']) {
     delete globalThis[name];
   }
@@ -83,7 +87,7 @@ export const reportError = (taskId, failure) => {
       const name = typeof failure?.name === 'string' ? failure.name : '';
       const stack = typeof failure?.stack === 'string' ? failure.stack : '';
       const code = typeof failure?.code === 'string' ? failure.code : errorCode(failure);
-      bridge('bridge', ['scriptError', taskId, { code, name, message, stack }]);
+      bridge('scriptError', taskId, { code, name, message, stack }).catch(() => {});
     } catch (_) {}
   };
 export const transfer = (value, result = false) => {
@@ -137,10 +141,15 @@ export const transfer = (value, result = false) => {
 export const call = (operation, ...args) => {
     try {
       if (operation === 'util') {
-        return args[0] === 'encode' || args[0] === 'decode'
-          ? bridge('utility', args) : native(args[0], args[1]);
+        const [kind, values] = args;
+        if (kind !== 'encode' && kind !== 'decode') return native(kind, values);
+        const encoding = String(values?.[1] ?? 'utf8').toLowerCase();
+        return nativeEncodings.has(encoding) ? native(kind, values)
+          : hostSync('source.utility', [kind, values]);
       }
-      return bridge('bridge', [operation, ...arrayMap(args, value => transfer(value))]);
+      const values = arrayMap(args, value => transfer(value));
+      return operation === 'sync' ? hostSync('bridge', [operation, ...values])
+        : bridge(operation, ...values);
     }
     catch (failure) { throw error(failure?.code || 'SCRIPT_EXCEPTION'); }
   };

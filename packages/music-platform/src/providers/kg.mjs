@@ -252,6 +252,9 @@ export const kgProvider = {
     if (codes.includes('20018')) fail('AUTH_REQUIRED');
     if (codes.includes('20028') || raw.ssaCode || raw['ssa-code']) fail('VERIFICATION_REQUIRED');
     if (codes.includes('404') || scalar(raw.status) === '404') fail('NOT_FOUND');
+    if (!url && (codes.includes('20010') || records.some(record =>
+      valuesOf(record.privilege).includes(5) || tokensOf(record.fail_process).some(token => ['12', '15'].includes(token)))))
+      fail('NO_COPYRIGHT');
     for (const record of records) {
       for (const key of ['is_free_part', 'IsFreePart', 'free_part'])
         if (record[key] != null && record[key] !== '' && flagNumber(record[key]) !== 0) fail('TRIAL_ONLY');

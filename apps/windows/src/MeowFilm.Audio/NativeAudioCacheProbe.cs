@@ -26,8 +26,7 @@ public static class NativeAudioCacheProbe
             using (decoder)
             {
                 double duration = decoder.DurationSeconds;
-                if (!double.IsFinite(duration) || duration <= 0 ||
-                    (expectedDuration > 0 && Math.Abs(duration - expectedDuration) > 10))
+                if (!double.IsFinite(duration) || duration <= 0)
                     throw new PlaybackException(PlaybackError.ReadFailed);
                 decoder.SeekRawForProbe(Math.Max(0, duration - 0.5), deadline.Token);
                 long decodedFrames = decoder.DecodeRawFramesToEof(deadline.Token);

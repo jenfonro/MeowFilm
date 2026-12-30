@@ -6,7 +6,6 @@ export const NATIVE_ARTIFACT_PATH = 'packages/script-host/build/Release/script_h
 export const NATIVE_RECEIPT_PATH = 'packages/script-host/build/Release/script-host-native.json';
 export const STORAGE_ARTIFACT_PATH = 'packages/storage/build/Release/storage_native.node';
 export const STORAGE_RECEIPT_PATH = 'packages/storage/build/Release/storage-native.json';
-export const SOURCE_SDK_PATH = 'packages/script-host/build/Release/source-sdk.js';
 export const PORTABLE_REALM_PATH = 'packages/script-host/build/Release/portable-realm.js';
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);

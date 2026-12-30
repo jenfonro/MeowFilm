@@ -237,6 +237,9 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
         id: active.occurrenceId,
         ...(active.cleanerLastError?.() ? { mediaError: active.cleanerLastError() } : {}),
         occurrenceId: active.occurrenceId,
+        ...(active.routeKey ? { routeKey: active.routeKey } : {}),
+        ...(active.probeMeta ? { probeMeta: active.probeMeta } : {}),
+        ...(active.entityId ? { entityId: active.entityId } : {}),
         candidateId: active.candidate.id,
         prewarm: Boolean(active.prewarm),
         position: session.playback.position,
@@ -271,6 +274,17 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
     return {
       sessionId: session.identity.id,
       sequence: session.sse.sequence,
+      hydrate: {
+        ...(session.metadata.tmdbSlot ? { tmdb: { kind: session.metadata.tmdbSlot.kind, id: session.metadata.tmdbSlot.id } } : {}),
+        ...(session.metadata.doubanSlot ? { douban: { kind: session.metadata.doubanSlot.kind, id: session.metadata.doubanSlot.id } } : {}),
+        browsing: { sourceId: session.browsing.sourceId, lineId: session.browsing.lineId,
+          ...(session.browsing.season ? { season: session.browsing.season } : {}) },
+        playIntent: clone(session.playback.playIntent), affinity: session.playback.affinity ? clone(session.playback.affinity) : null,
+        shortVideo: session.playback.shortVideo, position: session.playback.position, paused: session.playback.paused,
+        siteResults: [...new Map(session.candidates.results.map(item => [item.source.key, item.source.key])).values()]
+          .map(sourceKey => ({ sourceKey, items: session.candidates.results.filter(item => item.source.key === sourceKey)
+            .map(item => clone(item.raw)) })),
+      },
       rulesRevision: session.candidates.rules.revision,
       targetId: session.identity.targetId,
       keyword: session.identity.keyword,

@@ -199,6 +199,7 @@ public actor MusicPlatformClient {
                 case "QUALITY_UNAVAILABLE": return .qualityUnavailable
                 case "FORBIDDEN": return .permissionDenied
                 case "TRIAL_ONLY": return .previewOnly
+                case "NO_COPYRIGHT": return .noCopyright
                 case "STORAGE_ERROR": return .storageFailed
                 case "STORAGE_CONFLICT": return .storageConflict
                 case "VERIFICATION_REQUIRED", "SIGNATURE_REQUIRED": return .verificationRequired

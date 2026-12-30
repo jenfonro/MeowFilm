@@ -217,7 +217,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             presentation.queue.$similarMode.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateSource() },
             presentation.library.$collections.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateSource() },
             presentation.queue.$queueState.receive(on: RunLoop.main).sink { [weak self] _ in self?.readRecordSongs(); self?.synchronizeRecords(); self?.updateSource() },
-            presentation.metadata.$lyricLines.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateLyrics() },
+            presentation.metadata.$currentLyrics.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateLyrics() },
             presentation.metadata.$lyricState.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateLyrics() },
             presentation.metadata.$artwork.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateArtwork() },
             presentation.playback.seekEvents.sink { [weak self] _ in

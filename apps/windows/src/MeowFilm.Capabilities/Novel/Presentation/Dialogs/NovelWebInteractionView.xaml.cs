@@ -11,25 +11,35 @@ public sealed partial class NovelWebInteractionView : UserControl
 {
     private readonly Func<bool, CancellationToken, Task<bool>> onSubmit;
     private readonly CancellationTokenSource pending;
-    private readonly bool autoSubmit;
     private Task? activeSubmit;
     private bool busy, accepted, closed;
-    private Exception? autoFailure;
 
     internal WebView2 WebView => Web;
     internal string CodeText => CodeBox.Text;
+    internal async Task<bool> CompleteAutomaticallyAsync(CancellationToken token)
+    {
+        try
+        {
+            accepted = await onSubmit(false, token);
+            return accepted;
+        }
+        finally
+        {
+            closed = true;
+            pending.Cancel();
+            pending.Dispose();
+        }
+    }
 
     internal NovelWebInteractionView(
         string title,
         string submitLabel,
         bool showWeb,
         bool showCode,
-        bool autoSubmit,
         Func<bool, CancellationToken, Task<bool>> onSubmit,
         CancellationToken token)
     {
         this.onSubmit = onSubmit;
-        this.autoSubmit = autoSubmit;
         pending = CancellationTokenSource.CreateLinkedTokenSource(token);
         InitializeComponent();
 
@@ -39,7 +49,6 @@ public sealed partial class NovelWebInteractionView : UserControl
         AutomationProperties.SetName(SubmitButton, submitLabel);
         Web.Visibility = showWeb ? Visibility.Visible : Visibility.Collapsed;
         CodeSection.Visibility = showCode ? Visibility.Visible : Visibility.Collapsed;
-        if (autoSubmit) SubmitButton.Visibility = Visibility.Collapsed;
     }
 
     internal async Task<bool> PresentAsync(FrameworkElement owner, CancellationToken token)
@@ -66,7 +75,6 @@ public sealed partial class NovelWebInteractionView : UserControl
             }
             pending.Dispose();
         }
-        if (autoFailure is not null) throw autoFailure;
         return accepted && !token.IsCancellationRequested;
     }
 
@@ -74,7 +82,6 @@ public sealed partial class NovelWebInteractionView : UserControl
     {
         if (CodeSection.Visibility == Visibility.Visible) CodeBox.Focus(FocusState.Programmatic);
         else CancelButton.Focus(FocusState.Programmatic);
-        if (autoSubmit) activeSubmit = ExecuteSubmitAsync(explicitSubmit: false);
     }
 
     internal void RequestAutoSubmit()
@@ -106,12 +113,7 @@ public sealed partial class NovelWebInteractionView : UserControl
         }
         catch (Exception error)
         {
-            if (autoSubmit && !closed && !pending.IsCancellationRequested)
-            {
-                autoFailure = error;
-                DesktopModalHost.CloseFor(this, this);
-            }
-            else if (closed || pending.IsCancellationRequested)
+            if (closed || pending.IsCancellationRequested)
             {
                 DesktopModalHost.CloseFor(this, this);
             }

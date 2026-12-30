@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using MeowFilm.Core.Debug;
+using MeowFilm.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.Web.WebView2.Core;
 
@@ -104,6 +105,7 @@ internal sealed record NovelWebRequest(string Mode, string Url, string Html, str
 /// <summary>One ephemeral browser profile per pending source interaction, physically retired before returning.</summary>
 internal static class NovelWebInteraction
 {
+    private static readonly SemaphoreSlim AutomaticSlots = new(4, 4);
     internal static async Task<object?> ShowAsync(FrameworkElement owner, NovelRuleProgram rules, JsonElement pending,
         CancellationToken token, string? tempRoot = null)
     {
@@ -116,7 +118,6 @@ internal static class NovelWebInteraction
                 submitLabel: "确认",
                 showWeb: false,
                 showCode: true,
-                autoSubmit: false,
                 onSubmit: (_, _) => Task.FromResult(codeDialog!.CodeText.Length > 0),
                 token: token);
             if (!await codeDialog.PresentAsync(owner, token)) throw new OperationCanceledException(token);
@@ -149,16 +150,15 @@ internal static class NovelWebInteraction
 
         bool isCodeMode = input.Verification;
         NovelWebInteractionView? dialog = null;
+        CoreWebView2 core = null!;
         Task initialization = null!;
         dialog = new NovelWebInteractionView(
             title: input.Mode == "login" ? "书源登录" : "书源验证",
             submitLabel: "完成",
             showWeb: true,
             showCode: isCodeMode,
-            autoSubmit: input.Automatic,
             onSubmit: async (explicitSubmit, ct) =>
             {
-                var web = dialog!.WebView;
                 await initialization.WaitAsync(ct);
                 if (!selectedUrl.Task.IsCompletedSuccessfully)
                 {
@@ -176,8 +176,9 @@ internal static class NovelWebInteraction
                 object? value;
                 if (isCodeMode)
                 {
-                    if (dialog.CodeText.Length == 0) return false;
-                    value = dialog.CodeText;
+                    string codeText = dialog?.CodeText ?? "";
+                    if (codeText.Length == 0) return false;
+                    value = codeText;
                 }
                 else if (input.Mode is "login" or "openurl")
                 {
@@ -187,7 +188,7 @@ internal static class NovelWebInteraction
                 {
                     JsonElement? scripted = null;
                     if (!selectedUrl.Task.IsCompletedSuccessfully && input.Script.Length > 0)
-                        scripted = await ExecuteScriptAsync(web.CoreWebView2, input.Script, ct);
+                        scripted = await ExecuteScriptAsync(core, input.Script, ct);
                     bool matchedUrl = selectedUrl.Task.IsCompletedSuccessfully;
                     if (input.SourceRegex.Length > 0 || input.OverrideRegex.Length > 0)
                     {
@@ -195,22 +196,20 @@ internal static class NovelWebInteraction
                         else if (selectedUrl.Task.IsFaulted) value = await selectedUrl.Task;
                         else if (!explicitSubmit) value = await selectedUrl.Task.WaitAsync(ct);
                         else if (scripted is { } fallbackScalar) value = fallbackScalar;
-                        else value = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync("document.documentElement.outerHTML").AsTask(ct)) ?? "";
+                        else value = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("document.documentElement.outerHTML").AsTask(ct)) ?? "";
                     }
                     else if (scripted is { } scalar) value = scalar;
-                    else value = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync("document.documentElement.outerHTML").AsTask(ct)) ?? "";
+                    else value = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("document.documentElement.outerHTML").AsTask(ct)) ?? "";
                     // Legado's browser helper builds StrResponse from this response value.
                     // QYSG scalar modes keep their existing result and positional arguments.
                     if (input.Mode is "request" or "browser" && !matchedUrl)
-                        value = new { url = web.Source?.AbsoluteUri ?? input.Url, statusCode, data = value };
+                        value = new { url = core.Source, statusCode, data = value };
                 }
                 string finalUrl = selectedUrl.Task.IsCompletedSuccessfully && input.OverrideRegex.Length > 0
                     ? selectedUrl.Task.Result
-                    : web.Source?.AbsoluteUri ?? input.Url;
+                    : core.Source;
                 var baselineNone = baseline.Where(c => c.SameSite == "None").Select(c => c.Identity).ToHashSet();
-                string cookieHost = (selectedUrl.Task.IsCompletedSuccessfully ? selectedUrl.Task.Result : web.Source?.AbsoluteUri ?? input.Url) is string cookieUrl && Uri.TryCreate(cookieUrl, UriKind.Absolute, out var cookieUri) ? cookieUri.Host : new Uri(input.Url).Host;
-                var final = (await web.CoreWebView2.CookieManager.GetCookiesAsync(null).AsTask(ct))
-                    .Where(c => CookieDomainMatches(c.Domain, cookieHost))
+                var final = (await core.CookieManager.GetCookiesAsync(null).AsTask(ct))
                     .Select(c => BrowserCookie.From(c, baselineNone)).ToArray();
                 ct.ThrowIfCancellationRequested();
                 output = NovelWebRequest.Result(value, finalUrl, CookieChanges(baseline, final));
@@ -218,11 +217,22 @@ internal static class NovelWebInteraction
             },
             token: token);
 
+        bool automatic = input.Automatic;
+        CoreWebView2Controller? controller = null;
+        if (automatic) await AutomaticSlots.WaitAsync(retired.Token);
         var web = dialog.WebView;
         initialization = Initialize();
         try
         {
-            bool accepted = await dialog.PresentAsync(owner, token);
+            bool accepted;
+            if (automatic)
+            {
+                await initialization;
+                await navigation.Task.WaitAsync(token);
+                await WaitForStableDocumentAsync(core, () => statusCode, token);
+                accepted = await dialog.CompleteAutomaticallyAsync(token);
+            }
+            else accepted = await dialog.PresentAsync(owner, token);
             if (!accepted) throw new OperationCanceledException(token);
             token.ThrowIfCancellationRequested();
             return output;
@@ -248,7 +258,7 @@ internal static class NovelWebInteraction
                 {
                     bool waitForBrowser;
                     try { waitForBrowser = browserCreated || environment is not null && environment.GetProcessInfos().Count > 0; }
-                    finally { web.Close(); }
+                    finally { if (automatic) controller?.Close(); else web.Close(); }
                     // The SDK event acknowledges the whole process group and release
                     // of the user data folder, not merely the main browser PID.
                     if (waitForBrowser) await browserExited.Task;
@@ -265,6 +275,7 @@ internal static class NovelWebInteraction
                 {
                     DebugLog.Warn(DebugCategories.Novel, "web.ui", "profile.delete_failed", new { profile }, error: error);
                 }
+                if (automatic) AutomaticSlots.Release();
             }
         }
         void BrowserExited(object? sender, CoreWebView2BrowserProcessExitedEventArgs e) => browserExited.TrySetResult();
@@ -272,8 +283,21 @@ internal static class NovelWebInteraction
         {
             environment = await CoreWebView2Environment.CreateWithOptionsAsync("", profile, new CoreWebView2EnvironmentOptions());
             environment.BrowserProcessExited += BrowserExited;
-            await web.EnsureCoreWebView2Async(environment);
-            browserCreated = true; var core = web.CoreWebView2;
+            if (automatic)
+            {
+                var window = DesktopWindow.GetWindow(owner) ?? throw new InvalidOperationException("WEB_WINDOW_REQUIRED");
+                controller = await environment.CreateCoreWebView2ControllerAsync(
+                    CoreWebView2ControllerWindowReference.CreateFromWindowHandle((ulong)window.Handle));
+                controller.IsVisible = false;
+                controller.Bounds = new Windows.Foundation.Rect(0, 0, 1, 1);
+                core = controller.CoreWebView2;
+            }
+            else
+            {
+                await web.EnsureCoreWebView2Async(environment);
+                core = web.CoreWebView2;
+            }
+            browserCreated = true;
             retired.Token.ThrowIfCancellationRequested();
             core.Settings.AreDevToolsEnabled = false; core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
@@ -299,6 +323,7 @@ internal static class NovelWebInteraction
             core.DownloadStarting += (_, e) => e.Cancel = true;
             core.NavigationCompleted += (sender, e) =>
             {
+                int navigationStatus = e.HttpStatusCode > 0 ? e.HttpStatusCode : statusCode;
                 if (e.HttpStatusCode > 0) statusCode = e.HttpStatusCode;
                 lock (navigationGate)
                 {
@@ -315,9 +340,13 @@ internal static class NovelWebInteraction
                     }
                     else if (!navigationSucceeded)
                     {
-                        navigationFailed = true;
+                        bool challenge = navigationStatus is 202 or 403 or 503;
+                        navigationFailed = !challenge;
                         if (input.Automatic)
-                            navigation.TrySetException(new InvalidDataException("WEB_NAVIGATION_FAILED"));
+                        {
+                            if (challenge) navigation.TrySetResult();
+                            else navigation.TrySetException(new InvalidDataException("WEB_NAVIGATION_FAILED"));
+                        }
                     }
                 }
             };
@@ -392,6 +421,29 @@ internal static class NovelWebInteraction
             return matches;
         }
     }
+    private static async Task WaitForStableDocumentAsync(CoreWebView2 core, Func<int> status, CancellationToken token)
+    {
+        string? lastUrl = null;
+        DateTime stableSince = DateTime.UtcNow;
+        DateTime deadline = DateTime.UtcNow.AddSeconds(8);
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            string url = core.Source;
+            if (!string.Equals(url, lastUrl, StringComparison.Ordinal))
+            {
+                lastUrl = url;
+                stableSince = DateTime.UtcNow;
+            }
+            string html = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("document.documentElement?.outerHTML ?? ''").AsTask(token)) ?? "";
+            bool challenge = status() is 202 or 403 or 503 || html.Contains("http-equiv=\"refresh\"", StringComparison.OrdinalIgnoreCase) ||
+                html.Contains("http-equiv='refresh'", StringComparison.OrdinalIgnoreCase) ||
+                html.Contains("challenge-platform", StringComparison.OrdinalIgnoreCase);
+            if (!challenge && DateTime.UtcNow - stableSince >= TimeSpan.FromMilliseconds(600)) return;
+            if (DateTime.UtcNow >= deadline) return;
+            await Task.Delay(150, token);
+        }
+    }
     private static async Task<JsonElement> ExecuteScriptAsync(CoreWebView2 core, string script, CancellationToken token)
     {
         string id = Guid.NewGuid().ToString("N");
@@ -457,11 +509,6 @@ internal static class NovelWebInteraction
                 (deleted ? "; Max-Age=0" : Expires is { } expiry ? "; Expires=" + expiry.ToString("R", CultureInfo.InvariantCulture) : "");
             return new(url, value);
         }
-    }
-    private static bool CookieDomainMatches(string cookieDomain, string host)
-    {
-        string domain = cookieDomain.TrimStart('.');
-        return host.Equals(domain, StringComparison.OrdinalIgnoreCase) || host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
     }
     private static NovelWebCookieChange[] CookieChanges(BrowserCookie[] baseline, BrowserCookie[] final)
     {

@@ -27,6 +27,16 @@ FM 封面需求使用既有 `operation:"fm", params:{preview:true,...}`：网易
 
 `operation:"lyrics"` 保持 `{text,translation,romanization}`；QQ／咪咕附属轨失败时额外返回 `errors`，以 `translation`／`romanization` 为键、有限错误码为值。失败轨为空字符串，健康主轨及兄弟轨继续返回；没有任何可用轨的解析失败仍抛错。取消、超时、会话失效及资源超限不降级为轨道错误。原生可继续消费原三个字段，不能把 `errors` 中的附属失败解释成主轨失败。
 
+## 官方音频错误分类
+
+`music.platform.request` 的官方音频配方只在已消费上游证据后返回内容错误，不把缺少可选字段或网络失败推断为版权状态。以下分类是对外稳定 code，客户端按[共同智能播放契约](../common/music/smart-playback.md)将 `NO_COPYRIGHT` 视为当前平台内容不可用并继续其他官方平台、脚本或 discover；不得把该 code 当作账号鉴权失败或自动重试同一 URL。
+
+- `NO_COPYRIGHT` 表示上游明确声明该曲目在当前平台无可用版权资源：网易行无 URL 且 `code` 为 `404`／`-105`，或 `freeTrialPrivilege.cannotListenReason === 1`；QQ 取链无 `purl` 且详情 `action.switch & 1` 未开启；酷狗无 URL 且命中 `20010`、`privilege` 含 `5` 或 `fail_process` 含 `12`／`15`。这些条件只在没有可用 URL 时消费，不能由普通 HTTP 错误或空响应替代。
+- `TRIAL_ONLY` 表示存在资源但仅试听／付费权限受限：网易 `freeTrialInfo`、`code === -110`、`fee` 为 1／4 或付费标记；QQ `freeTrialInfo`、`trial`／`preview` 标记或详情 `pay_play === 1`；酷狗 `is_free_part`／`free_part` 非零、`fail_process` 含 `4`／`vip`／`svip`／`pkg`／`buy`／`pay`，或付费权限值命中。该分类不等于无版权，客户端不应显示无版权文案。
+- `MEDIA_UNAVAILABLE` 表示已消费响应但没有可播放媒体、非版权且非试听权限证据：缺失 URL／purl、QQ 非零 `result` 或 `ekey`、酷狗非零付费／权限或其他 `fail_process`，以及网易未命中明确版权／试听条件的不可用行。上游传输、协议或认证故障继续使用各自的 `UPSTREAM_ERROR`、`AUTH_REQUIRED` 等 code，不降级为空内容。
+
+错误只描述本次平台与请求音质的事实；原生播放 owner 负责去重提示、跨源回退及在全部候选耗尽时的用户文案，Node 不发布 UI 通知或自动跳播。
+
 网易 `playlist` 先选择当前成员再消费详情；`tracks` 中只有定位字段、没有歌曲字段的成员引用不作为已取得的歌曲记录，仍按选中成员执行既有每批 100 个 ID 的详情读取。已包含歌曲字段的稀疏记录保持上游实际值，不因歌手、专辑、封面或时长等可选字段为空补读；详情未返回的成员不伪造为空歌曲。`memberIds`／`consumed` 保持真实成员顺序和重复 occurrence；`sourcePositions` 只对已关联成员给出位置，canonical 别名返回的未知关联仍为 null。`playlist.complete` 消费全集，不借分页清理省略完整成员。
 
 两端 aggregate 按 `music, cat, source, pan, tmdb, douban, film, netease, music-platform` 顺序装配九模块。音乐平台通过 netease 的 tokenProvider 能力获取 token；不创建第二个 SDK owner。

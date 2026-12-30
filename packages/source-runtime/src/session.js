@@ -6,7 +6,7 @@ import {
   sourceClone, sourceFault, sourceIdentifier, sourceObject, sourcePreprocessError,
   sourceRequire, sourceSafeError, waitForSignal as waitFor,
 } from './errors.js';
-import { SourceHttpClient, trustedCapabilityContext } from './http.js';
+import { normalizeUrl, SourceHttpClient, trustedCapabilityContext } from './http.js';
 import { normalizeSourceDefinition } from './importers.js';
 import { LegadoAdapter, parseLegadoRequestParts } from './legado.js';
 import { QysgAdapter } from './qysg.js';
@@ -126,13 +126,14 @@ function operationSignal(parents) {
 class SessionKernel {
   constructor({
     source, protocol, capabilities, createSandbox, preprocess, profile, capabilityScope,
-    metadata, limits, onDiagnostic, signal,
+    metadata, limits, onDiagnostic, signal, startupResource,
   }) {
     Object.assign(this, {
       source, protocol, capabilities, createSandbox, profile, capabilityScope,
       metadata, limits, onDiagnostic, signal,
     });
     this.runPreprocessor = preprocess;
+    this.reuseStartupResource = startupResource;
     this.http = new SourceHttpClient({
       capabilities, profile, scope: capabilityScope,
     });
@@ -197,6 +198,22 @@ class SessionKernel {
 
   startupContext() {
     return this.capabilityContext({ signal: this.signal, startup: true });
+  }
+
+  startupResource(kind, identity, load) {
+    return this.reuseStartupResource
+      ? this.reuseStartupResource(kind, identity, load, this.signal)
+      : load();
+  }
+
+  async startupText(input) {
+    const url = normalizeUrl(input.url, input.baseUrl);
+    const load = async () => {
+      const response = await this.http.request({ url }, this.startupContext());
+      sourceRequire(response.statusCode >= 200 && response.statusCode < 300, 'HTTP_ERROR');
+      return { data: response.data, url: response.url };
+    };
+    return input.kind === undefined ? load() : this.startupResource(input.kind, url, load);
   }
 
   capabilityContext(context = {}) {
@@ -279,7 +296,8 @@ class SessionKernel {
   async loadSandbox(kind, code, metadata) {
     sourceRequire(!this.sandbox && typeof this.createSandbox === 'function');
     this.sandbox = await this.createSandbox({
-      onCapability: (name, input, context) => this.capability(name, input, context),
+      onCapability: (name, input, context) =>
+        this.trackAdapterTask(this.capability(name, input, context)),
       onSync: (name, input, context) => this.sync(name, input, context),
       onDiagnostic: event => this.diagnostic(event),
     });
@@ -651,7 +669,6 @@ class SessionKernel {
         ]);
       } finally { clearTimeout(timer); }
     }
-    await this.sandbox?.drain();
   }
 
   stats() {
@@ -670,6 +687,7 @@ export class SourceSession {
     protocol,
     capabilities,
     createSandbox,
+    startupResource,
     preprocess = operation => operation(),
     metadata = {},
     limits = {},
@@ -688,6 +706,7 @@ export class SourceSession {
     this.requestedProtocol = protocol;
     this.capabilitiesClient = capabilities;
     this.createSandbox = createSandbox;
+    this.startupResource = startupResource;
     this.preprocess = preprocess;
     this.metadata = sourceClone(metadata);
     this.limits = Object.freeze({ ...defaults, ...limits });
@@ -701,7 +720,6 @@ export class SourceSession {
 
   async start() {
     sourceRequire(this.live && !this.adapter, 'STALE_SESSION');
-    const startup = operationSignal([this.lifetime.signal]);
     try {
       const normalized = normalizeSourceDefinition(this.input, this.requestedProtocol);
       const Adapter = adapters[normalized.protocol];
@@ -725,7 +743,8 @@ export class SourceSession {
         metadata: this.metadata,
         limits: this.limits,
         onDiagnostic: this.onDiagnostic,
-        signal: startup.signal,
+        signal: this.lifetime.signal,
+        startupResource: this.startupResource,
       });
       this.adapter = new Adapter({
         source: this.source,
@@ -736,15 +755,13 @@ export class SourceSession {
       const task = this.kernel.trackAdapterTask(
         Promise.resolve().then(() => this.adapter.start()),
       );
-      await waitFor(task, startup.signal);
+      await waitFor(task, this.lifetime.signal);
       this.actions = Object.freeze([...this.adapter.actions]);
       return this.describe();
     } catch (error) {
       const failure = sourceSafeError(error);
       await this.close();
       throw failure;
-    } finally {
-      startup.close();
     }
   }
 
@@ -820,6 +837,14 @@ export class SourceSession {
 
   async drain() {
     await this.kernel?.drain();
+  }
+
+  adapterRetirement() {
+    const tasks = this.kernel?.adapterTasks;
+    return { pendingAdapterTasks: () => tasks?.size ?? 0,
+      idle: (async () => {
+        while (tasks?.size) await Promise.allSettled([...tasks]);
+      })() };
   }
 
   stats() {
