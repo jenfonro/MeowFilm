@@ -12,12 +12,15 @@ public final class PlaybackPreparedReplacement {
     let admission: UUID
     let autoplay: Bool
     var synchronizationDeadline: ContinuousClock.Instant?
+    var synchronizationPosition: Double?
+    public private(set) var hasAttemptedSeek = false
     let media: PlaybackAudioMedia
     private let retire: @MainActor (PlaybackAudioMedia) -> Task<Void, Error>
     nonisolated(unsafe) var committed = false
     nonisolated(unsafe) var cancelled = false
     private var closing: Task<Void, Error>?
     public var duration: Double? { media.duration }
+    public var isSeekable: Bool { media.information?.seekable == true }
     public var measuredStreamInfo: AudioMeasuredStreamInfo? { media.information?.measured }
     var position: Double { media.position }
 
@@ -38,6 +41,7 @@ public final class PlaybackPreparedReplacement {
         guard ContinuousClock.now < deadline, let session = media.session else {
             throw NativePlaybackError.seekTimedOut
         }
+        hasAttemptedSeek = true
         let operation = Task { try await session.seek(to: position) }
         let timeout = Task {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }

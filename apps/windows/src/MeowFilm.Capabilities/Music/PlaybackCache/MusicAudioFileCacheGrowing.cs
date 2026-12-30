@@ -120,6 +120,7 @@ internal sealed partial class MusicAudioFileCache
             lock (bytesGate)
             {
                 workFinished = true;
+                if (releaseRequested || detached || owner.closed) disposed = 1;
                 if (transferStarted && !bodyComplete && !SourceToken.IsCancellationRequested)
                     failure ??= new IOException(PlaybackError.HttpTruncated);
                 Available.TrySetResult(null); Ready.TrySetResult(null);
@@ -145,7 +146,7 @@ internal sealed partial class MusicAudioFileCache
                     Cancellation.Dispose();
                     dataSignal.Dispose();
                 }
-                remove = workFinished && !published && readers == 0 && (disposed != 0 || detached) ? path : null;
+                remove = workFinished && !published && readers == 0 ? path : null;
                 if (remove is not null) path = null;
             }
             if (releaseLease is not null)

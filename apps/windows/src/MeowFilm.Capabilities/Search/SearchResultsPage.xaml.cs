@@ -37,7 +37,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         NovelBooks.BeforeMeasureWidth = ApplyNovelCardMetrics;
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemKeySelector(FilmItems, item => ((FilmSearchCardItem)item).Id);
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemResourcesSelector(FilmItems,
-            item => MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(((FilmSearchCardItem)item).Poster, ((FilmSearchCardItem)item).Id));
+            item => ((ICatalogCardDisplay)item).ArtworkResources);
         Loaded += (_, _) =>
         {
             page.PropertyChanged -= PageChanged;

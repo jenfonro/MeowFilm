@@ -303,7 +303,8 @@ extension NovelLibrary {
             "clickAreaMode": settings.clickAreaMode.rawValue,
             "threeZoneActions": settings.threeZoneActions.map(\.rawValue),
             "nineGridActions": settings.nineGridActions.map(\.rawValue),
-            "autoSwitchSource": value.preferences.autoSwitchSource, "searchPurifyRules": rules,
+            "autoSwitchSource": value.preferences.autoSwitchSource,
+            "searchConcurrency": value.preferences.searchConcurrency, "searchPurifyRules": rules,
         ]
     }
 
@@ -425,6 +426,12 @@ extension NovelLibrary {
                     if value == preferences.autoSwitchSource { extras.unchanged += 1 }
                     else { preferences.autoSwitchSource = value; extras.applied += 1 }
                 } else { extras.rejected.append("autoSwitchSource") }
+            }
+            if let raw = iosNovelExtras["searchConcurrency"] {
+                if let value = JSONObject.int(raw), value > 0 {
+                    if value == preferences.searchConcurrency { extras.unchanged += 1 }
+                    else { preferences.searchConcurrency = value; extras.applied += 1 }
+                } else { extras.rejected.append("searchConcurrency") }
             }
             let preferencesChanged = preferences != current.preferences
             if preferencesChanged { try await savePreferences(preferences) }

@@ -136,6 +136,17 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     }
 
     private void AutoSwitch_Click(object sender, RoutedEventArgs e) => Run(ct => module.Library.UpdateAppearanceAsync(current => current with { AutoSwitchSource = AutoSwitchCheck.IsChecked == true }, ct));
+    private void SearchConcurrency_LostFocus(object sender, RoutedEventArgs e)
+    {
+        var current = module.Library.Appearance.SearchConcurrency;
+        if (!int.TryParse(SearchConcurrencyInput.Text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int value) || value < 1)
+        {
+            SearchConcurrencyInput.Text = current.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return;
+        }
+        if (value == current) return;
+        Run(ct => module.Library.UpdateAppearanceAsync(appearance => appearance with { SearchConcurrency = value }, ct));
+    }
     private void AddSearchRule_Click(object sender, RoutedEventArgs e) => Run(ct => EditSearchRuleAsync(new NovelSearchCleanRule(Guid.NewGuid().ToString("N"), ""), ct));
     private void SetTab(string nextTab)
     {

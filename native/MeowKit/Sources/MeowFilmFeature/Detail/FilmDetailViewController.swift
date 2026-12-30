@@ -49,6 +49,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     var dateContainer: UIView?
     let play = UIButton(type: .system)
     let shortVideoButton = UIButton(type: .system)
+    var shortVideoTrailingConstraint: NSLayoutConstraint!
     let favorite = UIButton(type: .custom)
     var togglingFavorite = false
     let seasonButton = UIButton(type: .system)
@@ -331,23 +332,28 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             model.enterShortVideoAndPlay()
             onPresentPlayback?()
         }, for: .touchUpInside)
-        let actions = UIStackView(arrangedSubviews: [play, shortVideoButton])
-        actions.spacing = 8
-        actions.translatesAutoresizingMaskIntoConstraints = false
         let playContainer = UIView()
-        playContainer.addSubview(actions)
+        play.translatesAutoresizingMaskIntoConstraints = false
+        shortVideoButton.translatesAutoresizingMaskIntoConstraints = false
+        playContainer.addSubview(play)
+        playContainer.addSubview(shortVideoButton)
         let preferred = play.widthAnchor.constraint(equalToConstant: 228)
         preferred.priority = UILayoutPriority(999)
         let shortWidth = shortVideoButton.widthAnchor.constraint(equalToConstant: 44)
-        shortWidth.priority = UILayoutPriority(999)
+        shortVideoTrailingConstraint = shortVideoButton.trailingAnchor.constraint(lessThanOrEqualTo: playContainer.safeAreaLayoutGuide.trailingAnchor, constant: -16)
         NSLayoutConstraint.activate([
-            actions.centerXAnchor.constraint(equalTo: playContainer.safeAreaLayoutGuide.centerXAnchor),
-            actions.topAnchor.constraint(equalTo: playContainer.topAnchor),
-            actions.bottomAnchor.constraint(equalTo: playContainer.bottomAnchor),
-            actions.heightAnchor.constraint(equalToConstant: 44),
+            play.centerXAnchor.constraint(equalTo: playContainer.safeAreaLayoutGuide.centerXAnchor),
+            play.centerYAnchor.constraint(equalTo: playContainer.centerYAnchor),
+            play.topAnchor.constraint(equalTo: playContainer.topAnchor),
+            play.bottomAnchor.constraint(equalTo: playContainer.bottomAnchor),
+            play.heightAnchor.constraint(equalToConstant: 44),
+            shortVideoButton.leadingAnchor.constraint(equalTo: play.trailingAnchor, constant: 8),
+            shortVideoButton.centerYAnchor.constraint(equalTo: play.centerYAnchor),
+            shortVideoButton.heightAnchor.constraint(equalToConstant: 44),
             shortWidth,
-            preferred, play.widthAnchor.constraint(lessThanOrEqualTo: playContainer.safeAreaLayoutGuide.widthAnchor, constant: -112),
+            preferred, play.widthAnchor.constraint(lessThanOrEqualTo: playContainer.safeAreaLayoutGuide.widthAnchor, constant: -32),
         ])
+        shortVideoTrailingConstraint.isActive = true
         content.addArrangedSubview(playContainer)
         content.setCustomSpacing(14, after: playContainer)
 
@@ -689,13 +695,9 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let width = view.safeAreaLayoutGuide.layoutFrame.width
-        let posterHeight = heroUnavailable
-            ? view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
-            : min(340, width * 0.59) + view.safeAreaInsets.top + 150
+        let posterHeight = min(340, width * 0.59) + view.safeAreaInsets.top + 150
         heroPosterHeight = posterHeight
-        let spaceHeight = heroUnavailable
-            ? posterHeight
-            : max(view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16, posterHeight - 76)
+        let spaceHeight = max(view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16, posterHeight - 76)
         if heroSpaceHeight.constant != spaceHeight { heroSpaceHeight.constant = spaceHeight }
         updateScrollInsets()
         heroScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width,
@@ -830,6 +832,7 @@ extension FilmDetailViewController {
         play.isEnabled = !loading && !noVideo && canStart
         shortVideoButton.isHidden = snapshot?.work.kind == .movie
         shortVideoButton.isEnabled = play.isEnabled && !shortVideoButton.isHidden
+        shortVideoTrailingConstraint.isActive = !shortVideoButton.isHidden
         play.configuration?.showsActivityIndicator = loading
         play.configuration?.title = playTitle
         play.accessibilityLabel = playTitle

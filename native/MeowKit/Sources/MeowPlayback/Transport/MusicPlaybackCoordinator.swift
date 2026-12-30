@@ -78,6 +78,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     private var preparedReplacements: [ObjectIdentifier: PlaybackPreparedReplacement] = [:]
     private var audioStats: (bufferedFrames: Int, bufferedSeconds: Double, underruns: UInt64) = (0, 0, 0)
     private var audioDeactivated = false
+    private var preservedOwnershipAttempt: PlayAttempt?
     private var isClosed = false
     private var teardownTail: Task<Void, Never>?
 
@@ -265,6 +266,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     }
 
     private func replacementPosition(_ prepared: PlaybackPreparedReplacement) -> Double {
+        if prepared.replacing == nil, let synchronizationPosition = prepared.synchronizationPosition { return synchronizationPosition }
         guard prepared.replacing != nil else { return prepared.resource.startPosition }
         if core.state.snapshot.phase == .failed { return core.state.position }
         let position = currentPosition
@@ -272,7 +274,11 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     }
 
     /// Call after asynchronous business admission, immediately before commit.
-    public func synchronizeReplacement(_ prepared: PlaybackPreparedReplacement) async throws {
+    public func synchronizeReplacement(_ prepared: PlaybackPreparedReplacement, position: Double? = nil) async throws {
+        if let position, (prepared.replacing != nil || !position.isFinite || position < 0) {
+            throw NativePlaybackError.seekFailed
+        }
+        prepared.synchronizationPosition = position
         let deadline = prepared.synchronizationDeadline ?? ContinuousClock.now.advanced(by: .seconds(15))
         prepared.synchronizationDeadline = deadline
         while ContinuousClock.now < deadline {
@@ -280,7 +286,12 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             guard !prepared.committed, acceptsReplacement(prepared) else {
                 throw NativePlaybackError.preparationFailed
             }
-            do { try await prepared.seek(to: replacementPosition(prepared), deadline: deadline) }
+            let target = replacementPosition(prepared)
+            if prepared.replacing == nil, !prepared.hasAttemptedSeek,
+               prepared.position.isFinite, target.isFinite, abs(prepared.position - target) <= 0.25 {
+                return
+            }
+            do { try await prepared.seek(to: target, deadline: deadline) }
             catch { throw audioFailure(error) }
             guard acceptsReplacement(prepared) else { throw NativePlaybackError.preparationFailed }
             let delta = abs(prepared.position - replacementPosition(prepared))
@@ -347,6 +358,8 @@ public final class MusicPlaybackCoordinator: ObservableObject {
                     await self.core.ownership.releaseOwnership(attempt: attempt, deactivateAudio: false)
                     return
                 }
+                self.preservedOwnershipAttempt = nil
+                self.syncNowPlaying(forceTimeSync: true)
                 await self.attachSession(session, media: media, token: token, initialPosition: position)
             } catch {
                 guard !Task.isCancelled, self.activeMedia === media, self.core.activeToken == token else { return }
@@ -392,23 +405,42 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         return true
     }
 
-    public func stop(attempt: PlayAttempt? = nil) {
+    public func stop(attempt: PlayAttempt? = nil, releaseSystemSession: Bool = true) {
         if let attempt, !isCurrent(attempt) { return }
         let stoppedAttempt = core.state.attempt
+        if !releaseSystemSession { preservedOwnershipAttempt = stoppedAttempt ?? preservedOwnershipAttempt }
+        else { preservedOwnershipAttempt = nil }
         core.activeToken = nil
         core.state.stop()
-        core.systemMetadata.end()
+        if releaseSystemSession { core.systemMetadata.end() }
         core.owners.updateContext(core.state.commandContext)
         discardAllPreparedReplacements()
-        tearDownActiveMedia(deactivateAudio: true)
+        tearDownActiveMedia(deactivateAudio: releaseSystemSession)
         activeAudioStreamInfo = nil
-        if let stoppedAttempt {
+        if releaseSystemSession, let stoppedAttempt {
             Task { [ownership = core.ownership] in
                 await self.teardownTail?.value
                 await ownership.releaseOwnership(attempt: stoppedAttempt, deactivateAudio: true)
             }
         }
         publish()
+    }
+
+    public func releasePreservedSession() {
+        if let preservedOwnershipAttempt {
+            self.preservedOwnershipAttempt = nil
+            core.systemMetadata.end()
+            Task { [ownership = core.ownership] in
+                await ownership.releaseOwnership(attempt: preservedOwnershipAttempt, deactivateAudio: true)
+            }
+            return
+        }
+        guard core.state.snapshot.phase == .ended || core.state.snapshot.phase == .failed,
+              let current = core.state.attempt else { return }
+        audioDeactivated = true
+        Task { [ownership = core.ownership] in
+            await ownership.deactivateAudioIfOwned(attempt: current)
+        }
     }
 
     @discardableResult
@@ -587,12 +619,6 @@ public final class MusicPlaybackCoordinator: ObservableObject {
             DebugRuntime.log(.musicPlayback, sub: "music.coordinator", event: "ended", level: .info, data: .object([
                 "resourceId": .string(media.resource.id), "position": .number(core.state.position)
             ]))
-            if let attempt = core.state.attempt {
-                audioDeactivated = true
-                Task { [ownership = core.ownership] in
-                    await ownership.deactivateAudioIfOwned(attempt: attempt)
-                }
-            }
             publish()
         case .failed(let error):
             handleFailure(audioFailure(error), token: token)

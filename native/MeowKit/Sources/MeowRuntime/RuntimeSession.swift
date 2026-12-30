@@ -10,7 +10,7 @@ public actor RuntimeSession {
     private var launchFailure: Error?
     private var waiters: [UUID: CheckedContinuation<RuntimeHTTPClient, Error>] = [:]
     private var stopping: Task<Void, Error>?
-    private var healthCheck: Task<Void, Never>?
+    private var healthCheck: Task<Bool, Never>?
     private var hasStartedOnce = false
     private var closed = false
     private var connectionLifetime: Task<Void, Never>?
@@ -24,7 +24,7 @@ public actor RuntimeSession {
         guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
         guard !closed else { throw RuntimeHTTPError.closed }
         if let healthCheck {
-            await healthCheck.value
+            _ = await healthCheck.value
             guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
             guard !closed else { throw RuntimeHTTPError.closed }
         }
@@ -74,41 +74,48 @@ public actor RuntimeSession {
 
     /// Probes the loopback HTTP listener after returning from background suspension
     /// and rebinds (or restarts the session) in place before foreground UI reads run.
-    public func ensureHealthyOnForeground() async {
-        guard !closed, hasStartedOnce || launch != nil else { return }
-        if let existing = healthCheck {
-            await existing.value
-            return
+    @discardableResult
+    public func ensureHealthyOnForeground(forceRebind: Bool = false) async -> Bool {
+        guard !closed, hasStartedOnce || launch != nil else { return false }
+        while let existing = healthCheck {
+            let reconnected = await existing.value
+            if healthCheck == existing { healthCheck = nil }
+            guard forceRebind, !reconnected, !closed else { return reconnected }
         }
-        let task = Task {
+        let task = Task { () -> Bool in
             if let activeLaunch = launch {
                 await activeLaunch.value
             }
-            guard !closed else { return }
+            guard !closed else { return false }
             if case .success(let client)? = outcome {
-                if !client.isClosed {
+                if !forceRebind, !client.isClosed {
                     do {
                         _ = try await client.describe(timeout: 2)
-                        return
+                        if !client.isClosed { return false }
                     } catch {
                         DebugRuntime.logError(.runtimeBridge, sub: "session", event: "foreground.probe_failed", error: error)
-                        client.invalidate()
                     }
                 }
+                guard !closed else { return false }
                 if case .success(let current)? = outcome, current === client {
-                    outcome = nil
-                    launch = nil
                     connectionLifetime?.cancel()
                     connectionLifetime = nil
+                    client.invalidate()
+                    outcome = nil
+                    launch = nil
+                    DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
+                } else if case .success(_)? = outcome {
+                    // connectionEnded already published the replacement during describe().
+                    return true
                 }
-                await reconnect(forceRebind: true)
-            } else if outcome == nil {
-                await reconnect(forceRebind: false)
             }
+            await reconnect(forceRebind: true)
+            return !closed
         }
         healthCheck = task
-        await task.value
+        let result = await task.value
         if healthCheck == task { healthCheck = nil }
+        return result
     }
 
     /// Emits only a published, live connection. Subscribers do not own startup
@@ -254,7 +261,7 @@ public actor RuntimeSession {
             // settlement; cancelling a waiter alone cannot stop its producer.
             async let executor: Void = launcher.close()
             if case .success(let client)? = outcome { await client.close() }
-            await pendingHealthCheck?.value
+            _ = await pendingHealthCheck?.value
             await launch?.value
             await launcher.waitForExit()
             for notification in notifications { await notification.value }

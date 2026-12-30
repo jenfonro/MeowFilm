@@ -198,6 +198,9 @@ public final class SettingsTextView: UITextView, PageThemeable {
             in: self,
             pillCorner: false
         )
+        layer.cornerRadius = inputAppearance == .outlined ? 10 : (inputAppearance == .capsule ? bounds.height / 2 : 0)
+        layer.cornerCurve = .continuous
+        clipsToBounds = inputAppearance == .outlined || inputAppearance == .capsule
     }
 }
 

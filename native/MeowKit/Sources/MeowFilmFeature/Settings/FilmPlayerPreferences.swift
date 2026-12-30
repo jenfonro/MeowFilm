@@ -26,6 +26,7 @@ public struct FilmPlayerPreferences: Codable, Equatable, Sendable {
     public var holdRate: Double = 2
     public var seekStep: Double = 15
     public var showsControlCenter = true
+    public var autoPictureInPicture = false
     public var recognizesChapters = true
     public var singleTapCenter: FilmPlayerTapAction = .toggleControls
     public var singleTapSides: FilmPlayerTapAction = .toggleControls
@@ -174,6 +175,7 @@ extension FilmPlayerPreferencesStore {
                     "holdRate": preferences.holdRate,
                     "seekStep": preferences.seekStep,
                     "showsControlCenter": preferences.showsControlCenter,
+                    "autoPictureInPicture": preferences.autoPictureInPicture,
                     "recognizesChapters": preferences.recognizesChapters,
                     "singleTapCenter": preferences.singleTapCenter.rawValue,
                     "singleTapSides": preferences.singleTapSides.rawValue,
@@ -219,6 +221,7 @@ extension FilmPlayerPreferencesStore {
                 candidate[keyPath: path] = boolean
             }
             boolField("showsControlCenter", \.showsControlCenter)
+            boolField("autoPictureInPicture", \.autoPictureInPicture)
             boolField("recognizesChapters", \.recognizesChapters)
             boolField("swipeVolume", \.swipeVolume)
             boolField("swipeBrightness", \.swipeBrightness)

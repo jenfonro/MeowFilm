@@ -170,9 +170,10 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
                                UIColor.black.cgColor, UIColor.clear.cgColor]
         backdropMask.locations = [0, 0.16, 0.82, 1]
         lyricBackdrop.layer.mask = backdropMask
-        lyricMask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor,
-                            UIColor.black.cgColor, UIColor.clear.cgColor]
-        lyricMask.locations = [0, 0.18, 0.82, 1]
+        lyricMask.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.35).cgColor,
+                            UIColor.black.cgColor, UIColor.black.cgColor,
+                            UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.clear.cgColor]
+        lyricMask.locations = [0, 0.12, 0.34, 0.66, 0.88, 1]
 
         previewTime.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         previewTime.textAlignment = .center
@@ -228,7 +229,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
                 self.updateLyricClock(forceCalibrate: true)
                 self.updatePreviewControls()
             },
-            presentation.playback.clock.$position.sink { [weak self] _ in
+            presentation.playback.clock.$position.receive(on: DispatchQueue.main).sink { [weak self] _ in
                 guard let self, self.rendering else { return }
                 if self.lyricExpanded {
                     self.updateLyricClock(forceCalibrate: false)
@@ -238,7 +239,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             },
             presentation.appearance.$preferences.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateAppearance() },
             presentation.appearance.$effectivePalette.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateAppearance() },
-            presentation.playback.clock.$duration.sink { [weak self] _ in
+            presentation.playback.clock.$duration.receive(on: DispatchQueue.main).sink { [weak self] _ in
                 guard let self, self.rendering else { return }
                 if self.lyricExpanded { self.updateLyricClock(forceCalibrate: false) } else { self.updateLyricPreview() }
                 self.updateRotation()

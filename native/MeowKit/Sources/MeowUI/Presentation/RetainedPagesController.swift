@@ -306,17 +306,25 @@ public final class RetainedPagesController: UIViewController, UIScrollViewDelega
         if let host = noticeHost { (page as? PageViewController)?.noticeHost = host }
         pages[index] = page
         addChild(page)
-        if allowsHorizontalPaging, let scroll = pagingScrollView {
-            let size = scroll.bounds.size
-            let position = visibleIndices.firstIndex(of: index)
-            page.view.frame = CGRect(x: CGFloat(position ?? 0) * size.width, y: 0, width: size.width, height: size.height)
-            page.view.isHidden = position == nil
-            scroll.addSubview(page.view)
+        let attach = {
+            if self.allowsHorizontalPaging, let scroll = self.pagingScrollView {
+                let size = scroll.bounds.size
+                let position = self.visibleIndices.firstIndex(of: index)
+                page.view.frame = CGRect(x: CGFloat(position ?? 0) * size.width, y: 0, width: size.width, height: size.height)
+                page.view.isHidden = position == nil
+                scroll.addSubview(page.view)
+            } else {
+                page.view.frame = self.view.bounds
+                page.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                page.view.isHidden = true
+                self.view.addSubview(page.view)
+            }
+            page.view.layoutIfNeeded()
+        }
+        if view.bounds.width > 0, view.bounds.height > 0 {
+            UIView.performWithoutAnimation(attach)
         } else {
-            page.view.frame = view.bounds
-            page.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            page.view.isHidden = true
-            view.addSubview(page.view)
+            attach()
         }
         page.didMove(toParent: self)
         return page

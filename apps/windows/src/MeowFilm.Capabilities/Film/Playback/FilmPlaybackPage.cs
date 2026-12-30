@@ -93,6 +93,20 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
                 snapshot?.Work.Poster is { Length: > 0 } poster ? poster : Entry.Poster;
         }
     }
+    public IReadOnlyList<string> DisplayBackdropCandidates
+    {
+        get
+        {
+            var values = new List<string>();
+            void Add(string? address) { if (!string.IsNullOrWhiteSpace(address) && !values.Contains(address, StringComparer.Ordinal)) values.Add(address); }
+            Add(DisplayBackdrop);
+            Add(snapshot?.Work.Backdrop);
+            Add(snapshot?.Work.Poster);
+            Add(Entry.Backdrop);
+            foreach (var address in Entry.PosterCandidates) Add(address);
+            return values;
+        }
+    }
     private bool IsAlreadySearchedSiteCard => SearchContext is not null && Entry.Tmdb is null && Entry.Douban is null;
     private bool HasOfficialBackdropReady => !string.IsNullOrEmpty(snapshot?.Work.Backdrop);
     public bool CanTogglePlayback => CanPlay || Session.IsTransitioning || PlayerBusy;
@@ -235,6 +249,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
             snapshot = value;
             Changed(nameof(DisplayBackdrop));
+            Changed(nameof(DisplayBackdropCandidates));
             workInfo = value.Work;
 
             if (previousTargetId != TargetId) favorite = false;

@@ -19,7 +19,10 @@ public sealed partial class PanAccountLoginDialogView : UserControl
         UpdateFields();
     }
     private void OwnerChanged(object? sender, PropertyChangedEventArgs e)
-    { if (e.PropertyName == nameof(PanAccounts.LoginRow)) UpdateFields(); }
+    {
+        if (e.PropertyName == nameof(PanAccounts.LoginRow)) UpdateFields();
+        else if (e.PropertyName == nameof(PanAccounts.LoginCredentials)) FillEmptyInputs();
+    }
     private void UpdateFields()
     {
         if (ReferenceEquals(row, Accounts.LoginRow)) return;
@@ -28,9 +31,7 @@ public sealed partial class PanAccountLoginDialogView : UserControl
         if (row is null) return;
         foreach (var field in row.CredentialFields.Where(field => field.IsUserEditable))
         {
-            Control input = field.IsSecret
-                ? new PasswordBox { PasswordRevealMode = PasswordRevealMode.Peek }
-                : new TextBox { Style = (Style)DesktopVisual.Resource(this, "Settings.TextBox") };
+            Control input = new TextBox { Style = (Style)DesktopVisual.Resource(this, "Settings.TextBox") };
             input.CornerRadius = new CornerRadius(10); input.Height = 34; input.MinHeight = 34;
             input.Background = (Microsoft.UI.Xaml.Media.Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Surface");
             input.BorderBrush = (Microsoft.UI.Xaml.Media.Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Border");
@@ -41,9 +42,18 @@ public sealed partial class PanAccountLoginDialogView : UserControl
             input.Tag = field;
             inputs.Add(input); Fields.Children.Add(input);
         }
+        FillEmptyInputs();
+    }
+    private void FillEmptyInputs()
+    {
+        foreach (var input in inputs)
+        {
+            var field = (PanCredentialField)input.Tag;
+            if (input is TextBox text && text.Text.Length == 0 && Accounts.LoginCredentials.TryGetValue(field.Id, out var value)) text.Text = value;
+        }
     }
     private void ClearInputs()
-    { foreach (var input in inputs) if (input is PasswordBox secret) secret.Password = ""; else ((TextBox)input).Text = ""; }
+    { foreach (var input in inputs) ((TextBox)input).Text = ""; }
     internal void Detach() { Accounts.PropertyChanged -= OwnerChanged; ClearInputs(); }
     private bool ManualMode(bool qr) => !qr;
     private void CloseLogin_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, this);
@@ -54,7 +64,7 @@ public sealed partial class PanAccountLoginDialogView : UserControl
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
         var draft = inputs.ToDictionary(input => ((PanCredentialField)input.Tag).Id,
-            input => input is PasswordBox secret ? secret.Password : ((TextBox)input).Text);
+            input => ((TextBox)input).Text);
         var save = Accounts.SaveAsync(draft);
         draft.Clear();
         await save;

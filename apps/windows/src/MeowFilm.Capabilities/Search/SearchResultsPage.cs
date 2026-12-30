@@ -426,7 +426,8 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         try
         {
             token = NovelNavigationToken?.Invoke() ?? default;
-            var frozen = new NovelOpenRequest(card.PrimaryBook, card.Candidates.ToArray(), card.Title);
+            var posterOwner = card.Candidates.FirstOrDefault(book => NovelSourceService.BuildCoverAddress(book.InstallationId, book.Revision, book.CoverUrl, book.BookUrl) == card.Poster);
+            var frozen = new NovelOpenRequest(card.PrimaryBook, card.Candidates.ToArray(), card.Title, posterOwner);
             await NavigateToNovelAsync(frozen, token);
         }
         catch (OperationCanceledException) { }

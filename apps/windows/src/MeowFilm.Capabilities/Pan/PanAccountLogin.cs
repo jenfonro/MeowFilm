@@ -15,6 +15,7 @@ public sealed partial class PanAccounts
         internal bool Qr = qr;
         internal Task Start = Task.CompletedTask, PollWork = Task.CompletedTask, Save = Task.CompletedTask;
         internal string? SessionId;
+        internal IReadOnlyDictionary<string, string> Credentials = new Dictionary<string, string>();
         internal long ExpiresAt;
         internal WriteableBitmap? Image;
         internal string Status = "";
@@ -28,7 +29,9 @@ public sealed partial class PanAccounts
     public bool QrMode => login?.Qr == true;
     public bool QrLoading => login is { Qr: true } session && session.QrLoading;
     public bool ManualSaving => login?.ManualSaving == true;
-    public bool CanSave => active && login is { Qr: false };
+    public bool CanSave => active && login is { Qr: false, ManualSaving: false, Row.IsBusy: false };
+    public IReadOnlyDictionary<string, string> LoginCredentials => login?.Credentials ?? EmptyCredentials;
+    private static IReadOnlyDictionary<string, string> EmptyCredentials { get; } = new Dictionary<string, string>();
     public bool CanChangeMethod => login is { } session && !session.ManualSaving;
     public bool CanRetryQr => active && login is { Qr: true, QrLoading: false };
     public WriteableBitmap? QrImage => login?.Image;
@@ -41,7 +44,7 @@ public sealed partial class PanAccounts
     private void LoginChanged()
     {
         foreach (string name in new[] { nameof(LoginOpen), nameof(LoginRow), nameof(LoginTitle), nameof(QrMode),
-            nameof(QrLoading), nameof(ManualSaving), nameof(CanSave), nameof(CanChangeMethod), nameof(CanRetryQr),
+            nameof(QrLoading), nameof(ManualSaving), nameof(CanSave), nameof(LoginCredentials), nameof(CanChangeMethod), nameof(CanRetryQr),
             nameof(QrImage), nameof(LoginStatus), nameof(QrAccessibleName), nameof(IsQrRefreshRequired) }) Changed(name);
     }
     private static bool ValidQr(PanLoginSession session) =>
@@ -102,7 +105,15 @@ public sealed partial class PanAccounts
         Notify("");
         if (qr) return session.Start = Track(StartQr(session));
         LoginChanged();
-        return Task.CompletedTask;
+        return LoadCredentialsAsync(session);
+    }
+
+    private async Task LoadCredentialsAsync(PanLoginSession session)
+    {
+        var credentials = await settings.ReadCredentialsAsync(session.Row.Provider, session.Lifetime.Token);
+        if (!Current(session)) return;
+        session.Credentials = credentials;
+        LoginChanged();
     }
 
     private Task StartQr(PanLoginSession session)
@@ -142,7 +153,7 @@ public sealed partial class PanAccounts
             }
             catch (Exception error)
             {
-                if (Current(session)) Notify(Error(error));
+                if (Current(session) && session.Qr) Notify(Error(error));
             }
             finally
             {
@@ -248,8 +259,11 @@ public sealed partial class PanAccounts
             if (draft.Keys.Any(key => !session.Row.CredentialFields.Any(field => field.Id == key)))
                 throw new BridgeException("INVALID_REQUEST");
             foreach (var field in session.Row.CredentialFields.Where(field => field.IsUserEditable))
-                if (draft.TryGetValue(field.Id, out string? value) && (field.Id == "password" ? value.Length > 0 : !string.IsNullOrWhiteSpace(value)))
-                    credentials.Add(field.Id, field.Parse(value));
+                if (draft.TryGetValue(field.Id, out string? value))
+                {
+                    string input = field.Id == "password" ? value : value.Trim();
+                    if (input.Length > 0) credentials.Add(field.Id, field.Parse(input));
+                }
         }
         catch (Exception error)
         {
@@ -308,7 +322,10 @@ public sealed partial class PanAccounts
             }
             catch (PanAccountException error) when (error.Code is "LOGIN_EXPIRED" or "CANCELLED" or "CLOSED") { }
             catch (BridgeException error) when (error.Code is "CANCELLED" or "CLOSED") { }
-            catch (Exception error) { if (active && !stopping) Notify(Error(error)); }
+            catch (Exception error)
+            {
+                if (active && !stopping && ReferenceEquals(login, retired) && retired.Qr) Notify(Error(error));
+            }
             finally
             {
                 await retired.PollWork;

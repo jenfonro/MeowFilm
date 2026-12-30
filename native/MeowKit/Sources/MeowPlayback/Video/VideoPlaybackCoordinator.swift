@@ -46,6 +46,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         self.decoderFactory = decoderFactory
         core.onPublish = { [weak self] in
             guard let self else { return }
+            self.syncAutomaticPictureInPicture()
             if self.snapshot != self.core.state.snapshot { self.snapshot = self.core.state.snapshot }
             if self.currentAttempt != self.core.state.attempt { self.currentAttempt = self.core.state.attempt }
             if self.title != self.core.state.title { self.title = self.core.state.title }
@@ -66,6 +67,38 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         Task { [weak self] in
             await self?.reloadSavedVolume()
         }
+    }
+
+    public var allowsAutomaticPictureInPicture = false {
+        didSet { syncAutomaticPictureInPicture() }
+    }
+
+    var canStartAutomaticPictureInPicture: Bool {
+        allowsAutomaticPictureInPicture && wantsPlayback &&
+            core.state.snapshot.phase != .ended && core.state.snapshot.phase != .failed
+    }
+
+    private func syncAutomaticPictureInPicture() {
+        #if os(iOS)
+        activeTransport?.syncAutomaticPictureInPicture(allowed: canStartAutomaticPictureInPicture)
+        #endif
+    }
+
+    public func pauseForBackground(attempt: PlayAttempt) {
+        guard isCurrent(attempt), let transport = activeTransport else { return }
+        seekTask?.cancel(); seekTask = nil
+        _ = core.state.cancelSeek()
+        core.state.pause()
+        temporaryVideoRate = nil
+        try? transport.kernel.setRate(0)
+        transport.kernel.setBackgroundSuspended(true)
+        publish(forceTimeSync: true)
+        Task { [ownership = core.ownership] in await ownership.deactivateAudioIfOwned(attempt: attempt) }
+    }
+
+    public func resumeFromBackgroundSuspend(attempt: PlayAttempt) {
+        guard isCurrent(attempt) else { return }
+        activeTransport?.kernel.setBackgroundSuspended(false)
     }
 
     public func isCurrent(_ attempt: PlayAttempt) -> Bool {
@@ -137,7 +170,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     }
 
     func commitVideo(
-        _ transport: PlaybackVideoLease.OutputSession, lease: PlaybackVideoLease, paused: Bool, retainPrevious: Bool = false
+        _ transport: PlaybackVideoLease.OutputSession, lease: PlaybackVideoLease, paused: Bool, retainPrevious: Bool = false, promoted: Bool = false
     ) async throws -> PlayAttempt {
         retainedTransport = nil
         guard !isClosed, candidateTransport === transport else {
@@ -202,8 +235,8 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         ))
         transport.commit(attempt: attempt, rate: 0, volume: Float(controlsVolume))
         transport.installPictureInPicture(lease: lease, coordinator: self, attempt: attempt)
-        lease.commitOutput(transport.output)
-        if let previousTransport, retainPrevious, !previousTransport.hasActivePictureInPicture {
+        lease.commitOutput(transport.output, promoted: promoted)
+        if let previousTransport, retainPrevious, !previousTransport.hasActiveOrStartingPictureInPicture {
             previousLease?.detach(previousTransport)
             retainedTransport = previousTransport
         } else if let previousTransport {
@@ -218,18 +251,13 @@ public final class VideoPlaybackCoordinator: ObservableObject {
 
     func commitWarmSlot(_ transport: PlaybackVideoLease.OutputSession, lease: PlaybackVideoLease, paused: Bool, retainCurrent: Bool) async throws -> (attempt: PlayAttempt, retained: PlaybackVideoLease.OutputSession?) {
         candidateTransport = transport
-        let attempt = try await commitVideo(transport, lease: lease, paused: paused, retainPrevious: retainCurrent)
-        return (attempt, retainedTransport)
-    }
-
-    func detachActiveTransport() -> PlaybackVideoLease.OutputSession? {
-        guard let transport = activeTransport, !transport.hasActivePictureInPicture else { return nil }
-        let attempt = core.state.attempt
-        activeLease?.detach(transport)
-        activeTransport = nil; activeLease = nil; core.activeToken = nil
-        core.state.stop(); core.systemMetadata.end()
-        if let attempt { Task { [ownership = core.ownership] in await ownership.releaseOwnership(attempt: attempt, deactivateAudio: true) } }
-        return transport
+        do {
+            let attempt = try await commitVideo(transport, lease: lease, paused: paused, retainPrevious: retainCurrent, promoted: true)
+            return (attempt, retainedTransport)
+        } catch {
+            if candidateTransport === transport { candidateTransport = nil }
+            throw error
+        }
     }
 
     @discardableResult
@@ -246,6 +274,11 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     @discardableResult
     public func resume(attempt: PlayAttempt? = nil, userInitiated: Bool = true) -> Bool {
         core.resume(attempt: attempt, userInitiated: userInitiated, forceTimeSync: true)
+    }
+
+    public func deactivateAudioIfEnded(attempt: PlayAttempt) {
+        guard isCurrent(attempt), core.state.snapshot.phase == .ended || core.state.snapshot.phase == .failed else { return }
+        Task { [ownership = core.ownership] in await ownership.deactivateAudioIfOwned(attempt: attempt) }
     }
 
     @discardableResult
@@ -403,11 +436,6 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             guard let self, let transport, self.activeTransport === transport, self.core.state.end(generation: token) else { return }
             self.temporaryVideoRate = nil
             try? transport.kernel.setRate(0)
-            if let attempt = self.core.state.attempt {
-                Task { [ownership = self.core.ownership] in
-                    await ownership.deactivateAudioIfOwned(attempt: attempt)
-                }
-            }
             self.publish()
         }
     }

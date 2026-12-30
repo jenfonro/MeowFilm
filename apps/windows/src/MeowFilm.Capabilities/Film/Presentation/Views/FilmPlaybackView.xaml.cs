@@ -85,7 +85,7 @@ public partial class FilmPlaybackView : UserControl
         InitializeComponent();
         RelatedItems.SetArtworkItemKeySelector(item => ((FilmCardItem)item).Id);
         RelatedItems.SetArtworkItemResourcesSelector(item =>
-            MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(((FilmCardItem)item).Poster, ((FilmCardItem)item).Id));
+            ((ICatalogCardDisplay)item).ArtworkResources);
         DataContextChanged += (_, _) =>
         {
             var nextPage = DataContext as FilmPlaybackPage;

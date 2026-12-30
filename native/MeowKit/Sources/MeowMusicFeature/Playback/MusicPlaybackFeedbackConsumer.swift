@@ -74,12 +74,12 @@ public final class MusicPlaybackFeedbackConsumer: ObservableObject {
         } else {
             lastProgressSubmittedAt = nil
         }
-        let previous = tail, own = candidate.attemptId
+        let previous = tail
         tail = Task { [weak self] in
             await previous?.value
             await admission?.value
             guard let self else { return }
-            guard own == self.attemptID, !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return }
             do { try await service.consumePlaybackFeedback(sample) }
             catch { DebugRuntime.logError(.musicPlayback, sub: "feedback", event: "consume.failed", error: error) }
         }

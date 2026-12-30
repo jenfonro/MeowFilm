@@ -143,6 +143,7 @@ final class MeowfilmAssembly: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     private var cachePreferencesErrorObservation: AnyCancellable?
     var foreground = UIApplication.shared.applicationState == .active
+    private var wasActuallyBackgrounded = false
     var filmMediaPlayback: FilmPlaybackModel? { filmSessionOwner.currentModel }
     func filmPlaybackModel(forSessionID sessionID: UUID) -> FilmPlaybackModel? {
         filmSessionOwner.model(forSessionID: sessionID)
@@ -208,9 +209,31 @@ final class MeowfilmAssembly: ObservableObject {
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.cancelFilmBackgroundTask()
-                if let scriptSession = self?.resources?.scriptSession {
-                    Task { await scriptSession.ensureHealthyOnForeground() }
+                guard let self else { return }
+                self.cancelFilmBackgroundTask()
+                let models = self.filmModels
+                let wasBackgrounded = self.wasActuallyBackgrounded
+                self.wasActuallyBackgrounded = false
+                guard let resources = self.resources else {
+                    for model in models { model.applicationWillEnterForeground() }
+                    return
+                }
+                let preservesSystemPlayback = models.contains { $0.preservesSystemPlaybackAcrossForeground }
+                let check = Task {
+                    await resources.scriptSession.ensureHealthyOnForeground(forceRebind: wasBackgrounded && !preservesSystemPlayback)
+                }
+                for model in models { model.applicationWillEnterForeground(healthCheck: check) }
+                Task {
+                    if await check.value {
+                        do { try await resources.filmSourceSettings.start() }
+                        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmSources.foreground.error", error: error) }
+                    } else if wasBackgrounded && preservesSystemPlayback {
+                        let cats = await resources.filmSourceSettings.snapshot.cats
+                        for cat in cats where cat.enabled && cat.state == "failed" {
+                            do { _ = try await resources.filmSourceSettings.restartCat(cat.installationId) }
+                            catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmSources.cat.restart.error", error: error) }
+                        }
+                    }
                 }
             }
         })
@@ -228,6 +251,7 @@ final class MeowfilmAssembly: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.wasActuallyBackgrounded = true
                 let models = self.filmModels
                 guard !models.isEmpty else { return }
                 let previous = self.filmSessionOwner.backgroundTask

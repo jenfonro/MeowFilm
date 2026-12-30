@@ -42,6 +42,11 @@ function normalizeDoubanPoster(raw) {
   catch (error) { if (error?.code === 'UPSTREAM_FORMAT') return ''; throw error; }
 }
 
+function normalizeCatalogPosters(values) {
+  const posters = Array.isArray(values) ? values.map(normalizeCatalogPoster).filter(Boolean) : [];
+  return [...new Set(posters)];
+}
+
 function formatMinutes(value) {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) return `${Math.round(value)}分钟`;
   if (typeof value === 'string' && value.trim()) {
@@ -128,6 +133,9 @@ export function createFilmCatalog() {
           poster: normalizeCatalogPoster(card.poster),
         }
         : null;
+      const posters = normalizeCatalogPosters(card.posters);
+      const preferredPoster = card.sourceKind === 'tmdb' ? text(card.poster) : normalizeCatalogPoster(text(card.poster));
+      const orderedPosters = [...new Set([...(posters.length ? posters : []), ...(preferredPoster ? [preferredPoster] : [])])];
       return {
         id: card.displayKey,
         selectionId: card.displayKey,
@@ -136,7 +144,8 @@ export function createFilmCatalog() {
         sourceKind: card.sourceKind,
         title,
         subtitle: text(card.textBadge),
-        poster: card.sourceKind === 'tmdb' ? text(card.poster) : normalizeCatalogPoster(text(card.poster)),
+        poster: orderedPosters[0] ?? '',
+        posters: orderedPosters,
         backdrop: text(card.backdrop),
         score: '',
         textBadge: text(card.textBadge),

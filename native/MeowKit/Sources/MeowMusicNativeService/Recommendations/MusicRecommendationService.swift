@@ -59,6 +59,8 @@ public actor MusicRecommendationService {
     private var proofs: [String: Proof] = [:]
     private var boundaries: [UUID: Task<Void, Error>] = [:]
     private var playing: (attempt: String, occurrence: String)?
+    private struct PlaybackIdentity: Hashable { let attempt: String; let occurrence: String }
+    private var retiredPlaying = Set<PlaybackIdentity>()
     private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
     private let restoredSnapshotID = UUID()
     private var closed = false
@@ -105,6 +107,7 @@ public actor MusicRecommendationService {
         status = .ready
         failure = nil
         playing = nil
+        retiredPlaying.removeAll()
     }
     public func retire() {
         retireCurrentSession()
@@ -669,12 +672,18 @@ public actor MusicRecommendationService {
             return
         }
         guard fact.kind == .playing || fact.kind == .ended else { return }
+        let playingKey = PlaybackIdentity(attempt: fact.attemptId, occurrence: fact.occurrenceId)
+        let belongsToPlaying = playing?.attempt == fact.attemptId && playing?.occurrence == fact.occurrenceId ||
+            fact.kind == .ended && retiredPlaying.contains(playingKey)
         if fact.kind == .playing {
             guard playing?.attempt != fact.attemptId || playing?.occurrence != fact.occurrenceId else { return }
+            if let playing { retiredPlaying.insert(.init(attempt: playing.attempt, occurrence: playing.occurrence)) }
             let sameOccurrence = playing?.occurrence == fact.occurrenceId
             playing = (fact.attemptId, fact.occurrenceId)
             if sameOccurrence { return }
         }
+        if fact.kind == .ended, !belongsToPlaying { return }
+        if fact.kind == .ended { retiredPlaying.remove(playingKey) }
         let state = try await queue.state()
         if session == nil, fact.kind == .playing,
            (try await accountSessions.snapshot(platform: .netease)).status.phase == .signedIn,
@@ -689,8 +698,7 @@ public actor MusicRecommendationService {
             return
         }
         guard let value = session, continueEnabled, !exhausted, pending == nil,
-              playing?.attempt == fact.attemptId, playing?.occurrence == fact.occurrenceId,
-              state.currentID == fact.occurrenceId,
+              (fact.kind == .ended || state.currentID == fact.occurrenceId),
               try preferences.playbackPreferencesSync().mode == .loop else { return }
         let tail = state.entries.last(where: { !state.failed.contains($0.id) })?.id == fact.occurrenceId
         let remaining = state.entries.drop(while: { $0.id != fact.occurrenceId }).filter { !state.failed.contains($0.id) }.count

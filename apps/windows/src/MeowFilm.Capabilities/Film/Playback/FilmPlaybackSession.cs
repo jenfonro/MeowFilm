@@ -699,21 +699,30 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
 
     private async Task StopAsync(Guid sessionId)
     {
-        if (snapshot is null || rpc is null || connection is null) return;
         var owner = sessionOwner;
+        if (snapshot is null || rpc is null || connection is null)
+        {
+            await StopNativeAsync(owner);
+            return;
+        }
         playbackRequest = null; notifiedResolveError = "";
         pendingPublication?.Cancel();
         var client = rpc;
         var activeConnection = connection;
-        await control.WaitAsync(activeConnection.Revoked);
         try
         {
-            await FlushProgressLockedAsync();
-            var value = await client.CommandAsync(sessionId, "stop", token: activeConnection.Revoked);
-            Apply(new FilmPlaybackSnapshot(value));
+            await control.WaitAsync(activeConnection.Revoked);
+            try
+            {
+                try { await FlushProgressLockedAsync(); }
+                catch (OperationCanceledException) when (activeConnection.Revoked.IsCancellationRequested) { }
+                catch (Exception) { }
+                var value = await client.CommandAsync(sessionId, "stop", token: activeConnection.Revoked);
+                Apply(new FilmPlaybackSnapshot(value));
+            }
+            finally { control.Release(); }
         }
-        finally { control.Release(); }
-        await StopNativeAsync(owner);
+        finally { await StopNativeAsync(owner); }
     }
 
     internal Task PauseAsync() => HasOutput ? SetPausedAsync(!MediaPaused) : Task.CompletedTask;
@@ -1179,8 +1188,13 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         var targetPage = page;
         try
         {
-            await client.ReportProgressAsync(state.SessionId, input.OccurrenceId,
-                position, duration, paused, activeConnection.Revoked, ended: !failed);
+            try
+            {
+                await client.ReportProgressAsync(state.SessionId, input.OccurrenceId,
+                    position, duration, paused, activeConnection.Revoked, ended: !failed);
+            }
+            catch (OperationCanceledException) when (activeConnection.Revoked.IsCancellationRequested) { return; }
+            catch (Exception) { }
             if (targetPage is null || !ReferenceEquals(owner, sessionOwner) || !ReferenceEquals(requestIdentity, playbackRequest) ||
                 !IsCurrentPage(targetPage) || !ReferenceEquals(current, input)) return;
             if (failed && duringUserSeek)

@@ -51,6 +51,25 @@ public final class PlaybackVideoSurface: UIView {
         activeOutput?.setVideoGravity(currentGravity)
     }
 
+    public func commitPromoted(_ output: any PlaybackVideoOutput) {
+        guard let display = output.presentationViewObject as? UIView else { return }
+        activeView?.removeFromSuperview()
+        candidateView?.removeFromSuperview()
+        candidateView = nil
+        candidateOutput = nil
+        activeView = display
+        activeOutput = output
+        display.translatesAutoresizingMaskIntoConstraints = true
+        addSubview(display)
+        display.frame = bounds
+        display.alpha = 1
+        applyGravity(to: output)
+    }
+
+    public func applyGravity(to output: any PlaybackVideoOutput) {
+        output.setVideoGravity(currentGravity)
+    }
+
     public func remove(_ output: any PlaybackVideoOutput) {
         guard let display = output.presentationViewObject as? UIView else { return }
         if candidateView === display { candidateView = nil; candidateOutput = nil }

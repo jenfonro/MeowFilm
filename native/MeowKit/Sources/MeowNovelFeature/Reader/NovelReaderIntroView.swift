@@ -12,6 +12,11 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
     private let start = UIButton(type: .custom)
     private let startSpinner = UIActivityIndicatorView(style: .medium)
     private var isModal = false
+    private var topInset: CGFloat = 20
+    private var bottomInset: CGFloat = 24
+    private var stackView: UIStackView?
+    private var topConstraint: NSLayoutConstraint!
+    private var bottomConstraint: NSLayoutConstraint!
     var onStart: (() -> Void)?
     var onShelf: (() -> Void)?
     var onPanel: ((NovelReaderPanel) -> Void)?
@@ -23,6 +28,7 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
         alwaysBounceVertical = true
         delegate = self
         let stack = UIStackView()
+        stackView = stack
         stack.axis = .vertical; stack.spacing = 12; stack.alignment = .center
         addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(cover)
@@ -58,9 +64,11 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
         startSpinner.translatesAutoresizingMaskIntoConstraints = false
         let actions = UIStackView(arrangedSubviews: [shelf, start]); actions.spacing = 8; actions.distribution = .fillEqually; stack.addArrangedSubview(actions)
         actions.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        topConstraint = stack.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor, constant: topInset)
+        bottomConstraint = stack.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor, constant: -bottomInset)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(equalTo: contentLayoutGuide.bottomAnchor, constant: -24),
+            topConstraint,
+            bottomConstraint,
             stack.leadingAnchor.constraint(equalTo: contentLayoutGuide.leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(equalTo: contentLayoutGuide.trailingAnchor, constant: -24),
             stack.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor, constant: -48),
@@ -71,6 +79,23 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
         ])
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !isModal, let stackView, bounds.width > 0 else { return }
+        let size = stackView.systemLayoutSizeFitting(
+            CGSize(width: max(0, bounds.width - 48), height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        let nextTop: CGFloat, nextBottom: CGFloat
+        if size.height + 44 <= bounds.height {
+            nextTop = (bounds.height - size.height) / 2
+            nextBottom = nextTop
+        } else {
+            nextTop = 20; nextBottom = 24
+        }
+        guard topInset != nextTop || bottomInset != nextBottom else { return }
+        topInset = nextTop; bottomInset = nextBottom
+        topConstraint.constant = nextTop; bottomConstraint.constant = -nextBottom
+    }
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         dragStartedNearBottom = !isDecelerating && abs(bottomOffset - contentOffset.y) <= 24
     }
@@ -82,7 +107,8 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
     func update(session: NovelReadingSession, theme: PageTheme, ink: UIColor, isNight: Bool = false, visible: Bool) {
         let book = session.book
         cover.applyTheme(theme)
-        cover.configure(book: book, source: session.contentSource, images: session.feature.images, load: visible)
+        cover.configure(book: book, source: session.contentSource, fallback: session.fallbackCover,
+                        images: session.feature.images, load: visible)
         name.text = book.name; author.text = book.author
         latest.text = book.latestChapterTitle.isEmpty ? session.chapters.last?.name : book.latestChapterTitle
         let rawKind = book.storedExtensions["kind"]?.string ?? ""

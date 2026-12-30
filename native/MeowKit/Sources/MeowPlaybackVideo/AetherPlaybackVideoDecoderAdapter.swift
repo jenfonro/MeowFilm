@@ -76,6 +76,7 @@ final class AetherPlaybackVideoDecoderAdapter: PlaybackVideoDecoding {
         do { try session.validateForCommit() } catch { throw Self.error(error) }
     }
     func commit(rate: Float, volume: Float) { session.commit(rate: rate, volume: volume) }
+    func setBackgroundSuspended(_ suspended: Bool) { session.setBackgroundSuspended(suspended) }
     func setRate(_ rate: Float) throws {
         do { try session.setRate(rate) }
         catch { throw Self.error(error) }

@@ -1,5 +1,4 @@
 import Foundation
-import AudioToolbox
 import MeowContracts
 
 struct NativeMusicAudioCacheInspection: Sendable {
@@ -13,131 +12,46 @@ struct NativeMusicAudioCacheInspection: Sendable {
     let bitDepth: Int?
     let lossless: Bool
 
-    static func supportedRequest(_ quality: String) -> Bool { ["128k", "192k", "320k", "flac", "flac24bit"].contains(MusicQualityPolicy.canonical(quality)) }
+    static func supportedRequest(_ quality: String) -> Bool {
+        ["128k", "192k", "320k", "flac", "flac24bit", "master", "jyeffect", "dolby", "sky", "vivid"]
+            .contains(MusicQualityPolicy.canonical(quality))
+    }
 
     func quality(for requested: String) throws -> String {
-        guard Self.supportedRequest(requested),
-              duration.isFinite, duration > 0,
-              sampleRate.isFinite, (8_000...192_000).contains(sampleRate),
-              decodedFrames > 0, (1...2).contains(channels), bitrate.isFinite, bitrate > 0 else {
-            throw NativeMusicAudioCacheFailure.miss
-        }
-        let requested = MusicQualityPolicy.canonical(requested)
-        if lossless {
-            guard requested == "flac" || requested == "flac24bit" else {
-                throw NativeMusicAudioCacheFailure.miss
-            }
-            return (bitDepth ?? 16) > 16 || sampleRate > 48_000 ? "flac24bit" : "flac"
-        }
-        guard bitrate > 0 else { throw NativeMusicAudioCacheFailure.miss }
+        guard Self.supportedRequest(requested), duration.isFinite, duration > 0,
+              sampleRate.isFinite, sampleRate > 0, decodedFrames > 0,
+              channels > 0, bitrate.isFinite, bitrate > 0 else { throw NativeMusicAudioCacheFailure.miss }
+        if lossless { return (bitDepth ?? 16) > 16 || sampleRate > 48_000 ? "flac24bit" : "flac" }
         return bitrate >= 256_000 ? "320k" : bitrate >= 160_000 ? "192k" : "128k"
     }
 }
 
 struct NativeMusicAudioCacheInspector: Sendable {
     let validator: any AudioFileValidating
+
     func inspect(_ file: NativeMusicAudioCacheFile) async throws -> NativeMusicAudioCacheInspection {
         guard file.size > 0, file.size <= NativeMusicAudioCacheHTTPPolicy.maximumBytes else {
             throw NativeMusicAudioCacheFailure.miss
         }
         try file.checkCancellation()
-        let read: AudioFile_ReadProc = { context, offset, count, buffer, actual in
-            actual.pointee = 0
-            let file = Unmanaged<NativeMusicAudioCacheFile>.fromOpaque(context).takeUnretainedValue()
-            do {
-                actual.pointee = UInt32(try file.read(offset: offset, into: buffer, count: Int(count)))
-                return noErr
-            } catch { return OSStatus(-1) }
-        }
-        let size: AudioFile_GetSizeProc = { context in
-            Unmanaged<NativeMusicAudioCacheFile>.fromOpaque(context).takeUnretainedValue().size
-        }
-        let context = Unmanaged.passRetained(file)
-        defer { context.release() }
-        var audio: AudioFileID?
-        try Self.ok(AudioFileOpenWithCallbacks(context.toOpaque(), read, nil, size, nil, 0, &audio))
-        guard let audio else { throw NativeMusicAudioCacheFailure.miss }
-        defer { AudioFileClose(audio) }
-
-        var fileFormat: UInt32 = 0
-        try Self.property(audio, kAudioFilePropertyFileFormat, &fileFormat)
-        var source = AudioStreamBasicDescription()
-        try Self.property(audio, kAudioFilePropertyDataFormat, &source)
-
-        let container: String
-        switch fileFormat {
-        case kAudioFileMP3Type: container = "mp3"
-        case kAudioFileFLACType: container = "flac"
-        case kAudioFileMPEG4Type, kAudioFileM4AType: container = "m4a"
-        case kAudioFileWAVEType: container = "wav"
-        default: throw NativeMusicAudioCacheFailure.miss
-        }
-
-        let codec: String, lossless: Bool
-        var bitDepth: Int?
-        switch source.mFormatID {
-        case kAudioFormatMPEGLayer3:
-            codec = "mp3"; lossless = false
-        case kAudioFormatMPEG4AAC:
-            codec = "aac"; lossless = false
-        case kAudioFormatFLAC:
-            codec = "flac"; lossless = true
-            if source.mBitsPerChannel > 0 {
-                bitDepth = Int(source.mBitsPerChannel)
-            } else {
-                switch source.mFormatFlags {
-                case kAppleLosslessFormatFlag_20BitSourceData: bitDepth = 20
-                case kAppleLosslessFormatFlag_24BitSourceData: bitDepth = 24
-                case kAppleLosslessFormatFlag_32BitSourceData: bitDepth = 32
-                default: bitDepth = 16
-                }
-            }
-        case kAudioFormatAppleLossless:
-            codec = "alac"; lossless = true
-            switch source.mFormatFlags {
-            case kAppleLosslessFormatFlag_16BitSourceData: bitDepth = 16
-            case kAppleLosslessFormatFlag_20BitSourceData: bitDepth = 20
-            case kAppleLosslessFormatFlag_24BitSourceData: bitDepth = 24
-            case kAppleLosslessFormatFlag_32BitSourceData: bitDepth = 32
-            default: throw NativeMusicAudioCacheFailure.miss
-            }
-        case kAudioFormatLinearPCM:
-            codec = "pcm"; lossless = true; bitDepth = Int(source.mBitsPerChannel)
-            guard source.mFormatFlags & kAudioFormatFlagIsFloat == 0 else { throw NativeMusicAudioCacheFailure.miss }
-        default:
-            throw NativeMusicAudioCacheFailure.miss
-        }
-
-        var audioBytes: UInt64 = 0
-        try Self.property(audio, kAudioFilePropertyAudioDataByteCount, &audioBytes)
-        var estimatedDuration = 0.0
-        try Self.property(audio, kAudioFilePropertyEstimatedDuration, &estimatedDuration)
-
         let stream = try await validator.validate(file, formatHint: nil)
         try file.checkCancellation()
-
-        let duration = stream.duration ?? estimatedDuration
-        let sampleRate = stream.sourceSampleRate > 0 ? Double(stream.sourceSampleRate) : source.mSampleRate
-        let channels = stream.sourceChannels > 0 ? stream.sourceChannels : Int(source.mChannelsPerFrame)
-        guard duration.isFinite, duration > 0,
-              sampleRate.isFinite, (8_000...192_000).contains(sampleRate),
-              (1...2).contains(channels), stream.decodedSourceFrames > 0 else {
-            throw NativeMusicAudioCacheFailure.miss
+        guard let duration = stream.duration, duration.isFinite, duration > 0,
+              stream.sourceSampleRate > 0, stream.sourceChannels > 0, stream.decodedSourceFrames > 0,
+              stream.bitrate > 0, !stream.codec.isEmpty else { throw NativeMusicAudioCacheFailure.miss }
+        let codec = stream.codec.lowercased()
+        let container = switch codec {
+        case "mp3": "mp3"
+        case "aac", "alac": "m4a"
+        case "flac": "flac"
+        case "opus": "ogg"
+        case "vorbis": "ogg"
+        case "pcm", "wav": "wav"
+        default: codec
         }
-        let decodedFrames = stream.decodedSourceFrames
-        let effectiveBytes = audioBytes > 0 && audioBytes <= UInt64(file.size) ? audioBytes : UInt64(file.size)
-        return .init(container: container, codec: codec, duration: duration, decodedFrames: decodedFrames,
-                     sampleRate: sampleRate, channels: channels,
-                     bitrate: Double(effectiveBytes) * 8 / duration, bitDepth: bitDepth, lossless: lossless)
-    }
-
-    private static func ok(_ status: OSStatus) throws {
-        guard status == noErr else { throw NativeMusicAudioCacheFailure.miss }
-    }
-
-    private static func property<T>(_ file: AudioFileID, _ id: AudioFilePropertyID, _ value: inout T) throws {
-        var size = UInt32(MemoryLayout<T>.size)
-        try ok(AudioFileGetProperty(file, id, &size, &value))
-        guard size == UInt32(MemoryLayout<T>.size) else { throw NativeMusicAudioCacheFailure.miss }
+        return .init(container: container, codec: codec, duration: duration,
+                     decodedFrames: stream.decodedSourceFrames, sampleRate: Double(stream.sourceSampleRate),
+                     channels: stream.sourceChannels, bitrate: Double(stream.bitrate),
+                     bitDepth: stream.bitDepth > 0 ? stream.bitDepth : nil, lossless: stream.lossless)
     }
 }

@@ -141,6 +141,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
             NovelAppearance.TryParseColor(value.Background, out _, out _, out _, out _) &&
             double.IsFinite(value.AutoSpeed) && value.AutoSpeed is >= 1 and <= 10 &&
             value.AutoReadMode is "paged" or "scroll" &&
+            value.SearchConcurrency >= 1 &&
             value.ClickAreaMode is "three-zone" or "nine-grid" &&
             value.ClickZones is not null && value.ClickZones.AllValid();
         if (!valid) throw new StorageException(StorageError.InvalidRequest);
@@ -482,6 +483,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
             ? Convert.ToBase64String(backgroundImage) : null,
         ["autoSpeed"] = Appearance.AutoSpeed,
         ["autoSwitchSource"] = Appearance.AutoSwitchSource,
+        ["searchConcurrency"] = Appearance.SearchConcurrency,
         ["animateMs"] = Appearance.AnimateMs,
         ["brightness"] = Appearance.Brightness,
         ["topMargin"] = Appearance.TopMargin,
@@ -591,6 +593,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                 AutoSpeed = Number("autoSpeed", current.AutoSpeed, value => value is >= 1 and <= 10),
                 AutoSwitchSource = Read("autoSwitchSource", current.AutoSwitchSource,
                     TryGetBool(input, "autoSwitchSource", out var autoSwitch), autoSwitch),
+                SearchConcurrency = Integer("searchConcurrency", current.SearchConcurrency, value => value >= 1),
                 AnimateMs = Number("animateMs", current.AnimateMs, value => value is >= 0 and <= 500),
                 Brightness = Number("brightness", current.Brightness, value => value is >= 0.3 and <= 1),
                 AutoReadMode = Text("autoReadMode", current.AutoReadMode, value => value is "paged" or "scroll"),

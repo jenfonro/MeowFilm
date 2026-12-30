@@ -20,6 +20,14 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         typeof(ArtworkImage), new PropertyMetadata("", (value, _) => ((ArtworkImage)value).Restart()));
     public static readonly DependencyProperty DisplayIdentityProperty = DependencyProperty.Register(nameof(DisplayIdentity), typeof(string),
         typeof(ArtworkImage), new PropertyMetadata("", (value, _) => ((ArtworkImage)value).Restart()));
+    public static readonly DependencyProperty PosterCandidatesProperty = DependencyProperty.Register(nameof(PosterCandidates), typeof(IReadOnlyList<string>),
+        typeof(ArtworkImage), new PropertyMetadata(null, CandidatesChanged));
+    private static void CandidatesChanged(DependencyObject value, DependencyPropertyChangedEventArgs args)
+    {
+        var before = args.OldValue as IReadOnlyList<string> ?? [];
+        var after = args.NewValue as IReadOnlyList<string> ?? [];
+        if (!before.SequenceEqual(after, StringComparer.Ordinal)) ((ArtworkImage)value).Restart();
+    }
     public static readonly DependencyProperty ResourceSlotProperty = DependencyProperty.Register(nameof(ResourceSlot), typeof(string),
         typeof(ArtworkImage), new PropertyMetadata("cover", (value, _) => ((ArtworkImage)value).Restart()));
     public static readonly DependencyProperty StretchProperty = DependencyProperty.Register(nameof(Stretch), typeof(Stretch),
@@ -49,6 +57,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
 
     public ArtworkService? Loader { get => (ArtworkService?)GetValue(LoaderProperty); set => SetValue(LoaderProperty, value); }
     public string Address { get => (string)GetValue(AddressProperty); set => SetValue(AddressProperty, value); }
+    public IReadOnlyList<string> PosterCandidates { get => (IReadOnlyList<string>?)GetValue(PosterCandidatesProperty) ?? []; set => SetValue(PosterCandidatesProperty, value); }
+    private IReadOnlyList<string> CandidateAddresses => PosterCandidates.Count > 0 ? PosterCandidates : string.IsNullOrWhiteSpace(Address) ? [] : [Address];
     /// <summary>Only a consumer with a stable display identity retains successful pixels during a resource change.</summary>
     public string DisplayIdentity { get => (string)GetValue(DisplayIdentityProperty); set => SetValue(DisplayIdentityProperty, value); }
     public string ResourceSlot { get => (string)GetValue(ResourceSlotProperty); set => SetValue(ResourceSlotProperty, value); }
@@ -84,8 +94,10 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     private readonly DesktopViewport viewport;
     private string displayedIdentity = "";
     private string displayedAddress = "";
+    private string[] displayedPrecedingCandidates = [];
     private CancellationTokenSource? request;
-    private string? requestedAddress, requestedIdentity, requestedSlot;
+    private string[] requestedCandidates = [];
+    private string? requestedIdentity, requestedSlot;
     private Task? requestTask;
     private PresentationLease? presentation;
     private bool loaded, attempted, canRetry, nativeRecycled;
@@ -138,7 +150,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         };
     }
 
-    private bool WantsViewport => !nativeRecycled && loaded && !string.IsNullOrWhiteSpace(Address);
+    private bool WantsViewport => !nativeRecycled && loaded && CandidateAddresses.Count > 0;
 
     internal ArtworkService? ResolveLoader() => Loader ?? WindowArtworkRegistry.TryResolve(XamlRoot);
 
@@ -254,27 +266,31 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     {
         UpdateNoCover();
         RefreshItemsBinding();
-        if (!force && lease is not null && MatchesCurrentAddress() &&
-            string.Equals(displayedAddress, Address, StringComparison.Ordinal))
-            return;
+        var candidates = CandidateAddresses.ToArray();
+        if (!force && lease is not null && MatchesCurrentAddress(candidates)) return;
         if (!force && request is { IsCancellationRequested: false } &&
-            string.Equals(requestedAddress, Address, StringComparison.Ordinal) &&
+            requestedCandidates.SequenceEqual(candidates, StringComparer.Ordinal) &&
             string.Equals(requestedIdentity, DisplayIdentity, StringComparison.Ordinal) &&
             string.Equals(requestedSlot, ResourceSlot, StringComparison.Ordinal))
             return;
-        bool matches = itemsBinding?.MatchesResource(Address, DisplayIdentity, ResourceSlot) != false;
+        bool matches = itemsBinding?.MatchesAnyResource(candidates, DisplayIdentity, ResourceSlot) != false;
         bool retain = lease is not null && (matches
-            ? DisplayIdentity.Length > 0 && displayedIdentity == DisplayIdentity && Address.Length > 0
+            ? DisplayIdentity.Length > 0 && displayedIdentity == DisplayIdentity
             : itemsBinding?.RetainsIdentity(displayedIdentity, ResourceSlot) == true);
         if (!retain) viewport.Reset(WantsViewport);
         Retire(force ? false : retain);
         UpdateVisibility();
     }
 
-    private bool MatchesCurrentAddress() =>
-        lease is not null &&
-        string.Equals(displayedIdentity, DisplayIdentity, StringComparison.Ordinal) &&
-        itemsBinding?.MatchesResource(Address, DisplayIdentity, ResourceSlot) != false;
+    private bool MatchesCurrentAddress(IReadOnlyList<string> candidates)
+    {
+        if (lease is null || !string.Equals(displayedIdentity, DisplayIdentity, StringComparison.Ordinal) ||
+            itemsBinding?.MatchesResource(displayedAddress, DisplayIdentity, ResourceSlot) == false) return false;
+        int index = -1;
+        for (int i = 0; i < candidates.Count; i++)
+            if (candidates[i] == displayedAddress) { index = i; break; }
+        return index >= 0 && candidates.Take(index).All(address => displayedPrecedingCandidates.Contains(address, StringComparer.Ordinal));
+    }
 
     internal void NativeItemChanged(bool recycled)
     {
@@ -306,7 +322,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
     {
         var priorRequest = request;
         request = null;
-        requestedAddress = requestedIdentity = requestedSlot = null;
+        requestedCandidates = [];
+        requestedIdentity = requestedSlot = null;
         requestTask = null;
         attempted = canRetry = false;
         lastErrorCode = null;
@@ -317,6 +334,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             lease = null;
             displayedIdentity = "";
             displayedAddress = "";
+            displayedPrecedingCandidates = [];
             SetDebugState("idle");
             var fallback = FallbackBrush;
             if (surfaceBrush is not null) surfaceBrush.Surface = null;
@@ -350,16 +368,31 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         }
         RefreshItemsBinding();
         viewport.Sync(WantsViewport);
-        if (CanPresentCached() && !attempted && !string.IsNullOrWhiteSpace(Address) && loader is { } cachedOwner &&
-            itemsBinding?.MatchesResource(Address, DisplayIdentity, ResourceSlot) != false)
+        var candidates = CandidateAddresses.ToArray();
+        if (CanPresentCached() && !attempted && candidates.Length > 0 && loader is { } cachedOwner &&
+            itemsBinding?.MatchesAnyResource(candidates, DisplayIdentity, ResourceSlot) != false)
         {
             var tier = ResolvePixelTier();
-            var cachedLease = itemsBinding?.TryAcquireRetained(cachedOwner, Address, DisplayIdentity, ResourceSlot, tier)
-                ?? cachedOwner.TryAcquireCached(Address, tier);
+            IArtworkLease? retainedLease = null;
+            string? retainedAddress = null;
+            string[] retainedPreceding = [];
+            if (itemsBinding is { } binding)
+                retainedLease = binding.TryAcquireRetained(cachedOwner, candidates, DisplayIdentity, ResourceSlot, tier,
+                    out retainedAddress, out retainedPreceding);
+            if (retainedLease is not null)
+            {
+                attempted = true;
+                Present(retainedLease, retainedAddress!);
+                displayedPrecedingCandidates = retainedPreceding;
+                return;
+            }
+            var cachedLease = itemsBinding?.MatchesResource(candidates[0], DisplayIdentity, ResourceSlot) != false
+                ? cachedOwner.TryAcquireCached(candidates[0], tier) : null;
             if (cachedLease is not null)
             {
                 attempted = true;
-                Present(cachedLease, Address);
+                Present(cachedLease, candidates[0]);
+                displayedPrecedingCandidates = [];
                 return;
             }
         }
@@ -370,7 +403,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             {
                 var priorRequest = request;
                 request = null;
-                requestedAddress = requestedIdentity = requestedSlot = null;
+                requestedCandidates = [];
+                requestedIdentity = requestedSlot = null;
                 requestTask = null;
                 attempted = false;
                 if (lease is null) SetDebugState("idle");
@@ -378,17 +412,15 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             }
             return;
         }
-        if (attempted || string.IsNullOrWhiteSpace(Address) || loader is not { } currentLoaderOwner ||
-            itemsBinding?.MatchesResource(Address, DisplayIdentity, ResourceSlot) == false)
+        if (attempted || candidates.Length == 0 || loader is not { } currentLoaderOwner ||
+            itemsBinding?.MatchesAnyResource(candidates, DisplayIdentity, ResourceSlot) == false)
             return;
-
-        string address = Address;
         attempted = true;
         lastErrorCode = null;
         if (lease is null) SetDebugState("loading");
         var current = new CancellationTokenSource();
         request = current;
-        requestedAddress = address;
+        requestedCandidates = candidates;
         requestedIdentity = DisplayIdentity;
         requestedSlot = ResourceSlot;
         var work = ReadAsync();
@@ -399,12 +431,45 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             IArtworkLease? acquired = null;
             try
             {
-                acquired = itemsBinding is { } binding
-                    ? await binding.AcquireAsync(currentLoaderOwner, address, DisplayIdentity, ResourceSlot, current.Token, ResolvePixelTier())
-                    : await currentLoaderOwner.AcquireAsync(address, current.Token, ResolvePixelTier());
+                Exception? failure = null;
+                string? loadedAddress = null;
+                string[] precedingCandidates = [];
+                for (int index = 0; index < candidates.Length; index++)
+                {
+                    string candidate = candidates[index];
+                    try
+                    {
+                        if (itemsBinding is { } candidateBinding && !candidateBinding.MatchesResource(candidate, DisplayIdentity, ResourceSlot)) continue;
+                        if (itemsBinding is { } binding)
+                        {
+                            var retained = binding.TryAcquireRetained(currentLoaderOwner, candidates.Skip(index).ToArray(),
+                                DisplayIdentity, ResourceSlot, ResolvePixelTier(), out var retainedAddress, out _);
+                            if (retained is not null)
+                            {
+                                acquired = retained;
+                                loadedAddress = retainedAddress;
+                                int retainedIndex = Array.IndexOf(candidates, retainedAddress);
+                                precedingCandidates = candidates.Take(retainedIndex).ToArray();
+                                break;
+                            }
+                        }
+                        acquired = currentLoaderOwner.TryAcquireCached(candidate, ResolvePixelTier());
+                        if (acquired is null)
+                            acquired = itemsBinding is { } activeBinding
+                                ? await activeBinding.AcquireAsync(currentLoaderOwner, candidate, DisplayIdentity, ResourceSlot, current.Token, ResolvePixelTier())
+                                : await currentLoaderOwner.AcquireAsync(candidate, current.Token, ResolvePixelTier());
+                        loadedAddress = candidate;
+                        precedingCandidates = candidates.Take(index).ToArray();
+                        break;
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception error) { failure = error; }
+                }
+                if (acquired is null) throw failure ?? new InvalidOperationException("No artwork candidate could be loaded.");
                 if (!ReferenceEquals(request, current) || current.IsCancellationRequested || !HasDemand()) return;
-                Present(acquired, address);
-                itemsBinding?.Retain(currentLoaderOwner, acquired, address, DisplayIdentity, ResourceSlot, ResolvePixelTier());
+                Present(acquired, loadedAddress!);
+                displayedPrecedingCandidates = precedingCandidates;
+                itemsBinding?.Retain(currentLoaderOwner, acquired, loadedAddress!, precedingCandidates, DisplayIdentity, ResourceSlot, ResolvePixelTier());
                 acquired = null;
             }
             catch (OperationCanceledException)
@@ -440,7 +505,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
                 if (ReferenceEquals(request, current))
                 {
                     request = null;
-                    requestedAddress = requestedIdentity = requestedSlot = null;
+                    requestedCandidates = [];
+                    requestedIdentity = requestedSlot = null;
                     requestTask = null;
                 }
                 current.Dispose();
@@ -694,7 +760,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
 
     private void UpdateNoCover()
     {
-        bool visible = !HasImage && string.IsNullOrWhiteSpace(Address) && NoCoverTemplate is not null;
+        bool visible = !HasImage && CandidateAddresses.Count == 0 && NoCoverTemplate is not null;
         if (!visible)
         {
             if (noCover is not null)

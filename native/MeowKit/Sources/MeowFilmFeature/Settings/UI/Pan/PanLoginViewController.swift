@@ -24,7 +24,6 @@ final class PanLoginViewController: FloatingCardDialogController {
     }
     private let closeHandler: () -> Void
     private var qrImage: UIImage?
-    private var observation: AnyCancellable?
     private var observations = Set<AnyCancellable>()
 
     private let platformMark = SettingsBadgeView(symbol: .externaldrive)
@@ -155,9 +154,19 @@ final class PanLoginViewController: FloatingCardDialogController {
         manualContainer.addArrangedSubview(saveButton)
         addBodyView(manualContainer)
 
-        model.$method.removeDuplicates().sink { [weak self] _ in self?.render() }.store(in: &observations)
-        model.$busy.removeDuplicates().sink { [weak self] _ in self?.render() }.store(in: &observations)
-        accounts.$rows.removeDuplicates().sink { [weak self] _ in self?.render() }.store(in: &observations)
+        model.$method.receive(on: RunLoop.main).removeDuplicates().sink { [weak self] _ in self?.render() }.store(in: &observations)
+        model.$qrLoading.receive(on: RunLoop.main).removeDuplicates().sink { [weak self] _ in self?.render() }.store(in: &observations)
+        model.$saving.receive(on: RunLoop.main).removeDuplicates().sink { [weak self] _ in self?.render() }.store(in: &observations)
+        model.$challenge.receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
+        model.$progress.receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
+        model.$notice.receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
+        model.$confirmed.receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
+        model.$saved.receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
+        model.$draft.receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
+        accounts.$rows.receive(on: RunLoop.main).removeDuplicates().sink { [weak self] _ in self?.render() }.store(in: &observations)
+        accounts.$notice.receive(on: RunLoop.main).sink { [weak self] _ in self?.render() }.store(in: &observations)
+        registerThemeable(methodControl)
+        registerThemeable(saveQRButton)
         applyTheme()
         render()
     }
@@ -180,7 +189,7 @@ final class PanLoginViewController: FloatingCardDialogController {
 
     override func dialogWillClose() {
         super.dialogWillClose()
-        observation?.cancel(); observation = nil
+        observations.removeAll()
         model.close()
         qrImage = nil
     }
@@ -227,7 +236,7 @@ final class PanLoginViewController: FloatingCardDialogController {
             if methodControl.selectedSegmentIndex != targetIndex {
                 methodControl.selectedSegmentIndex = targetIndex
             }
-            methodControl.isEnabled = !accountBusy && !(model.method == .manual && model.busy)
+            methodControl.isEnabled = !accountBusy && !model.saving
         }
 
         let isQR = model.method == .qr
@@ -239,7 +248,7 @@ final class PanLoginViewController: FloatingCardDialogController {
                 qrImageView.image = image
                 qrImageView.isHidden = false
                 qrSpinner.stopAnimating()
-            } else if model.busy {
+            } else if model.qrLoading {
                 qrImageView.image = nil
                 qrImageView.isHidden = true
                 qrSpinner.startAnimating()
@@ -251,17 +260,17 @@ final class PanLoginViewController: FloatingCardDialogController {
             qrProgressLabel.text = model.progress?.title
             qrProgressLabel.isHidden = (model.progress == nil)
             retryButton.isHidden = !model.canRetry
-            saveQRButton.isHidden = qrImage == nil || model.busy
+            saveQRButton.isHidden = qrImage == nil || model.saving
         } else {
             for entry in manualFields {
                 let value = model.draft[entry.field.rawValue] ?? ""
                 if !entry.input.isFirstResponder, entry.input.text != value {
                     entry.input.text = value
                 }
-                entry.input.isEnabled = !model.busy
+                entry.input.isEnabled = !model.saving
             }
             saveButton.isBusy = model.saving
-            saveButton.isEnabled = !model.busy && !accountBusy
+            saveButton.isEnabled = !model.saving && !accountBusy
         }
 
         setErrorMessage(model.notice?.message ?? accounts.notice?.message)

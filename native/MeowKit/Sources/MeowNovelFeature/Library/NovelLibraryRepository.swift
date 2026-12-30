@@ -78,8 +78,9 @@ enum NovelLibraryRepository {
 
         result.settings = try readSettings(db)
 
-        try db.scan("SELECT auto_switch_source FROM ios_novel_preferences") {
+        try db.scan("SELECT auto_switch_source,search_concurrency FROM ios_novel_preferences") {
             result.preferences.autoSwitchSource = try $0.bool(0)
+            result.preferences.searchConcurrency = try $0.integer(1)
         }
         result.searchPurifyRules = try db.query(
             "SELECT rule_id,name,pattern,replacement,is_regex,is_enabled,sort_order " +
@@ -318,8 +319,8 @@ enum NovelLibraryRepository {
     }
 
     static func savePreferences(_ value: NovelPreferences, _ db: SQLiteConnection) throws {
-        try db.upsert("ios_novel_preferences", columns: ["singleton_id", "auto_switch_source"],
-                      values: [.integer(1), .bool(value.autoSwitchSource)], key: ["singleton_id"])
+        try db.upsert("ios_novel_preferences", columns: ["singleton_id", "auto_switch_source", "search_concurrency"],
+                      values: [.integer(1), .bool(value.autoSwitchSource), .integer(value.searchConcurrency)], key: ["singleton_id"])
     }
 
     static func saveSearchPurifyRules(_ rules: [NovelSearchPurifyRule], _ db: SQLiteConnection) throws {

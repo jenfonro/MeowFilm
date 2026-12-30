@@ -23,7 +23,7 @@ internal static class FilmPlaybackError
         _ => ""
     };
 
-    internal static bool IsCancelled(string? code) => code is "CANCELLED" or "MEDIA_CANCELLED";
+    internal static bool IsCancelled(string? code) => code is "CANCELLED" or "MEDIA_CANCELLED" or "STALE_SESSION";
 
     internal static bool IsCancelled(Exception error) => IsCancelled(Code(error));
 
@@ -170,6 +170,7 @@ public sealed record FilmEntry(
     FilmDoubanRef? Douban = null,
     FilmSiteEntryRef? SiteEntry = null)
 {
+    public IReadOnlyList<string> PosterCandidates { get; init; } = [];
     internal FilmEntry Own() => SiteEntry is null ? this : this with { SiteEntry = SiteEntry.Own() };
 
     internal void Validate()
@@ -188,7 +189,7 @@ public sealed record FilmEntry(
         Score == other.Score && TextBadge == other.TextBadge && SiteLabel == other.SiteLabel &&
         Kind == other.Kind && Year == other.Year && Season == other.Season &&
         Episode == other.Episode && SeasonHint == other.SeasonHint &&
-        Tmdb == other.Tmdb && Douban == other.Douban &&
+        Tmdb == other.Tmdb && Douban == other.Douban && PosterCandidates.SequenceEqual(other.PosterCandidates, StringComparer.Ordinal) &&
         (SiteEntry is null ? other.SiteEntry is null : SiteEntry.SameContent(other.SiteEntry));
 
     internal object Wire() => new
@@ -198,6 +199,7 @@ public sealed record FilmEntry(
         title = Title,
         subtitle = Subtitle,
         poster = Poster,
+        posters = PosterCandidates,
         backdrop = Backdrop,
         score = Score,
         textBadge = TextBadge,
@@ -279,6 +281,12 @@ public sealed record FilmEntry(
             tmdb,
             douban,
             siteEntry);
+        if (card.TryGetProperty("posters", out var posterValues))
+        {
+            if (posterValues.ValueKind != JsonValueKind.Array) throw new FilmPlaybackException("INVALID_RESPONSE");
+            entry = entry with { PosterCandidates = posterValues.EnumerateArray().Select(value => value.GetString() ?? throw new FilmPlaybackException("INVALID_RESPONSE")).Where(value => value.Length > 0).Distinct(StringComparer.Ordinal).ToArray() };
+        }
+        else entry = entry with { PosterCandidates = entry.Poster.Length > 0 ? [entry.Poster] : [] };
         entry.Validate();
         return entry;
     }

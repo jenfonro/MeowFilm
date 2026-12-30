@@ -79,7 +79,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             + additionalCategories.map { .additional($0.target.id) }
     }
     private lazy var categories = PageUnderlineTabsView(fontSize: 15, indicatorTone: .accent,
-        indicatorBottomInset: 9, defaultSpacing: 16, minSpacing: 10) { [weak self] index in
+        indicatorBottomInset: 9, defaultSpacing: 16, minSpacing: 10, allowsHorizontalScrolling: true) { [weak self] index in
         guard let self, self.kinds.indices.contains(index) else { return }
         self.select(self.kinds[index], animated: true)
     }
@@ -91,6 +91,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     private var categoryTitles: [String] = []
     private var isPagingDragging = false
     private var isAnimatingPager = false
+    private var laidOutWidth: CGFloat = -1
     private lazy var pager = RetainedPagesController(pageFactories: allKinds.map { kind in
         { [unowned self] in
             if case .additional(let id) = kind { return self.additionalContents[id]!.controller }
@@ -725,6 +726,15 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         case nil: return 0
         }
     }
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let width = pager.view.bounds.width > 0 ? pager.view.bounds.width : view.bounds.width
+        if width != laidOutWidth {
+            laidOutWidth = width
+            render()
+        }
+        for page in pages.values { page.table.layoutIfNeeded() }
+    }
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: false)
         guard case .song(let key)? = pages[Kind.music[tableView.tag]]?.dataSource.itemIdentifier(for: indexPath),
@@ -781,7 +791,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     }
     private func playlistColumns(_ table: UITableView) -> Int {
         guard Kind.music[table.tag] == .playlists, appearance.preferences.playlistView == .grid else { return 1 }
-        return table.bounds.width - 32 >= 327 ? 3 : 2
+        let width = table.bounds.width > 0 ? table.bounds.width : (pager.view.bounds.width > 0 ? pager.view.bounds.width : view.bounds.width)
+        return width - 32 >= 327 ? 3 : 2
     }
     private func setPlaylistVisibility(_ visible: Bool) {
         for (kind, page) in pages {

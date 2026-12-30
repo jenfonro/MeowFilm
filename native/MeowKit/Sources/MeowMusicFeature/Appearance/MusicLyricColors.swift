@@ -31,9 +31,8 @@ struct MusicLyricColors: Equatable {
         let saturation = max(candidate.red, max(candidate.green, candidate.blue)) - min(candidate.red, min(candidate.green, candidate.blue))
         if saturation < 36 { candidate = fallback }
         else { candidate = dark ? palette.lightAccent.mixed(with: white, ratio: 0.42) : palette.lightAccent }
-        while contrast(candidate) < (dark ? 4.8 : 4.5) { candidate = candidate.mixed(with: ink, ratio: 0.04) }
         highlight = candidate
-        secondaryHighlight = candidate.mixed(with: ink, ratio: 0.12)
+        secondaryHighlight = candidate.mixed(with: ink, ratio: 0.08)
         self.dark = dark
     }
 }

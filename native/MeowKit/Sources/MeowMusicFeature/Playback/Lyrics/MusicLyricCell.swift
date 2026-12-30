@@ -121,7 +121,7 @@ final class MusicLyricCell: UITableViewCell {
         let muted = UIColor(lyricSelected && !active ? colors.highlight : active ? colors.unsung : colors.normal)
         lyric.configure(line: line, color: foreground, muted: muted, font: lyricFont)
         let scale: CGFloat = active ? 1.10 : 1
-        stack.alpha = active || lyricSelected ? 1 : 0.52
+        stack.alpha = 1
         if UIAccessibility.isReduceMotionEnabled { stack.transform = CGAffineTransform(scaleX: scale, y: scale) }
         else { UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) { self.stack.transform = CGAffineTransform(scaleX: scale, y: scale) } }
         lyric.setGlow(color: foreground, enabled: active, dark: colors.dark)

@@ -153,11 +153,11 @@ public actor NativeMusicAudioFileCache {
         guard remainingTotal <= Self.capacity else { throw NativeMusicAudioCacheFailure.miss }
     }
     public func lookup(scope: String, songID: String, authorization: MusicQueueAuthorization,
-                       accepts: @escaping @Sendable (MusicAudioFileCacheIdentity) -> Bool) async throws -> MusicAudioFileCacheEntry? {
+                       accepts: @escaping @Sendable (MusicAudioFileCacheIdentity, String?) -> Bool) async throws -> MusicAudioFileCacheEntry? {
         try authorization.check()
         guard database.isAvailable else { return nil }
         let directory = try await open(); try await prune(directory)
-        for entry in try await rows(" WHERE scope=? AND song_id=? ORDER BY last_played_at_ms DESC,cache_key DESC", [.text(scope), .text(songID)]) where accepts(entry.identity) {
+        for entry in try await rows(" WHERE scope=? AND song_id=? ORDER BY last_played_at_ms DESC,cache_key DESC", [.text(scope), .text(songID)]) where accepts(entry.identity, entry.quality) {
             guard directory.matches(entry.file, expectedSize: entry.fileSize) else { try await removeRows([entry], directory: directory); continue }
             try authorization.check()
             return .init(identity: entry.identity, fileURL: directory.url.appendingPathComponent(entry.file),
@@ -175,10 +175,10 @@ public actor NativeMusicAudioFileCache {
     /// identity so a repeat play reads from the active sink instead of searching
     /// or downloading again.
     public func pendingPlayback(scope: String, songID: String, authorization: MusicQueueAuthorization,
-                                accepts: @escaping @Sendable (MusicAudioFileCacheIdentity) -> Bool) async throws -> NativeMusicAudioPendingPlayback? {
+                                accepts: @escaping @Sendable (MusicAudioFileCacheIdentity, String?) -> Bool) async throws -> NativeMusicAudioPendingPlayback? {
         try authorization.check()
         let candidates = pending.values.filter {
-            $0.identity.scope == scope && $0.identity.songID == songID && accepts($0.identity)
+            $0.identity.scope == scope && $0.identity.songID == songID && accepts($0.identity, $0.delivery?.quality)
         }
         for value in candidates {
             if let reader = value.sink.rebindPlayback(authorization) {
@@ -450,19 +450,22 @@ public final class NativeMusicAudioCacheReader: PlaybackByteSource, @unchecked S
     public let id: UUID
     private let sink: NativeMusicAudioCacheSink
     private let generation: UInt64
+    private let authorization: MusicQueueAuthorization
 
-    init(sink: NativeMusicAudioCacheSink, generation: UInt64) {
+    init(sink: NativeMusicAudioCacheSink, generation: UInt64, authorization: MusicQueueAuthorization) {
         self.id = UUID()
         self.sink = sink
         self.generation = generation
+        self.authorization = authorization
     }
 
     public var progress: PlaybackCacheProgress { sink.progress }
-    public func information() async throws -> PlaybackByteInformation { try await sink.information() }
+    public func information() async throws -> PlaybackByteInformation { try authorization.check(); return try await sink.information() }
     public func readAvailable(offset: Int64, count: Int) throws -> Data? {
-        try sink.readAvailable(offset: offset, count: count)
+        try authorization.check()
+        return try sink.readAvailable(offset: offset, count: count)
     }
-    public func read(offset: Int64, count: Int) async throws -> Data { try await sink.read(offset: offset, count: count) }
+    public func read(offset: Int64, count: Int) async throws -> Data { try authorization.check(); return try await sink.read(offset: offset, count: count) }
     public func updates() -> AsyncStream<PlaybackCacheProgress> { sink.updates() }
     public func retire() { sink.retireReader(generation) }
     deinit { retire() }
@@ -757,15 +760,15 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         notifyChanges()
     }
 
-    func retireIfIncomplete() -> Bool {
+    func retireIfIncomplete(generation: UInt64) -> Bool {
         lock.lock()
+        guard readerGeneration == generation else { lock.unlock(); return false }
         if confirmedAt != nil {
             readerRetired = true
             lock.unlock()
             notifyChanges()
             return false
         }
-        if bodyComplete { lock.unlock(); return false }
         cancelled = true
         lock.unlock()
         authorization.revoke(); cancel()
@@ -1055,22 +1058,22 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     /// reader, or reports `false` when the sink can no longer serve a new playback.
     func rebindPlayback(_ authorization: MusicQueueAuthorization) -> NativeMusicAudioCacheReader? {
         lock.lock()
-        guard !cancelled, !sealed, !published, confirmedAt != nil else { lock.unlock(); return nil }
+        guard !cancelled, !published, confirmedAt != nil else { lock.unlock(); return nil }
         playbackAuthorization = authorization
         readerRetired = false
         readerGeneration &+= 1
         let generation = readerGeneration
         lock.unlock()
-        observePlayback(authorization)
+        observePlayback(authorization, generation: generation)
         notifyChanges()
-        return NativeMusicAudioCacheReader(sink: self, generation: generation)
+        return NativeMusicAudioCacheReader(sink: self, generation: generation, authorization: authorization)
     }
 
-    func observePlayback(_ authorization: MusicQueueAuthorization) {
+    func observePlayback(_ authorization: MusicQueueAuthorization, generation: UInt64 = 0) {
         let task = Task { [weak self] in
             for await _ in authorization.revocations() {
                 guard let self, !Task.isCancelled else { return }
-                _ = self.retireIfIncomplete()
+                _ = self.retireIfIncomplete(generation: generation)
                 return
             }
         }

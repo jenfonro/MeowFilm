@@ -29,6 +29,15 @@ actor PanSettingsStore {
         }
     }
 
+    func editableCredentials(for provider: PanProviderID) async throws -> [String: String] {
+        let record = try await readMap()[provider.rawValue]
+        let definition = PanProvider.all.first { $0.id == provider }!
+        return Dictionary(uniqueKeysWithValues: definition.credentialFields.compactMap { field in
+            guard let value = Self.fieldValue(record, field)?.stringValue else { return nil }
+            return (field.rawValue, value)
+        })
+    }
+
     func replace(_ provider: PanProviderID, credentials: RuntimeValue) async throws -> PanAccount {
         guard let supplied = credentials.objectValue else { throw RuntimeHTTPError.remote("INVALID_REQUEST") }
         guard let definition = PanProvider.all.first(where: { $0.id == provider }) else {

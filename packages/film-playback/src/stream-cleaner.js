@@ -480,7 +480,7 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
 
   const owners = new Map(), sockets = new Set(), active = new Set();
   const agents = { 'http:': new http.Agent({ keepAlive: true }), 'https:': new https.Agent({ keepAlive: true }) };
-  let server, starting, closing, closed = false, origin;
+  let server, starting, closing, rebinding, closed = false, origin;
 
   function trackOperation(owner, response) {
     const controller = new AbortController();
@@ -502,7 +502,8 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
     return work;
   }
 
-  async function start() {
+  async function start(rebindingOwner = false) {
+    if (rebinding && !rebindingOwner) await rebinding;
     if (closed) throw failure('MEDIA_CLOSED');
     if (!starting) {
       const instance = http.createServer({ requestTimeout: 0, keepAliveTimeout: 0, headersTimeout: 0 }, (request, response) => { void handle(request, response); });
@@ -521,6 +522,27 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
     }
     await starting;
     if (closed) throw failure('MEDIA_CLOSED');
+  }
+
+  async function rebind() {
+    if (closed) throw failure('MEDIA_CLOSED');
+    if (rebinding) return rebinding;
+    rebinding = (async () => {
+      const shouldListen = Boolean(server || starting);
+      if (starting) await starting.catch(() => {});
+      const previous = server;
+      server = undefined;
+      starting = undefined;
+      origin = undefined;
+      await Promise.all([...owners.values()].map(revoke));
+      for (const socket of sockets) socket.destroy();
+      if (previous?.listening) {
+        await new Promise(resolve => previous.close(() => resolve())).catch(() => {});
+      }
+      if (shouldListen && !closed) await start(true);
+    })();
+    try { await rebinding; }
+    finally { rebinding = undefined; }
   }
 
   function refresh(_owner) {}
@@ -949,6 +971,7 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
 
   return {
     cleanPlayPayload,
+    rebind,
     diagnostics() { return { closed, listening: Boolean(server?.listening), activeOwners: owners.size, activeStreams: active.size }; },
     async invalidate(predicate) {
       if (typeof predicate !== 'function') throw failure('MEDIA_INVALID_PREDICATE');
@@ -957,6 +980,7 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
     close() {
       if (!closing) closing = (async () => {
         closed = true;
+        if (rebinding) await rebinding.catch(() => {});
         if (starting) await starting.catch(() => {});
         await Promise.all([...owners.values()].map(revoke));
         for (const agent of Object.values(agents)) agent.destroy();

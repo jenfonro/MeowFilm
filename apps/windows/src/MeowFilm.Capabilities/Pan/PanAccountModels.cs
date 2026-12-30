@@ -31,7 +31,6 @@ public sealed class PanCredentialField(string id)
         _ => throw new BridgeException("INVALID_RESPONSE")
     };
     public bool IsNumber => Id is "refreshedAt";
-    public bool IsSecret => Id is "cookie" or "password" or "authorization";
     public bool IsUserEditable => Id is not "refreshedAt";
 
     internal object Parse(string text)

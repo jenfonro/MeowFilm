@@ -21,7 +21,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     private readonly ConcurrentDictionary<Task, byte> probes = new();
     private readonly ConcurrentDictionary<Task, (string Provider, string Platform)> candidateWork = new();
     private readonly ConcurrentDictionary<Task, byte> discoveries = new();
-    private readonly ConcurrentDictionary<Task, byte> streams = new();
+    private readonly ConcurrentDictionary<Task, MusicAudioFileCache.PreparedFile> streams = new();
     private readonly ConcurrentDictionary<(string Key, bool Cached), byte> rejected = new();
     private readonly ConcurrentDictionary<string, byte> excludedSourceKeys = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> excludedProviders = new(StringComparer.Ordinal);
@@ -84,7 +84,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal void TrackStream(MusicAudioFileCache.PreparedFile value)
     {
         var work = value.Work;
-        streams.TryAdd(work, 0);
+        streams.TryAdd(work, value);
         _ = work.ContinueWith(t => { streams.TryRemove(work, out _); _ = t.Exception; }, TaskScheduler.Default);
     }
     internal void Reject(ResolvedMusic media)
@@ -327,7 +327,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
         await DrainSetAsync(discoveries.Keys);
         await DrainSetAsync(probes.Keys);
         await DrainSetAsync(candidateWork.Keys);
-        await DrainSetAsync(streams.Keys);
+        await DrainSetAsync(streams.Where(pair => pair.Value.Speculative || pair.Key.IsCompleted).Select(pair => pair.Key));
         if (failures.Count == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
         if (failures.Count > 1) throw new AggregateException(failures);
     }

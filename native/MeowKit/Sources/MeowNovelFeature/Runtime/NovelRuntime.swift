@@ -28,7 +28,8 @@ public actor NovelRuntime {
         activityHandler = handler; handler?(!activeCalls.isEmpty)
     }
     public func call(_ operation: String, _ parameters: RuntimeValue = .object([:]),
-                     timeout: RuntimeCallTimeout = .standard) async throws -> RuntimeValue {
+                     timeout: RuntimeCallTimeout = .standard,
+                     channel: RuntimeHTTPChannel = .rpc) async throws -> RuntimeValue {
         let releasing = operation == "library.releaseImage"
         let reference = parameters["reference"].string
         if releasing, let reference {
@@ -40,7 +41,7 @@ public actor NovelRuntime {
         let id = UUID(), connection = connection
         let task = Task {
             let value = try await connection().call(module: .source, operation: operation, parameters: parameters,
-                                                    timeout: timeout)
+                                                    timeout: timeout, channel: channel)
             // Once HTTP has returned an accepted receipt, the lease must become
             // owned before cancellation or close can discard the caller.
             if operation == "library.image", let reference = value["reference"].string { references.insert(reference) }
@@ -203,12 +204,15 @@ public struct NovelSourceClient: Sendable {
     }
     public func readImage(source: NovelSource, book: NovelBook, url: String, kind: String) async throws -> Data {
         let receipt = try await runtime.call("library.image", .object(["installationId": .string(source.id),
-            "revision": .number(Double(source.revision)), "url": .string(url), "bookUrl": .string(book.bookUrl), "kind": .string(kind)]))
+            "revision": .number(Double(source.revision)), "url": .string(url), "bookUrl": .string(book.bookUrl), "kind": .string(kind)]),
+            channel: .image)
         guard let reference = receipt["reference"].string else { throw NovelError.invalidResponse }
         var release: Task<RuntimeValue, Error>?
         let result: Result<Data, Error>
         do {
-            defer { release = Task { try await runtime.call("library.releaseImage", .object(["reference": .string(reference)])) } }
+            defer { release = Task {
+                try await runtime.call("library.releaseImage", .object(["reference": .string(reference)]), channel: .image)
+            } }
             do { result = .success(try await runtime.image(reference)) }
             catch { result = .failure(error) }
         }

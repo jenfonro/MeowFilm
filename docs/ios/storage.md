@@ -54,7 +54,7 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 
 ### 小说端侧扩展与设置交换
 
-永久库中，`ios_novel_preferences` 保存首次打开失败自动换源偏好，`ios_novel_search_purify_rules` 保存有序搜索净化规则，`ios_novel_reading_extras` 保存亮度、配色、上下边距、动画时长、自动阅读和点击区域模式，`ios_novel_click_area_actions` 按模式与区域记录动作。`ios_novel_progress_extras` 以书籍身份关联共享进度，保存行内偏移比例与标题区标记，随进度删除。
+永久库中，`ios_novel_preferences` 保存首次打开失败自动换源偏好及默认 64 的小说专属 `search_concurrency`，`ios_novel_search_purify_rules` 保存有序搜索净化规则，`ios_novel_reading_extras` 保存亮度、配色、上下边距、动画时长、自动阅读和点击区域模式，`ios_novel_click_area_actions` 按模式与区域记录动作。`ios_novel_progress_extras` 以书籍身份关联共享进度，保存行内偏移比例与标题区标记，随进度删除。
 
 整机设置通过 `ios.novelExtras` 交换阅读扩展、点击区域动作、`autoSwitchSource` 与 `searchPurifyRules`，不把阅读进度作为偏好导出。导入时，范围在 100 至 900 的 `fontWeight` 优先于 `novel.reading.bold`；仅含端侧扩展的文件也可更新对应设置。导入后按涉及的领域刷新本地模型。
 
@@ -84,7 +84,7 @@ JSON 的交换用途与内部关系持久化边界遵循[共享 SQLite 契约](.
 
 ## iOS 专属 Schema 与故障边界
 
-`ios_film_player_preferences.video_scale` 取 `fit`、`fill` 或 `stretch`，并以 `CHECK` 约束保存；`ios_music_sync_selections` 的 `overwrite_favorites_digest` 与 `overwrite_playlists_digest` 分别记录收藏和歌单的一次性覆盖摘要，`approved_confirmation_token` 按平台行绑定账号与作用域。`ios_music_sync_state.confirmation_*` 保存当前单槽待确认信息；围栏 `from_overwrite` 区分需结算后关闭通道的覆盖写。主动修复清空覆盖摘要、待确认信息及各平台批准令牌。iOS 专属表的关系、部分唯一索引、过期／淘汰索引和 `#RRGGBB` 文本值域均在当前 v1 Schema 中一次性声明，生成 SQL 与资源镜像保持一致，不提供旧格式兼容。
+`ios_film_player_preferences.video_scale` 取 `fit`、`fill` 或 `stretch`，`auto_picture_in_picture` 为默认 `0` 的布尔开关，并以 `CHECK` 约束保存；`ios_music_sync_selections` 的 `overwrite_favorites_digest` 与 `overwrite_playlists_digest` 分别记录收藏和歌单的一次性覆盖摘要，`approved_confirmation_token` 按平台行绑定账号与作用域。`ios_music_sync_state.confirmation_*` 保存当前单槽待确认信息；围栏 `from_overwrite` 区分需结算后关闭通道的覆盖写。主动修复清空覆盖摘要、待确认信息及各平台批准令牌。iOS 专属表的关系、部分唯一索引、过期／淘汰索引和 `#RRGGBB` 文本值域均在当前 v1 Schema 中一次性声明，生成 SQL 与资源镜像保持一致，不提供旧格式兼容。
 
 `commitOwnerRevision` 在事务内以 `WHERE revision = ?` 执行 CAS，校验整数溢出并在冲突时返回真实错误；`SQLiteDebugQuery` 仅接受 `sqlite3_stmt_readonly` 判定为只读的语句。`PlaybackVolumeStore.onPersistenceError` 将音量持久化失败交给装配层通知，不把内存音量伪装为已保存值。
 

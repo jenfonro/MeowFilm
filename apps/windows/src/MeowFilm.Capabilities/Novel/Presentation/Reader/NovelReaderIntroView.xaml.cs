@@ -17,6 +17,7 @@ public sealed partial class NovelReaderIntroView : UserControl
     private NovelBook? displayed;
     private string? displayedLatest;
     private string[] displayedTags = [];
+    private string[] displayedCoverCandidates = [];
     private int displayedChapterCount;
     private bool subscribedLibrary;
     private bool detached;
@@ -161,8 +162,13 @@ public sealed partial class NovelReaderIntroView : UserControl
             : session.Chapters.LastOrDefault(c => !c.IsVolume)?.Name ?? "";
         string[] tags = book.ExtractTags();
 
+        var coverCandidates = new[] { book, session.OpenRequest.FallbackCoverBook }
+            .OfType<NovelBook>()
+            .Select(candidate => NovelSourceService.BuildCoverAddress(candidate.InstallationId, candidate.Revision, candidate.CoverUrl, candidate.BookUrl))
+            .Where(address => address.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
         bool contentChanged = displayed is null
             || !displayed.ContentEquals(book)
+            || !displayedCoverCandidates.SequenceEqual(coverCandidates, StringComparer.Ordinal)
             || displayedLatest != latest
             || displayedChapterCount != session.Chapters.Count
             || !displayedTags.SequenceEqual(tags, StringComparer.Ordinal);
@@ -170,11 +176,13 @@ public sealed partial class NovelReaderIntroView : UserControl
         if (contentChanged)
         {
             displayed = book;
+            displayedCoverCandidates = coverCandidates;
             displayedLatest = latest;
             displayedTags = tags;
             displayedChapterCount = session.Chapters.Count;
             Cover.DisplayIdentity = book.SourceIdentity;
             Cover.Address = NovelSourceService.BuildCoverAddress(book.InstallationId, book.Revision, book.CoverUrl, book.BookUrl);
+            Cover.PosterCandidates = coverCandidates;
             NameText.Text = book.Name;
             AuthorText.Text = string.IsNullOrWhiteSpace(book.Author) ? "未知作者" : book.Author;
             LatestText.Text = latest;

@@ -345,6 +345,14 @@ public final class NovelDiscoverySession: ObservableObject {
     }
 
     static func errorText(_ error: Error) -> String {
+        let code: String?
+        if let runtime = error as? RuntimeHTTPError, case .remote(let value) = runtime { code = value }
+        else if let novel = error as? NovelError, case .ruleExecution(let value) = novel { code = value }
+        else { code = nil }
+        if let code {
+            DebugRuntime.log(.novel, sub: "source", event: "request.failed", level: .warn,
+                             data: .object(["code": .string(code)]))
+        }
         if error is URLError || (error as? NovelError) == .invalidResponse { return "请求书源失败" }
         switch error as? RuntimeHTTPError {
         case .remote("WEB_INTERACTION_REQUIRED"): return "书源需要网页验证"

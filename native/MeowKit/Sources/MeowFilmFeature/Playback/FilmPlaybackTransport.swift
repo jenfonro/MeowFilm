@@ -169,4 +169,5 @@ extension FilmPlaybackError {
         if error is CancellationError { return .init(code: "CANCELLED") }
         return .init(code: defaultCode)
     }
+    public static func isStaleSession(_ error: Error) -> Bool { from(error).code == "STALE_SESSION" }
 }

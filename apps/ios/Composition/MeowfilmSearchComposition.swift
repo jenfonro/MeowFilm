@@ -16,7 +16,7 @@ enum MeowfilmSearchComposition {
     }
 
     static func novelCategory(feature: NovelFeature, themeProvider: any PageThemeProviding,
-                              select: @escaping (NovelBook) -> Void) -> SearchResultCategory {
+                              select: @escaping (NovelReaderOpenRequest) -> Void) -> SearchResultCategory {
         SearchResultCategory(target: novel) {
             let content = NovelSearchResultsContent(feature: feature, themeProvider: themeProvider)
             content.onSelect = select; return content

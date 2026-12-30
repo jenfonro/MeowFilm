@@ -261,10 +261,12 @@ export class CatRuntime {
     finally { this.gatewayPending = null; }
   }
   async rebindGateway() {
-    if (this.closed || !this.server) return;
+    if (this.closed) return;
     if (this.gatewayPending) await this.gatewayPending;
-    if (this.closed || !this.server) return;
-    this.gatewayPending = (async () => {
+    if (this.closed) return;
+    const enabled = this.settings.read().scripts.filter(script => script.enabled);
+    if (!this.server && enabled.length === 0) return;
+    const pending = (async () => {
       const previous = this.server;
       const configuredPort = this.settings?.value?.port ?? 0;
       if (previous) {
@@ -279,9 +281,15 @@ export class CatRuntime {
       }
       this.server = candidate;
       this.aggregatePort = candidate.address().port;
+      const next = this.settings.read();
+      this.publishSettingsSnapshot(next);
     })();
-    try { await this.gatewayPending; }
-    finally { this.gatewayPending = null; }
+    this.gatewayPending = pending;
+    try { await pending; }
+    finally { if (this.gatewayPending === pending) this.gatewayPending = null; }
+    const currentEnabled = this.settings.read().scripts.filter(script => script.enabled);
+    await Promise.allSettled(currentEnabled.map(script => this.restart(script.installationId)));
+    this.notifyStateChanged();
   }
   workerSession(input) {
     const candidate = new WorkerSession({

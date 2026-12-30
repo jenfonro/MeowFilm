@@ -15,6 +15,7 @@ public partial class CatalogCard : UserControl
     public string CardId => Item?.Id ?? "";
     public string CardTitle => Item?.Title ?? "";
     public string PosterAddress => Item?.Poster ?? "";
+    public IReadOnlyList<string> PosterCandidates => Item?.PosterCandidates ?? [];
     public Visibility PlayMarkVisibility => Item?.ShowPlayMark == true ? Visibility.Visible : Visibility.Collapsed;
     public string CardScore => Item?.Score ?? "";
     public Visibility ScoreBadgeVisibility => Item?.HasScore == true ? Visibility.Visible : Visibility.Collapsed;
@@ -82,6 +83,8 @@ public partial class CatalogCard : UserControl
                 UpdateTitleToolTip();
                 break;
             case nameof(ICatalogCardDisplay.Poster):
+            case nameof(ICatalogCardDisplay.PosterCandidates):
+                Poster.PosterCandidates = item.PosterCandidates;
                 Poster.Address = item.Poster;
                 break;
             case nameof(ICatalogCardDisplay.Score):

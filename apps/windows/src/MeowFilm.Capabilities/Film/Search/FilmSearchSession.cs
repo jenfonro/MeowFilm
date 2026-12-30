@@ -49,6 +49,14 @@ public sealed class FilmSearchSession
     internal bool Commanding { get; set; }
     internal bool Resuming { get; set; }
     internal bool Rebinding { get; private set; }
+    private bool staleReopenAttempted;
+    internal bool TryBeginStaleReopen()
+    {
+        if (staleReopenAttempted) return false;
+        staleReopenAttempted = true;
+        return true;
+    }
+    internal void StaleReopenSucceeded() => staleReopenAttempted = false;
     internal bool Retired { get; set; }
     internal Task? Releasing { get; set; }
     internal Task? Stopping { get; set; }
@@ -61,7 +69,7 @@ public sealed class FilmSearchSession
         Id = id;
     }
 
-    internal bool Apply(FilmSearchPreparedSnapshot snapshot, bool refresh = false)
+    internal bool Apply(FilmSearchPreparedSnapshot snapshot, bool refresh = false, bool opening = false)
     {
         Bind(snapshot);
         long sequence = snapshot.Sequence;
@@ -81,6 +89,7 @@ public sealed class FilmSearchSession
             ? FilmSearchChannelState.NoSources : snapshot.SitesState;
         MetadataState = snapshot.MetadataState; Loading = snapshot.Loading; HasMore = snapshot.HasMore;
         Items = next.Cards.Items; RawItems = next.RawCards.Items; Snapshot = snapshot.Snapshot; Error = "";
+        if (opening) StaleReopenSucceeded();
         Notify();
         return true;
     }

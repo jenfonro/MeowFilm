@@ -11,6 +11,10 @@ public sealed record ArtworkItemResource(string Slot, string Address, string Dis
 {
     public static IEnumerable<ArtworkItemResource> Cover(string? address, string displayIdentity = "") =>
         string.IsNullOrEmpty(address) ? [] : [new("cover", address, displayIdentity ?? "")];
+
+    public static IEnumerable<ArtworkItemResource> Cover(IEnumerable<string> addresses, string displayIdentity = "") =>
+        addresses.Where(address => !string.IsNullOrEmpty(address)).Distinct(StringComparer.Ordinal)
+            .Select(address => new ArtworkItemResource("cover", address, displayIdentity ?? ""));
 }
 
 /// <summary>Lightweight container-item lifecycle helper for virtualized ListViewBase artwork slots.</summary>
@@ -43,7 +47,7 @@ public sealed class ArtworkItemsScope
     private readonly long sourceCallback;
     private bool retired;
 
-    private sealed record RetainedSlot(string Address, string DisplayIdentity, ArtworkPixelTier Tier, IArtworkLease Lease);
+    private sealed record RetainedSlot(string Address, string[] PrecedingCandidates, string DisplayIdentity, ArtworkPixelTier Tier, IArtworkLease Lease);
 
     private sealed class Observation(INotifyPropertyChanged item, ArtworkItemResource[] resources)
     {
@@ -248,26 +252,47 @@ public sealed class ArtworkItemsScope
             }
         }
 
-        internal IArtworkLease? TryAcquireRetained(ArtworkService loader, string address, string displayIdentity, string slot, ArtworkPixelTier tier)
+        internal bool MatchesAnyResource(IReadOnlyList<string> addresses, string displayIdentity, string slot) =>
+            addresses.Any(address => MatchesResource(address, displayIdentity, slot));
+
+        internal IArtworkLease? TryAcquireRetained(ArtworkService loader, IReadOnlyList<string> candidates,
+            string displayIdentity, string slot, ArtworkPixelTier tier, out string? resolvedAddress,
+            out string[] precedingCandidates)
         {
-            if (!Current || !MatchesResource(address, displayIdentity, slot) || !owner.retained.TryGetValue(identity, out var slots) || !slots.TryGetValue(slot, out var retainedSlot)) return null;
-            if (retainedSlot.Address != address || retainedSlot.DisplayIdentity != displayIdentity || retainedSlot.Tier < tier)
+            resolvedAddress = null;
+            precedingCandidates = [];
+            if (!Current || !owner.retained.TryGetValue(identity, out var slots) || !slots.TryGetValue(slot, out var retainedSlot)) return null;
+            int index = -1;
+            for (int i = 0; i < candidates.Count; i++)
+                if (candidates[i] == retainedSlot.Address) { index = i; break; }
+            if (index < 0 || retainedSlot.DisplayIdentity != displayIdentity || retainedSlot.Tier < tier ||
+                !MatchesResource(retainedSlot.Address, displayIdentity, slot))
             {
-                retainedSlot.Lease.Dispose(); slots.Remove(slot); if (slots.Count == 0) owner.retained.Remove(identity); return null;
+                retainedSlot.Lease.Dispose(); slots.Remove(slot); if (slots.Count == 0) owner.retained.Remove(identity);
+                return null;
             }
+            bool newHigherPriorityCandidate = candidates.Take(index).Any(address => !retainedSlot.PrecedingCandidates.Contains(address, StringComparer.Ordinal));
+            if (newHigherPriorityCandidate) return null;
             var clone = loader.TryCloneLease(retainedSlot.Lease);
-            if (clone is null) { retainedSlot.Lease.Dispose(); slots.Remove(slot); if (slots.Count == 0) owner.retained.Remove(identity); }
+            if (clone is null)
+            {
+                retainedSlot.Lease.Dispose(); slots.Remove(slot); if (slots.Count == 0) owner.retained.Remove(identity);
+                return null;
+            }
+            resolvedAddress = retainedSlot.Address;
+            precedingCandidates = retainedSlot.PrecedingCandidates;
             return clone;
         }
 
-        internal void Retain(ArtworkService loader, IArtworkLease lease, string address, string displayIdentity, string slot, ArtworkPixelTier tier)
+        internal void Retain(ArtworkService loader, IArtworkLease lease, string address, IReadOnlyList<string> precedingCandidates,
+            string displayIdentity, string slot, ArtworkPixelTier tier)
         {
             if (!Current || !MatchesResource(address, displayIdentity, slot)) return;
             var clone = loader.TryCloneLease(lease);
             if (clone is null) return;
             if (!owner.retained.TryGetValue(identity, out var slots)) owner.retained.Add(identity, slots = []);
             if (slots.Remove(slot, out var previous)) previous.Lease.Dispose();
-            slots.Add(slot, new(address, displayIdentity, tier, clone));
+            slots.Add(slot, new(address, precedingCandidates.ToArray(), displayIdentity, tier, clone));
         }
 
         internal Task<IArtworkLease> AcquireAsync(ArtworkService loader, string address, string displayIdentity, string slot, CancellationToken token, ArtworkPixelTier tier = ArtworkPixelTier.Regular)

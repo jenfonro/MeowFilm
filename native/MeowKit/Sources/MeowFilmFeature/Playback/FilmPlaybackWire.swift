@@ -96,6 +96,7 @@ public struct FilmEntry: Hashable, Codable, Sendable {
     public let title: String
     public let subtitle: String
     public let poster: String
+    public let posters: [String]
     public let backdrop: String
     public let score: String
     public let textBadge: String
@@ -110,7 +111,7 @@ public struct FilmEntry: Hashable, Codable, Sendable {
     public let siteEntry: FilmSiteEntryRef?
 
     public init(targetId: String, keyword: String, title: String, subtitle: String = "",
-                poster: String = "", backdrop: String = "", score: String = "",
+                poster: String = "", posters: [String] = [], backdrop: String = "", score: String = "",
                 textBadge: String = "", siteLabel: String = "", kind: FilmItemKind? = nil,
                 year: Int? = nil, season: Int? = nil, episode: Int? = nil, seasonHint: Int? = nil,
                 tmdb: FilmTmdbRef? = nil, douban: FilmDoubanRef? = nil, siteEntry: FilmSiteEntryRef? = nil) {
@@ -119,6 +120,7 @@ public struct FilmEntry: Hashable, Codable, Sendable {
         self.title = title
         self.subtitle = subtitle
         self.poster = poster
+        self.posters = posters.isEmpty ? (poster.isEmpty ? [] : [poster]) : posters
         self.backdrop = backdrop
         self.score = score
         self.textBadge = textBadge
@@ -178,6 +180,7 @@ public struct FilmEntry: Hashable, Codable, Sendable {
             title: titleText,
             subtitle: fields["subtitle"]?.filmRuleDisplayText ?? "",
             poster: fields["poster"]?.filmRuleDisplayText ?? "",
+            posters: fields["posters"]?.arrayValue?.compactMap(\.filmText) ?? [],
             backdrop: fields["backdrop"]?.filmRuleDisplayText ?? "",
             score: fields["score"]?.filmRuleDisplayText ?? "",
             textBadge: fields["textBadge"]?.filmRuleDisplayText ?? "",
@@ -200,6 +203,7 @@ public struct FilmEntry: Hashable, Codable, Sendable {
             "title": .string(title),
             "subtitle": .string(subtitle),
             "poster": .string(poster),
+            "posters": .array(posters.map(RuntimeValue.string)),
             "backdrop": .string(backdrop),
             "score": .string(score),
             "textBadge": .string(textBadge),

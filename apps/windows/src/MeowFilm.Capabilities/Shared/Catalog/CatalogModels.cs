@@ -91,6 +91,7 @@ public interface ICatalogCardDisplay
     string Id { get; }
     string Title { get; }
     string Poster { get; }
+    IReadOnlyList<string> PosterCandidates => string.IsNullOrWhiteSpace(Poster) ? [] : [Poster];
     string Score { get; }
     bool HasScore { get; }
     string TextBadge { get; }
@@ -100,7 +101,7 @@ public interface ICatalogCardDisplay
     bool ShowTruncatedTitleToolTip => false;
     bool ShowPlayMark { get; }
     IEnumerable<MeowFilm.Desktop.Artwork.ArtworkItemResource> ArtworkResources =>
-        MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(Poster, Id);
+        MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(PosterCandidates, Id);
     bool HasSameDisplay(ICatalogCardDisplay other);
 }
 

@@ -19,7 +19,7 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     public override var usesPageHeader: Bool { false }
     public var controller: UIViewController { self }
     public var trailingAccessoryView: UIView? { accessory }
-    public var onSelect: ((NovelBook) -> Void)?
+    public var onSelect: ((NovelReaderOpenRequest) -> Void)?
     public private(set) var session: NovelSearchSession?
     private let feature: NovelFeature
     private let layout = UICollectionViewFlowLayout()
@@ -29,6 +29,7 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     private lazy var accessory = UIStackView(arrangedSubviews: [sources, rawLabel, rawSwitch])
     private let emptyLabel = UILabel(), spinner = UIActivityIndicatorView(style: .medium)
     private var subscription: AnyCancellable?
+    private var stateSubscription: AnyCancellable?
     private var queryTask: Task<Void, Never>?
     private var keyword = ""
     private var paginationHeld = true, showsFooter = false
@@ -78,8 +79,7 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collection) { [weak self] grid, path, id in
             let cell = grid.dequeueReusableCell(withReuseIdentifier: "card", for: path) as! PosterCatalogCell
             guard let self, let card = projection[id] else { return cell }
-            var posterOwner = card.candidates.first(where: { $0.coverUrl == card.poster }) ?? card.primaryBook
-            posterOwner.coverUrl = card.poster
+            let posterOwner = card.candidates.first(where: { $0.coverUrl == card.poster }) ?? card.primaryBook
             let artwork = NovelHomeViewController.makePosterCard(posterOwner, feature: feature).artwork
             let label = [card.subtitle, card.author].filter { !$0.isEmpty }.joined(separator: " · ")
             cell.configure(card: .init(id: id, title: card.title, textBadge: card.badge, label: label,
@@ -98,7 +98,10 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
             guard let self, let path = collection.indexPathForItem(at: point), let id = dataSource.itemIdentifier(for: path),
                   let card = projection[id], card.candidates.count > 1 else { return nil }
             return PageMenu(items: card.candidates.map { candidate in
-                PageMenuItem(title: self.feature.sources.first { $0.id == candidate.installationId }?.name ?? candidate.installationId) { [weak self] in self?.onSelect?(candidate) }
+                PageMenuItem(title: self.feature.sources.first { $0.id == candidate.installationId }?.name ?? candidate.installationId) { [weak self] in
+                    guard let self else { return }
+                    self.onSelect?(self.readerOpenRequest(for: card, selectedBook: candidate))
+                }
             })
         }
         applyTheme(theme); render()
@@ -120,10 +123,13 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
                 subscription = Publishers.MergeMany([
                     session.$cards.map { _ in () }.eraseToAnyPublisher(),
                     session.$rawMode.map { _ in () }.eraseToAnyPublisher(),
-                    session.$states.map { _ in () }.eraseToAnyPublisher(),
                     session.$loading.map { _ in () }.eraseToAnyPublisher(),
                     session.$error.map { _ in () }.eraseToAnyPublisher()
                 ]).receive(on: RunLoop.main).sink { [weak self] in self?.render() }
+                stateSubscription = session.$states.receive(on: RunLoop.main).sink { [weak self] states in
+                    self?.updateSourceProgress(states)
+                }
+                updateSourceProgress(session.states)
                 render()
             } catch {
                 guard let self, !Task.isCancelled else { return }
@@ -139,15 +145,17 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
         for case let cell as PosterCatalogCell in collection.visibleCells { cell.resumePendingLoad() }
     }
     public override func pageDidBecomeVisible() {
-        if !keyword.isEmpty { submit(keyword) }
+        if !keyword.isEmpty {
+            if let session { session.resume() } else { submit(keyword) }
+        }
     }
-    public override func pageDidBecomeHidden() { if !isCoveredByOwnedNovelWeb(feature) && !isCoveredByImmersiveReader { cancel() } }
+    public override func pageDidBecomeHidden() { if !isCoveredByOwnedNovelWeb(feature) && !isCoveredByImmersiveReader { session?.suspend() } }
     public override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if !isCoveredByOwnedNovelWeb(feature) && !isCoveredByImmersiveReader { cancel() }
+        if !isCoveredByOwnedNovelWeb(feature) && !isCoveredByImmersiveReader { session?.suspend() }
     }
     public func cancel() {
-        subscription = nil; queryTask?.cancel(); queryTask = nil
+        subscription = nil; stateSubscription = nil; queryTask?.cancel(); queryTask = nil
         session?.detach(); session = nil; paginationHeld = true
     }
     public func close() { cancel(); keyword = "" }
@@ -162,8 +170,6 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     private func render() {
         guard isViewLoaded, dataSource != nil else { return }
         let states = session?.states ?? []
-        let done = states.filter { $0.status != .idle && $0.status != .loading }.count
-        sources.text = "书源 \(done)/\(states.count)"
         rawSwitch.isEnabled = session != nil; rawSwitch.isOn = session?.rawMode ?? false
         let loading = queryTask != nil || session?.loading == true
         if rows.isEmpty && loading {
@@ -190,6 +196,12 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
             (parent as? PageViewController ?? self).enqueueError(error)
         }
     }
+    private func updateSourceProgress(_ states: [NovelSearchSourceState]) {
+        sources.isHidden = states.isEmpty
+        let done = states.filter { $0.status != .idle && $0.status != .loading }.count
+        sources.text = states.isEmpty ? nil : "书源 \(done)/\(states.count)"
+        sources.textColor = UIColor(theme.ink)
+    }
     public func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
                                sizeForItemAt indexPath: IndexPath) -> CGSize {
         let width = max(1, floor((collectionView.bounds.width - 32 - 2 * PosterCatalogMetrics.spacing) / 3))
@@ -197,7 +209,12 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     }
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard let id = dataSource.itemIdentifier(for: indexPath), let card = projection[id] else { return }
-        onSelect?(card.primaryBook)
+        onSelect?(readerOpenRequest(for: card))
+    }
+    func readerOpenRequest(for card: NovelSearchCard, selectedBook: NovelBook? = nil) -> NovelReaderOpenRequest {
+        let book = selectedBook ?? card.primaryBook
+        let posterOwner = card.candidates.first { !$0.coverUrl.isEmpty && $0.coverUrl == card.poster }
+        return NovelReaderOpenRequest(book: book, fallbackCoverBook: posterOwner == book ? nil : posterOwner)
     }
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { paginationHeld = false }
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {

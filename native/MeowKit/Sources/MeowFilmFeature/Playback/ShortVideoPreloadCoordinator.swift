@@ -29,13 +29,14 @@ public final class ShortVideoPreloadCoordinator {
     private let media: FilmPlaybackMedia
     private var warmSlots: [String: PlaybackVideoLease.WarmSlot] = [:]
     private var neighborIDs: [Int: String] = [:]
+    private var anchorOccurrenceID: String?
 
     public init(cache: ShortVideoEpisodeCache, media: FilmPlaybackMedia,
                 neighborProvider: (any NeighborPreResolveProvider)? = nil) {
         self.cache = cache; self.media = media; self.neighborProvider = neighborProvider
     }
 
-    public func prewarm(_ neighbor: FilmPrefetchedNeighbor, fallbackTitle: String,
+    public func prewarm(_ neighbor: FilmPrefetchedNeighbor, fallbackTitle: String, direction: Int,
                         model: FilmPlaybackModel) async throws -> PlaybackVideoLease.WarmSlot {
         let payload: FilmPlayPayload
         if let cached = cache.payload(for: neighbor.occurrenceID) { payload = cached }
@@ -59,6 +60,7 @@ public final class ShortVideoPreloadCoordinator {
                     input: input,
                     sessionID: neighbor.sessionID,
                     occurrenceID: neighbor.occurrenceID,
+                    direction: direction,
                     model: model,
                     receive: { _ in }
                 )
@@ -79,9 +81,11 @@ public final class ShortVideoPreloadCoordinator {
         isCurrentAnchor: @MainActor () -> Bool,
         onSlotReady: @MainActor () -> Void
     ) async {
-        neighborIDs = neighborIDs.filter { _, id in
-            id != resolution.occurrenceID && warmSlots[id] != nil
+        if anchorOccurrenceID != resolution.occurrenceID {
+            neighborIDs.removeAll()
+            anchorOccurrenceID = resolution.occurrenceID
         }
+        await pruneOutsideNeighbors()
         guard let provider = neighborProvider else { return }
         for direction in [1, -1] {
             guard !Task.isCancelled, isCurrentAnchor() else { return }
@@ -105,7 +109,7 @@ public final class ShortVideoPreloadCoordinator {
                 guard !Task.isCancelled, isCurrentAnchor() else { return }
                 guard neighbor.sessionID == resolution.sessionID else { continue }
                 if warmSlots[neighbor.occurrenceID] == nil {
-                    let slot = try await prewarm(neighbor, fallbackTitle: fallbackTitle, model: model)
+                    let slot = try await prewarm(neighbor, fallbackTitle: fallbackTitle, direction: direction, model: model)
                     if Task.isCancelled || !isCurrentAnchor() {
                         warmSlots.removeValue(forKey: neighbor.occurrenceID)
                         try? await media.releaseWarmSlot(slot)
@@ -117,9 +121,9 @@ public final class ShortVideoPreloadCoordinator {
                 onSlotReady()
             } catch {
                 if FilmPlaybackError.isCancelled(error) { return }
-                continue
             }
         }
+        await pruneOutsideNeighbors()
     }
 
     public func hasWarmSlot(_ occurrenceID: String) -> Bool { warmSlots[occurrenceID] != nil }
@@ -139,11 +143,19 @@ public final class ShortVideoPreloadCoordinator {
         neighborIDs = neighborIDs.filter { $0.value != occurrenceID }
         do {
             let outcome = try await media.promoteWarmSlot(slot, paused: paused, receive: receive)
-            if let retained = outcome.retainedPrevious {
-                warmSlots[retained.occurrenceID] = retained.slot
-                neighborIDs[previousOffset] = retained.occurrenceID
+            if outcome.promoted {
+                anchorOccurrenceID = occurrenceID
+                neighborIDs.removeAll()
+                if let retained = outcome.retainedPrevious {
+                    if let replaced = warmSlots.updateValue(retained.slot, forKey: retained.occurrenceID) {
+                        try? await media.releaseWarmSlot(replaced)
+                    }
+                    neighborIDs[previousOffset] = retained.occurrenceID
+                }
+                await pruneOutsideNeighbors()
+            } else {
+                try? await media.releaseWarmSlot(slot)
             }
-            await pruneOutsideNeighbors()
             return outcome.promoted
         } catch {
             try? await media.releaseWarmSlot(slot)
@@ -151,19 +163,16 @@ public final class ShortVideoPreloadCoordinator {
         }
     }
 
-    public func retainCurrent(for occurrenceID: String, offset: Int) {
-        guard warmSlots[occurrenceID] == nil, let slot = media.suspendActiveToWarmSlot() else { return }
-        warmSlots[occurrenceID] = slot
-        neighborIDs[offset] = occurrenceID
-    }
-
     public func releaseOutsideWindow(keeping occurrenceIDs: Set<String>) async throws {
         let stale = warmSlots.filter { !occurrenceIDs.contains($0.key) }
-        for (id, slot) in stale {
-            try await media.releaseWarmSlot(slot)
-            warmSlots.removeValue(forKey: id)
-        }
+        for id in stale.keys { warmSlots.removeValue(forKey: id) }
         neighborIDs = neighborIDs.filter { occurrenceIDs.contains($0.value) }
+        var failure: Error?
+        for slot in stale.values {
+            do { try await media.releaseWarmSlot(slot) }
+            catch { if failure == nil { failure = error } }
+        }
+        if let failure { throw failure }
     }
 
     private func pruneOutsideNeighbors() async {
@@ -182,9 +191,11 @@ public final class ShortVideoPreloadCoordinator {
     }
 
     public func close() async throws {
-        neighborIDs.removeAll()
-        for slot in warmSlots.values { try await media.releaseWarmSlot(slot) }
-        warmSlots.removeAll()
+        do { try await releaseOutsideWindow(keeping: []) }
+        catch {
+            try? cache.close()
+            throw error
+        }
         try cache.close()
     }
 }
