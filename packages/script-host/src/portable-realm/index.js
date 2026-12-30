@@ -63,11 +63,12 @@ export function createCommonScope(metadata = {}) {
 export function publishResult(id, value) {
     let result;
     try { result = transfer(value, true); }
-    catch (failure) { call('result', id, false, errorCode(failure)); return; }
+    catch (failure) { call('result', id, false, errorCode(failure)).catch(() => {}); return; }
     // Result normalization already produced a data tree. Only the native
     // boundary still needs to validate its scalars and snapshot byte leaves.
-    try { bridge('bridge', ['result', id, true, result]); }
-    catch (failure) { call('result', id, false, failure?.code || 'SCRIPT_EXCEPTION'); }
+    bridge('result', id, true, result).catch(failure => {
+      call('result', id, false, failure?.code || 'SCRIPT_EXCEPTION').catch(() => {});
+    }).catch(() => {});
   }
 export function hydrateValue(taskId, value) {
     const frames = [];

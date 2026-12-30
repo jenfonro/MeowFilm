@@ -12,6 +12,7 @@ namespace MeowFilm.Capabilities;
 /// <summary>Current lyric presentation, local edits, preview and timing. The application owns online reads.</summary>
 public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
 {
+    public sealed record LyricCandidate(string SourceKey, string Label, bool HasKaraoke, bool IsCurrent);
     private sealed class LyricRowCollection : ObservableCollection<MusicLyricRow>
     {
         internal void ReplaceAll(IReadOnlyList<MusicLyricRow> rows)
@@ -26,10 +27,12 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     private readonly MusicLocalLyricsService local;
     private readonly MusicPreferencesService preferences;
     private readonly OwnerDispatcher dispatcher;
-    private sealed record LyricRead(SongRow Song, string? Source, string Policy);
+    private sealed record LyricRead(SongRow Song, string? Source, string? ProviderLabel, string Policy);
     private LyricRead? selected;
     private readonly ConcurrentDictionary<Task, byte> reads = new();
     private MusicLyricSourceRow? selectedSource;
+    private string? activeSourceKey;
+    private string activeProviderLabel = "";
     private MusicLyricRow? preview;
     private Task? loading;
     private int restoringCount;
@@ -52,6 +55,7 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
         this.playback = playback; this.application = application; this.local = local;
         this.preferences = preferences; this.dispatcher = dispatcher;
         playback.CurrentChanged += CurrentChanged; playback.Clock.PropertyChanged += ClockChanged; playback.PropertyChanged += PlaybackChanged;
+        playback.Started += PlaybackStarted;
         preferences.MetadataPolicyChanged += PolicyChanged; preferences.OnlineSettingsChanged += OnlineChanged;
         preferences.ShowTranslationChanged += ShowTranslationChanged;
         local.LocalLyricsChanged += LocalChanged;
@@ -87,6 +91,14 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     public bool CanConfirmLyricPreview => HasLyricPreview && playback.CanSeek;
     public string LyricPreviewTime => preview is null ? "" : MusicPlaybackClock.FormatClock(Math.Max(0, preview.Time + offset));
     public bool CanToggleDesktopLyrics => Desktop?.CanToggle == true;
+    public async Task<IReadOnlyList<LyricCandidate>> GetCandidatesAsync()
+    {
+        if (playback.CurrentSong is not { } song) return [];
+        var candidates = await application.GetCandidatesAsync(song.Record);
+        if (!ReferenceEquals(playback.CurrentSong, song)) return [];
+        return candidates.Select(item => new LyricCandidate(item.SourceKey, item.ProviderLabel, item.HasKaraoke,
+            activeSourceKey == item.SourceKey && activeProviderLabel == item.ProviderLabel)).ToArray();
+    }
     public bool IsDesktopLyricsOpen => Desktop?.IsOpen == true;
     public string DesktopLyricsLabel => IsDesktopLyricsOpen ? "关闭桌面歌词" : "打开桌面歌词";
     public string DesktopLyricText =>
@@ -124,7 +136,7 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
             if (closed || !detailOpen && !IsDesktopLyricsOpen || !ReferenceEquals(playback.CurrentSong, song)) return;
             LyricsEnabled = online.LyricsEnabled;
             if (!LyricsEnabled) { selected = null; Lyrics.Clear(); Publish(); return; }
-            var request = new LyricRead(song, selectedSource?.SourceKey,
+            var request = new LyricRead(song, selectedSource?.SourceKey, selectedSource?.ProviderLabel,
                 MusicRules.CanonicalArray(MusicRules.CanonicalArray(policy.Platforms), MusicRules.CanonicalArray(policy.Enabled)));
             if (selected == request)
             {
@@ -142,13 +154,30 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
             Publish();
         }
     }
+    public async Task SelectLyricCandidateAsync(string sourceKey, string providerLabel)
+    {
+        if (closed || playback.CurrentSong is not { } song) return;
+        var policy = await preferences.GetMetadataPolicyAsync();
+        var request = new LyricRead(song, sourceKey, providerLabel,
+            MusicRules.CanonicalArray(MusicRules.CanonicalArray(policy.Platforms), MusicRules.CanonicalArray(policy.Enabled)));
+        var result = await application.LookupAsync(song.Record, sourceKey, providerLabel);
+        if (closed || !ReferenceEquals(playback.CurrentSong, song) || result.State != "ready") return;
+        selectedSource = new(sourceKey, providerLabel, providerLabel);
+        selected = request; activeSourceKey = result.SourceKey; activeProviderLabel = result.ProviderLabel ?? providerLabel;
+        hasLocal = false;
+        lyrics.ReplaceAll(result.Lines.Select(line => new MusicLyricRow(line.TimeSec, line.Text, line.Translation ?? "", line.Romanization ?? "",
+            line.Words.Select(word => new MusicLyricWord(word.Text, word.TimeSec, word.DurationSec)).ToArray())).ToArray());
+        Publish();
+    }
     private async Task LoadAsync(LyricRead request)
     {
         await Task.Yield();
-        var result = await application.LookupAsync(request.Song.Record, request.Source);
+            var result = await application.LookupAsync(request.Song.Record, request.Source, request.ProviderLabel);
         if (closed || !ReferenceEquals(selected, request) || !ReferenceEquals(playback.CurrentSong, request.Song) ||
             !LyricsEnabled || result.State == "disabled") return;
         hasLocal = result.State == "local";
+        activeSourceKey = result.SourceKey;
+        activeProviderLabel = result.ProviderLabel ?? "";
         var rows = result.Lines.Select(line => new MusicLyricRow(line.TimeSec, line.Text, line.Translation ?? "", line.Romanization ?? "",
             line.Words.Select(word => new MusicLyricWord(word.Text, word.TimeSec, word.DurationSec)).ToArray())).ToArray();
         lyrics.ReplaceAll(rows);
@@ -209,10 +238,15 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     }
     private void CurrentChanged()
     {
-        selected = null; selectedSource = null; preview = null; offset = 0; Lyrics.Clear(); LyricSources.Clear();
+        selected = null; selectedSource = null; activeSourceKey = null; activeProviderLabel = ""; preview = null; offset = 0; Lyrics.Clear(); LyricSources.Clear();
         if (playback.CurrentSong is { } song) foreach (var row in song.Record.Sources) LyricSources.Add(new(row.SourceKey, MusicSourceRow.PlatformName(row.Platform)));
         if (!closed && (detailOpen || IsDesktopLyricsOpen) && playback.CurrentSong is not null) Observe(RestoreLyricsAsync());
         else Publish();
+    }
+    private void PlaybackStarted(string entryId, double position, double duration, double rate, int mode)
+    {
+        if (playback.CurrentSong is { } song && song.EntryId == entryId)
+            Observe(application.TouchAsync(song.Id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
     }
     private void ClockChanged(object? sender, PropertyChangedEventArgs args) { if (args.PropertyName is null or "" or nameof(MusicPlaybackClock.PositionSeconds)) RefreshLyricPosition(); else if (args.PropertyName == nameof(MusicPlaybackClock.DurationSeconds)) RefreshTimingProperties(); }
     private void PlaybackChanged(object? sender, PropertyChangedEventArgs args) => RefreshTimingProperties();
@@ -247,6 +281,7 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         closed = true; playback.CurrentChanged -= CurrentChanged; playback.Clock.PropertyChanged -= ClockChanged; playback.PropertyChanged -= PlaybackChanged;
+        playback.Started -= PlaybackStarted;
         preferences.MetadataPolicyChanged -= PolicyChanged; preferences.OnlineSettingsChanged -= OnlineChanged; preferences.ShowTranslationChanged -= ShowTranslationChanged; local.LocalLyricsChanged -= LocalChanged;
         playback.SetHighFrequencyLyricsSampling(false);
         await Task.WhenAll(reads.Keys);

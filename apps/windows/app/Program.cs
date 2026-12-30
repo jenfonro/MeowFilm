@@ -46,7 +46,7 @@ internal static class Program
         HistoryPage? historyPage = null;
         AppMediaWindowAttachment? pendingMediaAttachment = null;
         AppLauncher.Run(new(AppIdentity.RuntimeId, RuntimeHttpProtocol.Modules.Select(item => new RuntimeModule(item.Key, item.Value.Version)).ToArray()),
-            (runtime, dataStorage, cacheStorage, artworkDiskStore, artwork, capabilities, dispatcher) =>
+            (runtime, dataStorage, cacheStorage, artworkDiskStore, artwork, cachePreferences, capabilities, dispatcher) =>
             {
                 ownerDispatcher = dispatcher;
                 panAccounts = new PanAccounts(runtime, dataStorage, dispatcher);
@@ -77,7 +77,9 @@ internal static class Program
                 pendingMetadata = new FilmMetadataService(runtime, dataStorage, dispatcher);
                 var capture = runtime as IRuntimeConnectionSource ?? throw new InvalidOperationException("RUNTIME_CAPTURE_UNAVAILABLE");
                 filmCapability = new FilmCapability(pendingRules, pendingSources, runtime, dataStorage, filmPlayback,
-                    capture.CaptureConnectionAsync, pendingMetadata, panAccounts, dispatcher);
+                    capture.CaptureConnectionAsync, pendingMetadata, panAccounts, dispatcher,
+                    Path.Combine(effectivePaths.Caches, "film-video"), cacheStorage, cachePreferences!.FilmVideoCacheLimitMb);
+                cachePreferences!.AttachFilmVideoCache(filmCapability.UpdateVideoCacheLimitAsync, filmCapability.ClearVideoCacheAsync);
                 capabilities.Add(filmCapability);
                 // The completed module owns these services. On a constructor
                 // failure the App resource callback still owns the partial pair.

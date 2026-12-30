@@ -161,9 +161,7 @@ export class QysgAdapter {
 
   async startupRequest(input) {
     try {
-      return await this.kernel.trackAdapterTask(
-        this.kernel.http.request(input, this.kernel.startupContext()),
-      );
+      return await this.kernel.startupText(input);
     } catch (error) {
       const failure = sourceSafeError(error, 'NETWORK_ERROR');
       if (failure.code === 'TIMEOUT' && !this.kernel.signal.aborted) {
@@ -189,12 +187,10 @@ export class QysgAdapter {
       if (record.source) {
         if (bundledExternal(record.source, externalCryptoJs)) continue;
         const response = await this.startupRequest({
+          kind: 'qysg.script',
           url: record.source,
           baseUrl,
         });
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          throw sourceFault('HTTP_ERROR');
-        }
         append(response.data);
         if (/crypto-js(?:\.min)?\.js(?:$|[?#])/i.test(record.source)) {
           append(`if (module && module.exports && module.exports.DES) {
@@ -213,60 +209,64 @@ export class QysgAdapter {
     if (/<script\b/i.test(configured)) {
       const program = sourceProgram(configured);
       const baseUrl = String(this.source.bookSourceUrl ?? '').trim();
-      return { program, baseUrl, code: await this.prepareProgram(program, baseUrl) };
+      return { document: program.document, baseUrl, code: await this.prepareProgram(program, baseUrl) };
     }
 
-    const candidates = remoteHtmlCandidates(configured);
-    let failure = sourceFault('INVALID_RESPONSE');
-    for (const url of candidates) {
-      try {
-        const response = await this.startupRequest({
-          url,
-        });
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          throw sourceFault('HTTP_ERROR');
+    return this.kernel.startupResource('qysg.definition', '', async () => {
+      let failure = sourceFault('INVALID_RESPONSE');
+      for (const url of remoteHtmlCandidates(configured)) {
+        try {
+          const response = await this.startupRequest({ url });
+          sourceRequire(typeof response.data === 'string' && /<script\b/i.test(response.data), 'INVALID_RESPONSE');
+          const program = sourceProgram(response.data);
+          sourceRequire(executableProgram(program.records), 'INVALID_RESPONSE');
+          const code = await this.prepareProgram(program, response.url, 'INVALID_RESPONSE');
+          return { document: program.document, baseUrl: response.url, code };
+        } catch (error) {
+          failure = sourceSafeError(error, 'NETWORK_ERROR');
+          if (!retryableDefinitionFailures.has(failure.code)) throw failure;
         }
-        sourceRequire(typeof response.data === 'string' && /<script\b/i.test(response.data),
-          'INVALID_RESPONSE');
-        const program = sourceProgram(response.data);
-        sourceRequire(executableProgram(program.records), 'INVALID_RESPONSE');
-        const code = await this.prepareProgram(program, response.url, 'INVALID_RESPONSE');
-        return { program, baseUrl: response.url, code };
-      } catch (error) {
-        failure = sourceSafeError(error, 'NETWORK_ERROR');
-        if (!retryableDefinitionFailures.has(failure.code)) throw failure;
       }
-    }
-    throw failure;
+      throw failure;
+    });
   }
 
   async start() {
     sourceRequire(typeof this.source.html === 'string' && this.source.html.length > 0);
-    const definition = await this.sourceDefinition();
-    this.baseUrl = definition.baseUrl;
-    this.kernel.setInitialDocument(definition.program.document);
-    const descriptor = await this.kernel.loadSandbox('qysg', definition.code, {
-      entries: guestEntries,
-      actions: guestEntries,
-      baseUrl: definition.baseUrl,
-    });
-    for (const action of descriptor.actions ?? []) this.available.add(action);
-    const supported = {
-      search: this.available.has('search'),
-      exploreKinds: this.available.has('getfinds'),
-      explore: this.available.has('find'),
-      bookInfo: this.available.has('info'),
-      toc: this.available.has('chapter'),
-      content: this.available.has('content'),
-      loginStatus: true,
-      login: this.available.has('login') || Boolean(this.source.login),
-      image: true,
-      payAction: this.available.has('pay'),
-    };
-    this.actions = Object.freeze(standardActions.filter(action => supported[action]));
+    // Admission knows the protocol actions; guest support is discovered on first use.
+    this.actions = standardActions;
   }
 
-  guest(action, payload, invocation) {
+  ensureSandbox() {
+    return this.sandboxPromise ??= (async () => {
+      const definition = await this.sourceDefinition();
+      this.baseUrl = definition.baseUrl;
+      this.kernel.setInitialDocument(definition.document);
+      const descriptor = await this.kernel.loadSandbox('qysg', definition.code, {
+        entries: guestEntries,
+        actions: guestEntries,
+        baseUrl: definition.baseUrl,
+      });
+      for (const action of descriptor.actions ?? []) this.available.add(action);
+      const supported = {
+        search: this.available.has('search'),
+        exploreKinds: this.available.has('getfinds'),
+        explore: this.available.has('find'),
+        bookInfo: this.available.has('info'),
+        toc: this.available.has('chapter'),
+        content: this.available.has('content'),
+        loginStatus: true,
+        login: Boolean(this.source.login || this.available.has('login') ||
+          String(this.source.bookSourceUrl ?? '').trim()),
+        image: true,
+        payAction: this.available.has('pay'),
+      };
+      this.actions = Object.freeze(standardActions.filter(action => supported[action]));
+    })();
+  }
+
+  async guest(action, payload, invocation) {
+    await this.ensureSandbox();
     sourceRequire(this.available.has(action), 'CAPABILITY_UNAVAILABLE');
     return this.kernel.invokeGuest(action, payload, invocation);
   }
@@ -343,7 +343,7 @@ export class QysgAdapter {
     if (this.available.has('getloginurl')) {
       loginUrl = String(await this.guest('getloginurl', {}, invocation) ?? loginUrl);
     }
-    return { supported: Boolean(this.source.login || this.available.has('login')), loginUrl };
+    return { supported: Boolean(this.source.login || this.available.has('login') || loginUrl.trim()), loginUrl };
   }
 
   async login(payload, invocation) {
@@ -360,6 +360,7 @@ export class QysgAdapter {
   }
 
   async image(payload, invocation) {
+    await this.ensureSandbox();
     const data = /^data:image\/[A-Za-z0-9.+-]+;base64,([\s\S]*)$/.exec(String(payload.url ?? ''));
     if (payload.body === undefined && data) payload = { ...payload, body: base64ToBytes(data[1]) };
     if (payload.body === undefined && payload.url) {
@@ -393,10 +394,10 @@ export class QysgAdapter {
     }, invocation) };
   }
 
-  invoke(action, payload, invocation) {
-    const method = this[action];
-    if (typeof method !== 'function') throw sourceFault('UNSUPPORTED_ACTION');
+  async invoke(action, payload, invocation) {
+    await this.ensureSandbox();
+    sourceRequire(this.actions.includes(action), 'UNSUPPORTED_ACTION');
     sourceObject(payload);
-    return method.call(this, payload, invocation);
+    return this[action](payload, invocation);
   }
 }

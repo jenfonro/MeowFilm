@@ -412,7 +412,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             var entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
             IReadOnlyList<AudioFileCacheRecord> rows;
             if (key is not null) rows = AudioFileCacheStore.ReadOne(db, key) is { } one ? [one] : [];
-            else if (song is not null) rows = AudioFileCacheStore.ReadByScriptSong(db, song);
+            else if (song is not null) rows = AudioFileCacheStore.ReadBySong(db, song);
             else rows = [];
             foreach (var record in rows)
             {
@@ -471,6 +471,39 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         }
     }
 
+    internal sealed record SongCacheHit(INativeMediaReadLease Lease, AudioFileInfoRecord Info,
+        string Scope, string Signature, string? FileName);
+
+    internal async Task<SongCacheHit?> TryOpenBestForSongAsync(string song, Func<AudioFileInfoRecord, Task<bool>> isAuthorized, CancellationToken token)
+    {
+        if (string.IsNullOrEmpty(song)) return null;
+        PreparedFile[] pending;
+        lock (stateGate) pending = activeByKey.Values.Where(item => item.Song == song && !item.Cancellation.IsCancellationRequested).ToArray();
+        foreach (var item in pending.OrderBy(item => QualityOrder(item.Receipt.Info.ActualQuality ?? item.Receipt.Info.Quality)))
+        {
+            if (!await isAuthorized(item.Receipt.Info).ConfigureAwait(false)) continue;
+            var lease = await item.OpenAsync(token).ConfigureAwait(false);
+            if (lease is not null) return new(lease, item.Receipt.Info, item.Scope, item.Signature, null);
+        }
+        var rows = await database.ReadSnapshotAsync(db => AudioFileCacheStore.ReadBySong(db, song), token).ConfigureAwait(false);
+        foreach (var row in rows.OrderBy(item => QualityOrder(item.Info.ActualQuality ?? item.Info.Quality))
+                     .ThenByDescending(item => item.ConfirmedAt))
+        {
+            if (row.Info.Scope is not { Length: > 0 } scope) continue;
+            if (!await isAuthorized(row.Info).ConfigureAwait(false)) continue;
+            var opened = await OpenAsync(scope, song, row.Signature, token).ConfigureAwait(false);
+            if (opened is not null) return new(opened, row.Info, scope, row.Signature, opened.FileName);
+        }
+        return null;
+    }
+
+    private static int QualityOrder(string? quality)
+    {
+        string category = MusicQualityPolicy.Category(quality ?? "");
+        int rank = Array.IndexOf(MusicQualityPolicy.Categories, category);
+        return rank < 0 ? MusicQualityPolicy.Categories.Length : rank;
+    }
+
     internal async Task<AudioFileInfoRecord[]> ReadScriptHistoryAsync(string song, CancellationToken token)
     {
         if (string.IsNullOrEmpty(song) || !TryEnterOperation()) return [];
@@ -506,6 +539,8 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                         WHERE resource_key=$key AND signature=$sig AND confirmed_at_ms>$expired AND confirmed_at_ms<$now
                         """, ("$now", now), ("$key", key), ("$sig", signature), ("$expired", expired));
                     if (changed > 0) db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                    db.Execute("UPDATE cached_music_lyrics SET updated_at_ms=$now WHERE song_id=$song AND updated_at_ms<$now",
+                        ("$now", now), ("$song", song));
                     return changed;
                 }, token).ConfigureAwait(false);
             }
@@ -536,7 +571,11 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             var rows = db.Query($"SELECT file_name,file_size FROM windows_music_audio_files WHERE {where}",
                 row => (File: row.GetString(0), Size: row.GetInt64(1)), parameters);
             if (db.Execute($"DELETE FROM windows_music_audio_files WHERE {where}", parameters) > 0)
+            {
+                if (!db.Query("SELECT 1 FROM windows_music_audio_files WHERE info_song_id=$song LIMIT 1", row => row.GetInt32(0), ("$song", song)).Any())
+                    db.Execute("DELETE FROM cached_music_lyrics WHERE song_id=$song", ("$song", song));
                 db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+            }
             return rows;
         }, token).ConfigureAwait(false);
         foreach (var item in removed) DeleteOrDefer(item.File, item.Size);
@@ -576,9 +615,8 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             !Uri.TryCreate(receipt.Url, UriKind.Absolute, out var mediaUri) || mediaUri.Scheme is not ("http" or "https"))
             return;
         var info = receipt.Info;
-        if (info.Duration is not { } expected || !double.IsFinite(expected) || expected < 0 ||
-            info.Size is not { } expectedSize || expectedSize < 0 || info.Full is not { } full)
-            return;
+        long expectedSize = info.Size is >= 0 ? info.Size.Value : 0;
+        bool full = info.Full != false;
         if (expectedSize > Capacity || receipt.ExpiresAt is { } urlExpiry && urlExpiry <= Now)
             return;
 
@@ -603,7 +641,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             if (prepared.Speculative && !isCurrent()) return;
 
             EnsureRoot();
-            long maximum = await PruneAsync(expectedSize > 0 ? expectedSize : Capacity / 4, prepared, ct).ConfigureAwait(false);
+            long maximum = await PruneAsync(expectedSize > 0 ? expectedSize : Capacity / 16, prepared, ct).ConfigureAwait(false);
             if (maximum <= 0 || expectedSize > maximum) return;
             // Stage downloads to a .part file so crashes never leave truncated .audio files.
             fileId = Guid.NewGuid().ToString("N");
@@ -626,7 +664,6 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                     prepared.ReceivedBytes,
                     metadata => prepared.BeginFile(localPartPath, handle, mediaUri, headers, metadata)).ConfigureAwait(false);
             }
-            if (expectedSize > 0 && size != expectedSize) throw new PlaybackException(PlaybackError.HttpTruncated);
             await prepared.StopRangesAsync().ConfigureAwait(false);
             RandomAccess.FlushToDisk(handle);
             handle.Dispose();
@@ -639,9 +676,10 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
 
             if (!prepared.IsComplete) throw new PlaybackException(PlaybackError.HttpTruncated);
             long length = prepared.TotalLength;
-            var probe = await NativeAudioCacheProbe.ValidateAsync(partPath, expected, ct).ConfigureAwait(false);
+            var probe = await NativeAudioCacheProbe.ValidateAsync(partPath,
+                info.Duration is > 0 && double.IsFinite(info.Duration.Value) ? info.Duration.Value : 0, ct).ConfigureAwait(false);
             double duration = probe.DurationSeconds;
-            if (!double.IsFinite(duration) || duration <= 0 || expected > 0 && Math.Abs(duration - expected) > 10) return;
+            if (!double.IsFinite(duration) || duration <= 0) return;
 
             var storedInfo = SafeInfo(MeowFilm.Capabilities.MusicAudioQualityClassifier.ApplyMeasured(info with { Duration = duration, Size = length }, probe.Stream, length, duration, "decoded_file"));
             prepared.AcceptReceipt(storedInfo);
@@ -770,8 +808,20 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                 var items = officialOnly ? AudioFileCacheStore.ReadOfficialFiles(db) :
                     db.Query("SELECT file_name,file_size FROM windows_music_audio_files",
                         row => (FileName: row.GetString(0), FileSize: row.GetInt64(1)));
-                if (officialOnly) AudioFileCacheStore.DeleteOfficial(db);
-                else db.Execute("DELETE FROM windows_music_audio_files");
+                if (officialOnly)
+                {
+                    var affectedSongs = db.Query("SELECT DISTINCT info_song_id FROM windows_music_audio_files WHERE info_kind='official'",
+                        row => row.GetString(0));
+                    AudioFileCacheStore.DeleteOfficial(db);
+                    foreach (var songId in affectedSongs)
+                        if (!db.Query("SELECT 1 FROM windows_music_audio_files WHERE info_song_id=$song LIMIT 1", row => row.GetInt32(0), ("$song", songId)).Any())
+                            db.Execute("DELETE FROM cached_music_lyrics WHERE song_id=$song", ("$song", songId));
+                }
+                else
+                {
+                    db.Execute("DELETE FROM windows_music_audio_files");
+                    db.Execute("DELETE FROM cached_music_lyrics");
+                }
                 db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
                 return items;
             }, token).ConfigureAwait(false);
@@ -881,8 +931,13 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             }
             if (toDelete.Count > 0)
             {
+                var affectedSongs = toDelete.SelectMany(item => db.Query("SELECT DISTINCT info_song_id FROM windows_music_audio_files WHERE resource_key=$key",
+                    row => row.GetString(0), ("$key", item.Key))).Distinct(StringComparer.Ordinal).ToArray();
                 foreach (var item in toDelete)
                     db.Execute("DELETE FROM windows_music_audio_files WHERE resource_key=$key", ("$key", item.Key));
+                foreach (var songId in affectedSongs)
+                    if (!db.Query("SELECT 1 FROM windows_music_audio_files WHERE info_song_id=$song LIMIT 1", row => row.GetInt32(0), ("$song", songId)).Any())
+                        db.Execute("DELETE FROM cached_music_lyrics WHERE song_id=$song", ("$song", songId));
                 db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
             }
             long budget = Capacity - retainedSize - deferredBytes - reservations;

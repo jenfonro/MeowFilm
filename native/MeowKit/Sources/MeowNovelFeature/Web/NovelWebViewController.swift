@@ -24,7 +24,7 @@ extension PageViewController {
 @MainActor
 public final class NovelWebViewController: PageViewController, WKNavigationDelegate, WKUIDelegate, UIAdaptivePresentationControllerDelegate {
     private let input: NovelWebRequest
-    public private(set) var webView: WKWebView!
+    public private(set) var webView: WKWebView?
     private var completion: ((Result<RuntimeValue, Error>) -> Void)?
     private let code = SettingsTextField()
     private var evaluation: Task<Void, Never>?
@@ -39,10 +39,8 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
     private var cancelDialog: (() -> Void)?
     private var url: URL?
     private var html = "", script = "", sourceRegex = "", overrideRegex = ""
-    private var automatic = false, verification = false
-    private var delay: Double = 0
+    private var verification = false
     private var statusCode = 200, responseHeaders = RuntimeObject()
-    private var evaluatedValue: RuntimeValue?
     public init(request: NovelWebRequest, rules: NovelRuleProcessor, themeProvider: any PageThemeProviding) {
         input = request; self.rules = rules; super.init(themeProvider: themeProvider)
     }
@@ -104,9 +102,10 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
               addEventListener('load', () => { for (const entry of performance.getEntriesByType('resource')) report(entry.name); });
             })();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate = self; webView.uiDelegate = self
-        view.addSubview(webView); webView.translatesAutoresizingMaskIntoConstraints = false
+        let createdWebView = WKWebView(frame: .zero, configuration: configuration)
+        self.webView = createdWebView
+        createdWebView.navigationDelegate = self; createdWebView.uiDelegate = self
+        view.addSubview(createdWebView); createdWebView.translatesAutoresizingMaskIntoConstraints = false
         code.placeholder = "验证码"; code.inputAppearance = .outlined; code.applyTheme(theme); code.autocorrectionType = .no
         code.accessibilityIdentifier = "novel.web.code"
         view.addSubview(code); code.translatesAutoresizingMaskIntoConstraints = false
@@ -117,14 +116,14 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
             code.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             code.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             code.heightAnchor.constraint(equalToConstant: verification ? 40 : 0),
-            webView.topAnchor.constraint(equalTo: code.bottomAnchor, constant: 8),
-            webView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor), webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
+            createdWebView.topAnchor.constraint(equalTo: code.bottomAnchor, constant: 8),
+            createdWebView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            createdWebView.leadingAnchor.constraint(equalTo: view.leadingAnchor), createdWebView.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
         let cancel = PageHeaderTextButton(title: "取消") { [weak self] in self?.finish(.failure(CancellationError())) }
         cancel.accessibilityIdentifier = "novel.web.cancel"; pageHeader.setLeading(cancel)
         let done = PageHeaderTextButton(title: "完成") { [weak self] in
             guard let self else { return }
-            startCollection(explicit: true)
+            startCollection()
         }
         done.accessibilityIdentifier = "novel.web.done"; done.isEnabled = false; pageHeader.setTrailing([done])
         loading = Task { [weak self] in
@@ -132,7 +131,7 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
             do {
                 try await injectCookies(); try Task.checkCancellation()
                 done.isEnabled = true
-                guard !finished, let url else { return }
+                guard !finished, let url, let webView = self.webView else { return }
                 if !html.isEmpty { webView.loadHTMLString(html, baseURL: url) }
                 else {
                     var request = URLRequest(url: url)
@@ -173,17 +172,15 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
         if htmlFirst, mode == "webviewgetsource", sourceRegex.isEmpty { sourceRegex = argument(3).string ?? "" }
         overrideRegex = request["overrideUrlRegex"].string ?? ""
         if htmlFirst, mode == "webviewgetoverrideurl", overrideRegex.isEmpty { overrideRegex = argument(3).string ?? "" }
-        let positionalDelay = htmlFirst ? argument(mode == "webview" ? 3 : 4).number : nil
-        delay = max(0, request["delayTime"].number ?? positionalDelay ?? 0) / 1000
-        automatic = ["request", "rule", "webview", "webviewajax", "webviewgetsource", "webviewgetoverrideurl"].contains(mode)
     }
     private static func httpURL(_ string: String) -> URL? {
         guard let value = URL(string: string), ["http", "https"].contains(value.scheme?.lowercased() ?? ""),
               value.host != nil else { return nil }; return value
     }
     private func injectCookies() async throws {
+        guard let webView else { throw CancellationError() }
         let store = webView.configuration.websiteDataStore.httpCookieStore
-        let seeds = try (input.request["cookies"].array ?? []).map { try NovelWebCookie(seed: $0) }
+        let seeds = (input.request["cookies"].array ?? []).compactMap { try? NovelWebCookie(seed: $0) }
         for seed in seeds {
             let cookie = try seed.nativeCookie()
             await withCheckedContinuation { continuation in store.setCookie(cookie) { continuation.resume() } }
@@ -223,51 +220,35 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
             }
         }
     }
-    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard automatic, !finished else { return }
-        evaluatedValue = nil
-        startCollection(explicit: false)
-    }
-    private func startCollection(explicit: Bool) {
+    private func startCollection() {
         let previous = evaluation; previous?.cancel()
         evaluation = Task { [weak self] in
-            // A cancelled automatic collection releases its submission claim
-            // before a user's Done starts. No competing collector can strand it.
             await previous?.value
             guard let self else { return }
             do {
                 try Task.checkCancellation()
-                if !explicit, delay > 0 { try await Task.sleep(for: .seconds(delay)) }
-                _ = try await collect(explicit: explicit)
+                _ = try await collect()
             } catch { if !Task.isCancelled { finish(.failure(error)) } }
         }
     }
     @discardableResult
-    private func collect(explicit: Bool) async throws -> Bool {
+    private func collect() async throws -> Bool {
         try Task.checkCancellation()
         guard !finished else { return false }
         if verification {
-            guard explicit, let text = code.text, !text.isEmpty else { return false }
-            if let target = webView.url.flatMap({ Self.httpURL($0.absoluteString) }) ?? url {
+            guard let text = code.text, !text.isEmpty else { return false }
+            if let target = webView?.url.flatMap({ Self.httpURL($0.absoluteString) }) ?? url {
                 return try await returnValue(.string(text), at: target)
             } else { finish(.success(.string(text))) }
             return true
         }
-        guard let target = webView.url.flatMap({ Self.httpURL($0.absoluteString) }) ?? url else { throw NovelError.invalidResponse }
+        guard let target = webView?.url.flatMap({ Self.httpURL($0.absoluteString) }) ?? url else { throw NovelError.invalidResponse }
         let mode = input.mode.lowercased()
         if mode == "login" || mode == "openurl" { return try await returnValue(.bool(true), at: target) }
-        let value: RuntimeValue
-        if let evaluatedValue { value = evaluatedValue }
-        else {
-            value = try await evaluate(script.isEmpty ? "document.documentElement.outerHTML" : script)
-            try Task.checkCancellation()
-            evaluatedValue = value
-        }
+        let value = try await evaluate(script.isEmpty ? "document.documentElement.outerHTML" : script)
         try Task.checkCancellation()
-        if !overrideRegex.isEmpty, !explicit { return false }
         if !sourceRegex.isEmpty {
             if let resourceURL { return try await returnValue(.string(resourceURL), at: target) }
-            if !explicit { return false }
         }
         let result: RuntimeValue
         if ["request", "browser"].contains(mode) {

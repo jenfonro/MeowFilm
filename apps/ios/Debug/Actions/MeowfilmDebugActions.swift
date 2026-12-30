@@ -313,6 +313,12 @@ extension MeowfilmDebugHost {
                     }
                     try await assembly.cachePreferences.saveImageCacheLimitMb(mb)
                     return .object(["key": .string(key), "value": .int(mb), "saved": .bool(true)])
+                case "filmVideoCacheLimitMb":
+                    guard let mb = val.intValue, (0...AppCachePreferencesStore.maximumLimitMegabytes).contains(mb) else {
+                        throw DebugAPIError.invalidArgument("filmVideoCacheLimitMb must be an integer in 0...\(AppCachePreferencesStore.maximumLimitMegabytes)")
+                    }
+                    try await assembly.cachePreferences.saveFilmVideoCacheLimitMb(mb)
+                    return .object(["key": .string(key), "value": .int(mb), "saved": .bool(true)])
                 default:
                     return nil
                 }
@@ -346,6 +352,10 @@ extension MeowfilmDebugHost {
         }
         if action == "setting.action" {
             let cmd = params["command"]?.stringValue ?? ""
+            if domain == "general" && cmd == "clear_film_video_cache" {
+                try await assembly.cachePreferences.clearFilmVideoCache()
+                return .object(["executed": .bool(true), "command": .string(cmd)])
+            }
             if domain == "general" && cmd == "reset_user_data" {
                 guard params["confirm"]?.stringValue == "RESET_ALL_USER_DATA" else {
                     throw DebugAPIError.invalidState("reset_user_data requires confirm == 'RESET_ALL_USER_DATA'")

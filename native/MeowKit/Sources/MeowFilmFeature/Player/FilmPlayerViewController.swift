@@ -456,7 +456,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func configureTop() {
-        configure(backButton, title: "返回", id: "close", image: PageIcon.image(.back, size: 18)) { [weak self] in self?.dismissPlayer() }
+        configure(backButton, title: "返回", id: "close", image: PageIcon.image(.back, size: 24)) { [weak self] in self?.dismissPlayer() }
+        configureFramelessButton(backButton)
         titleLabel.font = .systemFont(ofSize: 17, weight: .regular)
         titleLabel.textColor = .white; titleLabel.numberOfLines = 1
         titleLabel.accessibilityIdentifier = "film.player.title"
@@ -471,21 +472,29 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                   image: PageIcon.image(.shortVideoExit, size: 18)) { [weak self] in
             guard let self else { return }; self.dispatch(.setShortVideo(enabled: false))
         }
+        configureFramelessButton(exitShortVideoButton)
         top.addArrangedSubview(exitShortVideoButton)
         top.spacing = 8
         top.alignment = .center; top.isLayoutMarginsRelativeArrangement = true
         top.directionalLayoutMargins = .init(top: 8, leading: 10, bottom: 8, trailing: 10)
-        top.layer.cornerRadius = 20; top.layer.cornerCurve = .continuous; top.clipsToBounds = true
+        top.backgroundColor = .clear
         top.accessibilityIdentifier = "film.player.top-controls"
         top.translatesAutoresizingMaskIntoConstraints = false
         topLeading = top.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16)
         topTrailing = top.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
-        topTop = top.topAnchor.constraint(equalTo: view.topAnchor, constant: 8)
+        topTop = top.topAnchor.constraint(equalTo: view.topAnchor)
         view.addSubview(top)
         NSLayoutConstraint.activate([
             topLeading, topTrailing, topTop,
             top.heightAnchor.constraint(equalToConstant: 50),
         ])
+    }
+
+    private func configureFramelessButton(_ button: UIButton) {
+        button.configuration?.background.backgroundColor = .clear
+        button.configuration?.background.strokeWidth = 0
+        button.configuration?.contentInsets = .zero
+        button.setNeedsUpdateConfiguration()
     }
 
     private func configureGradients() {
@@ -496,12 +505,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         topGradientView.accessibilityIdentifier = "film.player.top-gradient"
         bottomGradientView.accessibilityIdentifier = "film.player.bottom-gradient"
-        topGradientLayer.colors = [UIColor.black.withAlphaComponent(0.62).cgColor, UIColor.clear.cgColor]
+        topGradientLayer.colors = [UIColor.black.withAlphaComponent(0.84).cgColor, UIColor.black.withAlphaComponent(0.54).cgColor, UIColor.clear.cgColor]
+        topGradientLayer.locations = [0, 0.58, 1]
         topGradientLayer.startPoint = CGPoint(x: 0.5, y: 0); topGradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
-        bottomGradientLayer.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.72).cgColor]
+        bottomGradientLayer.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.58).cgColor, UIColor.black.withAlphaComponent(0.88).cgColor]
+        bottomGradientLayer.locations = [0, 0.48, 1]
         bottomGradientLayer.startPoint = CGPoint(x: 0.5, y: 0); bottomGradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
         topGradientView.layer.addSublayer(topGradientLayer); bottomGradientView.layer.addSublayer(bottomGradientLayer)
-        topGradientBottom = topGradientView.bottomAnchor.constraint(equalTo: top.bottomAnchor)
+        topGradientBottom = topGradientView.bottomAnchor.constraint(equalTo: top.bottomAnchor, constant: 36)
         bottomGradientTop = bottomGradientView.topAnchor.constraint(equalTo: bottom.topAnchor, constant: -72)
         NSLayoutConstraint.activate([
             topGradientView.leadingAnchor.constraint(equalTo: view.leadingAnchor), topGradientView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -559,8 +570,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         update(topLeading, edgeLeading); update(bottomLeading, edgeLeading)
         update(topTrailing, -edgeTrailing); update(bottomTrailing, -edgeTrailing)
-        update(topTop, max(8, inset.top))
-        update(bottomBottom, -(landscape ? max(10, inset.bottom - 8) : max(12, inset.bottom)))
+        update(topTop, inset.top)
+        update(bottomBottom, -(landscape ? max(0, inset.bottom - 10) : inset.bottom))
         if rotateLeading != nil {
             update(rotateLeading, edgeLeading)
             update(lockTrailing, -edgeTrailing)
@@ -731,16 +742,13 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         bottom.isLayoutMarginsRelativeArrangement = true
         bottom.directionalLayoutMargins = .init(top: 8, leading: 10, bottom: 8, trailing: 10)
         bottom.spacing = 4
-        bottom.backgroundColor = UIColor(white: 20.0 / 255, alpha: 0.45)
-        bottom.layer.cornerRadius = 20
-        bottom.layer.cornerCurve = .continuous
-        bottom.clipsToBounds = true
+        bottom.backgroundColor = .clear
         bottom.addArrangedSubview(controlGroups)
         bottom.accessibilityIdentifier = "film.player.bottom-controls"
         bottom.translatesAutoresizingMaskIntoConstraints = false
         bottomLeading = bottom.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16)
         bottomTrailing = bottom.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
-        bottomBottom = bottom.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12)
+        bottomBottom = bottom.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         view.addSubview(bottom)
         NSLayoutConstraint.activate([bottomLeading, bottomTrailing, bottomBottom])
         skipChapter.translatesAutoresizingMaskIntoConstraints = false
@@ -860,12 +868,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             shortVideoRateButton.isHidden = !short
             rotateButton.isHidden = short; lockButton.isHidden = short
             controlGroups.isHidden = short
-            for button in [backButton, exitShortVideoButton] {
-                button.configuration?.background.strokeWidth = short ? 0 : 1
-                button.setNeedsUpdateConfiguration()
-            }
-            top.backgroundColor = short ? .clear : UIColor(white: 20.0 / 255, alpha: 0.45)
-            bottom.backgroundColor = top.backgroundColor
+            top.backgroundColor = .clear
+            bottom.backgroundColor = .clear
             holdBadgeTopConstraint.constant = short ? 8 : 12
             bottom.directionalLayoutMargins = .init(top: short ? 2 : 8, leading: 10, bottom: short ? 2 : 8, trailing: 10)
         }

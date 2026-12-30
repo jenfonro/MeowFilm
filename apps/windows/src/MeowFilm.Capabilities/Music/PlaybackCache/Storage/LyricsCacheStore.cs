@@ -12,6 +12,7 @@ internal sealed record CachedLyricLine(
     IReadOnlyList<CachedLyricWord>? Words);
 internal sealed record CachedLyricsRecord(
     string SourceKey,
+    string ProviderLabel,
     long UpdatedAt,
     long StoredBytes,
     IReadOnlyList<CachedLyricLine> Lines);
@@ -22,11 +23,11 @@ internal static class LyricsCacheStore
     internal static CachedLyricsRecord? ReadRecord(DatabaseSession db, string songId)
     {
         if (!db.TryQuerySingle("""
-            SELECT source_key,updated_at_ms,stored_bytes
+            SELECT source_key,provider_label,updated_at_ms,stored_bytes
             FROM cached_music_lyrics
             WHERE song_id=$id
             """,
-            row => (SourceKey: row.GetString(0), UpdatedAt: row.GetInt64(1), StoredBytes: row.GetInt64(2)),
+            row => (SourceKey: row.GetString(0), ProviderLabel: row.GetString(1), UpdatedAt: row.GetInt64(2), StoredBytes: row.GetInt64(3)),
             out var header,
             ("$id", songId)))
             return null;
@@ -65,16 +66,16 @@ internal static class LyricsCacheStore
                     words);
             }, ("$id", songId));
 
-        return new CachedLyricsRecord(header.SourceKey, header.UpdatedAt, header.StoredBytes, lines);
+        return new CachedLyricsRecord(header.SourceKey, header.ProviderLabel, header.UpdatedAt, header.StoredBytes, lines);
     }
 
     internal static void SaveRecord(DatabaseSession db, string songId, CachedLyricsRecord record)
     {
         db.Execute("DELETE FROM cached_music_lyrics WHERE song_id=$id", ("$id", songId));
         db.Execute("""
-            INSERT INTO cached_music_lyrics(song_id,source_key,updated_at_ms,stored_bytes)
-            VALUES($id,$skey,$at,$bytes)
-            """, ("$id", songId), ("$skey", record.SourceKey), ("$at", record.UpdatedAt), ("$bytes", record.StoredBytes));
+            INSERT INTO cached_music_lyrics(song_id,source_key,provider_label,updated_at_ms,stored_bytes)
+            VALUES($id,$skey,$label,$at,$bytes)
+            """, ("$id", songId), ("$skey", record.SourceKey), ("$label", record.ProviderLabel), ("$at", record.UpdatedAt), ("$bytes", record.StoredBytes));
 
         for (int i = 0; i < record.Lines.Count; i++)
         {
@@ -111,4 +112,8 @@ internal static class LyricsCacheStore
             }
         }
     }
+
+    internal static void Touch(DatabaseSession db, string songId, long confirmedAtMs) =>
+        db.Execute("UPDATE cached_music_lyrics SET updated_at_ms=$at WHERE song_id=$id",
+            ("$at", confirmedAtMs), ("$id", songId));
 }

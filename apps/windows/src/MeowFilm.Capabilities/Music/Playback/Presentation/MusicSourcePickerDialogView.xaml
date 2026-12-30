@@ -43,10 +43,9 @@
   <Grid RowSpacing="10">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto"/>
-    <RowDefinition Height="Auto"/>
     <RowDefinition Height="*"/>
    </Grid.RowDefinitions>
-   <Border x:Name="CurrentSourceCard" Grid.Row="1" CornerRadius="10" Padding="12,10" Background="{ThemeResource Source.ChipBg}"
+   <Border x:Name="CurrentSourceCard" Grid.Row="0" CornerRadius="10" Padding="12,10" Background="{ThemeResource Source.ChipBg}"
     Visibility="{x:Bind Playback.HasCurrentSourceSummary, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
     <StackPanel Spacing="6">
      <TextBlock Text="当前播放" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource MeowFilm.Brush.Muted}"/>
@@ -62,7 +61,7 @@
      </Grid>
     </StackPanel>
    </Border>
-   <ListView x:Name="SourceChoicesList" Grid.Row="2" ItemsSource="{x:Bind Playback.SourceChoices}" IsEnabled="{x:Bind Playback.CanSwitchSource, Mode=OneWay}" SelectionMode="None" ScrollViewer.VerticalScrollBarVisibility="Auto">
+   <ListView x:Name="SourceChoicesList" Grid.Row="1" ItemsSource="{x:Bind Playback.SourceChoices}" IsEnabled="{x:Bind Playback.CanSwitchSource, Mode=OneWay}" SelectionMode="None" ScrollViewer.VerticalScrollBarVisibility="Auto">
 
       <ListView.ItemTemplate>
        <DataTemplate x:DataType="local:MusicSourceChoice">

@@ -184,6 +184,7 @@ internal sealed class AppSettingsTransfer(
             ["general"] = new JsonObject
             {
                 ["imageCacheLimitMb"] = await cachePreferences.ExportTransferImageCacheLimitMbAsync(),
+                ["filmVideoCacheLimitMb"] = await cachePreferences.ExportTransferFilmVideoCacheLimitMbAsync(),
                 ["musicAppearance"] = musicAppearance,
                 ["musicCatalogSource"] = musicCatalogSource,
                 ["playbackVolumes"] = new JsonObject { ["music"] = musicVolume, ["film"] = await film.ExportPlaybackVolumeTransferAsync(ct) }

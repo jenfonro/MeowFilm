@@ -45,8 +45,9 @@ public sealed class MusicCatalogSectionView : UserControl
         section.SyncTabSelection();
         sectionView.Title = section.Title;
         sectionView.CanOpenTitle = section.Action?.CanOpen == true;
-        sectionView.ActionText = display.Context?.More is not null ? "查看更多" : "";
-        sectionView.ShowAction = display.Context?.More is not null;
+        bool showMore = display.Context?.More is not null && section.ShowMore;
+        sectionView.ActionText = showMore ? "查看更多" : "";
+        sectionView.ShowAction = showMore;
         sectionView.ShowRefresh = false;
         sectionView.ShowLoading = section.IsLoading && section.Items.Count > 0 && section.Id is not ("search-songs" or "search-playlists");
         if (section.Tabs is { Count: > 0 } tabs)

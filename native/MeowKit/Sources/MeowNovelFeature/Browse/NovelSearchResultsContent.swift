@@ -149,10 +149,10 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
             if let session { session.resume() } else { submit(keyword) }
         }
     }
-    public override func pageDidBecomeHidden() { if !isCoveredByOwnedNovelWeb(feature) && !isCoveredByImmersiveReader { session?.suspend() } }
+    public override func pageDidBecomeHidden() { if !isCoveredByImmersiveReader { session?.suspend() } }
     public override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if !isCoveredByOwnedNovelWeb(feature) && !isCoveredByImmersiveReader { session?.suspend() }
+        if !isCoveredByImmersiveReader { session?.suspend() }
     }
     public func cancel() {
         subscription = nil; stateSubscription = nil; queryTask?.cancel(); queryTask = nil

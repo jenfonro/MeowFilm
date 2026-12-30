@@ -6,6 +6,32 @@ import MeowContracts
 import ObjectiveC
 import UniformTypeIdentifiers
 
+private final class PageLifecycleCleanup: @unchecked Sendable {
+    private let lock = NSLock()
+    private var observers: [NSObjectProtocol] = []
+    private var subscriptions: [AnyCancellable] = []
+
+    func registerObserver(_ token: NSObjectProtocol) {
+        lock.withLock { observers.append(token) }
+    }
+
+    func registerSubscription(_ subscription: AnyCancellable) {
+        lock.withLock { subscriptions.append(subscription) }
+    }
+
+    func drain() {
+        let resources = lock.withLock {
+            defer {
+                observers.removeAll()
+                subscriptions.removeAll()
+            }
+            return (observers, subscriptions)
+        }
+        for token in resources.0 { NotificationCenter.default.removeObserver(token) }
+        for subscription in resources.1 { subscription.cancel() }
+    }
+}
+
 /// Page resources live until removal; appearance and foreground only control
 /// visibility. Returning to a retained page does not reactivate its content.
 @MainActor
@@ -111,10 +137,8 @@ open class PageViewController: UIViewController {
     private var appliedTheme: PageTheme?
     private var themeNeedsUpdate = false
     private var isMountedInWindow: Bool { isViewLoaded && view.window != nil && !view.isHidden }
-    private var observers: [NSObjectProtocol] = []
-    private var themeObservation: AnyCancellable?
+    private nonisolated let lifecycleCleanup = PageLifecycleCleanup()
     private var observationFactories: [() -> AnyCancellable] = []
-    private var subscriptions: [AnyCancellable] = []
     private var activeDocumentPickerSession: ActiveDocumentPickerSession?
     private let taskScope = KeyedTaskScope()
     private var headerHeight: NSLayoutConstraint?
@@ -148,14 +172,14 @@ open class PageViewController: UIViewController {
             installHeader()
         }
         foreground = UIApplication.shared.applicationState == .active
-        themeObservation = themeProvider.pageThemeChanges
-            .sink { [weak self] in Task { @MainActor in self?.applyThemeIfNeeded() } }
+        lifecycleCleanup.registerSubscription(themeProvider.pageThemeChanges
+            .sink { [weak self] in Task { @MainActor in self?.applyThemeIfNeeded() } })
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
             (page: PageViewController, _: UITraitCollection) in page.applyThemeIfNeeded()
         }
         for name in [UIApplication.didBecomeActiveNotification,
                      UIApplication.willResignActiveNotification] {
-            observers.append(NotificationCenter.default.addObserver(
+            lifecycleCleanup.registerObserver(NotificationCenter.default.addObserver(
                 forName: name, object: nil, queue: .main
             ) { [weak self] notification in
                 MainActor.assumeIsolated {
@@ -178,7 +202,7 @@ open class PageViewController: UIViewController {
         contentVisible = true
         if !isPageActive, !isPageInvalidated {
             isPageActive = true
-            subscriptions = observationFactories.map { $0() }
+            for factory in observationFactories { lifecycleCleanup.registerSubscription(factory()) }
             observationFactories.removeAll()
             applyThemeIfNeeded(force: true)
             pageDidBecomeActive()
@@ -475,7 +499,7 @@ open class PageViewController: UIViewController {
                 Task { @MainActor in deliver(value) }
             }
         }
-        if isPageActive { subscriptions.append(factory()) }
+        if isPageActive { lifecycleCleanup.registerSubscription(factory()) }
         else { observationFactories.append(factory) }
     }
 
@@ -964,6 +988,10 @@ open class PageViewController: UIViewController {
         (container as? PageViewController)?.invalidatePage()
     }
 
+    nonisolated deinit {
+        lifecycleCleanup.drain()
+    }
+
     private func invalidatePage() {
         guard !isPageInvalidated else { return }
         activeDocumentPickerSession?.settle()
@@ -979,12 +1007,8 @@ open class PageViewController: UIViewController {
         isPageActive = false
         contentVisible = false
         updateVisibility()
-        subscriptions.removeAll()
         observationFactories.removeAll()
-        themeObservation?.cancel()
-        themeObservation = nil
-        for observer in observers { NotificationCenter.default.removeObserver(observer) }
-        observers.removeAll()
+        lifecycleCleanup.drain()
         taskScope.retireAll(); taskScope.cancelAllCancellable()
         if wasActive {
             reconcileDocumentPickerSession()
@@ -992,17 +1016,6 @@ open class PageViewController: UIViewController {
         }
     }
 
-    // UIKit owners release pages on MainActor. Verify that synchronously rather
-    // than entering the isolated-deinit task-local teardown on older runtimes.
-    nonisolated deinit {
-        MainActor.assumeIsolated {
-            for child in children { Self.invalidatePages(in: child) }
-            for observer in observers { NotificationCenter.default.removeObserver(observer) }
-            themeObservation?.cancel()
-            for subscription in subscriptions { subscription.cancel() }
-            taskScope.retireAll(); taskScope.cancelAllCancellable()
-        }
-    }
 }
 
 @MainActor

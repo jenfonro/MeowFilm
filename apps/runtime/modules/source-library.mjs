@@ -12,10 +12,11 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const emptyPrivate = () => ({ cookies: [], storage: [] });
 const profile = (id, generation) => `source:${id}:${generation}:`;
 const hash = value => createHash('sha256').update(value).digest('hex');
-const IDLE_HIBERNATE_MS = 60_000;
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 const MAX_IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_IMAGE_BASE64_LENGTH = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 128;
+const MAX_STARTUP_CACHE_BYTES = 16 * 1024 * 1024;
+const MAX_STARTUP_CACHE_ENTRIES = 256;
 const LIBRARY_LOCK = Symbol('library');
 const STORAGE_LOCK = Symbol('library:storage');
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -28,12 +29,13 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
   if (dataRoot !== undefined && typeof openDatabase !== 'function') throw new TypeError('openDatabase must be a function');
   const disk = dataRoot === undefined ? null : new SourceStorage(dataRoot, openDatabase);
   const records = new Map(), states = new Map(), images = new Map(), streams = new Set();
+  const startupResources = new Map();
   const operations = new InstallationOperations();
   const memoryReaderValues = disk ? null : new Map();
   let knownPrivateIds = new Set();
   let privateRecords = new Map();
 
-  let readFailure, imageBytes = 0;
+  let readFailure, imageBytes = 0, startupBytes = 0;
 
   const require = (value, code = 'INVALID_REQUEST') => { if (!value) throw fail(code); };
   const live = id => host.list().find(item => item.installationId === id);
@@ -182,27 +184,56 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
     }
     for (const stream of streams) if (stream.installationId === id) stream.dispose();
   }
-  function clearIdleTimer(state) { if (state?.idleTimer) clearTimeout(state.idleTimer); if (state) state.idleTimer = null; }
-  function triggerBackgroundHibernate(id) {
-    hibernate(id).catch(error => { if (!lifetime.signal.aborted) debug?.emit({ level: 'warn', cat: 'novel', sub: 'source-library', event: 'hibernate.failed', data: { id, code: errorCode(error) } }); });
+  function dropStartupResource(key, entry) {
+    startupResources.delete(key);
+    startupBytes -= entry.bytes;
   }
-  function scheduleIdleHibernate(id, state) {
-    clearIdleTimer(state);
-    state.idleTimer = setTimeout(() => { state.idleTimer = null; triggerBackgroundHibernate(id); }, IDLE_HIBERNATE_MS);
-    state.idleTimer.unref?.();
+  function releaseStartupResources(installationId) {
+    for (const [key, entry] of startupResources) {
+      if (entry.installationId === installationId) dropStartupResource(key, entry);
+    }
+  }
+  async function startupResource({ installationId, generation, signal }, kind, identity, load) {
+    assertOpen(signal);
+    const state = states.get(installationId);
+    const isCurrent = () => states.get(installationId) === state && state.accepting &&
+      state.generation === generation && !state.controller.signal.aborted;
+    require(state && isCurrent(), 'STALE_SESSION');
+    const key = JSON.stringify([installationId, state.revision, kind, identity]);
+    const hit = startupResources.get(key);
+    if (hit) {
+      startupResources.delete(key);
+      startupResources.set(key, hit);
+      return hit.value;
+    }
+    const value = await load();
+    assertOpen(signal);
+    require(isCurrent(), 'STALE_SESSION');
+    // Retain startup text only, not response bodies, headers, or parsed DOMs.
+    const bytes = 2 * (key.length + Object.values(value).reduce((size, text) => size + text.length, 0));
+    if (bytes > MAX_STARTUP_CACHE_BYTES) return value;
+    const prior = startupResources.get(key);
+    if (prior) dropStartupResource(key, prior);
+    for (const [oldKey, entry] of startupResources) {
+      if (startupBytes + bytes <= MAX_STARTUP_CACHE_BYTES && startupResources.size < MAX_STARTUP_CACHE_ENTRIES) break;
+      dropStartupResource(oldKey, entry);
+    }
+    startupResources.set(key, { installationId, value, bytes });
+    startupBytes += bytes;
+    return value;
   }
   function retire(id) {
     const state = states.get(id);
-    clearIdleTimer(state);
     state?.controller.abort();
     if (state) state.accepting = false;
     web.retire(`source:${id}:`);
     releaseImages(id);
+    releaseStartupResources(id);
   }
   function stage(item) {
     retire(item.installationId);
     const state = { controller: new AbortController(), accepting: false, trial: true,
-      revision: item.revision, hibernated: false, waking: false, activeCalls: 0, idleTimer: null,
+      revision: item.revision, hibernated: false, waking: false, activeCalls: 0,
       generation: undefined, private: item.private === undefined ? undefined : cloneJSONValue(item.private) };
     states.set(item.installationId, state);
     return state;
@@ -312,10 +343,9 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
           state.activeCalls > 0 || state.controller.signal.aborted || lifetime.signal.aborted) return false;
       const current = live(id);
       if (current) {
-        if (current.resources.invocations > 0 || current.resources.networkRequests > 0 ||
-            current.resources.pendingAdapterTasks > 0) return false;
         const prevGeneration = state.generation;
         try {
+          if (current.state === 'failed') releaseStartupResources(id);
           await host.uninstall(id);
           if (records.get(id) !== item || states.get(id) !== state || state.controller.signal.aborted) return false;
           if (prevGeneration !== undefined) {
@@ -350,7 +380,6 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       const item = record(id, revision);
       require(item.enabled, 'SOURCE_DISABLED');
       let state = states.get(id);
-      if (state && !state.hibernated) clearIdleTimer(state);
       if (!state) {
         item.private = await ensurePrivateLoaded(id);
         state = stage(item);
@@ -391,7 +420,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       let released = false;
       const releaseCall = async () => {
         if (released) return; released = true; state.activeCalls = Math.max(0, state.activeCalls - 1);
-        if (state.activeCalls === 0 && !lifetime.signal.aborted) scheduleIdleHibernate(id, state);
+        if (state.activeCalls === 0 && state.accepting && !lifetime.signal.aborted) await hibernate(id);
       };
       return { item, state, generation: current.generation, releaseCall, signal: AbortSignal.any([state.controller.signal, lifetime.signal]) };
     });
@@ -565,6 +594,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
   };
   return {
     ready,
+    startupResource,
     settingsChanged: (_change, signal = lifetime.signal) => manage(signal, refreshCatalog),
     methods,
     async readerValues(name, input, context) {
@@ -672,6 +702,8 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
         hibernatedStates: [...states.values()].filter(s => s.hibernated).length,
         cachedImages: images.size,
         cachedImageBytes: imageBytes,
+        cachedStartupResources: startupResources.size,
+        cachedStartupBytes: startupBytes,
         activeImageStreams: streams.size,
       };
     },
@@ -685,18 +717,19 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
         dropImage(reference);
         clearedImages++;
       }
-      for (const [id, state] of states) if (state.activeCalls === 0 && !state.hibernated && !lifetime.signal.aborted) { clearIdleTimer(state); triggerBackgroundHibernate(id); }
+      freedBytes += startupBytes;
+      startupResources.clear(); startupBytes = 0;
       return { clearedImages, freedBytes, remainingImages: images.size };
     },
     async close() {
       await Promise.allSettled([ready]);
-      for (const state of states.values()) clearIdleTimer(state);
       await operations.drain();
       await Promise.allSettled([...streams].map(stream => stream.dispose()));
       const results = await Promise.allSettled([...states.keys()].map(id => release(id)));
       await disk?.close();
       memoryReaderValues?.clear();
       states.clear(); images.clear(); imageBytes = 0;
+      startupResources.clear(); startupBytes = 0;
       records.clear(); privateRecords.clear(); knownPrivateIds.clear();
       require(results.every(result => result.status === 'fulfilled'), 'SOURCE_CLEANUP');
     },

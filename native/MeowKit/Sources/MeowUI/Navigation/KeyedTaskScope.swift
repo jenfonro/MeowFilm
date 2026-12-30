@@ -1,15 +1,43 @@
 #if os(iOS)
 import Foundation
 
+private final class CancellableTasks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [UUID: Task<Void, Never>] = [:]
+
+    var isEmpty: Bool { lock.withLock { tasks.isEmpty } }
+
+    func insert(_ task: Task<Void, Never>, id: UUID) {
+        lock.withLock { tasks[id] = task }
+    }
+
+    @discardableResult
+    func remove(_ id: UUID) -> Task<Void, Never>? {
+        lock.withLock { tasks.removeValue(forKey: id) }
+    }
+
+    func drain() {
+        let pending = lock.withLock {
+            defer { tasks.removeAll() }
+            return tasks
+        }
+        for task in pending.values { task.cancel() }
+    }
+}
+
 @MainActor
 public final class KeyedTaskScope {
     private var activeIDs: Set<UUID> = []
     private var keyedTaskIDs: [String: UUID] = [:]
-    private var cancellableTasks: [UUID: Task<Void, Never>] = [:]
+    private nonisolated let cancellableTasks = CancellableTasks()
     private var cancellableKeyedIDs: [String: UUID] = [:]
 
     public var isEmpty: Bool { activeIDs.isEmpty && cancellableTasks.isEmpty }
     public init() {}
+
+    nonisolated deinit {
+        cancellableTasks.drain()
+    }
 
     @discardableResult
     public func run(
@@ -57,33 +85,32 @@ public final class KeyedTaskScope {
         _ operation: @escaping @MainActor () async -> Void
     ) -> Task<Void, Never> {
         if let key, let id = cancellableKeyedIDs.removeValue(forKey: key) {
-            cancellableTasks.removeValue(forKey: id)?.cancel()
+            cancellableTasks.remove(id)?.cancel()
         }
         let id = UUID()
         if let key { cancellableKeyedIDs[key] = id }
         let task = Task { @MainActor [weak self] in
             await operation()
             guard let self else { return }
-            self.cancellableTasks.removeValue(forKey: id)
+            self.cancellableTasks.remove(id)
             if let key, self.cancellableKeyedIDs[key] == id {
                 self.cancellableKeyedIDs.removeValue(forKey: key)
             }
         }
-        cancellableTasks[id] = task
+        cancellableTasks.insert(task, id: id)
         return task
     }
 
     public func cancelCancellable(key: String) {
         guard let id = cancellableKeyedIDs.removeValue(forKey: key) else { return }
-        cancellableTasks.removeValue(forKey: id)?.cancel()
+        cancellableTasks.remove(id)?.cancel()
     }
 
     public func hasActiveCancellableTask(key: String) -> Bool { cancellableKeyedIDs[key] != nil }
 
     public func cancelAllCancellable() {
         cancellableKeyedIDs.removeAll()
-        for task in cancellableTasks.values { task.cancel() }
-        cancellableTasks.removeAll()
+        cancellableTasks.drain()
     }
 }
 #endif

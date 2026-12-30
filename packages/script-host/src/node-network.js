@@ -53,7 +53,8 @@ export function createNodeNetwork({
   debugSub = 'script.http',
 } = {}) {
   requireValue(Number.isSafeInteger(maxRedirects) && maxRedirects >= 0 && maxRedirects <= 10);
-  const transport = createTransport({ error: fault, timeoutMs: 15_000, debug, debugCat: debugCategory, debugSub });
+  const transport = createTransport({ error: fault, timeoutMs: 15_000, idleTimeoutMs: 60_000,
+    keepAlive: true, debug, debugCat: debugCategory, debugSub });
   const network = async ({ url: input, options = {}, signal, scope, validateURL }) => {
     requireValue(signal && typeof validateURL === 'function');
     requireValue(options.followRedirect === undefined || typeof options.followRedirect === 'boolean');

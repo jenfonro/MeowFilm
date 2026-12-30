@@ -76,4 +76,6 @@ public sealed record MusicLyricLookupResult(
     string State,
     MusicLyricLineRecord[] Lines,
     string? SourceKey = null,
-    bool Available = false);
+    bool Available = false,
+    string? ProviderLabel = null,
+    bool HasKaraoke = false);

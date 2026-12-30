@@ -30,6 +30,8 @@ public partial class MusicPlayerView : UserControl
     private IDisposable? themeObserver;
     private DesktopModalHost? sourceHost, fmHost;
     private MusicSourcePickerDialogView? sourcePicker;
+    private DesktopModalHost? lyricsHost;
+    private MusicLyricPickerDialogView? lyricsPicker;
     private string? scrubKey;
     private string? lastPresentationKey;
     private string rateKey = "", fmKey = "";
@@ -94,7 +96,7 @@ public partial class MusicPlayerView : UserControl
     internal void Deactivate()
     {
         Playback.PropertyChanged -= PlaybackChanged; Clock.PropertyChanged -= ClockChanged;
-        Playback.SetVisible(false); CloseFlyout(); sourceHost?.RequestClose(); fmHost?.RequestClose();
+        Playback.SetVisible(false); CloseFlyout(); sourceHost?.RequestClose(); lyricsHost?.RequestClose(); fmHost?.RequestClose();
         themeObserver?.Dispose(); themeObserver = null;
         foreach (var registration in registrations) registration.Dispose(); registrations.Clear();
         menuInput = null; surfaceInput?.Dispose(); surfaceInput = null;
@@ -240,7 +242,26 @@ public partial class MusicPlayerView : UserControl
         wrong.Click += async (_, _) => await RunAsync(Playback.ReportWrongSourceAsync); MoreMenu.Items.Add(wrong);
         var recording = new MenuFlyoutItem { Text = "排除当前音源", IsEnabled = Playback.CanExcludeCurrentRecording };
         recording.Click += async (_, _) => await RunAsync(Playback.ReportWrongRecordingAsync); MoreMenu.Items.Add(recording);
+        var lyrics = new MenuFlyoutItem { Text = "更换歌词", IsEnabled = Playback.HasCurrent };
+        lyrics.Click += async (_, _) => await RunAsync(OpenLyricsPickerAsync); MoreMenu.Items.Add(lyrics);
         Show(MoreMenu, MoreButton);
+    }
+    private async Task OpenLyricsPickerAsync()
+    {
+        if (openingOverlay || !IsLoaded || Playback.CurrentSong is null || DesktopModalHost.Find(this) is not { } host) return;
+        openingOverlay = true;
+        try
+        {
+            var retiring = flyoutRetired; CloseFlyout(); await retiring;
+            if (!IsLoaded || Playback.CurrentSong is null) return;
+            string track = Playback.PlaybackPresentationKey;
+            var candidates = await Lyrics.GetCandidatesAsync();
+            if (!IsLoaded || track != Playback.PlaybackPresentationKey || candidates.Count == 0) return;
+            lyricsHost = host;
+            lyricsPicker = new(candidates, Lyrics, () => lyricsHost?.RequestClose());
+            host.Show(this, lyricsPicker, () => { lyricsHost = null; lyricsPicker = null; menuInput?.Closed(MoreButton); });
+        }
+        finally { openingOverlay = false; }
     }
     private async Task OpenRateAsync()
     {

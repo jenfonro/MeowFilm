@@ -240,11 +240,13 @@ public struct FilmPlaybackRequest: Sendable {
     public let entry: FilmEntry
     public let searchReference: RuntimeValue?
     public var restoreOnly: Bool
+    public var hydrate: RuntimeValue?
 
-    public init(entry: FilmEntry, searchReference: RuntimeValue? = nil, restoreOnly: Bool = false) {
+    public init(entry: FilmEntry, searchReference: RuntimeValue? = nil, restoreOnly: Bool = false, hydrate: RuntimeValue? = nil) {
         self.entry = entry
         self.searchReference = searchReference
         self.restoreOnly = restoreOnly
+        self.hydrate = hydrate
     }
 
     var value: RuntimeValue {
@@ -253,6 +255,7 @@ public struct FilmPlaybackRequest: Sendable {
         ]
         if let searchReference { fields["searchReference"] = searchReference }
         if restoreOnly { fields["restoreOnly"] = .bool(true) }
+        if let hydrate { fields["hydrate"] = hydrate }
         return .object(fields)
     }
 }
@@ -615,6 +618,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
     public let errorStage: String?
     public let reportError: String?
     public let noSources: Bool
+    public let hydrate: RuntimeValue?
     public private(set) var work: FilmWorkSnapshot
 
     public struct SourceMenu: Equatable, Sendable {
@@ -684,6 +688,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         errorStage = fields["errorStage"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
         reportError = fields["reportError"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
         noSources = fields["noSources"] == .bool(true)
+        hydrate = fields["hydrate"]
         work = try FilmWorkSnapshot(fields.filmValue("work"))
 
         let sm = try fields.filmValue("sourceMenu").filmRequiredObject()
@@ -800,6 +805,9 @@ public struct FilmPlayResolution: Sendable {
     public let play: RuntimeValue
     public let sourceInfo: RuntimeObject
     public let resumePosition: Double
+    public let routeKey: String?
+    public let probeMeta: RuntimeObject?
+    public let entityID: String?
     public let snapshot: FilmPlaybackSnapshot
 
     public init(value: RuntimeValue) throws {
@@ -815,6 +823,9 @@ public struct FilmPlayResolution: Sendable {
         play = try fields.filmValue("play")
         sourceInfo = try fields.filmValue("sourceInfo").filmRequiredObject()
         resumePosition = position
+        routeKey = fields["routeKey"]?.filmText
+        probeMeta = fields["probeMeta"]?.filmObject
+        entityID = fields["entityId"]?.filmText
         snapshot = try FilmPlaybackSnapshot(value: fields.filmValue("snapshot"))
         guard snapshot.sessionID == sessionID, snapshot.current?.occurrenceID == occurrenceID,
               snapshot.current?.candidateID == candidateID else { throw FilmPlaybackError.invalidResponse }
@@ -830,6 +841,9 @@ public struct FilmPrefetchedNeighbor: Sendable {
     public let play: RuntimeValue
     public let sourceInfo: RuntimeObject
     public let resumePosition: Double
+    public let routeKey: String?
+    public let probeMeta: RuntimeObject?
+    public let entityID: String?
 
     public static func decode(from value: RuntimeValue) throws -> FilmPrefetchedNeighbor? {
         let fields = try value.filmRequiredObject()
@@ -846,13 +860,17 @@ public struct FilmPrefetchedNeighbor: Sendable {
         let play = try fields.filmValue("play")
         let sourceInfo = try fields.filmValue("sourceInfo").filmRequiredObject()
         let position = fields["resumePosition"]?.filmNumber ?? 0
+        let routeKey = fields["routeKey"]?.filmText
+        let probeMeta = fields["probeMeta"]?.filmObject
+        let entityID = fields["entityId"]?.filmText
         guard !occurrenceID.isEmpty, !candidateID.isEmpty, position.isFinite, position >= 0 else {
             throw FilmPlaybackError.invalidResponse
         }
         return FilmPrefetchedNeighbor(
             sessionID: sessionID, direction: direction, occurrenceID: occurrenceID,
             candidateID: candidateID, mode: mode, play: play,
-            sourceInfo: sourceInfo, resumePosition: position
+            sourceInfo: sourceInfo, resumePosition: position,
+            routeKey: routeKey, probeMeta: probeMeta, entityID: entityID
         )
     }
 }

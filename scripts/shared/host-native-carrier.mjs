@@ -2,7 +2,7 @@ import { nativeBuildScriptInputs } from '../quickjs/native-inputs.mjs';
 import { closeSync, openSync, readSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  NATIVE_ARTIFACT_PATH, NATIVE_RECEIPT_PATH, SOURCE_SDK_PATH,
+  NATIVE_ARTIFACT_PATH, NATIVE_RECEIPT_PATH,
   STORAGE_ARTIFACT_PATH, STORAGE_RECEIPT_PATH, validateNativePolicy,
 } from '../quickjs/native-policy.mjs';
 
@@ -31,7 +31,7 @@ function hostCarrier({ platform, arch, artifactPath, file }) {
     artifactPath,
     requiredInputs(policy, root) {
       const paths = [validateNativePolicy(policy).nodeHeaders.archivePath];
-      const entry = artifactPath === STORAGE_ARTIFACT_PATH ? ['scripts/quickjs/build-native.mjs'] : ['scripts/quickjs/build-native.mjs', 'scripts/quickjs/build-source-sdk.mjs'];
+      const entry = artifactPath === STORAGE_ARTIFACT_PATH ? ['scripts/quickjs/build-native.mjs'] : ['scripts/quickjs/build-native.mjs', 'scripts/quickjs/build-portable-realm.mjs'];
       const extra = artifactPath === STORAGE_ARTIFACT_PATH ? ['packages/storage/binding.gyp'] : ['packages/script-host/binding.gyp'];
       return [...paths, ...nativeBuildScriptInputs(root, entry, extra)];
     },
@@ -65,7 +65,7 @@ export function hostNativeCarriers({ platform = process.platform, arch = process
   return {
     '@meowfilm/script-host': {
       ...hostCarrier({ platform, arch, artifactPath: NATIVE_ARTIFACT_PATH, file: 'script_host_native.node' }),
-      receiptPath: NATIVE_RECEIPT_PATH, sdkPath: SOURCE_SDK_PATH,
+      receiptPath: NATIVE_RECEIPT_PATH,
       portableRealmPath: 'packages/script-host/build/Release/portable-realm.js',
     },
     '@meowfilm/storage': {

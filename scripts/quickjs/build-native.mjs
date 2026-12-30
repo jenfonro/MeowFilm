@@ -344,8 +344,8 @@ async function buildNative() {
     ...sdkDependencies,
   ];
   const trackedPaths = [
-    'package.json', 'package-lock.json', ...nativeBuildScriptInputs(root, ['scripts/quickjs/build-native.mjs', 'scripts/quickjs/build-source-sdk.mjs'], ['packages/script-host/binding.gyp']),
-    'scripts/quickjs/build-source-sdk.mjs', ...nativeInputs, ...sourceInputs,
+    'package.json', 'package-lock.json', ...nativeBuildScriptInputs(root, ['scripts/quickjs/build-native.mjs', 'scripts/quickjs/build-portable-realm.mjs'], ['packages/script-host/binding.gyp']),
+    'scripts/quickjs/build-portable-realm.mjs', ...nativeInputs, ...sourceInputs,
     ...nativeSourceInputs(policy), ...policy.patches.map(patch => patch.path),
     ...sdkCandidates,
   ];
@@ -353,7 +353,7 @@ async function buildNative() {
   const before = await hashInputs(trackedPaths);
   const beforeMap = new Map(before.map(input => [input.path, input.sha256]));
   await unchanged(loadedBuildInputs);
-  const { buildSourceSDK } = await import('./build-source-sdk.mjs');
+  const { buildPortableRealm } = await import('./build-portable-realm.mjs');
   const nodeHeaders = lockedNodeHeaders(policy);
   const nodeArchive = resolve(root, nodeHeaders.archivePath);
   await downloadDependency(nodeHeaders, { snapshot: nodeArchive });
@@ -398,23 +398,16 @@ async function buildNative() {
   await run(process.execPath, [gyp, 'configure', devdir, ...headerArguments,
     '--', `-Dopenssl_library=${library}`], packageRoot, false, gypCache.environment);
   await run(process.execPath, [gyp, 'build', devdir, '--jobs', parallel], packageRoot, false, gypCache.environment);
-  const sdkResult = await buildSourceSDK();
-  const sdk = await artifact(pathOf(sdkResult.path));
-  const portableRealm = await artifact(pathOf(sdkResult.portableRealm.outputPath));
-  if (sdk.path !== 'packages/script-host/build/Release/source-sdk.js') throw new Error('Unexpected source SDK output');
+  const portableResult = await buildPortableRealm();
+  const portableRealm = await artifact(pathOf(portableResult.path));
   if (portableRealm.path !== 'packages/script-host/build/Release/portable-realm.js'
-      || portableRealm.sha256 !== sdkResult.portableRealm.sha256) throw new Error('Unexpected portable realm output');
-  if (sdkResult.bytes !== sdk.bytes || sdkResult.sha256 !== sdk.sha256) {
-    throw new Error('Source SDK output changed after bundling');
+      || portableRealm.sha256 !== portableResult.sha256) throw new Error('Unexpected portable realm output');
+  const portableInputs = portableResult.inputs.map(input => input.path);
+  for (const path of portableInputs) {
+    if (!beforeMap.has(path)) throw new Error(`Portable realm input omitted from pre-build snapshot: ${path}`);
   }
-  const sdkInputs = sdkResult.inputs.map(input => input.path);
-  for (const path of sdkInputs) {
-    if (!beforeMap.has(path)) throw new Error(`SDK input omitted from pre-build snapshot: ${path}`);
-  }
-  for (const input of sdkResult.inputs) {
-    if (input.sha256 !== beforeMap.get(input.path)) {
-      throw new Error(`Source SDK consumed a changed input: ${input.path}`);
-    }
+  for (const input of portableResult.inputs) {
+    if (input.sha256 !== beforeMap.get(input.path)) throw new Error(`Portable realm consumed a changed input: ${input.path}`);
   }
   if (JSON.stringify((await Promise.all(policy.inputDirectories.map(directory => files(directory)))).flat()) !== JSON.stringify(nativeInputs)) {
     throw new Error('Native source directory membership changed during build');
@@ -425,15 +418,15 @@ async function buildNative() {
   ];
   if (JSON.stringify(finalSDKCandidates) !== JSON.stringify(sdkCandidates)) throw new Error('SDK source membership changed during build');
   const paths = [
-    'package.json', 'package-lock.json', ...nativeBuildScriptInputs(root, ['scripts/quickjs/build-native.mjs', 'scripts/quickjs/build-source-sdk.mjs'], ['packages/script-host/binding.gyp']),
-    'scripts/quickjs/build-source-sdk.mjs', ...nativeInputs, ...sourceInputs, ...sdkInputs,
+    'package.json', 'package-lock.json', ...nativeBuildScriptInputs(root, ['scripts/quickjs/build-native.mjs', 'scripts/quickjs/build-portable-realm.mjs'], ['packages/script-host/binding.gyp']),
+    'scripts/quickjs/build-portable-realm.mjs', ...nativeInputs, ...sourceInputs, ...portableInputs,
     ...nativeSourceInputs(policy), ...policy.patches.map(patch => patch.path),
     nodeHeaders.archivePath, ...sdkDependencies,
   ];
-  const sdkHashes = new Map(sdkResult.inputs.map(input => [input.path, input.sha256]));
+  const portableHashes = new Map(portableResult.inputs.map(input => [input.path, input.sha256]));
   const inputs = await hashInputs(paths);
   for (const input of inputs) {
-    const captured = sdkHashes.get(input.path);
+    const captured = portableHashes.get(input.path);
     if (captured !== undefined) {
       if (captured !== input.sha256) throw new Error(`SDK input changed after compilation: ${input.path}`);
       input.sha256 = captured;
@@ -446,7 +439,7 @@ async function buildNative() {
     schemaVersion: 1, abi: 1, napi: 8, platform: process.platform, arch: process.arch,
     sources: Object.fromEntries(Object.entries(policy.sources).map(([name, { version, commit, url, sha256 }]) =>
       [name, { version, commit, url, sha256 }])),
-    inputs, artifact: await artifact(policy.artifact.path), sdk, portableRealm,
+    inputs, artifact: await artifact(policy.artifact.path), portableRealm,
     nodeHeaders,
     nodeHeaderFiles: headers.inputs,
     sourceTrees: Object.fromEntries(Object.entries(policy.sources).map(([name, source]) =>

@@ -60,6 +60,10 @@ internal static class AudioFileCacheStore
         db.Query($"SELECT {SelectColumns} FROM windows_music_audio_files WHERE info_song_id=$song AND info_kind='script'",
             ReadRow, ("$song", songId));
 
+    internal static IReadOnlyList<AudioFileCacheRecord> ReadBySong(DatabaseSession db, string songId) =>
+        db.Query($"SELECT {SelectColumns} FROM windows_music_audio_files WHERE info_song_id=$song",
+            ReadRow, ("$song", songId));
+
     internal static IReadOnlyList<(long RowId, long FileSize)> ReadEvictionBatch(DatabaseSession db, int limit) =>
         db.Query("SELECT rowid,file_size FROM windows_music_audio_files ORDER BY confirmed_at_ms,rowid LIMIT $limit", r => (r.GetInt64(0), r.GetInt64(1)), ("$limit", limit));
 

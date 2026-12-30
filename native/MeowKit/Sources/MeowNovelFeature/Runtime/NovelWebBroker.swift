@@ -1,5 +1,8 @@
 import Foundation
 import MeowRuntime
+#if os(iOS)
+import UIKit
+#endif
 
 public struct NovelWebRequest: Equatable, Sendable {
     public var id: String
@@ -32,12 +35,22 @@ public final class NovelWebBroker {
     private var cancellingIDs = Set<String>()
     private var answeredIDs = Set<String>()
     private var running: [UUID: Task<Void, Never>] = [:]
+    private var runningRequests = Set<String>()
     private var closed = false
     private var started = false
     private var owners = Set<UUID>()
+    private var interactiveOwners = Set<UUID>()
     private var unscopedOwners = Set<UUID>()
+    #if os(iOS)
+    private var silentRunner: NovelSilentWebRunner?
+    #endif
     private let legacyOwner = UUID()
     public init(runtime: NovelRuntime) { self.runtime = runtime }
+    #if os(iOS)
+    public func installSilentRunner(window: UIWindow?, rules: NovelRuleProcessor) {
+        silentRunner = window.map { NovelSilentWebRunner(window: $0, rules: rules) }
+    }
+    #endif
     public func start() async {
         guard !started, !closed else { return }; started = true
         await runtime.setActivityHandler { [weak self] active in
@@ -98,13 +111,28 @@ public final class NovelWebBroker {
         }
         for entry in latestRequests {
             let request = entry.request
-            guard request.id != current, !answeredIDs.contains(request.id), !cancellingIDs.contains(request.id) else { continue }
-            if !accepts(entry) || present == nil {
+            guard request.id != current, !runningRequests.contains(request.id), !answeredIDs.contains(request.id), !cancellingIDs.contains(request.id) else { continue }
+            let permitsInteraction = entry.owner.map { interactiveOwners.contains($0) } ?? !unscopedOwners.isEmpty
+            if !accepts(entry) || (!Self.isAutomatic(request.mode) && !permitsInteraction) || (request.mode.lowercased() == "login" && present == nil) {
                 cancelStaleInBackground(request)
-            } else if current == nil, let present {
-                begin(request, using: present)
+                continue
             }
+            #if os(iOS)
+            if Self.isAutomatic(request.mode), let silentRunner {
+                begin(request, serial: false) { try await silentRunner.run($0) }
+                continue
+            }
+            #endif
+            if current == nil, let present { begin(request, serial: true, using: present) }
+            else if current == nil { cancelStaleInBackground(request) }
         }
+    }
+    private static func isAutomatic(_ mode: String) -> Bool {
+        #if os(iOS)
+        return ["request", "rule", "webview", "webviewajax", "webviewgetsource", "webviewgetoverrideurl"].contains(mode.lowercased())
+        #else
+        return false
+        #endif
     }
     private func cancelStaleInBackground(_ request: NovelWebRequest) {
         guard cancellingIDs.insert(request.id).inserted else { return }
@@ -124,22 +152,24 @@ public final class NovelWebBroker {
             onError?(error.localizedDescription)
         }
     }
-    private func begin(_ request: NovelWebRequest, using present: @escaping (NovelWebRequest) async throws -> RuntimeValue) {
-        let taskID = UUID(); current = request.id
-        interaction = Task { [weak self] in
+    private func begin(_ request: NovelWebRequest, serial: Bool, using present: @escaping (NovelWebRequest) async throws -> RuntimeValue) {
+        let taskID = UUID(); runningRequests.insert(request.id)
+        if serial { current = request.id }
+        let task = Task { [weak self] in
             guard let self else { return }
             defer {
                 running[taskID] = nil
-                if current == request.id { current = nil; interaction = nil }
+                runningRequests.remove(request.id)
+                if serial, current == request.id { current = nil; interaction = nil }
                 scheduleNext()
             }
             let fields: RuntimeObject
             do {
-                isPresenting = true
-                defer { isPresenting = false }
+                if serial { isPresenting = true }
+                defer { if serial { isPresenting = false } }
                 let value = try await present(request)
                 try Task.checkCancellation()
-                guard !closed, latestRequests.contains(where: { $0.request.id == request.id && accepts($0) }) else {
+                guard !closed, latestRequests.contains(where: { $0.request.id == request.id && self.accepts($0) }) else {
                     throw CancellationError()
                 }
                 fields = ["id": .string(request.id), "result": value]
@@ -152,13 +182,15 @@ public final class NovelWebBroker {
             // response still has to reach the runtime owner and finish.
             await respond(request, fields: fields)
         }
-        running[taskID] = interaction
+        running[taskID] = task
+        if serial { interaction = task }
     }
-    public func setActive(_ active: Bool, owner: UUID, installationIDs: Set<String>? = nil) {
+    public func setActive(_ active: Bool, owner: UUID, installationIDs: Set<String>? = nil, allowInteractive: Bool = true) {
         if active {
             owners.insert(owner)
+            if allowInteractive { interactiveOwners.insert(owner) } else { interactiveOwners.remove(owner) }
             if installationIDs == nil { unscopedOwners.insert(owner) } else { unscopedOwners.remove(owner) }
-        } else { owners.remove(owner); unscopedOwners.remove(owner) }
+        } else { owners.remove(owner); unscopedOwners.remove(owner); interactiveOwners.remove(owner) }
         guard !closed else { return }
         scheduleNext()
         if owners.isEmpty { stopObservation() }
@@ -172,10 +204,13 @@ public final class NovelWebBroker {
     public func close() async {
         guard !closed else { return }; closed = true
         await runtime.setActivityHandler(nil)
-        owners.removeAll(); unscopedOwners.removeAll(); stopObservation()
+        owners.removeAll(); unscopedOwners.removeAll(); interactiveOwners.removeAll(); stopObservation()
         if let events { await events.cancel() }
         await observation?.value
         for task in Array(running.values) { await task.value }
-        observation = nil; events = nil; interaction = nil; running.removeAll(); present = nil
+        #if os(iOS)
+        await silentRunner?.close(); silentRunner = nil
+        #endif
+        observation = nil; events = nil; interaction = nil; running.removeAll(); runningRequests.removeAll(); present = nil
     }
 }

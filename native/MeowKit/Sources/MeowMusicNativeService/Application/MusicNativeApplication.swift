@@ -93,12 +93,13 @@ public actor MusicNativeApplication {
             platformClient: platformClient, preferences: preferences, songs: songs, queue: queue,
             recommendations: recommendations, playbackSession: playbackSession)
         lyrics = MusicLyricService(platformCatalog: platformCatalog, scripts: scripts, presentationCache: presentationCache,
-            songs: songs, preferences: preferences)
+            songs: songs, preferences: preferences, matcher: matcher)
     }
 
     public func prepareStartup() async throws {
         guard !closed else { throw MusicServiceError.closed }
         guard !started else { return }
+        await audioFileCache?.bindPresentationCache(presentationCache)
         await accountSessions.registerDrain(drainID) { [recommendations, sync, playbackSession, feedback, officialAudio,
                                                        chorusCache, audioFileCache, homeSnapshot, catalog] platform, reason in
             await recommendations.revoke(platform: platform)
@@ -142,8 +143,8 @@ public actor MusicNativeApplication {
     }
 
     public func clearCaches() async throws {
-        try await presentationCache.clear()
-        try await audioFileCache?.clear()
+        if let audioFileCache { try await audioFileCache.clear() }
+        else { try await presentationCache.clear() }
         try await officialAudio.clear()
         try await chorusCache.clearAll()
         try await matcher.clear()

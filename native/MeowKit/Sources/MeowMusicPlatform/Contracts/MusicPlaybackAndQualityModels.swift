@@ -6,7 +6,7 @@ import MeowContracts
 public struct MusicPlaybackPreferences: Equatable, Sendable {
     public var revision: Int = 0
     public var mode: MusicPlaybackMode = .loop
-    public var requestQuality: String = "flac"
+    public var requestQuality: String = "auto"
     public var qualityOrder: [String] = MusicQualityPolicy.groups
     public var qualityEnabled: [String] = MusicQualityPolicy.groups
     public var spatialOrder: [String] = MusicQualityPolicy.spatialTypes
@@ -44,23 +44,25 @@ public struct MusicLyricsResult: Sendable {
     public enum State: String, Sendable { case ready, none, disabled }
     public var songID: String = ""
     public var sourceKey: String = ""
+    public var providerLabel: String = ""
+    public var hasKaraoke: Bool { lines.contains { !$0.words.isEmpty } }
     public var occurrenceID: String = ""
     public var state: State = .ready
     public var text: String = ""
     public var translation: String = ""
     public var romanization: String = ""
     public var lines: [MusicLyricLine] = []
-    public init(songID: String = "", sourceKey: String = "", occurrenceID: String = "", state: State = .ready,
+    public init(songID: String = "", sourceKey: String = "", providerLabel: String = "", occurrenceID: String = "", state: State = .ready,
                 text: String = "", translation: String = "", romanization: String = "", lines: [MusicLyricLine] = []) {
-        self.songID = songID; self.sourceKey = sourceKey; self.occurrenceID = occurrenceID; self.state = state
+        self.songID = songID; self.sourceKey = sourceKey; self.providerLabel = providerLabel; self.occurrenceID = occurrenceID; self.state = state
         self.text = text; self.translation = translation; self.romanization = romanization; self.lines = lines
     }
 }
 public enum MusicQualityPolicy {
     public static func canonical(_ value: String) -> String { ["standard": "128k", "higher": "192k", "exhigh": "320k", "lossless": "flac", "hires": "flac24bit"][value] ?? value }
     public static let qualities = ["128k", "192k", "320k", "flac", "flac24bit", "master", "jyeffect", "dolby", "sky", "vivid"]
-    public static let inspectionQualities = ["master", "flac24bit", "flac", "320k", "192k", "128k",
-                                             "dolby", "sky", "vivid", "jyeffect"]
+    public static let inspectionQualities = ["master", "dolby", "sky", "vivid", "jyeffect",
+                                             "flac24bit", "flac", "320k", "192k", "128k"]
     public static let groups = ["master", "spatial", "enhanced", "hires", "lossless", "high", "standard"]
     public static let spatialTypes = ["dolby", "dts_x", "sony360", "sky", "vivid", "qq_atmos", "viper_atmos"]
 
@@ -338,7 +340,7 @@ public enum MusicSourceFailureClassifier {
         case .qualityUnavailable, .sourceUnavailable, .unsupported, .upstreamFailed, .upstreamInvalid,
              .invalidMediaCandidate, .resolutionFailed, .resolutionTimeout, .timeout,
              .connectionFailed, .networkOffline, .scriptFailed, .scriptRuntimeUnavailable,
-             .rateLimited, .busy, .requestRejected:
+             .rateLimited, .busy, .requestRejected, .noCopyright:
             return true
         default: return false
         }
@@ -346,7 +348,7 @@ public enum MusicSourceFailureClassifier {
 
     public static func isContentFailure(_ failure: MusicServiceError) -> Bool {
         switch failure {
-        case .notFound, .contentUnavailable, .audioUnavailable, .permissionDenied, .previewOnly:
+        case .notFound, .contentUnavailable, .audioUnavailable, .permissionDenied, .previewOnly, .noCopyright:
             return true
         default: return false
         }
@@ -724,16 +726,6 @@ public struct MusicMetadataPreferencesChange: Sendable {
                 enabledPlatforms: Set<MusicPlatformID>? = nil) {
         self.ifRevision = ifRevision; self.platforms = platforms
         self.enabledPlatforms = enabledPlatforms
-    }
-}
-
-public struct MusicMetadataCandidate: Equatable, Sendable, Identifiable {
-    public let source: MusicSongSource
-    public let artwork: URL?
-    public var id: String { source.sourceKey }
-
-    public init(source: MusicSongSource, artwork: URL? = nil) {
-        self.source = source; self.artwork = artwork
     }
 }
 

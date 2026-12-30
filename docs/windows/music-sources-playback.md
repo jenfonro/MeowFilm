@@ -24,15 +24,15 @@
 
 音质选项以统一 `CircularBadge` 圆形徽标呈现，所有档位徽标尺寸均为 26×26 DIP。播放协调器以 `DesiredPlaying` 表达请求播放状态，避免把期望状态与实际输出状态混为一谈。
 
-`MusicPreferencesService` 保存唯一 `MusicQualityPolicyRecord`，默认请求 `flac`。`MusicQualityPolicy` 的七类别为 `master → spatial → enhanced → hires → lossless → high → standard`；请求与类别映射见[共同策略](../common/music/smart-playback.md#自动与手动选择)。`qualityOrder/qualityEnabled` 与空间子类的 `spatialOrder/spatialEnabled` 分别保存，空启用集合不静默恢复默认。
+`MusicPreferencesService` 保存唯一 `MusicQualityPolicyRecord`，默认请求 `auto`。`MusicQualityPolicy` 的七类别为 `master → spatial → enhanced → hires → lossless → high → standard`；请求与类别映射见[共同策略](../common/music/smart-playback.md#自动与手动选择)。`qualityOrder/qualityEnabled` 与空间子类的 `spatialOrder/spatialEnabled` 分别保存，空启用集合不静默恢复默认。
 
 自动 `Tiers` 从首选类别起沿已保存顺序遍历启用类别，`high` 含 `320k/192k`；当前类别穷尽后才降级。手动换档的 `Exact` 仅构造一个类别或空间子类，不能降级。来源浏览使用独立 `SourceTiers`，按高音质、无损、Hi-Res、母带、标准、空间、增强探索，包含 192k 与母带，不受自动默认档位裁剪。指定结果固定 provider、平台、录音、请求档及已知实测档，续链不能暗换。
 
 每档先插入已有脚本完整文件候选组，再由 `MusicSourceSession` 对该档其余候选最多三路并发取链；官方候选在取链路径读取账号或游客范围 URL 缓存，选定结果后由播放协调器尝试打开对应完整文件。低档结果不能跳过未耗尽的高档候选。候选统一使用真实音源身份键 `(Provider, Platform, SourceKey, Quality)`，缓存与在线候选同键；`MusicSourceSession` 的取链任务与拒绝记录按 `(Key, Cached)` 分键，仅当该键已有解析结果或属跳过集合时才跳过同键在线候选，坏缓存失败后仍回退到同键在线候选；来源会话退休后立即停止新探测并释放活动渐进流；已派发的短请求仍自然完成，候选探测、补充发现与流工作全部真实排空后即释放退休持有，不把 `DisposeAsync` 当作排空完成。音源选择不展示「本地缓存」／「· 缓存」伪音源，也不产生缓存行与在线行重复。官方取链由真实账号、接口匿名能力及上游资源决定，不使用本地会员展示缓存拦截。网易与酷狗配方先识别试听、付费权限及无可用音频，再校验非权限类协议故障；缺省响应时长采用录音或歌曲的有效时长。脚本候选取启用安装、musicUrl／quality 声明与歌曲录音能力交集，关闭官方不阻断同平台脚本。
 
-候选耗尽按已记录错误确定性归并：任一试听或会员／播放权限限制归为 `TRIAL_ONLY`；全部要求登录归为 `AUTH_REQUIRED`；全部要求验证码验证归为 `VERIFICATION_REQUIRED`；全部为网络失败或超时则优先 `TIMEOUT`，否则为 `NETWORK_ERROR`；全部为上游故障归为 `UPSTREAM_ERROR`；其余归为 `PLAYBACK_UNAVAILABLE`。目录与播放错误文案由同一 `MusicErrors` 映射提供。
+候选耗尽按已记录错误确定性归并：歌曲主平台命中无版权（`NO_COPYRIGHT`）且无其他可用音源时抛出 `MusicNoCopyrightException`，播放协调器仅发出单条 3 秒明确提示且不阻塞队列自动跳播下一首（无下一首可播时止播、不重复报错）；否则任一试听或会员／播放权限限制归为 `TRIAL_ONLY`；全部要求登录归为 `AUTH_REQUIRED`；全部要求验证码验证归为 `VERIFICATION_REQUIRED`；全部为网络失败或超时则优先 `TIMEOUT`，否则为 `NETWORK_ERROR`；全部为上游故障归为 `UPSTREAM_ERROR`；其余归为 `PLAYBACK_UNAVAILABLE`。目录与播放错误文案由同一 `MusicErrors` 映射提供。
 
-脚本目录读取失败时，本轮没有在线脚本候选，已封口的脚本文件及官方音源仍可用。歌词查询也独立保留本地导入、缓存及官方来源；仅在原歌曲和加载请求仍活跃、歌词开关仍启用且回执未禁用时发布歌词。
+脚本目录读取失败只影响本轮在线脚本候选，已封口的脚本文件及官方音源仍可用；失败不冻结空脚本列表，后续会话可重新读取。歌词查询也独立保留本地导入、缓存及官方来源；仅在原歌曲和加载请求仍活跃、歌词开关仍启用且回执未禁用时发布歌词。
 
 限流只作为当次候选的实际失败结果；后续找源仍正常尝试启用的平台，不维护静默冷却或冷却兜底顺序。
 

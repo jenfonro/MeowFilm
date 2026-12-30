@@ -142,9 +142,10 @@
   <Setter Property="Width" Value="24" /><Setter Property="Height" Value="24" />
   <Setter Property="Fill" Value="#EBFFFFFF" /><Setter Property="Stretch" Value="None" />
  </Style>
- <Style x:Key="Film.PlayerPill" TargetType="Border">
-  <Setter Property="CornerRadius" Value="25" /><Setter Property="Padding" Value="10,8" />
-  <Setter Property="Background" Value="#73141414" />
+ <Style x:Key="Film.PlayerFramelessButton" TargetType="Button" BasedOn="{StaticResource Film.PlayerButton}">
+  <Setter Property="Width" Value="40" /><Setter Property="Height" Value="40" /><Setter Property="MinWidth" Value="40" />
+  <Setter Property="Padding" Value="0" /><Setter Property="Background" Value="Transparent" />
+  <Setter Property="BorderBrush" Value="Transparent" /><Setter Property="BorderThickness" Value="0" />
  </Style>
  <Style x:Key="Film.PlayerTime" TargetType="TextBlock">
   <Setter Property="Foreground" Value="#D1FFFFFF" /><Setter Property="FontSize" Value="12" />

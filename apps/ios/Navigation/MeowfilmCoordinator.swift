@@ -97,6 +97,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         }.store(in: &observations)
         assembly.$novel.receive(on: RunLoop.main).sink { [weak self] feature in
             guard let self, let feature else { return }
+            feature.web.installSilentRunner(window: window, rules: feature.rules)
             feature.web.present = { [weak self, rules = feature.rules] request in
                 guard let self, UIApplication.shared.applicationState == .active else { throw CancellationError() }
                 let page = NovelWebViewController(request: request, rules: rules, themeProvider: assembly.pageAppearance)
@@ -719,7 +720,8 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         let retainedSettings = navigation.viewControllers.dropFirst()
         navigation.setViewControllers([page] + retainedSettings, animated: false)
         model.playback.$errorEvent.compactMap { $0 }.receive(on: RunLoop.main).sink { [weak self] event in
-            self?.root.enqueueNotice(PageNoticeItem(key: "music.playback.error.\(event.id)", text: "音乐播放失败：\(event.message)", persistent: true))
+            let text = event.message.contains("无版权，并无其他音源可用") ? event.message : "音乐播放失败：\(event.message)"
+            self?.root.enqueueNotice(PageNoticeItem(key: "music.playback.error.\(event.id)", text: text))
         }.store(in: &observations)
         showPendingError()
     }

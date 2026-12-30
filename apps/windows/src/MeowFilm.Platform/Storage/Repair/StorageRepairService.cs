@@ -97,7 +97,7 @@ public sealed class StorageRepairService(string dataRoot)
         if (preview.CacheAction == "drop_and_rebuild")
         {
             foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) if (File.Exists(cache + suffix)) File.Delete(cache + suffix);
-            foreach (var directory in new[] { Path.Combine(root, "resources-v1", "artwork"), Path.Combine(root, "resources-v1", "music-audio") })
+            foreach (var directory in new[] { Path.Combine(root, "resources-v1", "artwork"), Path.Combine(root, "resources-v1", "music-audio"), Path.Combine(root, "resources-v1", "film-video") })
                 if (Directory.Exists(directory)) Directory.Delete(directory, true);
         }
         Directory.Delete(stage, true);

@@ -21,7 +21,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     private readonly NovelOperationLifetime work = new();
     private readonly SemaphoreSlim changes = new(1, 1);
     private readonly object gate = new();
-    private readonly Dictionary<string, (NovelSource Source, CancellationToken Token)> invoking = [];
+    private readonly Dictionary<string, (NovelSource Source, CancellationToken Token, bool AllowInteractive)> invoking = [];
     private readonly HashSet<Task> webPumps = [];
     private readonly HashSet<Task> interactions = [];
     private readonly Dictionary<string, CancellationTokenSource> webRequests = [];
@@ -120,7 +120,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         string callId = Guid.NewGuid().ToString("D");
         lock (gate)
         {
-            invoking.Add(callId, (source, webToken));
+            invoking.Add(callId, (source, webToken, action != "search"));
             if (webObservation is null)
             {
                 webObservation = new();
@@ -168,6 +168,15 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
                         if (webRequests.ContainsKey(id) || cancellingWebRequestIds.Contains(id)) continue;
                         if (!invoking.TryGetValue(NovelJson.Text(request, "callId"), out var caller) ||
                             caller.Source.InstallationId != NovelJson.Text(request, "installationId")) continue;
+                        bool automatic = NovelJson.Text(request, "mode").ToLowerInvariant() is "request" or "rule" or "webview" or "webviewajax" or "webviewgetsource" or "webviewgetoverrideurl";
+                        if (!automatic && !caller.AllowInteractive)
+                        {
+                            cancellingWebRequestIds.Add(id);
+                            var rejected = CancelWebRequestAsync(id);
+                            interactions.Add(rejected);
+                            _ = ObserveAsync(rejected);
+                            continue;
+                        }
                         Task operation;
                         if (caller.Token.IsCancellationRequested)
                         {
@@ -206,16 +215,18 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         await Task.Yield();
         object? result = null;
         bool cancelled = false;
+        bool serialized = false;
         try
         {
-            await webPresentation.WaitAsync(cancellation.Token);
+            serialized = !NovelWebRequest.Parse(request).Automatic;
+            if (serialized) await webPresentation.WaitAsync(cancellation.Token);
             try
             {
                 cancellation.Token.ThrowIfCancellationRequested();
                 if (InteractAsync is { } interact) result = await interact(request, cancellation.Token);
                 else cancelled = true;
             }
-            finally { webPresentation.Release(); }
+            finally { if (serialized) webPresentation.Release(); }
         }
         catch (OperationCanceledException) { cancelled = true; }
         catch (Exception error) { cancelled = true; DebugLog.Warn(DebugCategories.Novel, "web", "interaction.failed", error: error); }

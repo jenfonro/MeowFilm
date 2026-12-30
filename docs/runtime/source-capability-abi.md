@@ -12,9 +12,9 @@
 
 存储等能力的 JSON 业务值统一使用 Node 无关的 `@meowfilm/runtime-bridge/json` 克隆，保留会失真的数字原文、负零、UTF-16 字符串及不同 Unicode 键，不再另设全树安全整数或 Unicode scalar 门禁。公共 owner 保留非 JSON 值、循环、accessor 与 64 层深度边界；内部参数列表、scope 和异步完成信封不挤占业务值深度。普通非有限 Number 不能序列化；合法 JSON 数字原文可原样保管，实际数字消费者仍按自身要求处理。用户脚本执行栈和实际字节编码边界不变。
 
-Portable guest 常态执行栈仍为 256 KiB。可信 core 仅在同步、纯字符串的 Cat 脚本标准化与 capability 脚本转换（含完整 AST 遍历）期间使用 QuickJS-NG 默认的有限 1 MiB 栈作用域；不重置栈顶，不执行 guest、宿主回调、thenable 或 pending jobs，正常、异常及取消退出均恢复原预算。该入口由 core 私有捕获，guest 不可访问或通过跨 realm helper 借用；独立 JSON 程序的 512 KiB 预算不变。普通预处理语法错误为 `SCRIPT_PROTOCOL_ERROR`，Acorn 栈耗尽包装及原生栈溢出为 `RESOURCE_LIMIT`，取消／超时保留原分类。
+Portable source guest 使用 256 KiB JS 栈与 512 KiB 线程栈；每个实例只承载一个 QuickJS Context，不另设可信 core 的第二执行上下文。LX 音乐脚本使用 512 KiB JS 栈与 768 KiB 线程栈。NativeJsonProgram 使用独立 1 MiB JS 栈／1.5 MiB 线程栈。普通预处理语法错误为 `SCRIPT_PROTOCOL_ERROR`，原生栈溢出为 `RESOURCE_LIMIT`，取消／超时保留原分类。
 
-原生 owner 线程显式保留 2 MiB 物理栈，覆盖已有最大 1 MiB 执行预算及宿主调用／异常展开余量，不依赖平台默认线程栈大小；该空间不增加脚本执行预算，关闭仍等待线程实际退出并 join。
+线程物理栈按执行类型分级设置：书源 guest 为 512 KiB，LX 音乐脚本为 768 KiB，NativeJsonProgram 为 1.5 MiB；JS 执行栈分别为 256 KiB、512 KiB 与 1 MiB。线程栈承载对应 JS 栈及宿主调用开销，不额外扩大脚本执行预算；关闭仍等待线程实际退出并 join。
 
 普通 HTTP、ABI bytes 和会话状态没有运行器自设内存配额。`maximumParseBytes` 是解析入口预算，仅用于 DOM/规则等实际解析，不作为通用请求或状态上限。取消信号和 installation/generation scope 由宿主上下文携带，不暴露宿主对象。source scope 固定含 installationId、generation、protocol、siteId: source 和宿主生成的 requestId，用户输入不能覆盖。
 
@@ -57,7 +57,7 @@ guest 只得到能力调用结果，不得到 Node socket、`fetch` 实现、Coo
 
 ## 平台实现
 
-通用 Node 主控的 `createNodeSourceCapabilities` 负责异步 HTTP、Cookie、作用域存储等 I/O/profile 所有权；不承担编码或加解密同步计算。`encoding.*`、`crypto.*` 由 source core 在实例所属 native 线程执行，不为这些计算往返 Node 主线程。独立 owner 未注入 `web` 时返回 `CAPABILITY_UNAVAILABLE`；source 模块默认注入通过 `/v1/source/events/{sessionId}` SSE 发布请求并经 `web.respond` 回传的可取消 Web broker，由平台实际呈现。自定义 storage 必须同时实现 get/set/delete 和 `releaseProfiles`，不能把未清理状态当作成功。持久仓库另使用 profile snapshot/restore 与接受写入回调恢复私有状态，不向源开放 CatNode 私有卷；RPC、Cookie 回传格式和受信二进制图片见[书源仓库](source-library.md)。
+通用 Node 主控的 `createNodeSourceCapabilities` 负责异步 HTTP、Cookie、作用域存储及非基础编码／密码学能力的 I/O/profile 所有权；基础编码与完整密码学在实例所属 native 线程执行，非基础编码经可中断 `__meowHostSync` 同步桥交给 Node 共享实现，关闭、取消和超时会唤醒等待并返回对应错误。独立 owner 未注入 `web` 时返回 `CAPABILITY_UNAVAILABLE`；source 模块默认注入通过 `/v1/source/events/{sessionId}` SSE 发布请求并经 `web.respond` 回传的可取消 Web broker，由平台实际呈现。自定义 storage 必须同时实现 get/set/delete 和 `releaseProfiles`，不能把未清理状态当作成功。持久仓库另使用 profile snapshot/restore 与接受写入回调恢复私有状态，不向源开放 CatNode 私有卷；RPC、Cookie 回传格式和受信二进制图片见[书源仓库](source-library.md)。
 
 `web.interact` 的 request 由 owner 注入权威 `cookies:[{name,value,domain,hostOnly,path,secure,httpOnly,sameSite,expires}]`，仅含当前源 HTTP profile 未过期 Cookie；显式 Cookie header 只合并到临时种子，不提前持久化。平台使用 cookies 初始化隔离 Web store，不从 header 扩大作用域。结果封套为 `{value,url,headers,cookieChanges?:[{url,setCookie}]}`；普通附加成员不改变解封或 Cookie 处理，只消费 value/url/headers 和各项 url/setCookie；每条变化按自身 HTTP(S) origin 处理，与响应 headers 的 Set-Cookie 合为一次可回滚持久化事务，受取消及 generation fence 约束，再仅返回 value。sameSite 为 null／Lax／Strict／None，expires 为 null／Unix 毫秒；不再回填旧持久 Cookie 缺失的 httpOnly／sameSite。参数顺序、标量类型、前缀与删除规则见[Web ABI 有据表](source-library.md#已核实的-web-helper-abi)。
 

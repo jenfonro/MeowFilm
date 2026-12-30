@@ -328,6 +328,8 @@ export const wyProvider = {
     if (row.freeTrialInfo) fail('TRIAL_ONLY');
     if (!row.url) {
       if (row.code === -110 || row.fee === 1 || row.fee === 4 || (row.payed === 0 && number(row.fee ?? 0) > 0)) fail('TRIAL_ONLY');
+      if (number(row.code ?? 0) === 404 || number(row.code ?? 0) === -105 ||
+          number(row.freeTrialPrivilege?.cannotListenReason ?? 0) === 1) fail('NO_COPYRIGHT');
       if (row.code == null || [-105, 0, 200, 403, 404].includes(number(required(row.code)))) fail('MEDIA_UNAVAILABLE');
       fail('UPSTREAM_ERROR');
     }

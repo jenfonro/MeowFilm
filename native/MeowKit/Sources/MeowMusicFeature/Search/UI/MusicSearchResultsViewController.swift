@@ -900,7 +900,6 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     func footerState(kind: Kind, section: Int) -> MusicSearchFooterState? {
         guard section == 0 ? kind != .playlists : kind != .songs else { return nil }
         let loading = section == 0 ? results.songsLoading : results.playlistsLoading
-        let failures = section == 0 ? results.songFailures : results.playlistFailures
         let noPlatforms = section == 0 ? results.songPlatformsEmpty : results.playlistPlatformsEmpty
         let loaded = section == 0 ? results.songsLoaded : results.playlistsLoaded
         let empty = section == 0 ? results.songs.isEmpty : results.playlists.isEmpty
@@ -909,15 +908,12 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         var label: String?
         var action: MusicSearchFooterState.Action?
         if noPlatforms { message = "尚未启用搜索平台" }
-        else if !failures.isEmpty {
-            // Failures and retry are surfaced via unified PageViewController alert overlays.
-        } else if loading {
-            showsLoading = true
-        } else if loaded && empty { message = section == 0 ? "未找到歌曲" : "未找到歌单" }
         else if kind == .all, (section == 0 ? results.songs.count : results.playlists.count) > 5 {
             label = "查看更多"
             action = .category
-        }
+        } else if loading {
+            showsLoading = true
+        } else if loaded && empty { message = section == 0 ? "未找到歌曲" : "未找到歌单" }
         guard message != nil || label != nil || showsLoading else { return nil }
         return .init(message: message, label: label, action: action, showsSkeleton: showsLoading, query: results.query)
     }

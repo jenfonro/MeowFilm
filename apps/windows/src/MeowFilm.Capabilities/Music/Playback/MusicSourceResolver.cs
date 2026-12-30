@@ -71,8 +71,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
         cache.ReadLatestConfirmedPointerAsync(songId, token);
     private async Task<MusicScriptSourceSnapshot> AvailableScriptsAsync(CancellationToken token)
     {
-        try { return await scripts.ListSourcesAsync().WaitAsync(token); }
-        catch (Exception error) when (error is not OperationCanceledException) { return new(0, []); }
+        return await scripts.ListSourcesAsync().WaitAsync(token);
     }
     internal async Task<bool> ScriptEnabledAsync(string provider, CancellationToken token) =>
         (await AvailableScriptsAsync(token)).Items.Any(item => item.InstallationId == provider && item.Enabled);

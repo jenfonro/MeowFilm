@@ -128,7 +128,7 @@ public final class SQLiteStorageRepairService: Sendable {
             for suffix in [""] + companions {
                 try removeIfPresent(URL(fileURLWithPath: cache.path + suffix))
             }
-            for name in ["artwork", "music-audio"] {
+            for name in ["artwork", "music-audio", "film-video"] {
                 try removeIfPresent(dataRoot.appendingPathComponent("resources-v1").appendingPathComponent(name))
             }
         } catch {

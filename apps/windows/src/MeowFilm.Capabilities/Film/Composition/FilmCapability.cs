@@ -8,6 +8,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
 using MeowFilm.Capabilities.Film.Rules;
+using MeowFilm.Capabilities.Film.PlaybackCache;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core;
 using MeowFilm.Core.Runtime;
@@ -39,10 +40,12 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     private readonly FilmPlaybackSettings business;
     private readonly PanAccounts panAccounts;
     private readonly IStorageDatabase storage;
+    private readonly FilmVideoDiskCache videoCache;
     private readonly OwnerDispatcher dispatcher;
     private Task? sourceStartup;
     private Task? preparation;
     private Task? abortion;
+    private Task? playbackShutdown;
     private Task? restoringPresentation;
     private string route = HomeRoute;
     private Action<DesktopWindow>? registerTrustedWindow;
@@ -52,7 +55,8 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     public FilmCapability(FilmRuleService rules, FilmSourceService sources, IRuntimeClient runtime,
         IStorageDatabase storage, FilmPlayback playback,
         Func<CancellationToken, Task<RuntimeConnection>> capture, FilmMetadataService metadata,
-        PanAccounts panAccounts, OwnerDispatcher dispatcher)
+        PanAccounts panAccounts, OwnerDispatcher dispatcher, string videoCacheRoot,
+        IStorageDatabase cacheStorage, int filmVideoCacheLimitMb)
     {
         ArgumentNullException.ThrowIfNull(rules);
         ArgumentNullException.ThrowIfNull(sources);
@@ -61,6 +65,8 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         ArgumentNullException.ThrowIfNull(playback);
         ArgumentNullException.ThrowIfNull(capture);
         ArgumentNullException.ThrowIfNull(metadata);
+        ArgumentNullException.ThrowIfNull(videoCacheRoot);
+        ArgumentNullException.ThrowIfNull(cacheStorage);
 
         this.dispatcher = dispatcher;
         this.rules = rules;
@@ -68,10 +74,11 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         this.metadata = metadata;
         this.panAccounts = panAccounts;
         this.storage = storage;
+        videoCache = new FilmVideoDiskCache(videoCacheRoot, new FilmVideoCacheStore(cacheStorage), filmVideoCacheLimitMb * 1024L * 1024L);
         search = new FilmSearchService(capture, dispatcher);
         library = new FilmLibrary(storage, runtime);
         business = new FilmPlaybackSettings(runtime, storage);
-        filmPlayback = new FilmPlaybackSession(playback, sources, capture, dispatcher, library, business);
+        filmPlayback = new FilmPlaybackSession(playback, sources, capture, dispatcher, library, business, videoCache);
         Catalog = new FilmCatalogController(sources, runtime, OpenPlaybackAsync, () => RequestNavigationAsync(DataRoute));
         Catalog.OperationFailed += CatalogFailed;
         Catalog.PropertyChanged += (_, args) =>
@@ -114,6 +121,8 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     public FrameworkElement? CacheSettingsView { get; }
     public FrameworkElement? PlayerView => null;
     public FilmPlaybackSession PlaybackSession => filmPlayback;
+    public Task UpdateVideoCacheLimitAsync(int megabytes) => videoCache.UpdateLimitAsync(megabytes * 1024L * 1024L);
+    public Task ClearVideoCacheAsync(CancellationToken token = default) => videoCache.ClearAsync(token);
     public Action<DesktopWindow>? RegisterTrustedWindow
     {
         get => registerTrustedWindow;
@@ -217,10 +226,18 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
             metadata.PrepareShutdownAsync(),
             rules.PrepareShutdownAsync(),
             sources.PrepareShutdownAsync(),
-            filmPlayback.CloseSessionAsync(),
+            ShutdownPlaybackAsync(),
             settings.PreparePlaybackSettingsShutdownAsync(),
             DrainOperationsAsync(), Catalog.DrainAsync());
         if (sourceStartup is not null) await sourceStartup;
+    }
+
+    private Task ShutdownPlaybackAsync() => playbackShutdown ??= ShutdownPlaybackCoreAsync();
+
+    private async Task ShutdownPlaybackCoreAsync()
+    {
+        try { await filmPlayback.DisposeAsync(); }
+        finally { await videoCache.DisposeAsync(); }
     }
 
     public Task AbortAsync()
@@ -234,9 +251,13 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         stopping = true;
         lifetime.Cancel();
         Catalog.Suspend();
-        await ClosePlayerWindowAsync();
-        await Task.WhenAll(DrainOperationsAsync(), Catalog.DrainAsync());
-        await ReleaseSettingsAsync();
+        try
+        {
+            await ClosePlayerWindowAsync();
+            await Task.WhenAll(DrainOperationsAsync(), Catalog.DrainAsync());
+            await ReleaseSettingsAsync();
+        }
+        finally { await ShutdownPlaybackAsync(); }
         Release();
     }
 
@@ -251,7 +272,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
             metadata.DisposeAsync().AsTask(),
             rules.DisposeAsync().AsTask(),
             sources.DisposeAsync().AsTask(),
-            filmPlayback.DisposeAsync().AsTask(),
+            ShutdownPlaybackAsync(),
             library.DisposeAsync().AsTask());
         if (sourceStartup is not null) await sourceStartup;
     }
@@ -383,7 +404,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         dispatcher.EnqueueAsync(async () =>
         {
             if (stopping || disposed) return;
-            await Task.WhenAll(search.SuspendRuntimeAsync(), filmPlayback.CloseSessionAsync());
+            await Task.WhenAll(search.SuspendRuntimeAsync(), filmPlayback.PrepareRuntimeRecoveryAsync());
         }, DispatcherQueuePriority.Normal, cancellationToken);
 
     public void ResumeAfterRuntimeRecovery()

@@ -18,10 +18,12 @@ internal sealed class MusicLyricsCache(IStorageDatabase cacheDatabase) : IAsyncD
         {
             RequireOpen();
             var record = LyricsCacheStore.ReadRecord(db, songId);
-            return record is not null && record.UpdatedAt > Now - Ttl &&
+            bool hasAudio = db.Query("SELECT 1 FROM windows_music_audio_files WHERE info_song_id=$song LIMIT 1",
+                row => row.GetInt32(0), ("$song", songId)).Count > 0;
+            return record is not null && (hasAudio || record.UpdatedAt > Now - Ttl) &&
                 record.StoredBytes is >= 0 and <= MaximumSingleLyricBytes &&
                 record.Lines.Count > 0 && record.Lines.All(ValidLine) &&
-                EstimateBytes(record.SourceKey, record.Lines) <= MaximumSingleLyricBytes ? record : null;
+                EstimateBytes(record.SourceKey, record.ProviderLabel, record.Lines) <= MaximumSingleLyricBytes ? record : null;
         }, token);
 
     private static bool ValidLine(CachedLyricLine line) => double.IsFinite(line.TimeSec) &&
@@ -30,20 +32,24 @@ internal sealed class MusicLyricsCache(IStorageDatabase cacheDatabase) : IAsyncD
             double.IsFinite(word.DurationSec) && word.DurationSec >= 0 &&
             (word.OffsetSec is null || double.IsFinite(word.OffsetSec.Value))));
 
-    internal Task SaveAsync(string songId, string sourceKey, IReadOnlyList<CachedLyricLine> lines,
+    internal Task SaveAsync(string songId, string sourceKey, string providerLabel, IReadOnlyList<CachedLyricLine> lines,
         CancellationToken token = default) => cacheDatabase.WriteAsync(db =>
         {
             RequireOpen();
-            long bytes = EstimateBytes(sourceKey, lines);
+            long bytes = EstimateBytes(sourceKey, providerLabel, lines);
             if (bytes > MaximumSingleLyricBytes) throw new StorageException(StorageError.Limit);
-            LyricsCacheStore.SaveRecord(db, songId, new(sourceKey, Now, bytes, lines));
-            db.Execute("DELETE FROM cached_music_lyrics WHERE updated_at_ms<=$expired", ("$expired", Now - Ttl));
+            LyricsCacheStore.SaveRecord(db, songId, new(sourceKey, providerLabel, Now, bytes, lines));
+            db.Execute("""
+                DELETE FROM cached_music_lyrics
+                WHERE updated_at_ms<=$expired
+                  AND NOT EXISTS (SELECT 1 FROM windows_music_audio_files a WHERE a.info_song_id=cached_music_lyrics.song_id)
+                """, ("$expired", Now - Ttl));
             return true;
         }, token);
 
-    private static long EstimateBytes(string sourceKey, IReadOnlyList<CachedLyricLine> lines)
+    private static long EstimateBytes(string sourceKey, string providerLabel, IReadOnlyList<CachedLyricLine> lines)
     {
-        long bytes = 48 + Encoding.UTF8.GetByteCount(sourceKey);
+        long bytes = 48 + Encoding.UTF8.GetByteCount(sourceKey) + Encoding.UTF8.GetByteCount(providerLabel);
         foreach (var line in lines)
         {
             bytes += 48 + Encoding.UTF8.GetByteCount(line.Text);
@@ -62,6 +68,13 @@ internal sealed class MusicLyricsCache(IStorageDatabase cacheDatabase) : IAsyncD
         return true;
     }, token);
 
+    internal Task TouchAsync(string songId, long confirmedAtMs, CancellationToken token = default) => cacheDatabase.WriteAsync(db =>
+    {
+        RequireOpen();
+        LyricsCacheStore.Touch(db, songId, confirmedAtMs);
+        return true;
+    }, token);
+
     internal Task ClearAllAsync(CancellationToken token = default) => cacheDatabase.WriteAsync(db =>
     {
         RequireOpen();
@@ -71,7 +84,12 @@ internal sealed class MusicLyricsCache(IStorageDatabase cacheDatabase) : IAsyncD
 
     internal Task<MusicLyricsCacheStats> GetStatsAsync(CancellationToken token = default) =>
         cacheDatabase.ReadSnapshotAsync(db => db.Query(
-            "SELECT count(*),coalesce(sum(stored_bytes),0) FROM cached_music_lyrics WHERE updated_at_ms>$expired",
+            """
+            SELECT count(*),coalesce(sum(stored_bytes),0)
+            FROM cached_music_lyrics l
+            WHERE l.updated_at_ms>$expired OR EXISTS (
+                SELECT 1 FROM windows_music_audio_files a WHERE a.info_song_id=l.song_id)
+            """,
             row => new MusicLyricsCacheStats(row.GetInt32(0), row.GetInt64(1), Volatile.Read(ref closed) != 0),
             ("$expired", Now - Ttl))[0], token);
 

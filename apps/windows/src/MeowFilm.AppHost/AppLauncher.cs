@@ -22,7 +22,7 @@ public static class AppLauncher
     /// later capability constructor fails. It is not a global service locator.
     /// </summary>
     public static void Run(AppDefinition definition,
-        Action<IRuntimeClient, IStorageDatabase, IStorageDatabase, SQLiteArtworkDiskStore, ArtworkService, ICollection<IDesktopModule>, OwnerDispatcher> createModules,
+        Action<IRuntimeClient, IStorageDatabase, IStorageDatabase, SQLiteArtworkDiskStore, ArtworkService, AppCachePreferences, ICollection<IDesktopModule>, OwnerDispatcher> createModules,
         Func<Action<Application>, Application> createApplication,
         Func<ValueTask>? disposeResources = null,
         Func<ShellWindow, IReadOnlyList<IDesktopModule>, IAsyncDisposable?>? attachWindow = null,
@@ -331,7 +331,7 @@ public static class AppLauncher
                 searchHistory = new AppSearchHistory(dataStore);
                 artworkDiskStore = new SQLiteArtworkDiskStore(cacheStore, paths.Documents, cachePreferences.LimitBytes);
                 artwork = new ArtworkService(readTrusted: (reference, token) => ReadArtworkAsync(() => runtime.ReadImageAsync(reference, token)), diskStore: artworkDiskStore);
-                createModules(runtime, dataStore, cacheStore, artworkDiskStore, artwork, modules, dispatcher);
+                createModules(runtime, dataStore, cacheStore, artworkDiskStore, artwork, cachePreferences, modules, dispatcher);
                 ValidateModuleComposition(modules);
                 var prepareTask = PrepareModulesIsolatedAsync(modules, cancellationToken);
                 dataManagement = createDataManagement?.Invoke(appearance, closePreferences, mediaControls, cachePreferences, modules);

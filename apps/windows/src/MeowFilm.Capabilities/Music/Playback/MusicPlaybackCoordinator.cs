@@ -302,12 +302,19 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
                     if (await PlayAttemptAsync(next, attempt)) return;
                 }
                 catch (Exception error) when (IsRestrictedFailure(error) && !IsPlayQueueReplaced(attempt, next))
-                { restricted = error; }
+                {
+                    restricted = error;
+                    if (error is MusicNoCopyrightException) Report(error);
+                }
                 if (restricted is null) return;
                 if (string.IsNullOrEmpty(attemptEntry)) throw restricted;
                 restrictedFailed.Add(attemptEntry);
                 var following = await SelectAfterRestrictedAsync(next, restrictedFailed, attempt);
-                if (following is null) throw restricted;
+                if (following is null)
+                {
+                    if (restricted is MusicNoCopyrightException) { desiredPlaying = false; Publish(); return; }
+                    throw restricted;
+                }
                 next = following;
             }
         }
@@ -354,6 +361,40 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
                     validateDuration: duration => ValidateDuration(selected.Record, duration));
             return false;
         }
+        var cachedAudio = await files.TryOpenBestForSongAsync(selected.Id,
+            info => IsCachedMediaAuthorizedAsync(selected.Id, info, token), token);
+        if (cachedAudio is not null)
+        {
+            if (!ReferenceEquals(current, selected) || !IsCurrentPlayAttempt(attempt))
+            { await cachedAudio.Lease.DisposeAsync(); return true; }
+            string provider = cachedAudio.Info.Kind == "official" ? "official" : cachedAudio.Info.InstallationId!;
+            string providerName = cachedAudio.Info.ProviderName ?? (provider == "official" ? MusicSourceRow.OfficialName(cachedAudio.Info.Platform!) : MusicPlatformInfo.DisplayName(cachedAudio.Info.Platform!));
+            MusicAudioCandidate candidate = null!;
+            candidate = new(provider, providerName, cachedAudio.Info.Platform!, cachedAudio.Info.SourceKey!,
+                cachedAudio.Info.ActualQuality is { Length: > 0 } actual ? actual : cachedAudio.Info.Quality!,
+                () => Task.FromResult(new ResolvedMusic(null, new Dictionary<string, string>(), candidate, cachedAudio.Scope,
+                    cachedAudio.Signature, cachedAudio.Info, FileScope: cachedAudio.Scope, FileSignature: cachedAudio.Signature)), Cached: true);
+            media = new ResolvedMusic(null, new Dictionary<string, string>(), candidate, cachedAudio.Scope,
+                cachedAudio.Signature, cachedAudio.Info, FileScope: cachedAudio.Scope, FileSignature: cachedAudio.Signature);
+            cachedFileName = cachedAudio.FileName;
+            ObservePreparedFile(null);
+            Publish();
+            try
+            {
+                await audio.OpenReadAsync(selected.EntryId!, cachedAudio.Lease, selected.Title, token,
+                    () => !desiredPlaying, duration => ValidateDuration(selected.Record, duration));
+                return false;
+            }
+            catch (Exception error) when (IsInvalidFile(MusicErrors.ErrorCode(error)))
+            {
+                await cachedAudio.Lease.DisposeAsync();
+                if (cachedAudio.FileName is { } fileName)
+                    await files.EraseFailedAsync(cachedAudio.Scope, selected.Id, cachedAudio.Signature, fileName);
+                if (!ReferenceEquals(current, selected) || IsPlayQueueReplaced(attempt, next)) return true;
+                media = null;
+                cachedFileName = null;
+            }
+        }
         var session = await EnsureSourceSessionAsync(selected, token: token);
         if (session is null || !ReferenceEquals(current, selected) || !IsCurrentPlayAttempt(attempt)) return true;
         while (true)
@@ -383,7 +424,8 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         }
         return false;
     }
-    private static bool IsRestrictedFailure(Exception error) => MusicErrors.ErrorCode(error) is "TRIAL_ONLY" or "PLAYBACK_RESTRICTED";
+    private static bool IsRestrictedFailure(Exception error) => error is MusicNoCopyrightException ||
+        MusicErrors.ErrorCode(error) is "TRIAL_ONLY" or "PLAYBACK_RESTRICTED";
     private async Task<MusicQueueStateRecord?> SelectAfterRestrictedAsync(MusicQueueStateRecord current, HashSet<string> failed, PlayAttemptToken attempt)
     {
         var token = attempt.Token;
@@ -742,10 +784,21 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         {
             try { active.Authority?.Invoke(); }
             catch (MusicOperationException error) when (error.Code == "AUTH_CHANGED") { return false; }
-            return source?.IsExcluded(candidate) == false &&
+            return (source is null || !source.IsExcluded(candidate)) &&
                 (await preferences.GetOfficialSourcesAsync(token)).Enabled.Contains(candidate.Platform);
         }
-        return source?.IsExcluded(candidate) == false && await resolver.ScriptEnabledAsync(candidate.Provider, token);
+        return (source is null || !source.IsExcluded(candidate)) && await resolver.ScriptEnabledAsync(candidate.Provider, token);
+    }
+    private async Task<bool> IsCachedMediaAuthorizedAsync(string songId, AudioFileInfoRecord info, CancellationToken token)
+    {
+        if (info.SongId != songId || info.Kind is not ("official" or "script") ||
+            info.Platform is not { Length: > 0 } platform || info.SourceKey is not { Length: > 0 }) return false;
+        string provider = info.Kind == "official" ? MusicExclusionService.OfficialProvider : info.InstallationId ?? "";
+        if (provider.Length == 0 || await IsExcludedAsync(songId,
+            new(provider, info.ProviderName ?? "", platform, info.SourceKey, info.Quality ?? "", () => throw new InvalidOperationException()), token)) return false;
+        if (provider == MusicExclusionService.OfficialProvider)
+            return (await preferences.GetOfficialSourcesAsync(token)).Enabled.Contains(platform);
+        return await resolver.ScriptEnabledAsync(provider, token);
     }
     private async Task<bool> IsExcludedAsync(string songId, MusicAudioCandidate candidate, CancellationToken token) =>
         (await exclusions.ListSourceExclusionsAsync(songId, null, token)).Items.Any(item =>
@@ -1137,10 +1190,13 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
     }
     public Task ReportWrongSourceAsync() => ReportWrongAsync(recording: false);
     public Task ReportWrongRecordingAsync() => ReportWrongAsync(recording: true);
-    private Task ReportWrongAsync(bool recording)
+    private async Task ReportWrongAsync(bool recording)
     {
-        if (media is not { Candidate: var candidate } || current is not { } selected) return Task.CompletedTask;
-        return ExcludeAsync(selected, candidate.Provider, candidate.Platform, candidate.ProviderName,
+        if (media is not { Candidate: var candidate } || current is not { } selected) return;
+        if (source is null) await EnsureSourceSessionAsync(selected);
+        if (current is not { } active || !ReferenceEquals(active, selected) || source is not { } session) return;
+        if (!session.Resolved.ContainsKey(candidate.Key)) session.Resolved[candidate.Key] = media!;
+        await ExcludeAsync(selected, candidate.Provider, candidate.Platform, candidate.ProviderName,
             recording ? candidate.SourceKey : null);
     }
     private async Task ExcludeAsync(SongRow selected, string provider, string platform, string name, string? recording)
@@ -1295,18 +1351,33 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
     private void AudioFailed(object? sender, EventArgs args) => Track(dispatcher.EnqueueAsync(async () =>
     {
         if (!OwnsCurrent || audio.HasMedia) return;
-        if (source is not { } session || media is not { } failed)
+        var session = source;
+        if (current is not { } selected || media is not { } failed)
         { desiredPlaying = false; Publish(); Report(new MusicOperationException(audio.LastErrorCode ?? "PLAYBACK_UNAVAILABLE")); return; }
-        if (cachedFileName is { } fileName && IsInvalidFile(audio.LastErrorCode))
+        try
         {
-            await files.EraseFailedAsync(failed.EffectiveFileScope, session.Song.SongId, failed.EffectiveFileSignature, fileName);
-            if (!ReferenceEquals(source, session) || !ReferenceEquals(media, failed)) return;
+            if (cachedFileName is { } fileName && IsInvalidFile(audio.LastErrorCode))
+            {
+                await files.EraseFailedAsync(failed.EffectiveFileScope, selected.Id, failed.EffectiveFileSignature, fileName);
+                if (!ReferenceEquals(current, selected) || !ReferenceEquals(media, failed)) return;
+                cachedFileName = null;
+            }
+            if (session is null)
+            {
+                session = await EnsureSourceSessionAsync(selected, token: lifetime.Token);
+                if (session is null || !ReferenceEquals(current, selected) || !ReferenceEquals(media, failed)) return;
+            }
+            if (!ReferenceEquals(source, session)) return;
+            session.Reject(failed);
+            ObservePreparedFile(null);
+            session.ReleasePrepared();
+            // Handoff preserves an already-started occurrence; a failed startup still needs Started.
+            await RecoverAsync(session, automatic: !failed.Candidate.Cached || recordedEntry == selected.EntryId);
         }
-        session.Reject(failed); ObservePreparedFile(null); session.ReleasePrepared();
-        try { await RecoverAsync(session, automatic: true); }
         catch
         {
-            if (ReferenceEquals(source, session) && !audio.HasMedia) { desiredPlaying = false; Publish(); }
+            if (ReferenceEquals(current, selected) && ReferenceEquals(source, session) && !audio.HasMedia)
+            { desiredPlaying = false; Publish(); }
             throw;
         }
     }));

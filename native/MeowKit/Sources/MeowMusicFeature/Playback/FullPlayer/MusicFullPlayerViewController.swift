@@ -135,6 +135,15 @@ public final class MusicPlayerViewController: MusicPageViewController {
             }
         }
         var items: [PageMenuItem] = [PageMenuItem(title: "播放倍速", submenu: PageMenu(title: "播放倍速", items: rateItems))]
+        if presentation.queue.preferences.lyricsEnabled {
+            items.append(PageMenuItem(title: "更换歌词") { [weak self] in
+                guard let self, self.isPageVisible, self.presentedViewController == nil,
+                      self.presentation.queue.current?.id == occurrence,
+                      self.presentation.accounts.snapshots == account else { return }
+                self.presentPageModal(MusicLyricsPickerViewController(
+                    presentation: self.presentation, themeProvider: self.themeProvider))
+            })
+        }
         let sourceAttempt = presentation.playback.activeNativeAttemptID
         if presentation.sourceSession.canRejectCurrentSource {
             items.append(PageMenuItem(title: "错源", isDestructive: true) { [weak self] in

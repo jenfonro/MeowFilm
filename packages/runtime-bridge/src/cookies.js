@@ -12,7 +12,7 @@ function pair(source) {
   const equals = source.indexOf('=');
   if (equals < 1) return null;
   const name = source.slice(0, equals).trim(), value = source.slice(equals + 1).trim();
-  if (!cookieName.test(name) || /[\x00-\x20\x7f;]/.test(value)) return null;
+  if (!cookieName.test(name) || /[\x00-\x1f\x7f;]/.test(value)) return null;
   return { name, value };
 }
 export function parseCookieHeader(value) {

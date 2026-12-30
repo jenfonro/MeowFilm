@@ -17,6 +17,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
     internal MusicQualitySettingsResult Policy { get; } = policy;
     internal readonly ConcurrentDictionary<string, ResolvedMusic> Resolved = new(StringComparer.Ordinal);
     internal readonly ConcurrentDictionary<string, string> Failures = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> noCopyrightPlatforms = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Key, bool Cached), Lazy<Task<ResolvedMusic>>> flights = new();
     private readonly ConcurrentDictionary<Task, byte> probes = new();
     private readonly ConcurrentDictionary<Task, (string Provider, string Platform)> candidateWork = new();
@@ -113,6 +114,9 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
             !IsExcluded(item.Candidate)) is { } available) return available;
         var allCodes = Failures.Values.ToArray();
         var codes = allCodes.Where(code => code != "RATE_LIMITED").ToArray();
+        if (Song.Sources.FirstOrDefault()?.Platform is { Length: > 0 } primaryPlatform &&
+            noCopyrightPlatforms.ContainsKey(primaryPlatform))
+            throw new MusicNoCopyrightException(primaryPlatform);
         string exhaustionCode = allCodes.Length > 0 && allCodes.All(c => c == "RATE_LIMITED") ? "RATE_LIMITED"
             : codes.Any(c => c is "TRIAL_ONLY" or "VIP_REQUIRED" or "PLAYBACK_RESTRICTED") ? "TRIAL_ONLY"
             : codes.Length > 0 && codes.All(c => c == "AUTH_REQUIRED") ? "AUTH_REQUIRED"
@@ -167,6 +171,7 @@ internal sealed class MusicSourceSession(MusicSongRecord song, MusicQualitySetti
                     ("CLOSED" or "STORAGE_UNAVAILABLE" or "CORRUPT_STORAGE"))
                 {
                     Failures[$"{candidate.Key}\0{candidate.Cached}"] = code;
+                    if (code == "NO_COPYRIGHT") noCopyrightPlatforms.TryAdd(candidate.Platform, 0);
                 }
                 finally
                 {

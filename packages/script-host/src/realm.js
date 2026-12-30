@@ -14,7 +14,7 @@ export const realmSource = String.raw`
   const nativeTimeout = globalThis.setTimeout, nativeInterval = globalThis.setInterval;
   const nativeClearTimeout = globalThis.clearTimeout;
   const evaluate = globalThis.eval;
-  for (const key of ['__meowHost','__meowHostArgs','__meowEmit','__meowNative','__meowTaskContext','__meowGuest','__meowCore',
+  for (const key of ['__meowHost','__meowHostSync','__meowHostArgs','__meowEmit','__meowNative','__meowTaskContext',
     'setTimeout','setInterval','clearTimeout','clearInterval'])
     delete globalThis[key];
   const parse = JSON.parse.bind(JSON);

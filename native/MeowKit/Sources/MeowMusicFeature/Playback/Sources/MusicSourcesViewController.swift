@@ -9,6 +9,7 @@ import UIKit
 @MainActor
 final class MusicSourcesViewController: FloatingCardDialogController, UITableViewDelegate, UIScrollViewDelegate {
     override var showsCloseButton: Bool { true }
+    override var usesCompactHeader: Bool { true }
     override var dismissesOnBackdropTap: Bool { true }
     override var showsHeaderDivider: Bool { false }
     override var showsFooter: Bool { false }
@@ -69,7 +70,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         currentCard.translatesAutoresizingMaskIntoConstraints = false
         let contentStack = UIStackView(arrangedSubviews: [currentCardContainer, table])
         contentStack.axis = .vertical
-        contentStack.spacing = 10
+        contentStack.spacing = 0
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         bodyContainer.addSubview(contentStack)
         currentTitle.text = "当前播放"
@@ -97,7 +98,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         table.register(SelectionCardTableCell.self, forCellReuseIdentifier: SelectionCardTableCell.reuseIdentifier)
         table.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            contentStack.topAnchor.constraint(equalTo: bodyContainer.topAnchor, constant: 8),
+            contentStack.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
             contentStack.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
             contentStack.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
             contentStack.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),

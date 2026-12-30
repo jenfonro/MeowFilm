@@ -89,7 +89,7 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTi
     if (closed) socket.destroy();
   }
   function agent(Type) {
-    const instance = new Type({ keepAlive });
+    const instance = new Type({ keepAlive, maxFreeSockets: 64 });
     const create = instance.createConnection;
     const baseKeep = instance.keepSocketAlive.bind(instance);
     const baseReuse = instance.reuseSocket.bind(instance);

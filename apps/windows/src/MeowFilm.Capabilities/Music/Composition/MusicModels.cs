@@ -141,6 +141,11 @@ internal sealed class MusicOperationException(string code, int retryAfterSeconds
     public int RetryAfterSeconds { get; } = retryAfterSeconds;
 }
 
+internal sealed class MusicNoCopyrightException(string platform) : Exception("NO_COPYRIGHT")
+{
+    internal string Platform { get; } = platform;
+}
+
 public sealed record ArchivedPlaylist(string Id, string Title, int Count)
 {
     public string Id { get; } = Id;

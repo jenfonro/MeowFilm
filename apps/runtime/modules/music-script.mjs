@@ -23,8 +23,9 @@ const musicScriptContract = contracts.music.contract;
 export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) {
   const activeNetwork = createNodeNetwork({ debug, debugCategory: 'music-playback', debugSub: 'music.script.http' });
   requireValue(typeof dataRoot === 'string' && typeof activeNetwork === 'function');
-  const failures = new Map(), temporaryUse = new Map(), observations = new Map();
+  const failures = new Map(), observations = new Map();
   const adapterTasks = new Set(), proposals = new Map(), active = new Map(), retirements = new Map();
+  const activeCalls = new Map(), callDrains = new Map();
   const sources = new SourceCandidates({ module: 'music', fail: code => new Failure(code) });
   const operations = new InstallationOperations();
   const lifetime = new AbortController();
@@ -67,11 +68,50 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
   function retire(id) {
     const existing = retirements.get(id);
     if (existing) return existing;
+    if ((activeCalls.get(id) ?? 0) > 0) {
+      const pending = callDrains.get(id);
+      if (pending) return pending.promise;
+      let resolve;
+      const result = new Promise(done => { resolve = done; });
+      callDrains.set(id, { promise: result, resolve });
+      return result;
+    }
+    observations.delete(id);
     if (!live(id)) return Promise.resolve();
     const result = Promise.resolve(host.uninstall(id));
     retirements.set(id, result);
     result.finally(() => { if (retirements.get(id) === result) retirements.delete(id); }).catch(() => {});
     return result;
+  }
+
+  function releaseCall(id) {
+    const remaining = activeCalls.get(id) - 1;
+    if (remaining) activeCalls.set(id, remaining);
+    else {
+      activeCalls.delete(id);
+      const drain = callDrains.get(id);
+      if (drain) {
+        callDrains.delete(id);
+        drain.resolve(closed ? undefined : retire(id));
+      }
+    }
+    return remaining;
+  }
+
+  // Loading and publishing a declaration also use the engine, before the
+  // invocation is admitted. The operation releases that ownership in locked.
+  function beginEngineUse(id) {
+    active.get(id).usingEngine = true;
+    return retirements.get(id);
+  }
+
+  function retireIfIdle(id) {
+    if (!closed && !activeCalls.has(id) && !active.get(id)?.usingEngine) return retire(id);
+  }
+
+  function endEngineUse(id) {
+    active.get(id).usingEngine = false;
+    return retireIfIdle(id);
   }
 
   function cleanup(id, keepGeneration) {
@@ -88,21 +128,25 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
     stop?.();
   }
 
-  function locked(id, signal, body) {
+  function locked(id, signal, body, { admitCall = false } = {}) {
     return operations.run(id, async () => {
       guard(signal);
-      const owner = { controller: new AbortController(), superseded: false };
+      const owner = { controller: new AbortController(), superseded: false, usingEngine: false };
       active.set(id, owner);
       const scoped = AbortSignal.any([signal, owner.controller.signal]);
       try {
         const value = await body(scoped);
         guard(scoped);
+        if (admitCall) activeCalls.set(id, (activeCalls.get(id) ?? 0) + 1);
         return value;
       } catch (error) {
         if (owner.superseded && !signal.aborted && !closed && errorCode(error) !== 'SCRIPT_CLEANUP')
           throw new Failure('STALE_SOURCE');
         throw error;
-      } finally { if (active.get(id) === owner) active.delete(id); }
+      } finally {
+        active.delete(id);
+        if (owner.usingEngine && !activeCalls.has(id) && !closed) await retire(id);
+      }
     });
   }
 
@@ -132,12 +176,14 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
   const invoker = createMusicInvoker({
     host,
     catalogApi,
-    operations,
     failures,
-    temporaryUse,
     observations,
     live,
     retire,
+    retireIfIdle,
+    releaseCall,
+    beginEngineUse,
+    endEngineUse,
     cleanup,
     locked,
     guard,
@@ -193,12 +239,13 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
       try { result = await host.close(); } catch (error) { cleanupFailure = error; }
       finally {
         await operations.drain();
+        await Promise.allSettled([...activeCalls.keys()].map(retire));
         await importer.close();
         // Downloads have no guest session to drain them; wait for the actual adapter.
         await Promise.allSettled([...adapterTasks].filter(task => task.kind === 'download').map(task => task.promise));
         await catalogApi.drainAndClose();
         try { await activeNetwork.close?.(); } catch (error) { cleanupFailure ??= error; }
-        failures.clear(); temporaryUse.clear(); observations.clear();
+        failures.clear(); observations.clear();
       }
       requireValue(!cleanupFailure && result?.cleanupComplete && adapterTasks.size === 0, 'SCRIPT_CLEANUP');
       return { closed: true, cleanupComplete: true };
@@ -262,13 +309,9 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
             target.enabled = true; target.declared = declared;
           });
           observations.set(item.id, host.observe(item.id));
-          temporaryUse.delete(item.id);
+          await endEngineUse(item.id);
         } catch (error) {
-          if (!item.enabled) {
-            observations.delete(item.id);
-            await retire(item.id);
-            cleanup(item.id);
-          }
+          if (!item.enabled) observations.delete(item.id);
           throw error;
         }
         return { item: catalogApi.view(catalogApi.find(item.id)) };
@@ -279,13 +322,11 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
       const admitted = catalogApi.find(params.installationId);
       interrupt(params.installationId);
       if (admitted.enabled) failures.set(admitted.id, { contentHash: admitted.current.contentHash, code: 'SOURCE_DISABLED' });
-      const retiring = retire(params.installationId);
-      retiring.catch(() => {});
       return locked(params.installationId, signal, async () => {
         const item = catalogApi.find(params.installationId);
-        sources.remove(item.id); temporaryUse.delete(item.id); observations.delete(item.id);
+        sources.remove(item.id); observations.delete(item.id);
         let cleanupFailure;
-        try { await retiring; await retire(item.id); } catch (error) { cleanupFailure = error; }
+        try { await retire(item.id); } catch (error) { cleanupFailure = error; }
         await catalogApi.edit(item.id, target => { if (!target.enabled) return false; target.enabled = false; });
         requireValue(!cleanupFailure && !live(item.id), 'SCRIPT_CLEANUP');
         cleanup(item.id);
@@ -298,13 +339,11 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
       const admitted = catalogApi.find(params.installationId);
       interrupt(params.installationId);
       if (admitted.enabled) failures.set(admitted.id, { contentHash: admitted.current.contentHash, code: 'SOURCE_DISABLED' });
-      const retiring = retire(params.installationId);
-      retiring.catch(() => {});
       return locked(params.installationId, signal, async () => {
         const item = catalogApi.find(params.installationId);
-        sources.remove(item.id); temporaryUse.delete(item.id); observations.delete(item.id);
+        sources.remove(item.id); observations.delete(item.id);
         let cleanupFailure;
-        try { await retiring; await retire(item.id); } catch (error) { cleanupFailure = error; }
+        try { await retire(item.id); } catch (error) { cleanupFailure = error; }
         await catalogApi.commit(next => { next.installations = next.installations.filter(entry => entry?.id !== item.id); });
         failures.delete(item.id); catalogApi.collect();
         requireValue(!cleanupFailure && !live(item.id), 'SCRIPT_CLEANUP');
@@ -378,6 +417,7 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
       closed,
       installations: catalogApi.count(),
       activeOperations: active.size,
+      activeCalls: activeCalls.size,
       pendingAdapterTasks: adapterTasks.size,
       host: host.stats(),
     }),

@@ -67,7 +67,7 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 - **单进程沙箱简化边界**：iOS 原生 `SQLiteDatabase` 与 `RawResourceDirectory` 依托 iOS App 沙箱单进程隔离与 SQLite WAL / `busy_timeout=5000`，不执行宿主级的 `O_NOFOLLOW` / `chmod 0o600` / inode / `st_nlink` / `flock` 锁文件与手工写队列字节配额（`ownedBytes`）；每 64 次提交执行一次 `wal_checkpoint(PASSIVE)` 与增量 vacuum。Node 侧 iOS binding（`sqlite-storage.cc`）同样不做请求数/字节准入，由 `@meowfilm/storage` 的读写车道只排队、不设上限。
 - **生命周期**：短事务只读取和更改对应实体及关系；无变化更新不增加 WAL。关闭先拒绝新任务、排空已受理事务、释放全部缓存语句并关闭双库连接，不在关闭时执行 checkpoint／vacuum。`SQLiteArtworkByteCache` 在缓存上限 `limitBytes == 0` 时跳过 `touchLRU`，正上限下将条件 LRU 更新按批异步刷写。缓存淘汰采用流式游标逐项删除，不将候选整表物化；淘汰期间仍受 owner 关闭排空约束。
 
-图片、音频和脚本源码资源字节使用文件目录，用户阅读背景图作为设置保存在共享 BLOB，在线歌词行／词保存在缓存库 `cached_music_lyrics*`。原始资源目录（`resources-v1/`，含统一图片目录 `artwork` 与音乐音频目录 `music-audio`）与应用统一临时目录（`<dataRoot>/tmp`，承载导入导出临时文件并在每次冷启动自动清扫）均标记 `isExcludedFromBackup = true`（不进入 iCloud 备份）。缓存库故障不能触发删除或重建永久数据库。WAL 是单机本地事务机制，不表示跨设备多主或服务器集群高可用。
+图片、音频和脚本源码资源字节使用文件目录，用户阅读背景图作为设置保存在共享 BLOB，在线歌词行／词保存在缓存库 `cached_music_lyrics*`。原始资源目录（`resources-v1/`，含统一图片目录 `artwork`、音乐音频目录 `music-audio` 与影视视频目录 `film-video`）与应用统一临时目录（`<dataRoot>/tmp`，承载导入导出临时文件并在每次冷启动自动清扫）均标记 `isExcludedFromBackup = true`（不进入 iCloud 备份）。缓存库故障不能触发删除或重建永久数据库。WAL 是单机本地事务机制，不表示跨设备多主或服务器集群高可用。
 
 临时目录由装配根实例按当前数据根创建，再以 `tempRoot: URL` 显式注入音乐账号交换、小说导出及整机数据交换等实际消费者。仅在该根下管理本次操作的临时目录，完成、取消或离页后清理；Feature 不读取静态可变数据根或调用静态配置入口推导路径。用户选定的外部目的文件不属于临时目录清理范围。
 

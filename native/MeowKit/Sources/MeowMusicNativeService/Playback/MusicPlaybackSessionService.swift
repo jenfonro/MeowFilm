@@ -307,6 +307,12 @@ public actor MusicPlaybackSessionService {
         }
         return nil
     }
+    public func prepareAnyCachedSource(occurrenceID: String) async throws -> MusicPlaybackCandidate? {
+        for quality in MusicQualityPolicy.inspectionQualities {
+            if let candidate = try await prepareCachedSource(occurrenceID: occurrenceID, quality: quality) { return candidate }
+        }
+        return nil
+    }
     public func activateSource(attemptID: String) async throws {
         guard let value = prepared[attemptID] else { throw MusicServiceError.staleResult }
         let state = try await current(value.source.occurrenceId).0
@@ -449,16 +455,6 @@ public actor MusicPlaybackSessionService {
         guard let value, value.fits(recordingDuration: duration, actualDuration: actualDuration) else { return nil }
         try await chorusCache.put(value, key: key)
         return value
-    }
-    public func metadataCandidates(occurrenceID: String) async throws -> [MusicMetadataCandidate] {
-        let (_, song) = try await current(occurrenceID)
-        let policy = try preferences.metadataPreferencesSync()
-        let rows = policy.platforms.filter(policy.enabledPlatforms.contains).flatMap { platform in
-            song.sources.filter { $0.platform == platform.rawValue }.sorted { $0.sourceKey < $1.sourceKey }.map {
-                MusicMetadataCandidate(source: $0, artwork: MusicArtworkURL.normalized($0.text("img")))
-            }
-        }
-        return rows
     }
     public func revoke(platform: MusicAccountPlatform) async throws {
         let provider = "official:"

@@ -2,6 +2,15 @@ import Foundation
 import MeowDebug
 import MeowMusicPlatform
 
+public struct MusicNoCopyrightError: LocalizedError, Sendable {
+    public let platform: String
+    public init(platform: String) { self.platform = platform }
+    public var errorDescription: String? {
+        let title = MusicPlatformID(rawValue: platform)?.title ?? platform
+        return "\(title)无版权，并无其他音源可用"
+    }
+}
+
 public actor MusicSourceSession {
     let id = UUID()
     enum Target: Sendable {
@@ -23,7 +32,8 @@ public actor MusicSourceSession {
     private var loading = false
     private var probes: [UUID: Task<Void, Never>] = [:]
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
-    private var probeErrors: [Error] = []
+    private var probeErrors: [(platform: String, error: Error)] = []
+    private var noCopyrightPlatforms = Set<String>()
     private var observers: [UUID: AsyncThrowingStream<MusicResolvedSourcesSnapshot, Error>.Continuation] = [:]
 
     init(owner: MusicSourceResolver, song: MusicSong, target: Target,
@@ -103,7 +113,7 @@ public actor MusicSourceSession {
     private func key(_ probe: MusicSourceProbe, quality: String, cached: Bool) -> String {
         probe.option.id + ":" + String(probe.option.generation) + ":" + quality + (cached ? ":history" : ":live")
     }
-    private func complete(_ id: UUID, result: Result<MusicSourceResult?, Error>) {
+    private func complete(_ id: UUID, platform: String, result: Result<MusicSourceResult?, Error>) {
         probes.removeValue(forKey: id)
         switch result {
         case .success(let value):
@@ -112,7 +122,7 @@ public actor MusicSourceSession {
                 results.append(value)
             }
         case .failure(let error):
-            probeErrors.append(error)
+            probeErrors.append((platform, error))
             DebugRuntime.logError(.musicPlayback, sub: "source", event: "probe.failed", error: error)
         }
         let waiting = waiters.values
@@ -130,7 +140,11 @@ public actor MusicSourceSession {
     }
     private func cancelWaiter(_ id: UUID) { waiters.removeValue(forKey: id)?.resume() }
     private func explore(_ quality: String, cached: Bool, firstOnly: Bool) async throws -> MusicSourceResult? {
-        if options == nil { options = try await owner.probes(song, settings: settings) }
+        if options == nil {
+            let discovered = try await owner.probes(song, settings: settings)
+            options = discovered.options
+            noCopyrightPlatforms.formUnion(discovered.noCopyrightPlatforms)
+        }
         let jobs = (options ?? []).filter {
             !rejected.contains($0.source.sourceKey) && $0.option.qualities.contains(quality) &&
                 !attempted.contains(key($0, quality: quality, cached: cached))
@@ -153,7 +167,7 @@ public actor MusicSourceSession {
                     let result: Result<MusicSourceResult?, Error>
                     do { result = .success(try await owner.resolve(job, quality: quality, song: song, cached: cached)) }
                     catch { result = .failure(error) }
-                    self.complete(id, result: result)
+                    self.complete(id, platform: job.source.platform, result: result)
                 }
             }
             if firstOnly, let hit = validHit(quality: quality) { return hit }
@@ -162,21 +176,22 @@ public actor MusicSourceSession {
             localProbes.formIntersection(probes.keys)
         }
         if let fatal = probeErrors.first(where: {
-            let failure = MusicServiceError.sanitized($0)
+            let failure = MusicServiceError.sanitized($0.error)
             return !MusicSourceFailureClassifier.mayTryAnother(failure) && !MusicSourceFailureClassifier.isContentFailure(failure)
         }) {
             probeErrors.removeAll()
-            throw fatal
+            throw fatal.error
         }
         return validHit(quality: quality)
     }
     private func validHit(quality: String) -> MusicSourceResult? { results.first { $0.selection.quality == quality && !invalidMedia.contains($0.audio.url) && !rejected.contains($0.selection.sourceKey) } }
     private func errorPriority(_ error: Error) -> Int {
         let failure = MusicServiceError.sanitized(error)
-        switch failure { case .previewOnly: return 0; case .permissionDenied: return 1; case .audioUnavailable: return 2; case .rateLimited: return 3; case .timeout, .networkOffline, .connectionFailed: return 4; case .requestRejected, .upstreamFailed: return 5; case .qualityUnavailable: return 7; default: return 6 }
+        switch failure { case .previewOnly: return 0; case .permissionDenied: return 1; case .noCopyright: return 2; case .audioUnavailable: return 3; case .rateLimited: return 4; case .timeout, .networkOffline, .connectionFailed: return 5; case .requestRejected, .upstreamFailed: return 6; case .qualityUnavailable: return 7; default: return 6 }
     }
     public func beginSelection() {
         invalidMedia.removeAll()
+        attempted.removeAll()
     }
     public func match(quality: String?, sourceID: String? = nil) async throws -> MusicPlaybackCandidate {
         try await check()
@@ -190,8 +205,6 @@ public actor MusicSourceSession {
             guard let result = results.first(where: { $0.display.id == sourceID }), !rejected.contains(result.selection.sourceKey), !invalidMedia.contains(result.audio.url) else { throw MusicServiceError.notFound }
             return try await prepare(result)
         }
-        // Play an already-downloaded or in-flight cached song before probing higher
-        // tiers over the live network.
         for tier in qualities {
             if let cached = try await owner.playbackSession.prepareCachedSource(occurrenceID: occurrenceID, quality: tier) {
                 if rejected.contains(cached.resolvedSelection.sourceKey) || invalidMedia.contains(cached.url) {
@@ -200,11 +213,7 @@ public actor MusicSourceSession {
                     return cached
                 }
             }
-        }
-        for tier in qualities {
             if let hit = try await explore(tier, cached: true, firstOnly: true) { return try await prepare(hit) }
-        }
-        for tier in qualities {
             if let hit = try await explore(tier, cached: false, firstOnly: true) { return try await prepare(hit) }
             if !discovered {
                 song = try await owner.discover(song, force: false)
@@ -213,7 +222,12 @@ public actor MusicSourceSession {
                 if let hit = try await explore(tier, cached: false, firstOnly: true) { return try await prepare(hit) }
             }
         }
-        if let failure = probeErrors.sorted(by: { errorPriority($0) < errorPriority($1) }).first { throw failure }
+        if let primary = song.sources.first?.platform,
+           (noCopyrightPlatforms.contains(primary) ||
+            probeErrors.contains(where: { $0.platform == primary && MusicServiceError.sanitized($0.error) == .noCopyright })) {
+            throw MusicNoCopyrightError(platform: primary)
+        }
+        if let failure = probeErrors.sorted(by: { errorPriority($0.error) < errorPriority($1.error) }).first { throw failure.error }
         throw MusicServiceError.sourceUnavailable
     }
     private func prepare(_ result: MusicSourceResult) async throws -> MusicPlaybackCandidate {

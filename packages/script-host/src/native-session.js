@@ -16,6 +16,7 @@ export class NativeSession extends LXAdapterOwner {
     try {
       this.engine = NativeEngine.create({
         source: realmSource, signal: initialization.signal,
+        jsStackBytes: 512 * 1024, threadStackBytes: 768 * 1024,
         timeoutMs: this.limits.initTimeoutMs,
         cleanupTimeoutMs: this.limits.cleanupTimeoutMs,
         onHostCall: (...args) => this.hostCall(...args),

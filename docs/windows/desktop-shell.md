@@ -146,3 +146,7 @@ Desktop 运行期调试接口见[Windows Debug 模式](debug-mode.md)，共同�
 页头按钮使用 `MeowFilm.CaptionButton`；单行输入使用 `MeowFilm.TextBox`，`Height=34` 且 `MinHeight=34`；设置正文使用左对齐 `MeowFilm.SettingsBody`，`MaxWidth="1248"`。`MediaControlSettingsView` 保留行内热键冲突错误这一明确例外，其他统一错误和确认均经 `ModalDialogChrome` 与 `NoticeOutlet`。
 
 侧栏 `NavigationItem.ContextActions` 提供右键菜单；滚动宿主使用 `DesktopScroll.IdleAutoHide`。模态内容由固定宽度 `ModalDialogChrome` 承载；账号二维码使用 `AccountQrBox`，徽标使用 `CircularBadge`，自定义标题栏由 `DesktopWindow.AttachCustomCaption` 接入。
+
+## 通知时效
+
+非持久通知默认展示 3 秒，悬停或聚焦续延同为 3 秒；设置提交、离页保存等需人工处理的错误继续使用持久通知。通知过期检查以 250ms 精度运行，不改变持久通知的关闭语义。

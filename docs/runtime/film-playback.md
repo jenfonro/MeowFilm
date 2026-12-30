@@ -157,6 +157,6 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 `play.progress` 只有真实进度（包括位置 0）才建立历史；停止、替换与释放的历史／停止上报受该进度门禁约束。
 
-无后缀且无法由格式提示判定的地址通过 `/hls/<ownerId>/<resourceId>/probe` 在实际点播时探测一次；`200` 和从 `bytes 0-` 开始的 `206` 都复用首包，识别为 HLS 才重写清单，普通媒体原样转发响应和剩余字节。逐候选 ClearKey 路由为 `/cenc/<ownerId>/<resourceId>/manifest.mpd`、`/cenc/<ownerId>/<resourceId>/stream.mp4`，分组子资源为 `/cenc/<ownerId>/<childId>(/.*)?`；每个候选的 `headers` 随其独立资源传递，路由去重键纳入规范化请求头，避免不同候选串头。HLS／DASH 重写保留原候选顺序，清洗路由条目使用空 `headers`，直链与 `raw` 回退保留候选自己的请求头；对伪装图片头的 `.ts` 分片，清洗器剥离伪装前缀后透传真实字节，并使 `HEAD`、`GET` 和 `Range` 使用一致的资源坐标。
+非 ClearKey 且格式提示非 HLS／DASH 的候选通过 `probeUnknownCandidate` 探测一次；仅非 ClearKey 的 HLS 候选建立 HLS 清洗回环路由，ClearKey 候选按格式分别建立 CENC DASH 或 progressive 解密回环路由；非 ClearKey 的普通直链、DASH 及未知直通候选均脱离回环代理直接透传给客户端。持久化路由保存解析地址与探测资料，命中时按来源、站点和账号 revision 及有效期复用；DRM 候选不读写持久化路由缓存，避免缺失 DRM 材料时复用路由。逐候选 ClearKey 路由为 `/cenc/<ownerId>/<resourceId>/manifest.mpd`、`/cenc/<ownerId>/<resourceId>/stream.mp4`，分组子资源为 `/cenc/<ownerId>/<childId>(/.*)?`；每个候选的 `headers` 随其独立资源传递，路由去重键纳入规范化请求头，避免不同候选串头。HLS 清洗与 ClearKey CENC 重写保留原候选顺序，清洗／解密路由条目使用空 `headers`，直通条目与 `raw` 回退保留候选自己的请求头；对伪装图片头的 `.ts` 分片，清洗器剥离伪装前缀后透传真实字节，并使 `HEAD`、`GET` 和 `Range` 使用一致的资源坐标。
 
 脱离态热会话保留 30 分钟（并受数量上限约束）；复用命中须满足会话状态与新入参条件。猫源换代会清理受影响会话结果、当前清洗流和选源任务，并复位该来源搜索游标，避免旧代游标进入新脚本状态。

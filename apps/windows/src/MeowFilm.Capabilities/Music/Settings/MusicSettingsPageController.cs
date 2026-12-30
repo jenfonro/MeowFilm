@@ -58,7 +58,7 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
     public bool HasSourceExclusions => SourceExclusions.Count > 0;
     public bool CanClearPlaybackCache => true;
     public string CatalogSourcePlatform => snapshot?.CatalogSource.Platform ?? "wy";
-    public string PlaybackQualityRequest => snapshot?.QualityPolicy.Request ?? "flac";
+    public string PlaybackQualityRequest => snapshot?.QualityPolicy.Request ?? "auto";
     public string AppearanceColorMode => snapshot?.Appearance.ColorMode ?? "song";
     public string AppearanceColorPalette => snapshot?.Appearance.ColorPalette ?? "lilac";
     public string AppearancePlaylistView => snapshot?.Appearance.PlaylistView ?? "grid";

@@ -55,7 +55,7 @@ internal sealed record NovelSourceDefinition(string InstallationId, long Revisio
                 if (content.ValueKind == JsonValueKind.Object && content.TryGetProperty("payAction", out var pay) &&
                     pay.ValueKind == JsonValueKind.String && pay.GetString()!.Length > 0) actions.Add("payAction");
             }
-            if (Has("loginUrl") || Has("loginUi")) actions.Add("login");
+            if (Has("loginUrl") || Has("loginUi") || Has("bookSourceUrl")) actions.Add("login");
         }
         double Number(string key, double fallback = 0) => double.TryParse(Member(key).ToString(),
             NumberStyles.Float, CultureInfo.InvariantCulture, out double value) &&

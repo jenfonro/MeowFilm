@@ -82,7 +82,7 @@ export class LegadoAdapter {
     if (source.ruleToc) available.push('toc');
     if (content?.content || content === undefined && source.ruleContent !== undefined) available.push('content');
     available.push('loginStatus');
-    if (source.loginUrl || source.loginUi) available.push('login');
+    if (source.loginUrl || source.loginUi || source.bookSourceUrl) available.push('login');
     if (content?.payAction || content === undefined && source.ruleContent !== undefined) available.push('payAction');
     available.push('image');
     this.actions = Object.freeze(standardActions.filter(action => available.includes(action)));
@@ -96,27 +96,30 @@ export class LegadoAdapter {
 
   async start() {
     const configured = String(this.source.jsLib ?? '').trim();
-    let library = configured;
-    if (configured.startsWith('{')) {
-      let mapping;
-      try { mapping = JSON.parse(configured); } catch { /* Inline script. */ }
-      if (mapping && typeof mapping === 'object' && !Array.isArray(mapping)) {
-        const chunks = [];
-        for (const url of Object.values(mapping)) {
-          if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) continue;
-          const response = await this.kernel.http.request({ url }, this.kernel.startupContext());
-          sourceRequire(response.statusCode >= 200 && response.statusCode < 300, 'HTTP_ERROR');
-          chunks.push(response.data);
+    this.library = configured;
+    // Rule engines are created lazily: most sources never execute JS.
+  }
+
+  ensureSandbox() {
+    return this.sandboxPromise ??= (async () => {
+      let library = this.library;
+      if (library.startsWith('{')) {
+        let mapping;
+        try { mapping = JSON.parse(library); } catch { /* Inline script. */ }
+        if (mapping && typeof mapping === 'object' && !Array.isArray(mapping)) {
+          const chunks = [];
+          for (const url of Object.values(mapping)) {
+            if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) continue;
+            const response = await this.kernel.startupText({ kind: 'legado.jsLib', url });
+            chunks.push(response.data);
+          }
+          library = chunks.join('\n;\n');
         }
-        library = chunks.join('\n;\n');
       }
-    }
-    this.library = library;
-    await this.kernel.loadSandbox('legado', '', {
-      entries: [],
-      actions: this.actions,
-    });
-    if (this.kernel.metadata.persistentSource) await this.kernel.restoreSourceValues();
+      this.library = library;
+      await this.kernel.loadSandbox('legado', '', { entries: [], actions: this.actions });
+      if (this.kernel.metadata.persistentSource) await this.kernel.restoreSourceValues();
+    })();
   }
 
   bindings(payload = {}, extra = {}) {
@@ -134,6 +137,7 @@ export class LegadoAdapter {
   }
 
   async evaluate(code, payload, invocation, extra = {}) {
+    await this.ensureSandbox();
     const script = scriptBody(code);
     sourceRequire(script.length > 0, 'UNSUPPORTED_RULE');
     const library = this.library;
@@ -232,12 +236,16 @@ export class LegadoAdapter {
       this.source.bookSourceUrl;
     sourceRequire(url, 'INVALID_ARGUMENT');
     const requestUrl = absolute(url, baseUrl);
-    if (requestedPages) {
-      const identity = JSON.stringify([requestUrl, method, body, headers]);
+    const pureWebView = enabled(options.webView ?? options.webview) &&
+      !extra.webJs && !options.sourceRegex && !options.overrideUrlRegex && !extra.sourceRegex;
+    if (requestedPages && !extra.skipRequestedPages) {
+      // A page URL is the unit of fallback/retry identity.  Do not issue the
+      // same URL repeatedly merely because rendered headers differ.
+      const identity = `${method}:${requestUrl}`;
       if (requestedPages.has(identity)) return null;
       requestedPages.add(identity);
     }
-    if (enabled(options.webView ?? options.webview) || extra.webJs) {
+    const webRequest = async () => {
       const value = await this.kernel.capability('legado.web', {
         mode: 'request',
         url: requestUrl,
@@ -251,7 +259,6 @@ export class LegadoAdapter {
       }, this.kernel.invocationContext(invocation));
       if (value && typeof value === 'object') {
         const statusCode = Number(value.statusCode ?? value.status ?? 200);
-        sourceRequire(statusCode >= 200 && statusCode < 300, 'HTTP_ERROR');
         return {
           statusCode,
           statusMessage: String(value.statusMessage ?? value.statusText ?? ''),
@@ -261,7 +268,7 @@ export class LegadoAdapter {
             : textEncoder.encode(String(value.data ?? value.html ?? value.body ?? '')),
           data: String(value.data ?? value.html ?? value.body ?? ''),
           encoding: String(value.encoding ?? 'utf-8'),
-          bodylessGet,
+          bodylessGet, silentWebEligible: false,
         };
       }
       return {
@@ -272,18 +279,31 @@ export class LegadoAdapter {
         body: textEncoder.encode(String(value ?? '')),
         data: String(value ?? ''),
         encoding: 'utf-8',
-        bodylessGet,
+        bodylessGet, silentWebEligible: false,
       };
+    };
+    if (enabled(options.webView ?? options.webview) || extra.webJs) {
+      if (pureWebView && !extra.forceWeb) {
+        const cookie = await this.kernel.capability('legado.cookieGet', { url: requestUrl },
+          this.kernel.invocationContext(invocation));
+        if (cookie) {
+          try {
+            const quick = await this.kernel.http.request({ url: requestUrl, method: options.method,
+              headers, body, contentType: options.contentType, charset: options.charset,
+              responseEncoding: options.charset, timeout: options.timeout, followRedirects: options.followRedirects },
+            this.kernel.invocationContext(invocation));
+            if (quick.statusCode >= 200 && quick.statusCode < 300 && quick.statusCode !== 202) {
+              return { ...quick, bodylessGet, silentWebEligible: true };
+            }
+          } catch { /* Silent WebView below is the prescribed fallback. */ }
+        }
+      }
+      return webRequest();
     }
     const response = await this.kernel.http.request({
-      url: requestUrl,
-      method: options.method,
-      headers,
-      body,
-      contentType: options.contentType,
-      charset: options.charset,
-      responseEncoding: options.charset,
-      timeout: options.timeout,
+      url: requestUrl, method: options.method, headers, body,
+      contentType: options.contentType, charset: options.charset,
+      responseEncoding: options.charset, timeout: options.timeout,
       followRedirects: options.followRedirects,
     }, this.kernel.invocationContext(invocation));
     sourceRequire(response.statusCode >= 200 && response.statusCode < 300, 'HTTP_ERROR');
@@ -387,9 +407,15 @@ export class LegadoAdapter {
 
   async search(payload, invocation) {
     sourceRequire(typeof payload.keyword === 'string' || typeof payload.key === 'string');
-    const response = await this.request(this.source.searchUrl, payload, invocation);
+    let response = await this.request(this.source.searchUrl, payload, invocation);
+    let books = await this.books(this.searchRule, response, payload, invocation);
+    if (!books.length && response.silentWebEligible) {
+      response = await this.request(this.source.searchUrl, payload, invocation,
+        { forceWeb: true, skipRequestedPages: true });
+      books = await this.books(this.searchRule, response, payload, invocation);
+    }
     return {
-      books: await this.books(this.searchRule, response, payload, invocation),
+      books,
       page: Number(payload.page ?? 1),
       url: response.url,
     };
@@ -428,9 +454,15 @@ export class LegadoAdapter {
   async explore(payload, invocation) {
     const template = payload.url ?? this.source.exploreUrl;
     sourceRequire(typeof template === 'string' && template.length > 0);
-    const response = await this.request(template, payload, invocation);
+    let response = await this.request(template, payload, invocation);
+    let books = await this.books(this.exploreRule, response, payload, invocation);
+    if (!books.length && response.silentWebEligible) {
+      response = await this.request(template, payload, invocation,
+        { forceWeb: true, skipRequestedPages: true });
+      books = await this.books(this.exploreRule, response, payload, invocation);
+    }
     return {
-      books: await this.books(this.exploreRule, response, payload, invocation),
+      books,
       page: Number(payload.page ?? 1),
       url: response.url,
     };

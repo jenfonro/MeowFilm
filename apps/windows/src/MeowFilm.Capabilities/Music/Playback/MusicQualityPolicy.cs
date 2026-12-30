@@ -11,7 +11,7 @@ internal static class MusicQualityPolicy
     // Script host protocol vocabulary, not the identity of an official provider.
     internal static readonly string[] LxTypes = [.. RequestTypes];
 
-    internal static MusicQualityPolicyRecord Default(string request = "flac") => new(
+    internal static MusicQualityPolicyRecord Default(string request = "auto") => new(
         Revision: 0,
         Request: request,
         QualityOrder: [.. Categories],
@@ -112,7 +112,9 @@ internal static class MusicQualityPolicy
     internal static Tier[] Tiers(MusicQualityPolicyRecord policy)
     {
         string request = policy.Request;
-        var order = Ordered(policy.QualityOrder, policy.QualityEnabled);
+        var order = request == "auto"
+            ? Categories.Where(policy.QualityEnabled.Contains).ToArray()
+            : Ordered(policy.QualityOrder, policy.QualityEnabled);
         int start = request == "auto" ? 0 : Math.Max(0, Array.IndexOf(order, Category(request)));
         return order.Skip(start).Where(category => policy.QualityEnabled.Contains(category))
             .Select(category => new Tier(category, category == Category(request) && request != "auto" &&

@@ -149,7 +149,7 @@ public final class NovelSearchSession: ObservableObject {
         guard !requested.isEmpty else { return }
         let waveID = UUID()
         activeWaveID = waveID; waveKeyword = query; inFlight = 0
-        feature.web.setActive(true, owner: waveID, installationIDs: Set(requested.map { $0.source.id }))
+        feature.web.setActive(true, owner: waveID, installationIDs: Set(requested.map { $0.source.id }), allowInteractive: false)
         loading = true
         DebugRuntime.log(.search, sub: "novel", event: "wave.start", level: .info, data: .object([
             "query": .string(waveKeyword),

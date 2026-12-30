@@ -99,8 +99,8 @@ public final class FilmPlaybackMedia {
     }
 
     private final class Media {
-        let sessionID: UUID
-        let occurrenceID: String
+        var sessionID: UUID
+        var occurrenceID: String
         let playIdentity: String
         let model: FilmPlaybackModel
         var receive: @MainActor (FilmMediaEvent) -> Void
@@ -125,7 +125,33 @@ public final class FilmPlaybackMedia {
         }
     }
 
+    private static func loopbackEntityID(from url: URL) -> String? {
+        guard url.scheme == "http", url.host == "127.0.0.1" else { return nil }
+        let parts = url.path.split(separator: "/")
+        guard parts.count == 1, parts[0].count == 64 else { return nil }
+        return String(parts[0])
+    }
+
+    func activeVideoCacheEntityID(for model: FilmPlaybackModel) -> String? {
+        guard let current, current.model === model,
+              let url = current.state.activeURL else { return nil }
+        return Self.loopbackEntityID(from: url)
+    }
+
     func isCurrent(sessionID: UUID, occurrenceID: String) -> Bool { current?.sessionID == sessionID && current?.occurrenceID == occurrenceID }
+    func adoptSameEntityPlayback(sessionID: UUID, occurrenceID: String, input: PlaybackVideoInput,
+                                 model: FilmPlaybackModel,
+                                 receive: @escaping @MainActor (FilmMediaEvent) -> Void) -> Bool {
+        guard let current, current.model === model,
+              current.state.activeURL == input.url,
+              Self.loopbackEntityID(from: input.url) != nil else { return false }
+        current.sessionID = sessionID
+        current.occurrenceID = occurrenceID
+        current.receive = receive
+        current.state.sessionID = sessionID
+        current.state.occurrenceID = occurrenceID
+        return true
+    }
     func stop(for model: FilmPlaybackModel, occurrenceID: String? = nil) async throws {
         func matches(_ record: Media) -> Bool {
             record.model === model && (occurrenceID == nil || record.occurrenceID == occurrenceID)

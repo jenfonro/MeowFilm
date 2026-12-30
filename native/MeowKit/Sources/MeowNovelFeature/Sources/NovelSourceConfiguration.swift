@@ -392,7 +392,7 @@ public actor NovelSourceConfiguration {
         .init(installationId: source.id, revision: source.revision, name: source.name, sourceUrl: source.sourceUrl, group: source.group,
             order: source.order, enabled: source.enabled, enabledExplore: source.enabledExplore, protocolName: source.protocol, definition: definition)
     }
-    private static let hintKeys = ["searchUrl", "exploreUrl", "ruleBookInfo", "ruleToc", "ruleContent", "ruleContent.payAction", "loginUrl", "loginUi", "login", "html", "weight", "lastUpdateTime", "respondTime"]
+    private static let hintKeys = ["searchUrl", "exploreUrl", "ruleBookInfo", "ruleToc", "ruleContent", "ruleContent.payAction", "loginUrl", "loginUi", "login", "bookSourceUrl", "html", "weight", "lastUpdateTime", "respondTime"]
     private static func hints(_ source: NovelSource, value: RuntimeValue) -> NovelSource {
         let values = RuntimeObject(uniqueKeysWithValues: hintKeys.map { key in
             (key, key == "ruleContent.payAction" ? value["ruleContent"]["payAction"] : value[key])
@@ -411,12 +411,12 @@ public actor NovelSourceConfiguration {
         }
         var source = source
         source.actions = ["image", "loginStatus"]
-        if source.protocol == "qysg" { source.actions += ["search", "exploreKinds", "explore", "bookInfo", "toc", "content"]; if truthy("login") || hasQysgLoginScript(values["html"]) { source.actions.append("login") } }
+        if source.protocol == "qysg" { source.actions += ["search", "exploreKinds", "explore", "bookInfo", "toc", "content"]; if truthy("login") || has("bookSourceUrl") || hasQysgLoginScript(values["html"]) { source.actions.append("login") } }
         else {
             if has("searchUrl") { source.actions.append("search") }
             if has("exploreUrl") { source.actions += ["exploreKinds", "explore"] }
             for (key, action) in [("ruleBookInfo", "bookInfo"), ("ruleToc", "toc"), ("ruleContent", "content")] { if has(key) { source.actions.append(action) } }
-            if truthy("login") || has("loginUrl") || has("loginUi") { source.actions.append("login") }
+            if truthy("login") || has("loginUrl") || has("loginUi") || has("bookSourceUrl") { source.actions.append("login") }
             if case .string(let action) = values["ruleContent.payAction"], !action.isEmpty { source.actions.append("payAction") }
         }
         source.hasExplore = source.protocol == "qysg" || has("exploreUrl")

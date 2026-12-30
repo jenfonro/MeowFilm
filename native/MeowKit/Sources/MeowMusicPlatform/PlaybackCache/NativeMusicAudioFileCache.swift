@@ -19,6 +19,7 @@ public actor NativeMusicAudioFileCache {
 
     private let rootURL: URL
     private let database: SQLiteDatabase
+    private var presentationCache: MusicNativePresentationCache?
     public nonisolated var isDatabaseAvailable: Bool { database.isAvailable }
     private let transport = URLSessionNativeMusicAudioCacheTransport()
     private let inspector: NativeMusicAudioCacheInspector
@@ -84,18 +85,40 @@ public actor NativeMusicAudioFileCache {
             catch { DebugRuntime.logError(.storage, sub: "music.audioCache", event: "deferredDelete.failed", error: error) }
         }
     }
-    private func removeRows(_ rows: [MusicAudioFileIndexRow], directory: NativeMusicAudioCacheDirectory) async throws {
-        let targets = rows.map { ($0.key, $0.file) }
-        if !targets.isEmpty {
-            try await database.transaction { db in
-                for (key, file) in targets {
-                    try db.execute("DELETE FROM ios_music_audio_files WHERE cache_key=? AND file=?", [.text(key), .text(file)])
+    public func bindPresentationCache(_ cache: MusicNativePresentationCache) {
+        presentationCache = cache
+    }
+
+    private func removeRows(_ rows: [MusicAudioFileIndexRow], directory: NativeMusicAudioCacheDirectory,
+                            clearAll: Bool = false) async throws {
+        guard !rows.isEmpty || clearAll else { return }
+        guard let presentationCache else { throw MusicServiceError.storageFailed }
+        let files: [(String, Int64)] = try await presentationCache.removeAudio(clearAll: clearAll) { db in
+            if clearAll {
+                let files = try db.query("SELECT file,file_size FROM ios_music_audio_files") {
+                    (try $0.text(0), try $0.int64(1))
+                }
+                try db.execute("DELETE FROM ios_music_audio_files")
+                return (files, [])
+            }
+            var songs = Set<String>()
+            var files: [(String, Int64)] = []
+            for row in rows {
+                if try db.execute("DELETE FROM ios_music_audio_files WHERE cache_key=? AND file=?",
+                                  [.text(row.key), .text(row.file)]) > 0 {
+                    songs.insert(row.identity.songID)
+                    files.append((row.file, row.fileSize))
                 }
             }
+            let removed = try songs.filter { songID in
+                try db.queryOne("SELECT 1 FROM ios_music_audio_files WHERE song_id=? LIMIT 1",
+                                [.text(songID)], map: { try $0.integer(0) }) == nil
+            }
+            return (files, removed)
         }
-        for row in rows {
-            if activeReadLeases[row.file, default: 0] > 0 { pendingDeletes[row.file] = row.fileSize }
-            else { try directory.remove(row.file) }
+        for (file, size) in files {
+            if activeReadLeases[file, default: 0] > 0 { pendingDeletes[file] = size }
+            else { try directory.remove(file) }
         }
     }
     private func open() async throws -> NativeMusicAudioCacheDirectory {
@@ -204,7 +227,7 @@ public actor NativeMusicAudioFileCache {
             sink: sink, url: request.audio.url, headers: request.audio.headers,
             delivery: request.audio.delivery, expiresAt: request.audio.expiresAt)
         let transport = transport, inspector = inspector
-        let persist = request.audio.fileCachePolicy && NativeMusicAudioCacheInspection.supportedRequest(request.audio.delivery?.quality ?? request.identity.requestedQuality)
+        let persist = request.audio.fileCachePolicy
         let task = Task<String?, Never> {
             let revocation = Task { for await _ in authorization.revocations() { sink.cancel(); break } }
             sink.observePlayback(request.playbackAuthorization)
@@ -226,8 +249,9 @@ public actor NativeMusicAudioFileCache {
                     let inspection = try await inspector.inspect(file)
                     try authorization.check()
                     if let confirmed = try await sink.firstPlayback() {
+                        let requestedQuality = request.audio.delivery.flatMap { $0.quality.isEmpty ? nil : $0.quality } ?? request.identity.requestedQuality
                         version = try await self.publish(id, confirmedAt: confirmed, inspection: inspection,
-                            quality: request.audio.delivery?.quality ?? request.identity.requestedQuality)
+                            quality: requestedQuality)
                     } else { version = nil }
                 } else { version = nil }
                 sink.complete(published: version != nil)
@@ -320,7 +344,8 @@ public actor NativeMusicAudioFileCache {
         }
         pending.removeAll()
         guard database.isAvailable else { return }
-        let directory = try await open(); try await removeRows(try await rows(), directory: directory)
+        let directory = try await open()
+        try await removeRows([], directory: directory, clearAll: true)
         let activeTemps = Set(pending.values.map(\.sink.name)).union(detached.values.map(\.sink.name))
         try directory.recover(keeping: Set(activeReadLeases.keys).union(pendingDeletes.keys), activeTemporaries: activeTemps, strict: true)
     }
@@ -637,7 +662,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         let info = try NativeMusicAudioCacheHTTPPolicy.contentInfo(response, requestedStart: requestedStart)
         let isInitial = lock.withLock { !hasAcceptedInitial }
         if isInitial {
-            try await reserve(info.total ?? NativeMusicAudioCacheHTTPPolicy.maximumBytes)
+            try await reserve(info.total ?? 16 * 1024 * 1024)
         }
         let placement: (start: Int64, stopAt: Int64?) = try authorization.perform {
             lock.lock(); defer { lock.unlock() }
@@ -1247,7 +1272,7 @@ final class NativeMusicAudioCacheDirectory: @unchecked Sendable {
     }
 
     static func isMediaFilename(_ name: String) -> Bool { media(name) }
-    private static func media(_ name: String) -> Bool { named(name, extensions: ["mp3", "flac", "m4a", "wav"]) }
+    private static func media(_ name: String) -> Bool { named(name, extensions: NativeMusicAudioCacheInspector.supportedContainers) }
     private static func temporary(_ name: String) -> Bool { named(name, extensions: ["part"]) }
     private static func named(_ name: String, extensions: Set<String>) -> Bool {
         let pieces = name.split(separator: ".", omittingEmptySubsequences: false)

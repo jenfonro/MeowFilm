@@ -111,7 +111,7 @@ public actor MusicSourceResolver {
             guard try await inspectionAccounts() == access else { throw MusicServiceError.staleAccess }
         }
     }
-    func probes(_ song: MusicSong, settings: MusicPlaybackPreferences) async throws -> [MusicSourceProbe] {
+    func probes(_ song: MusicSong, settings: MusicPlaybackPreferences) async throws -> (options: [MusicSourceProbe], noCopyrightPlatforms: Set<String>) {
         let excluded = try exclusions.recordingExclusionsSync(for: song)
         let declarations: [MusicScriptDeclaration]
         do { declarations = try await scripts.sources() }
@@ -121,6 +121,7 @@ public actor MusicSourceResolver {
             declarations = []
         }
         var result: [MusicSourceProbe] = []
+        var noCopyrightPlatforms = Set<String>()
         for source in song.sources where !excluded.contains(source.sourceKey) {
             if let platform = MusicAccountPlatform(rawValue: source.platform), settings.officialSources.contains(platform) {
                 do {
@@ -129,11 +130,12 @@ public actor MusicSourceResolver {
                     }
                 } catch {
                     let failure = MusicServiceError.sanitized(error)
+                    if failure == .noCopyright { noCopyrightPlatforms.insert(source.platform) }
                     guard failure.isAuthenticationFailure || MusicSourceFailureClassifier.mayTryAnother(failure) else { throw error }
                     DebugRuntime.logError(.musicPlayback, sub: "source", event: "officialOptions.failed", error: error)
                 }
             }
-            for declaration in declarations where declaration.item.enabled && [.idle, .ready].contains(declaration.item.state) {
+            for declaration in declarations where declaration.item.enabled && [.idle, .starting, .ready].contains(declaration.item.state) {
                 guard try !exclusions.isSourceExcludedSync(songID: song.songID, provider: declaration.item.id, platform: source.platform),
                       let capability = declaration.capabilities.first(where: { $0.siteID == source.platform && $0.actions.contains("musicUrl") }) else { continue }
                 let qualities = capability.qualities.filter { source.qualities.isEmpty || source.qualities.contains($0) }
@@ -143,7 +145,7 @@ public actor MusicSourceResolver {
                 result.append(.init(option: option, source: source, script: declaration))
             }
         }
-        return result
+        return (result, noCopyrightPlatforms)
     }
     func resolve(_ probe: MusicSourceProbe, quality: String, song: MusicSong, cached: Bool) async throws -> MusicSourceResult? {
         let selection = probe.option.selection(quality: quality)
@@ -229,7 +231,7 @@ public actor MusicSourceResolver {
             declarations = []
         }
         var platforms = settings.officialSources.map { MusicPlatformID(accountPlatform: $0) }
-        for declaration in declarations where declaration.item.enabled && [.idle, .ready].contains(declaration.item.state) {
+        for declaration in declarations where declaration.item.enabled && [.idle, .starting, .ready].contains(declaration.item.state) {
             for capability in declaration.capabilities where capability.actions.contains("musicUrl") {
                 if let platform = MusicPlatformID(rawValue: capability.siteID), !platforms.contains(platform) { platforms.append(platform) }
             }

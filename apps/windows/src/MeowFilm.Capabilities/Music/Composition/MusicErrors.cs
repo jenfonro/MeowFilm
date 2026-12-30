@@ -32,6 +32,7 @@ internal static class MusicErrors
 
     internal static string? ErrorCode(Exception error) => error switch
     {
+        MusicNoCopyrightException => "NO_COPYRIGHT",
         MusicOperationException e => e.Code,
         PlaybackException e => e.Code,
         MusicLibraryException e => e.Code,
@@ -47,6 +48,7 @@ internal static class MusicErrors
 
     internal static string ErrorText(Exception error) => error switch
     {
+        MusicNoCopyrightException e => $"{MusicSourceRow.PlatformName(e.Platform)}无版权，并无其他音源可用",
         InvalidDataException => "文件不可用",
         SelectedLyricSnapshotException { Error: SelectedLyricSnapshotError.InvalidEncoding } => "歌词文本编码无效",
         SelectedLyricSnapshotException { Error: SelectedLyricSnapshotError.TooLarge } => "歌词文件超过大小限制",
@@ -157,6 +159,7 @@ internal static class MusicErrors
         "AUTH_CHANGED" or "AUTH_EXPIRED" => "平台登录状态已失效",
         "VIP_REQUIRED" => "当前官方音源需要有效会员",
         "TRIAL_ONLY" or "PLAYBACK_RESTRICTED" => "当前歌曲暂无完整播放权限",
+        "NO_COPYRIGHT" => "平台无版权，并无其他音源可用",
         "PLAYBACK_UNAVAILABLE" => "未找到可用的完整音频",
         "QUALITY_UNAVAILABLE" or "QUALITY_DISABLED" => "当前音质不可用",
         "RECORDING_REQUIRED" => "请选择歌曲版本",

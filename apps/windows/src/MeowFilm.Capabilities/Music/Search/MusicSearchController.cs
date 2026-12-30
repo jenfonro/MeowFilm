@@ -154,8 +154,12 @@ public sealed class MusicSearchController : MusicContentController
     {
         var songs = snapshots.GetValueOrDefault("songs")?.Songs.Select(MusicCatalogDto.SongCard).Select(Retain).ToArray() ?? [];
         var playlists = snapshots.GetValueOrDefault("playlists")?.Playlists.Select(MusicCatalogDto.Collection).Select(Retain).ToArray() ?? [];
-        ReconcileSections(OverviewSections, [new("单曲", songs.Take(9).ToArray(), "search-songs", Layout: "song-columns", IsLoading: SearchSongsLoading),
-            new("歌单", playlists.Take(8).ToArray(), "search-playlists", Layout: "playlist-rail", IsLoading: SearchPlaylistsLoading)]);
+        var songSnapshot = snapshots.GetValueOrDefault("songs");
+        var playlistSnapshot = snapshots.GetValueOrDefault("playlists");
+        ReconcileSections(OverviewSections, [new("单曲", songs.Take(5).ToArray(), "search-songs", Layout: "song-columns", IsLoading: SearchSongsLoading,
+                ShowMore: songs.Length > 5 || songSnapshot?.More == true),
+            new("歌单", playlists.Take(5).ToArray(), "search-playlists", Layout: "playlist-rail", IsLoading: SearchPlaylistsLoading,
+                ShowMore: playlists.Length > 5 || playlistSnapshot?.More == true)]);
         ReconcileSections(PlaylistSections, [new("歌单", playlists, "search-playlists", Layout: "playlist-grid")]);
     }
     private MusicCatalogCard Retain(MusicCatalogCard card)

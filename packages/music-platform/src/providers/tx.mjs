@@ -173,7 +173,20 @@ export const txProvider = {
     const data = await c.tx('music.vkey.GetVkey', 'UrlGetVkey', { uin: c.account?.userId ?? '0',
       filename: [filename], guid: hex(8), songmid: [mid], songtype: [0], ctx: 0 });
     const row = rows(data.midurlinfo)[0];
-    if (!row || !text(row.purl)) fail('MEDIA_UNAVAILABLE');
+    if (!row || !text(row.purl)) {
+      // Fetch track metadata only when it was not already needed for quality
+      // negotiation. Missing/malformed flags are not evidence of no copyright.
+      track ??= await details(c, mid);
+      const actionSwitch = track?.action?.switch;
+      const switchValue = typeof actionSwitch === 'number' && Number.isInteger(actionSwitch)
+        ? actionSwitch
+        : typeof actionSwitch === 'string' && /^-?\d+$/.test(actionSwitch.trim())
+          ? Number(actionSwitch) : null;
+      if (Number.isInteger(switchValue) && (switchValue & 1) === 0) fail('NO_COPYRIGHT');
+      const payPlay = track?.pay_play;
+      if ((typeof payPlay === 'number' && payPlay === 1) || payPlay === '1') fail('TRIAL_ONLY');
+      fail('MEDIA_UNAVAILABLE');
+    }
     if (row.freeTrialInfo) fail('TRIAL_ONLY');
     for (const flag of [row.trial, row.preview])
       if (flag != null && flag !== '' && number(typeof flag === 'boolean' ? Number(flag) : required(flag)) > 0)

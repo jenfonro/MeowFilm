@@ -130,6 +130,9 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       occurrenceId,
       candidate,
       descriptor,
+      routeKey: descriptor.routeKey,
+      probeMeta: cleaned.probeMeta ?? descriptor.probeMeta,
+      entityId: cleaned.entityId ?? descriptor.entityId,
       play,
       token,
       hasProgress: false,
@@ -242,13 +245,15 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       try {
         const resolved = await runtime.runIO(session, token, candidate.source, candidate, async () => {
           if (refresh) await data.invalidateResolvedAddress(candidate, { canSchedule: () => runtime.isActive(session, 'playback', token) });
-          const descriptor = await data.resolve(candidate, { canSchedule: () => runtime.isActive(session, 'playback', token) });
+          const descriptor = await data.resolve(candidate, { canSchedule: () => runtime.isActive(session, 'playback', token), refresh });
           if (!candidates.candidateAllowed(session, candidate, { explicit, retry: ignoreHistoryExcluded })) {
             return false;
           }
           if (!runtime.isActive(session, 'playback', token)) return false;
-          const cleaned = await streamCleaner.cleanPlayPayload(descriptor, { scope: descriptor.scope });
+          const cleaned = descriptor.routeCacheHit && !descriptor.needsCleaner ? { play: { url: descriptor.url, headers: descriptor.headers, format: descriptor.format }, ownerId: null, format: descriptor.format, probeMeta: descriptor.probeMeta, entityId: descriptor.entityId, lastError: () => null, release() {} }
+            : await streamCleaner.cleanPlayPayload(descriptor, { scope: descriptor.scope });
           if (!runtime.isActive(session, 'playback', token)) { cleaned.release(); return false; }
+          await data.savePlayRoute(candidate, descriptor, cleaned);
           return installResolved(session, candidate, descriptor, cleaned, token, {
             explicit, paused: session.playback.requestedPaused,
           });
@@ -952,6 +957,9 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     const play = fields(entry.play, ['parse', 'url', 'header', 'headers', 'format', 'drm', 'watchReport']);
     return {
       sessionId, direction, available: true, occurrenceId: entry.occurrenceId,
+      ...(entry.routeKey ? { routeKey: entry.routeKey } : {}),
+      ...(entry.probeMeta ? { probeMeta: entry.probeMeta } : {}),
+      ...(entry.entityId ? { entityId: entry.entityId } : {}),
       candidateId: candidate.id, mode: intent?.mode ?? 'smart',
       ...(intent ? { intent: fields(intent, ['mode', 'kind', 'season', 'episode', 'globalEpisode', 'candidateId', 'itemId']) } : {}),
       play,
@@ -992,7 +1000,9 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         const descriptor = await data.resolve(candidate, {
           canSchedule: () => !runtime.isClosed() && !session.playback.released && session.playback.shortVideo,
         });
-        const cleaned = await streamCleaner.cleanPlayPayload(descriptor, { scope: descriptor.scope });
+        const cleaned = descriptor.routeCacheHit && !descriptor.needsCleaner ? { play: { url: descriptor.url, headers: descriptor.headers, format: descriptor.format }, ownerId: null, format: descriptor.format, probeMeta: descriptor.probeMeta, entityId: descriptor.entityId, lastError: () => null, release() {} }
+          : await streamCleaner.cleanPlayPayload(descriptor, { scope: descriptor.scope });
+        await data.savePlayRoute(candidate, descriptor, cleaned);
         if (runtime.isClosed() || session.playback.released || !session.playback.shortVideo ||
             samePlayIntent(intent, session.playback.playIntent) ||
             !isNeighborCandidateValid(session, { candidate, cleanerLastError: cleaned.lastError })) {
@@ -1009,6 +1019,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         const occurrenceId = randomUUID();
         const entry = {
           id: occurrenceId, occurrenceId, direction, intent: clone(intent), candidate, descriptor,
+          routeKey: descriptor.routeKey, probeMeta: cleaned.probeMeta ?? descriptor.probeMeta,
+          entityId: cleaned.entityId ?? descriptor.entityId,
           play: cleaned.play, cleanerLastError: cleaned.lastError, release: cleaned.release, neighborKey,
         };
         neighbors.set(neighborKey, entry);
@@ -1223,7 +1235,12 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           (input.mode === 'direct' || input.direct || input.itemId ? 'direct' : 'play');
         requireValue(input.mode === undefined || ['direct', 'smart'].includes(input.mode), 'INVALID_REQUEST');
         requireValue(input.action === undefined || ['play', 'prepare', 'switch', 'retry', 'pan', 'quality', 'next', 'previous',
-          'reset_skip', 'direct'].includes(input.action), 'INVALID_REQUEST');
+          'reset_skip', 'direct', 'route.identity'].includes(input.action), 'INVALID_REQUEST');
+        if (action === 'route.identity') {
+          requireValue(text(input.routeKey) && text(input.entityId), 'INVALID_REQUEST');
+          await data.updatePlayRouteIdentity(input.routeKey, input.entityId, input.probeMeta);
+          return { sessionId: session.identity.id, routeKey: input.routeKey, entityId: input.entityId };
+        }
         let resultMode = action === 'direct' ? 'direct' : 'smart';
         let resolutionToken, promotedEntry = null;
         const invokeStart = options => {
@@ -1456,10 +1473,17 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             const mediaError = failedEntry?.cleanerLastError?.();
             if (action === 'switch' && (!input.failureCode || ['FILM_OPEN_FAILED', 'FILM_PLAYBACK_FAILED', 'HTTP_STATUS_FAILED'].includes(input.failureCode)) &&
                 typeof mediaError === 'string' && mediaError.startsWith('MEDIA_')) input.failureCode = mediaError;
-            const selectedFailed = session.playback.current?.candidate.id === input.failedCandidateId
-              ? session.playback.current.candidate
-              : session.playback.lastFailed?.candidate.id === input.failedCandidateId ? session.playback.lastFailed.candidate : null;
+            const failedReceipt = session.playback.current?.candidate.id === input.failedCandidateId
+              ? session.playback.current
+              : session.playback.lastFailed?.candidate.id === input.failedCandidateId ? session.playback.lastFailed : null;
+            const selectedFailed = failedReceipt?.candidate ?? null;
             requireValue(selectedFailed, 'NOT_FOUND');
+            requireValue(input.failureStatus === undefined || Number.isSafeInteger(input.failureStatus) &&
+              [401, 403, 410].includes(input.failureStatus), 'INVALID_REQUEST');
+            if (input.failureStatus !== undefined) {
+              await data.invalidatePlayRoute(selectedFailed, failedReceipt?.routeKey);
+              await data.invalidateResolvedAddress(selectedFailed, { signal });
+            }
             runtime.excluded(session, selectedFailed);
             if (session.playback.current?.candidate.id === input.failedCandidateId) {
               session.playback.actionCurrent = session.playback.current.candidate;
@@ -1550,6 +1574,9 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           sessionId: session.identity.id,
           occurrenceId: selected.occurrenceId,
           candidateId: selected.candidate.id,
+          routeKey: selected.routeKey,
+          ...(selected.probeMeta ? { probeMeta: selected.probeMeta } : {}),
+          ...(selected.entityId ? { entityId: selected.entityId } : {}),
           mode: resultMode,
           play: clone(play),
           sourceInfo: {

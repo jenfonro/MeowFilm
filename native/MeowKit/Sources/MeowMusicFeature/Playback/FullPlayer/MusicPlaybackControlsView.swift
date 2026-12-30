@@ -228,7 +228,7 @@ final class MusicPlaybackControlsView: UIView {
             presentation.playback.$activeAudioDelivery.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.playback.$restoredAudioDelivery.receive(on: RunLoop.main).sink { [weak self] _ in self?.updatePlayback() },
             presentation.metadata.$track.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateMetadata() },
-            presentation.metadata.$lyricLines.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateClock() },
+            presentation.metadata.$currentLyrics.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateClock() },
             presentation.metadata.$chorus.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateClock() },
             presentation.library.$favoriteSongIDs.receive(on: RunLoop.main).sink { [weak self] _ in self?.updateFavorite() },
             presentation.appearance.$effectivePalette.receive(on: RunLoop.main).sink { [weak self] _ in self?.applyTheme() },

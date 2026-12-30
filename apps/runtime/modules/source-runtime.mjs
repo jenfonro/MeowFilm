@@ -120,6 +120,7 @@ export function createSourceRuntimeModule({
   const adapter = createPortableSourceAdapter({
     capabilities,
     metadata: { platform },
+    startupResource: (...args) => library.startupResource(...args),
   });
   const host = createScriptHost({
     adapters: { legado: adapter, qysg: adapter },
