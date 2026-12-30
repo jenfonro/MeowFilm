@@ -51,6 +51,22 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
         catch (StorageException error) { throw MapStorageError(error); }
     }
 
+    internal async Task<IReadOnlyDictionary<string, string>> ReadCredentialsAsync(string provider, CancellationToken token)
+    {
+        try
+        {
+            var row = await repository.ReadOneAsync(provider, token).ConfigureAwait(false);
+            return new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["cookie"] = row.Cookie ?? "",
+                ["username"] = row.Username ?? "",
+                ["password"] = row.Password ?? "",
+                ["authorization"] = row.Authorization ?? ""
+            };
+        }
+        catch (StorageException error) { throw MapStorageError(error); }
+    }
+
     internal Task<SaveOutcome> SaveAsync(string provider, IReadOnlyDictionary<string, object> credentials,
         CancellationToken token = default) => ChangeAsync(provider, credentials, "replace", token);
 

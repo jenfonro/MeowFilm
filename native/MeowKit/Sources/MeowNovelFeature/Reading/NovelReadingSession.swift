@@ -96,10 +96,15 @@ public final class NovelReadingSession: ObservableObject {
     private var lastDisplayedAnchor: NovelAnchor?
     private var positionDirty = false
     private var positionSave: Task<Bool, Never>?
-    var contentSource: NovelSource? { activeSource }
+    let fallbackCoverBook: NovelBook?
+    var contentSource: NovelSource? { activeSource ?? activeLoadingSource ?? (try? feature.source(for: book)) }
+    var fallbackCover: (book: NovelBook, source: NovelSource)? {
+        guard let fallbackCoverBook, let source = try? feature.source(for: fallbackCoverBook) else { return nil }
+        return (fallbackCoverBook, source)
+    }
     var needsPositioning: Bool { content != nil && lastDisplayedAnchor == nil }
-    init(feature: NovelFeature, book: NovelBook) {
-        self.feature = feature; self.book = book
+    init(feature: NovelFeature, book: NovelBook, fallbackCoverBook: NovelBook? = nil) {
+        self.feature = feature; self.book = book; self.fallbackCoverBook = fallbackCoverBook
     }
     public func start() {
         guard !closed else { return }
@@ -114,17 +119,24 @@ public final class NovelReadingSession: ObservableObject {
                 guard !hasHistory, session.feature.preferences.autoSwitchSource else { throw error }
                 guard Self.isSwitchableSourceFailure(error) else { throw error }
                 let initialFailure = error
-                let alternatives = try await session.sourceCandidates()
-                try session.check()
-                for candidate in alternatives where candidate.installationId != session.book.installationId {
+                let search = try await session.feature.searchSession(forQuery: session.book.name)
+                search.attach()
+                defer { search.detach() }
+                var attempted = Set<String>()
+                for await cards in search.cardUpdates() {
                     try session.check()
-                    do {
-                        try await session.open(candidate, hasHistory: &hasHistory, alternative: true)
-                        return
-                    } catch is CancellationError { throw CancellationError() }
-                    catch {
-                        DebugRuntime.logError(.novel, sub: "reader", event: "candidate.failed", error: error,
-                            data: .object(["sourceId": .string(candidate.installationId)]), level: .warn)
+                    let alternatives = try await search.candidates(from: cards, for: session.book)
+                    for candidate in alternatives where candidate.installationId != session.book.installationId &&
+                        attempted.insert(candidate.installationId + "\n" + candidate.bookUrl).inserted {
+                        try session.check()
+                        do {
+                            try await session.open(candidate, hasHistory: &hasHistory, alternative: true)
+                            return
+                        } catch is CancellationError { throw CancellationError() }
+                        catch {
+                            DebugRuntime.logError(.novel, sub: "reader", event: "candidate.failed", error: error,
+                                data: .object(["sourceId": .string(candidate.installationId)]), level: .warn)
+                        }
                     }
                 }
                 throw initialFailure
@@ -334,7 +346,7 @@ public final class NovelReadingSession: ObservableObject {
     }
     private func finishPositionSave() async throws {
         await flush()
-        if positionDirty { throw NovelError.invalidInput("阅读进度保存失败") }
+        if positionDirty { DebugRuntime.log(.novel, sub: "reader", event: "positionSave.pending", level: .warn) }
     }
     public func refreshCatalog() {
         initialLoad = nil
@@ -726,7 +738,7 @@ public final class NovelReadingSession: ObservableObject {
             catch {
                 if !closed, webOwner == taskID, !Task.isCancelled {
                     initialLoad = nil
-                    self.error = error.localizedDescription
+                    self.error = NovelDiscoverySession.errorText(error)
                 }
             }
         }

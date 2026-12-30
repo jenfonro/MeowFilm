@@ -28,8 +28,8 @@ final class MusicDailyStyleViewModel: ObservableObject {
         self.accounts = accounts
         request = page.request
         access = accounts.snapshots
-        accounts.$snapshots.dropFirst().sink { [weak self] _ in self?.reconcile() }.store(in: &subscriptions)
-        page.$request.dropFirst().sink { [weak self] _ in self?.reconcile() }.store(in: &subscriptions)
+        accounts.$snapshots.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcile() }.store(in: &subscriptions)
+        page.$request.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcile() }.store(in: &subscriptions)
     }
 
     var available: Bool { !closed && page.request == request && accounts.snapshots == access }

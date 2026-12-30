@@ -22,6 +22,7 @@ final class PlaybackVideoPictureInPictureSource: NSObject {
         super.init()
     }
     var isCurrent: Bool { coordinator?.isCurrent(attempt) == true && lease?.currentAttempt == attempt }
+    var allowsAutomaticStart: Bool { coordinator?.canStartAutomaticPictureInPicture == true }
     var isPaused: Bool { !isCurrent || coordinator?.wantsPlayback != true }
 
     func setPlaying(_ playing: Bool) {
@@ -67,7 +68,7 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         let pip = AVPictureInPictureController(contentSource: content)
         self.controller = pip
         pip.delegate = self
-        pip.canStartPictureInPictureAutomaticallyFromInline = false
+        syncAutomaticStart(allowed: source.allowsAutomaticStart)
         observation = pip.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.publishActualState() }
         }
@@ -82,6 +83,18 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
     }
 
     private var isCurrent: Bool { !invalidated && source.isCurrent }
+    func syncAutomaticStart(allowed: Bool) {
+        guard let controller else { return }
+        let enabled = allowed && isCurrent && !stopRequested
+        if controller.canStartPictureInPictureAutomaticallyFromInline != enabled {
+            controller.canStartPictureInPictureAutomaticallyFromInline = enabled
+        }
+    }
+
+    var isStartingOrActive: Bool {
+        isCurrent && !stopRequested && (startRequested || controller?.isPictureInPictureActive == true)
+    }
+
     var isActive: Bool {
         isCurrent && !startRequested && !stopRequested && controller?.isPictureInPictureActive == true
     }
@@ -130,6 +143,9 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
             bind(transport: transport)
         }
         rebinding = false
+        controller?.invalidatePlaybackState()
+        if owned || isStartingOrActive { transport.output.setPictureInPictureActive(true) }
+        syncAutomaticStart(allowed: source.allowsAutomaticStart)
         Task { @MainActor [weak self] in self?.publishActualState() }
     }
 
@@ -186,7 +202,7 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         guard !rebinding, isCurrent, let transport = source.transport else { return }
         transport.output.setPictureInPictureActive(state == .active || state == .starting)
         let ended = systemOwnerAttempt != nil && [.possible, .unavailable, .failed].contains(state)
-        if state == .active { systemOwnerAttempt = source.attempt }
+        if state == .active || state == .starting { systemOwnerAttempt = source.attempt }
         else if ended { systemOwnerAttempt = nil }
         source.lease?.updatePictureInPicture(
             state,

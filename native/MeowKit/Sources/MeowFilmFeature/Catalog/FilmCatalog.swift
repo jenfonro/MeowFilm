@@ -71,6 +71,8 @@ public struct FilmItem: Equatable, Codable, Sendable {
     public let title: String
     public let kind: FilmItemKind?
     public let posterURL: URL?
+    public let posterFallbackURLs: [URL]
+    public var posterURLs: [URL] { ([posterURL].compactMap { $0 } + posterFallbackURLs).reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
     /// Higher-resolution poster for full-width detail artwork; cards keep `posterURL`.
     public let largePosterURL: URL?
     public let score: String
@@ -99,13 +101,13 @@ public struct FilmItem: Equatable, Codable, Sendable {
         let resolved = FilmItemKind(rawValue: kind)
         let entry = entry.map { base in
             FilmEntry(targetId: base.targetId, keyword: base.keyword, title: base.title,
-                subtitle: base.subtitle, poster: base.poster, backdrop: base.backdrop, score: base.score,
+                subtitle: base.subtitle, poster: base.poster, posters: base.posters, backdrop: base.backdrop, score: base.score,
                 textBadge: base.textBadge, siteLabel: base.siteLabel, kind: resolved, year: base.year,
                 season: base.season, episode: base.episode, seasonHint: base.seasonHint,
                 tmdb: base.tmdb, douban: base.douban, siteEntry: base.siteEntry)
         }
         return FilmItem(sourceID: sourceID, id: id, title: title, kind: resolved,
-            posterURL: posterURL, largePosterURL: largePosterURL, score: score, subtitle: subtitle, entry: entry)
+            posterURL: posterURL, posterFallbackURLs: posterFallbackURLs, largePosterURL: largePosterURL, score: score, subtitle: subtitle, entry: entry)
     }
 
     public var identity: FilmItemIdentity {
@@ -113,13 +115,14 @@ public struct FilmItem: Equatable, Codable, Sendable {
     }
 
     public init(sourceID: String, id: String, title: String, kind: FilmItemKind? = nil, posterURL: URL? = nil,
-                largePosterURL: URL? = nil, score: String = "", subtitle: String = "",
+                posterFallbackURLs: [URL] = [], largePosterURL: URL? = nil, score: String = "", subtitle: String = "",
                 entry: FilmEntry? = nil) {
         self.sourceID = sourceID
         self.id = id
         self.title = title
         self.kind = kind ?? entry?.kind
         self.posterURL = posterURL
+        self.posterFallbackURLs = posterFallbackURLs
         self.largePosterURL = largePosterURL
         self.score = score
         self.subtitle = subtitle

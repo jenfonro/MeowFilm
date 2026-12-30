@@ -61,6 +61,7 @@ final class FilmPlayerSettingsController: SettingsListViewController {
                     choiceRow("快进/快退步长", id: "seekStep", keyPath: \.seekStep,
                               options: { _ in FilmPlayerPreferences.seekSteps }, title: { "\(Int($0)) 秒" }),
                     switchRow("控制中心显示", id: "showsControlCenter", keyPath: \.showsControlCenter),
+                    switchRow("自动画中画", id: "autoPictureInPicture", keyPath: \.autoPictureInPicture),
                     switchRow("自动识别片头片尾", id: "recognizesChapters", keyPath: \.recognizesChapters),
                 ]),
                 SettingsListSection(id: "singleTap", title: "单击手势", rows: [

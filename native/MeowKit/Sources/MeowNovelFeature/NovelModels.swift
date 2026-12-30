@@ -126,6 +126,15 @@ public struct NovelBook: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct NovelReaderOpenRequest: Sendable {
+    public let book: NovelBook
+    public let fallbackCoverBook: NovelBook?
+    public init(book: NovelBook, fallbackCoverBook: NovelBook? = nil) {
+        self.book = book
+        self.fallbackCoverBook = fallbackCoverBook
+    }
+}
+
 public struct NovelSearchBook: Equatable, Sendable, Identifiable {
     public var book: NovelBook
     public var candidates: [NovelBook]
@@ -236,6 +245,7 @@ public struct NovelAnchor: Codable, Equatable, Sendable {
 }
 public struct NovelPreferences: Codable, Equatable, Sendable {
     public var autoSwitchSource: Bool = true
+    public var searchConcurrency: Int = 64
     public init() {}
 }
 

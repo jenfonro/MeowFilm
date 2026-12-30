@@ -28,7 +28,7 @@ public enum PanCredentialField: String, Sendable, Equatable, Identifiable {
         }
     }
     public var isNumber: Bool { self == .refreshedAt }
-    public var isSecret: Bool { !isNumber && self != .username }
+    public var isSecret: Bool { false }
 }
 
 public struct PanProvider: Equatable, Sendable, Identifiable {

@@ -132,6 +132,7 @@ public final class MusicSourceSessionController: ObservableObject {
         }
         let own = accounts?.snapshots
         let oldNative = playback.nativeAttempt
+        var expectedNative = oldNative
         let oldCandidate = playback.candidate
         let oldMatch = matching
         let oldPreparation = preparing
@@ -157,7 +158,7 @@ public final class MusicSourceSessionController: ObservableObject {
         func check() throws {
             try permission.check()
             guard !closed, accounts?.snapshots == own, queue.current?.id == occurrence,
-                  selection === permission, playback.nativeAttempt == oldNative else { throw MusicServiceError.staleResult }
+                  selection === permission, playback.nativeAttempt == expectedNative else { throw MusicServiceError.staleResult }
         }
         do {
             matching = nil
@@ -183,13 +184,17 @@ public final class MusicSourceSessionController: ObservableObject {
                 candidate = resolved
                 try check()
                 let start = pendingFailure?.position ?? position
-                let selected = start.map { resolved.starting(at: $0) } ?? resolved
+                var selected = start.map { resolved.starting(at: $0) } ?? resolved
                 candidate = selected
                 do {
                     let resource = try selected.resource()
                     let donor = (playback.phase != .ended && playback.terminalAttemptID == nil)
                         ? oldNative.flatMap { transport.isCurrent($0) ? $0 : nil } : nil
-                    if let oldNative, donor == nil { transport.stop(attempt: oldNative) }
+                    if let oldNative, donor == nil {
+                        playback.retireTerminalAttemptForSelection(oldNative)
+                        expectedNative = nil
+                    }
+                    try check()
                     let wantsPlayback = playback.wantsPlayback
                     let mediaTask = Task {
                         if let donor { return try await self.transport.prepareReplacement(resource: resource, replacing: donor) }
@@ -203,12 +208,27 @@ public final class MusicSourceSessionController: ObservableObject {
                     guard let prepared else { throw MusicServiceError.staleResult }
                     try check()
                     try validatePrepared(selected, prepared: prepared)
-                    try await playback.flushPlaybackFacts()
                     try check()
                     try await services.playbackSession.activateSource(attemptID: selected.attemptId)
                     try check()
-                    // Native transport owns the 15-second catch-up deadline and <=0.25-second handoff threshold.
-                    try await transport.synchronizeReplacement(prepared)
+                    // Cold resume near EOF restarts at zero; live replacement and explicit seeks retain their exact position.
+                    let coldResume = donor == nil && position == nil && pendingFailure == nil && selected.startPosition > 0
+                    var syncPosition: Double?
+                    if coldResume, !prepared.isSeekable || prepared.duration.map({ $0.isFinite && $0 > 0 && ($0 <= 1 || selected.startPosition >= $0 - 1) }) == true {
+                        selected = selected.starting(at: 0)
+                        candidate = selected
+                        syncPosition = 0
+                    }
+                    do {
+                        try await transport.synchronizeReplacement(prepared, position: syncPosition)
+                    } catch {
+                        guard coldResume, prepared.isSeekable, prepared.hasAttemptedSeek, syncPosition == nil,
+                              (error as? NativePlaybackError) == .seekFailed,
+                              prepared.duration.map({ !$0.isFinite || $0 <= 0 }) ?? true else { throw error }
+                        selected = selected.starting(at: 0)
+                        candidate = selected
+                        try await transport.synchronizeReplacement(prepared, position: 0)
+                    }
                     try check()
                     try validatePrepared(selected, prepared: prepared)
                     try selected.fileAuthorization?.check()
@@ -251,7 +271,7 @@ public final class MusicSourceSessionController: ObservableObject {
             if selection === permission {
                 lastError = (error as? PlaybackNetworkError)?.localizedDescription ?? (error as? NativePlaybackError)?.localizedDescription ?? MusicServiceError.sanitized(error).localizedDescription
                 if recovering { throw error }
-                if oldNative == nil || pendingFailure != nil {
+                if expectedNative == nil || pendingFailure != nil {
                     if case .automatic = requested { playback.sourceFailed(error, automatic: true) }
                     else { playback.sourceFailed(error, automatic: false) }
                 } else {
@@ -333,7 +353,6 @@ public final class MusicSourceSessionController: ObservableObject {
                 self.isResolving = self.selection != nil
             }
             do {
-                try await playback.flushPlaybackFacts()
                 guard self.accounts?.snapshots == own, self.queue.current?.id == occurrence else { throw MusicServiceError.staleResult }
                 if mayRenew {
                     do {

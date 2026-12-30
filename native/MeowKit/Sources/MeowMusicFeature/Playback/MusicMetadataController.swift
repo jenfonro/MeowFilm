@@ -32,11 +32,11 @@ public final class MusicMetadataController: ObservableObject {
     private var artworkRead: Task<Void, Never>?
     private var chorusRead: Task<Void, Never>?
     private var closed = false
-    private var foreground = true
     private let lyricsCache = AsyncValueCache<String, MusicLyricsResult>(capacity: 64)
     private lazy var projection = MusicSongProjectionObserver(songs: services.songs, apply: { [weak self] rows in
         guard let self, let id = self.track?.songID, let song = rows[id] else { return }
         self.track = song
+        self.appearance.nowPlayingArtwork.select(song)
         self.selectArtwork(song.coverURL)
     }, failed: { [weak self] error in self?.lastError = MusicServiceError.sanitized(error).localizedDescription })
 
@@ -184,28 +184,24 @@ public final class MusicMetadataController: ObservableObject {
 
     var artworkImages: MusicArtworkImages { images }
 
-    public func setActive(_ active: Bool) {
-        foreground = active
-        if active, let track { selectArtwork(track.coverURL) }
-    }
-
     private func selectArtwork(_ url: URL?) {
         if artworkURL != url {
             artworkURL = url
             artwork = nil
             artworkRead = nil
         }
-        guard foreground, let url, artwork == nil, artworkRead == nil, let song = track else { return }
+        guard let url, artwork == nil, artworkRead == nil, let song = track else { return }
         let access = accounts.snapshots
         let id = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
             defer { self.reads[id] = nil }
             do {
-                let (image, _, resourceURL) = try await self.images.read(url)
-                try await self.services.songs.succeededArtwork(songID: song.songID, url: resourceURL)
+                let (image, data, resourceURL) = try await self.images.read(url)
+                Task { try? await self.services.songs.succeededArtwork(songID: song.songID, url: resourceURL) }
                 guard !self.closed, self.accounts.snapshots == access, self.track?.songID == song.songID, self.artworkURL == url else { return }
                 self.artwork = image
+                if let data { _ = self.appearance.nowPlayingArtwork.apply(data, identity: .init(songKey: song.songID, artworkID: resourceURL.absoluteString)) }
                 self.processArtwork(image)
             } catch {
                 guard !self.closed, self.accounts.snapshots == access, self.track?.songID == song.songID else { return }
@@ -213,6 +209,7 @@ public final class MusicMetadataController: ObservableObject {
                 do {
                     let next = try await self.services.songs.failedArtwork(songID: song.songID, url: url)
                     self.artworkRead = nil
+                    if let track = self.track { self.appearance.nowPlayingArtwork.select(track) }
                     self.selectArtwork(next)
                 } catch { self.lastError = MusicServiceError.sanitized(error).localizedDescription }
             }

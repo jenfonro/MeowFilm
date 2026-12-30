@@ -82,7 +82,6 @@ public final class PageUnderlineTabsView: UIView, PageThemeable {
         super.init(frame: .zero)
         scrollView.delegate = scrollView
         scrollView.updateFade = { [weak self] in self?.updateEdgeFade() }
-        scrollView.layer.mask = edgeFade
         scrollView.showsHorizontalScrollIndicator = false; scrollView.showsVerticalScrollIndicator = false
         scrollView.alwaysBounceVertical = false; scrollView.alwaysBounceHorizontal = false
         scrollView.bounces = allowsHorizontalScrolling; scrollView.isScrollEnabled = allowsHorizontalScrolling
@@ -193,7 +192,9 @@ public final class PageUnderlineTabsView: UIView, PageThemeable {
     }
 
     private func updateEdgeFade() {
-        guard allowsHorizontalScrolling, bounds.width > 0 else { edgeFade.locations = [0, 1]; edgeFade.colors = [UIColor.black.cgColor, UIColor.black.cgColor]; return }
+        guard allowsHorizontalScrolling, bounds.width > 0 else { scrollView.layer.mask = nil; return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         edgeFade.frame = scrollView.bounds
         let maxOffset = max(0, scrollView.contentSize.width - scrollView.bounds.width)
         let fade: CGFloat = 18
@@ -202,6 +203,8 @@ public final class PageUnderlineTabsView: UIView, PageThemeable {
         edgeFade.startPoint = CGPoint(x: 0, y: 0.5); edgeFade.endPoint = CGPoint(x: 1, y: 0.5)
         edgeFade.locations = [0, NSNumber(value: Double(left ? fade / bounds.width : 0)), NSNumber(value: Double(right ? 1 - fade / bounds.width : 1)), 1]
         edgeFade.colors = [left ? UIColor.clear.cgColor : UIColor.black.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, right ? UIColor.clear.cgColor : UIColor.black.cgColor]
+        scrollView.layer.mask = edgeFade
+        CATransaction.commit()
         edgeFade.setNeedsDisplay()
     }
 }

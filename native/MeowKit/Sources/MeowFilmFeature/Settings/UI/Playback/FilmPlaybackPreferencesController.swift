@@ -12,6 +12,7 @@ class FilmPlaybackPreferencesController: SettingsListViewController {
     let area: Area
     private var saving: Task<Void, Never>?
     private let keywords = SettingsTextField()
+    private var saveButton: PageHeaderTextButton?
 
     override var avoidsKeyboard: Bool { true }
     override var allowsRowReordering: Bool { area == .preferences }
@@ -31,7 +32,9 @@ class FilmPlaybackPreferencesController: SettingsListViewController {
         keywords.inputAppearance = .capsule
         table.accessibilityIdentifier = "film.preferences.list"
         if area != .siteClean {
-            pageHeader.setTrailing([PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }])
+            let button = PageHeaderTextButton(title: "保存") { [weak self] in self?.save() }
+            saveButton = button
+            pageHeader.setTrailing([button])
         }
         keywords.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -66,11 +69,15 @@ class FilmPlaybackPreferencesController: SettingsListViewController {
     private func update() {
         guard isViewLoaded else { return }
         guard let draft = owner.draft else {
+            saveButton?.isHidden = true
             applySections([SettingsListSection(id: "state", rows: [
                 SettingsListRow(id: "film.preferences.state", title: owner.preferencesBusy ? "加载中" : "暂无设置", enabled: false),
             ])])
             return
         }
+        saveButton?.isHidden = false
+        saveButton?.isEnabled = !owner.preferencesBusy && saving == nil
+        saveButton?.isBusy = saving != nil
         let keywordValue = (area == .siteClean ? draft.siteCleanKeywords : draft.keywords).joined(separator: ",")
         if !keywords.isFirstResponder, keywords.text != keywordValue {
             keywords.text = keywordValue
@@ -207,16 +214,66 @@ final class FilmSiteCleanSettingsViewController: SettingsFormViewController {
     private let owner: FilmPlaybackSettingsModel
     private var keywords: SettingsTextField!
     private var saving: Task<Void, Never>?
+    private var inputSection: UIView?
+    private var restoreButton: UIButton?
+    private var saveButton: SettingsActionButton?
+    private let loadingLabel = UILabel()
+    private var loadFailed = false
     init(owner: FilmPlaybackSettingsModel, themeProvider: any PageThemeProviding) { self.owner = owner; super.init(themeProvider: themeProvider); pageTitle = "站点净化设置" }
     override func viewDidLoad() {
         super.viewDidLoad()
         keywords = addCapsuleTextField(label: "关键字匹配规则") { [weak self] value in self?.owner.edit { $0.siteCleanKeywords = value.split(whereSeparator: { $0 == "," || $0 == "，" }).map { FilmPlaybackSettingsModel.trimInput(String($0)) }.filter { !$0.isEmpty } } }
-        addCapsuleActionRow(title: "恢复默认关键词") { [weak self] in self?.owner.restoreDraft(.siteClean); self?.render() }
-        addPrimaryCapsuleButton(title: "保存") { [weak self] in self?.save() }
+        inputSection = keywords.superview
+        restoreButton = addCapsuleActionRow(title: "恢复默认关键词") { [weak self] in self?.owner.restoreDraft(.siteClean); self?.render() }
+        saveButton = addPrimaryCapsuleButton(title: "保存") { [weak self] in self?.save() }
+        loadingLabel.text = "加载中"
+        loadingLabel.font = .preferredFont(forTextStyle: .body)
+        loadingLabel.textAlignment = .center
+        loadingLabel.isHidden = true
+        registerMutedLabel(loadingLabel)
+        form.addSection(loadingLabel)
+        let changes = Publishers.Merge(
+            owner.$draft.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            owner.$preferencesBusy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher()
+        ).eraseToAnyPublisher()
+        observe(changes, whenVisible: true) { [weak self] in self?.render() }
         render()
     }
-    override func pageDidBecomeActive() { if owner.draft == nil { runPageTask(key: "load") { [weak self] in try await self?.owner.loadPreferences(); self?.render() } } }
-    private func render() { guard isViewLoaded else{return}; if let d=owner.draft, !keywords.isFirstResponder { keywords.text = d.siteCleanKeywords.joined(separator: ",") }; keywords.isEnabled = !owner.preferencesBusy }
-    private func save() { guard saving == nil else{return}; view.endEditing(true); saving = Task { [weak self] in guard let self else{return}; defer{saving=nil}; do { try await owner.savePreferences(); enqueueNotice(title:"已保存") } catch is CancellationError {} catch { enqueueError(error.localizedDescription) } } }
+    override func pageDidBecomeActive() {
+        guard owner.draft == nil else { render(); return }
+        loadFailed = false
+        render()
+        runPageTask(key: "load", onFinally: { [weak self] in self?.render() }) { [weak self] in
+            guard let self else { return }
+            do { try await owner.loadPreferences(); loadFailed = false }
+            catch { loadFailed = true; throw error }
+        }
+    }
+    private func render() {
+        guard isViewLoaded else { return }
+        let loaded = owner.draft != nil
+        inputSection?.isHidden = !loaded
+        restoreButton?.isHidden = !loaded
+        saveButton?.isHidden = !loaded
+        saveButton?.superview?.isHidden = !loaded
+        loadingLabel.text = owner.preferencesBusy ? "加载中" : (loadFailed ? "加载失败" : "暂无设置")
+        loadingLabel.isHidden = loaded
+        if let d = owner.draft, !keywords.isFirstResponder { keywords.text = d.siteCleanKeywords.joined(separator: ",") }
+        keywords.isEnabled = loaded && !owner.preferencesBusy
+        saveButton?.isEnabled = loaded && !owner.preferencesBusy && saving == nil
+        saveButton?.isBusy = saving != nil
+    }
+    private func save() {
+        guard saving == nil else { return }
+        view.endEditing(true)
+        saving = Task { [weak self] in
+            guard let self else { return }
+            defer { saving = nil; render() }
+            do { try await owner.savePreferences(); enqueueNotice(title: "已保存") }
+            catch is CancellationError {}
+            catch { enqueueError(error.localizedDescription) }
+        }
+        render()
+    }
 }
 #endif

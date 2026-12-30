@@ -118,6 +118,20 @@ open class ManagementDialog: FloatingCardDialogController {
         return field
     }
 
+    public static func multilineInput(placeholder: String, minimumRows: Int = 4) -> SettingsTextView {
+        let input = SettingsTextView()
+        input.inputAppearance = .outlined
+        input.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14))
+        input.adjustsFontForContentSizeCategory = true
+        input.autocorrectionType = .no
+        input.autocapitalizationType = .none
+        input.smartQuotesType = .no
+        input.smartDashesType = .no
+        input.configureMinimumRows(minimumRows, minimumHeight: 96)
+        input.accessibilityLabel = placeholder
+        return input
+    }
+
     public func addInput(_ input: UITextField, title: String) {
         if input.accessibilityLabel?.isEmpty != false {
             input.accessibilityLabel = title
@@ -125,6 +139,12 @@ open class ManagementDialog: FloatingCardDialogController {
         if input.placeholder == title {
             input.placeholder = nil
         }
+        let section = SettingsInputSection(title: title, input: input)
+        addBodyView(section)
+    }
+
+    public func addInput(_ input: UITextView, title: String) {
+        if input.accessibilityLabel?.isEmpty != false { input.accessibilityLabel = title }
         let section = SettingsInputSection(title: title, input: input)
         addBodyView(section)
     }

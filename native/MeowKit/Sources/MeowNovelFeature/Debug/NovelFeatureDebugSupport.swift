@@ -261,8 +261,10 @@ extension NovelSearchResultsContent: DebugPageInspectable, DebugPageActionable {
             guard rows.indices.contains(idx) else {
                 throw DebugAPIError.invalidArgument("Novel search index \(idx) out of range")
             }
-            onSelect?(rows[idx].primaryBook)
-            return .object(["openedBookId": .string(rows[idx].primaryBook.id)])
+            let card = rows[idx]
+            let request = readerOpenRequest(for: card)
+            onSelect?(request)
+            return .object(["openedBookId": .string(request.book.id)])
         case "list.load_more":
             session?.loadMore()
             return .object(["triggered": .bool(true)])

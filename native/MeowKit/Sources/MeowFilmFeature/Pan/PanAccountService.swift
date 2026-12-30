@@ -95,6 +95,9 @@ public struct PanAccountService: Sendable {
     }
     public func providers() -> [PanProvider] { PanProvider.all }
     public func accounts() async throws -> [PanAccount] { try await settings.accounts() }
+    public func editableCredentials(for provider: PanProviderID) async throws -> [String: String] {
+        try await settings.editableCredentials(for: provider)
+    }
     public func replace(_ provider: PanProviderID, credentials: RuntimeValue) async throws -> PanAccountMutationReceipt {
         let account = try await settings.replace(provider, credentials: credentials)
         let delivery = await notifySettingsChanged(.panAccounts(providers: [provider.rawValue]))

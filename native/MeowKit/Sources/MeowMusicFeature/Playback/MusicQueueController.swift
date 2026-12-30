@@ -174,7 +174,6 @@ public final class MusicQueueController: ObservableObject {
                 isChangingQueue = false
             }
         }
-        try await playback?.flushPlaybackFacts()
         let prior = mutationTail
         let mutation = Task<(MusicQueueState, MusicQueueState), Error> { @MainActor in
             await prior?.value
@@ -193,7 +192,10 @@ public final class MusicQueueController: ObservableObject {
         if startPlayback, automatic, !changedSelection, let currentID = value.currentID {
             replaysEnded = (await playback?.replayEndedOccurrence(currentID)) ?? false
         }
-        if !replaysEnded, startPlayback || changedSelection { playback?.retireSelection(reason: .ui) }
+        if !replaysEnded, startPlayback || changedSelection {
+            let transition = automatic && playback?.phase == .ended
+            playback?.retireSelection(reason: transition ? .playend : .ui, preservingTransition: transition)
+        }
         try await syncTracks(for: value)
         queueState = value
         bindPendingPlaybackToCurrent()
@@ -363,7 +365,11 @@ public final class MusicQueueController: ObservableObject {
         let selectionCurrentID = queueState.currentID
         let selected = Self.nextEntry(in: queueState, mode: preferences.mode, direction: direction, automatic: automatic, random: { $0.randomElement()?.id })
         guard let selected else { throw MusicServiceError.notFound }
-        try await change(startPlayback: true, preservingRecommendations: true, automatic: automatic, onCommitted: { value in
+        try await change(startPlayback: true, preservingRecommendations: true, automatic: automatic,
+                         onCommitted: { value in
+            if automatic, self.playback?.phase == .ended {
+                self.playback?.clearEndedAttemptForQueueAdvance()
+            }
             if let entry = value.entries.first(where: { $0.id == selected }) { onSelection?(entry) }
         }) { revision, _ in
             var value = try await self.services.queue.state()
@@ -400,6 +406,7 @@ public final class MusicQueueController: ObservableObject {
                                              automatic: false, restricted: restrictedIDs,
                                              random: { $0.randomElement()?.id }) {
                 try await change(startPlayback: true, preservingRecommendations: true, automatic: true, onCommitted: { value in
+                    if self.playback?.phase == .ended { self.playback?.clearEndedAttemptForQueueAdvance() }
                     if let entry = value.entries.first(where: { $0.id == selected }) { onSelection?(entry) }
                 }) { expectedRevision, _ in
                     var value = try await self.services.queue.state()
@@ -498,7 +505,6 @@ public final class MusicQueueController: ObservableObject {
                 isChangingQueue = false
             }
         }
-        try await playback?.flushPlaybackFacts()
         let result = try await operation()
         try permission.check()
         switch result.action {

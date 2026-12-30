@@ -16,7 +16,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
         func displayChanged(from old: Self) -> Bool {
             item.identity != old.item.identity || item.title != old.item.title ||
-                item.posterURL != old.item.posterURL || textBadge != old.textBadge || label != old.label
+                item.posterURL != old.item.posterURL || item.posterFallbackURLs != old.item.posterFallbackURLs || textBadge != old.textBadge || label != old.label
         }
     }
 
@@ -255,6 +255,13 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     private func renderStatus() {
         guard isViewLoaded, let state = session?.snapshot else { return }
+        if let total = state.sitesTotal, total > 0 {
+            progressLabel.text = "站源 \(state.sitesCompleted ?? 0)/\(total)"
+            progressLabel.isHidden = false
+        } else {
+            progressLabel.text = nil
+            progressLabel.isHidden = true
+        }
         let visible = raw ? state.rawCards : state.cards
         if state.loading { paginationHeld = true }
         let cancelled = state.siteState == .cancelled || state.metadataState == .cancelled

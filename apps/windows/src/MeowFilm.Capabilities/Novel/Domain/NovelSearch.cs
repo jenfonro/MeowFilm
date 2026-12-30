@@ -77,6 +77,7 @@ public sealed class NovelSearch
     private readonly DispatcherQueue? dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly NovelOperationLifetime operations = new();
     private readonly SemaphoreSlim batchGate = new(1, 1);
+    private readonly int searchConcurrency;
     private readonly List<NovelSearchConsumer> holders = [];
     private NovelSearchSnapshot snapshot = new([], [], false, null);
     private CancellationTokenSource? admission;
@@ -97,11 +98,12 @@ public sealed class NovelSearch
     public bool IsDrained => holders.Count == 0 && !snapshot.Loading;
 
     internal NovelSearch(NovelSourceService sources, NovelRuleProgram rules, string query, IReadOnlyList<NovelSource> sourceSnapshot,
-        Func<NovelSearchConsumer, CancellationToken, Task> refreshOwner)
+        Func<NovelSearchConsumer, CancellationToken, Task> refreshOwner, int searchConcurrency = 64)
     {
         this.sources = sources;
         this.rules = rules;
         this.refreshOwner = refreshOwner;
+        this.searchConcurrency = searchConcurrency;
         Query = query;
         Sources = sourceSnapshot.ToArray();
     }
@@ -224,6 +226,7 @@ public sealed class NovelSearch
             }
             return true;
         }
+        using var sourceConcurrency = new SemaphoreSlim(searchConcurrency);
         try { await Task.WhenAll(queued.Select(SearchSourceAsync)); }
         finally
         {
@@ -234,8 +237,11 @@ public sealed class NovelSearch
 
         async Task SearchSourceAsync(NovelSearchSourceState state)
         {
+            bool admitted = false;
             try
             {
+                await sourceConcurrency.WaitAsync(webAndAdmission);
+                admitted = true;
                 if (retired || activeHolders == 0 || webAndAdmission.IsCancellationRequested || !sources.IsCurrent(state.Source))
                 {
                     await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Cancelled });
@@ -272,6 +278,7 @@ public sealed class NovelSearch
                     Failure = new NovelSearchSourceFailure(error is BridgeException bridge ? bridge.Code : null, error)
                 });
             }
+            finally { if (admitted) sourceConcurrency.Release(); }
         }
     }
 

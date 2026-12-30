@@ -24,6 +24,7 @@ public final class FilmSearchSession: ObservableObject {
     private var runtimeAvailabilityTask: Task<Void, Never>?
     private var releaseTask: Task<Void, Never>?
     private var settleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var staleReopenAttempted = false
 
     init(query: String, service: FilmSearchService, presentation: FilmSearchSnapshot? = nil) {
         let initial = FilmSearchSnapshot(sessionID: UUID(), query: query)
@@ -49,7 +50,7 @@ public final class FilmSearchSession: ObservableObject {
             transport = transport.renewed()
             allocatedID = nil; runtimeClosed = false; started = false
         }
-        if !started || allocatedID == nil && error != nil {
+        if !started || allocatedID == nil {
             started = true; stopped = false; snapshot.loading = true; clearError()
             enqueue { session in await session.open() }
         } else if stopped {
@@ -168,10 +169,16 @@ public final class FilmSearchSession: ObservableObject {
         let previous = observation
         observation = nil
         previous?.cancel(); await previous?.value
-        let value = try FilmSearchSnapshot(value: await transport.call("search.snapshot", fields(id)))
+        let value: FilmSearchSnapshot
+        do { value = try FilmSearchSnapshot(value: await transport.call("search.snapshot", fields(id))) }
+        catch {
+            if await reopenIfStale(error, sessionID: id) { return }
+            throw error
+        }
         guard !released, !invalidated, !stopped, allocatedID == id else { throw CancellationError() }
         try Task.checkCancellation()
         try accept(value)
+        staleReopenAttempted = false
         clearError()
         observe()
     }
@@ -205,8 +212,11 @@ public final class FilmSearchSession: ObservableObject {
             if let id = allocatedID {
                 do { _ = try await transport.call("search.release", fields(id)) }
                 catch {
-                    self.error = FilmPlaybackError.from(error)
-                    DebugRuntime.logError(.search, sub: "session", event: "release.error", error: error)
+                    if Self.isStaleOrMissing(error) { allocatedID = nil }
+                    else {
+                        self.error = FilmPlaybackError.from(error)
+                        DebugRuntime.logError(.search, sub: "session", event: "release.error", error: error)
+                    }
                 }
             }
             work = nil
@@ -233,11 +243,15 @@ public final class FilmSearchSession: ObservableObject {
             ]))
             guard !stopped, !released, !invalidated else { return }
             try accept(value)
+            staleReopenAttempted = false
             observe()
         } catch {
             guard !released, !invalidated else { return }
             snapshot.loading = false
-            if !FilmPlaybackError.isCancelled(error) {
+            if Self.isStaleOrMissing(error) {
+                allocatedID = nil
+                scheduleStaleReopenIfNeeded()
+            } else if !FilmPlaybackError.isCancelled(error) {
                 self.error = FilmPlaybackError.from(error)
                 DebugRuntime.logError(.search, sub: "session", event: "open.error", error: error)
                 let disconnected = (await transport.borrowedProducer())?.isClosed == true
@@ -262,7 +276,17 @@ public final class FilmSearchSession: ObservableObject {
         } catch {
             guard !released, !invalidated else { return }
             snapshot.loading = false
-            if !FilmPlaybackError.isCancelled(error) {
+            if action == "stop", Self.isStaleOrMissing(error) {
+                allocatedID = nil
+            } else if Self.isStaleOrMissing(error), presentationVisible, !stopped, !staleReopenAttempted {
+                staleReopenAttempted = true
+                observation?.cancel()
+                observation = nil
+                allocatedID = nil
+                await open()
+            } else if Self.isStaleOrMissing(error) {
+                allocatedID = nil
+            } else if !FilmPlaybackError.isCancelled(error) {
                 self.error = FilmPlaybackError.from(error)
                 DebugRuntime.logError(.search, sub: "session", event: "command.error", error: error,
                                       data: .object(["action": .string(action)]))
@@ -286,10 +310,16 @@ public final class FilmSearchSession: ObservableObject {
             } catch {
                 guard !Task.isCancelled, let self, self.allocatedID == id,
                       !self.stopped, !self.released, !self.invalidated, !FilmPlaybackError.isCancelled(error) else { return }
-                self.error = FilmPlaybackError.from(error)
                 self.snapshot.loading = false
-                self.runtimeClosed = (await transport.borrowedProducer())?.isClosed == true
-                DebugRuntime.logError(.search, sub: "session", event: "observe.error", error: error)
+                if Self.isStaleOrMissing(error) {
+                    self.observation = nil
+                    self.allocatedID = nil
+                    self.scheduleStaleReopenIfNeeded()
+                } else {
+                    self.error = FilmPlaybackError.from(error)
+                    self.runtimeClosed = (await transport.borrowedProducer())?.isClosed == true
+                    DebugRuntime.logError(.search, sub: "session", event: "observe.error", error: error)
+                }
                 self.finishSettlement()
             }
             guard !Task.isCancelled, let self, self.allocatedID == id else { return }
@@ -301,6 +331,29 @@ public final class FilmSearchSession: ObservableObject {
         guard !Task.isCancelled, allocatedID == sessionID, !stopped, !released, !invalidated else { return }
         try accept(value)
         clearError()
+    }
+
+    private static func isStaleOrMissing(_ error: Error) -> Bool {
+        let code = FilmPlaybackError.from(error).code
+        return code == "STALE_SESSION" || code == "NOT_FOUND"
+    }
+
+    private func reopenIfStale(_ error: Error, sessionID: UUID) async -> Bool {
+        guard Self.isStaleOrMissing(error), allocatedID == sessionID else { return false }
+        observation?.cancel()
+        observation = nil
+        allocatedID = nil
+        guard presentationVisible, !stopped, !released, !invalidated else { return true }
+        guard !staleReopenAttempted else { return true }
+        staleReopenAttempted = true
+        await open()
+        return true
+    }
+
+    private func scheduleStaleReopenIfNeeded() {
+        guard presentationVisible, !stopped, !released, !invalidated, !staleReopenAttempted else { return }
+        staleReopenAttempted = true
+        enqueue { session in await session.open() }
     }
 
     private func accept(_ value: FilmSearchSnapshot, stopping: Bool = false) throws {

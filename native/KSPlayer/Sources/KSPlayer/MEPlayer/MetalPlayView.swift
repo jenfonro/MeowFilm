@@ -112,7 +112,19 @@ public final class MetalPlayView: UIView, VideoOutput {
         pause()
     }
 
+    private var backgroundSuspended = false
+
+    @MainActor
+    public func setBackgroundSuspended(_ suspended: Bool) {
+        backgroundSuspended = suspended
+        if suspended {
+            pause()
+            cancelPendingFrame()
+        }
+    }
+
     public func play() {
+        guard !backgroundSuspended else { return }
         if let timebase = displayLayer.controlTimebase { CMTimebaseSetRate(timebase, rate: Double(playbackRate)) }
         displayLink.isPaused = false
     }
@@ -319,7 +331,7 @@ extension MetalPlayView {
     }
 
     private func draw(force: Bool) {
-        guard !invalidated else { return }
+        guard !invalidated, !backgroundSuspended else { return }
         autoreleasepool {
             guard let frame = renderSource?.getVideoOutputRender(force: force) else {
                 return

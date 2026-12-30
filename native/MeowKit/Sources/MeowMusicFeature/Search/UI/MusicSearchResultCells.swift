@@ -85,7 +85,7 @@ final class MusicSearchPlaylistCell: UITableViewCell {
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let width = (bounds.width - 32 - CGFloat(columns - 1) * 12) / CGFloat(columns)
+        let width = max(0, (bounds.width - 32 - CGFloat(columns - 1) * 12) / CGFloat(columns))
         for index in items.indices where tiles.indices.contains(index) {
             tiles[index].frame = CGRect(x: 16 + CGFloat(index) * (width + 12), y: 0,
                                         width: width, height: bounds.height)

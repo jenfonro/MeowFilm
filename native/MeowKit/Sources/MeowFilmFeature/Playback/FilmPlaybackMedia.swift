@@ -76,12 +76,16 @@ public final class FilmPlaybackMedia {
     private let preferences: FilmPlayerPreferencesStore
     #if os(iOS)
     private let surface = PlaybackVideoSurface()
+    private var stagedWarmOutputs: [ObjectIdentifier: any PlaybackVideoOutput] = [:]
     #endif
     private var preferencesObservation: AnyCancellable?
     private var pending: Media?
     private var current: Media?
     private var lastAttempt: PlayAttempt?
 
+    // A stopped/replaced attempt leaves current before its decoder has closed.
+    // Keep it addressable until physical release, or transfer to its model's warm slots.
+    private var outputs: [ObjectIdentifier: Media] = [:]
     private var warmRecords: [ObjectIdentifier: Media] = [:]
 
     public func debugSnapshot() -> DebugJSONValue {
@@ -101,6 +105,7 @@ public final class FilmPlaybackMedia {
         let model: FilmPlaybackModel
         var receive: @MainActor (FilmMediaEvent) -> Void
         var nativeAttempt: PlayAttempt?
+        var drainWaiters: [CheckedContinuation<Void, Never>] = []
         var state = FilmMediaState()
 
         init(sessionID: UUID, occurrenceID: String, playIdentity: String, model: FilmPlaybackModel,
@@ -111,11 +116,54 @@ public final class FilmPlaybackMedia {
         }
     }
 
-    func isLocallyDrained(sessionID: UUID) -> Bool { current?.sessionID != sessionID && pending?.sessionID != sessionID }
+    private func makeLease(for record: Media, input: PlaybackVideoInput) throws -> PlaybackVideoMediaLease {
+        try PlaybackVideoMediaLease(attemptID: record.playIdentity, input: input) { [weak self, weak record] in
+            guard let record, let released = self?.outputs.removeValue(forKey: ObjectIdentifier(record)) else { return }
+            let waiters = released.drainWaiters
+            released.drainWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
+    }
+
     func isCurrent(sessionID: UUID, occurrenceID: String) -> Bool { current?.sessionID == sessionID && current?.occurrenceID == occurrenceID }
+    func stop(for model: FilmPlaybackModel, occurrenceID: String? = nil) async throws {
+        func matches(_ record: Media) -> Bool {
+            record.model === model && (occurrenceID == nil || record.occurrenceID == occurrenceID)
+        }
+        let owned = outputs.values.filter { matches($0) }
+        let active = current
+        let candidate = pending
+        // lease.stop() also tears down unrelated pending and warm outputs. Only
+        // signal the owned attempt; an already departing attempt still owes release.
+        if let active, matches(active), let attempt = active.nativeAttempt,
+           lease.currentAttempt == attempt {
+            playback.stop(attempt: attempt)
+        }
+        var failure: Error?
+        if let candidate, matches(candidate), pending === candidate {
+            do { try await lease.cancelPending() }
+            catch { failure = error }
+            if pending === candidate { pending = nil }
+        }
+        for record in owned {
+            await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+                if outputs[ObjectIdentifier(record)] == nil { waiter.resume() }
+                else { record.drainWaiters.append(waiter) }
+            }
+        }
+        if let active, matches(active), current === active { current = nil; lastAttempt = nil }
+        if let failure { throw failure }
+    }
+
+    func isLocallyDrained(for model: FilmPlaybackModel) -> Bool {
+        current?.model !== model && pending?.model !== model &&
+            !outputs.values.contains { $0.model === model } && !warmRecords.values.contains { $0.model === model }
+    }
     #if os(iOS)
     func makeVideoView(sessionID: UUID) -> UIView { surface }
-    func setVideoScale(sessionID: UUID, scale: FilmVideoScale) { setVideoScale(scale) }
+    func setVideoScale(sessionID: UUID, scale: FilmVideoScale) {
+        if current?.sessionID == sessionID { setVideoScale(scale) }
+    }
     #endif
 
     public init(playback: VideoPlaybackCoordinator, preferences: FilmPlayerPreferencesStore,
@@ -128,18 +176,36 @@ public final class FilmPlaybackMedia {
         #if os(iOS)
         lease.onStageOutput = { [weak self] output in self?.surface.stage(output) }
         lease.onCommitOutput = { [weak self] output in self?.surface.commit(output) }
+        lease.onCommitWarmOutput = { [weak self] output in
+            guard let self else { return }
+            stagedWarmOutputs.removeValue(forKey: ObjectIdentifier(output))
+            surface.commitPromoted(output)
+            pending?.model.onShortVideoTransitionReset?()
+        }
+        lease.onRemoveWarmOutput = { [weak self] output in
+            self?.stagedWarmOutputs.removeValue(forKey: ObjectIdentifier(output))
+            self?.surface.remove(output)
+        }
         lease.onRemoveOutput = { [weak self] output in self?.surface.remove(output) }
         lease.onReapplyGravity = { [weak self] in self?.surface.reapplyGravity() }
         lease.restorePictureInPictureUI = { [weak self] in
-            guard let self, let sessionID = self.current?.sessionID else { return false }
+            guard let self, let record = self.current else { return false }
+            let model = record.model
+            model.isRestoringPictureInPictureUI = true
+            defer { model.isRestoringPictureInPictureUI = false }
+            await model.ensureSessionReadyForRestore()
+            guard self.current?.model === model, model.hasActivePlaybackSession,
+                  let sessionID = model.sessionID else { return false }
             return await self.restoreUI?(sessionID) ?? false
         }
         #endif
         #if os(iOS)
         setVideoScale(preferences.preferences.videoScale)
         #endif
-        preferencesObservation = preferences.$preferences.removeDuplicates().sink { [weak self] value in
+        playback.allowsAutomaticPictureInPicture = preferences.preferences.autoPictureInPicture
+        preferencesObservation = preferences.$preferences.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] value in
             guard let self else { return }
+            playback.allowsAutomaticPictureInPicture = value.autoPictureInPicture
             #if os(iOS)
             self.setVideoScale(value.videoScale)
             #endif
@@ -164,33 +230,38 @@ public final class FilmPlaybackMedia {
         var lastError: Error = FilmPlaybackError(code: "MEDIA_UNAVAILABLE")
         for (index, input) in inputs.enumerated() {
             let identity = "\(resolution.occurrenceID):\(index)"
-            let media = try PlaybackVideoMediaLease(attemptID: identity, input: input) {}
             let record = Media(sessionID: sessionID, occurrenceID: resolution.occurrenceID,
                                playIdentity: identity, model: model, receive: receive)
             record.state.activeURL = input.url
+            let media = try makeLease(for: record, input: input)
             pending = record
             do {
-                let attempt = try await lease.play(media, paused: paused,
+                _ = try await lease.play(media, paused: paused,
                     preservePosition: preservePosition, initialRate: preferences.preferences.defaultRate,
-                    showsNowPlaying: preferences.preferences.showsControlCenter)
-                record.nativeAttempt = attempt
-                current = record; pending = nil; lastAttempt = attempt
+                    showsNowPlaying: preferences.preferences.showsControlCenter,
+                    canCommit: { [weak self] in
+                        self?.pending === record && model.hasActivePlaybackSession && model.sessionID == sessionID
+                    })
                 return
             } catch {
                 lastError = error
-                pending = nil
+                if pending === record { pending = nil }
                 if FilmPlaybackError.from(error, defaultCode: "MEDIA_INPUT_INVALID").code == "CANCELLED" { throw error }
             }
         }
         throw FilmPlaybackError.from(lastError, defaultCode: "MEDIA_INPUT_INVALID")
     }
 
-    func prewarmSlot(input: PlaybackVideoInput, sessionID: UUID, occurrenceID: String,
+    func prewarmSlot(input: PlaybackVideoInput, sessionID: UUID, occurrenceID: String, direction: Int,
                      model: FilmPlaybackModel, receive: @escaping @MainActor (FilmMediaEvent) -> Void) async throws -> PlaybackVideoLease.WarmSlot {
-        let media = try PlaybackVideoMediaLease(attemptID: input.resourceID, input: input) {}
         let record = Media(sessionID: sessionID, occurrenceID: occurrenceID, playIdentity: input.resourceID, model: model, receive: receive)
         record.state.activeURL = input.url
-        let slot = try await lease.prewarmSlot(media)
+        let media = try makeLease(for: record, input: input)
+        let slot = try await lease.prewarmSlot(media) { output in
+            #if os(iOS)
+            self.stageWarmOutput(output, model: model, direction: direction)
+            #endif
+        }
         warmRecords[ObjectIdentifier(slot)] = record
         return slot
     }
@@ -205,40 +276,41 @@ public final class FilmPlaybackMedia {
         record.receive = receive
         pending = record
         do {
-            let result = try await lease.promoteWarmSlot(slot, paused: paused, retainCurrentAsWarmSlot: true)
-            record.nativeAttempt = result.attempt
-            current = record
-            pending = nil
-            lastAttempt = result.attempt
+            let result = try await lease.promoteWarmSlot(slot, paused: paused,
+                retainCurrentAsWarmSlot: previousRecord?.model === record.model)
             warmRecords.removeValue(forKey: ObjectIdentifier(slot))
             var retainedInfo: (occurrenceID: String, slot: PlaybackVideoLease.WarmSlot)?
             if let previousRecord, let retained = result.retainedPrevious {
                 previousRecord.nativeAttempt = nil
-                warmRecords[ObjectIdentifier(retained)] = previousRecord
-                retainedInfo = (previousRecord.occurrenceID, retained)
+                if previousRecord.drainWaiters.isEmpty, !Task.isCancelled {
+                    outputs.removeValue(forKey: ObjectIdentifier(previousRecord))
+                    warmRecords[ObjectIdentifier(retained)] = previousRecord
+                    retainedInfo = (previousRecord.occurrenceID, retained)
+                } else {
+                    try await lease.releaseWarmSlot(retained)
+                }
             }
             return (true, retainedInfo)
         } catch {
+            warmRecords.removeValue(forKey: ObjectIdentifier(slot))
             if pending === record { pending = nil }
             throw error
         }
     }
 
-    func suspendActiveToWarmSlot() -> PlaybackVideoLease.WarmSlot? {
-        guard let record = current, let slot = lease.suspendActiveToWarmSlot() else { return nil }
-        current = nil; lastAttempt = nil
-        warmRecords[ObjectIdentifier(slot)] = record
-        return slot
-    }
-
     func releaseWarmSlot(_ slot: PlaybackVideoLease.WarmSlot) async throws {
-        warmRecords.removeValue(forKey: ObjectIdentifier(slot))
+        defer { warmRecords.removeValue(forKey: ObjectIdentifier(slot)) }
         try await lease.releaseWarmSlot(slot)
     }
 
     private func receive(_ event: PlaybackVideoEvent) {
-        let record = current?.playIdentity == event.attemptID ? current
-            : pending?.playIdentity == event.attemptID ? pending : nil
+        let record: Media?
+        if let pending, pending.playIdentity == event.attemptID,
+           event.nativeAttempt == nil || event.nativeAttempt != current?.nativeAttempt {
+            record = pending
+        } else {
+            record = current?.playIdentity == event.attemptID ? current : nil
+        }
         guard let record else { return }
         let occurrenceID = record.occurrenceID
         record.state.position = event.position
@@ -259,6 +331,7 @@ public final class FilmPlaybackMedia {
         switch event.kind {
         case .preparing, .prepared: break
         case .started:
+            outputs[ObjectIdentifier(record)] = record
             record.nativeAttempt = event.nativeAttempt ?? record.nativeAttempt
             current = record; pending = nil; lastAttempt = record.nativeAttempt
             record.receive(.state(record.state)); record.receive(.started(occurrenceID: occurrenceID))
@@ -284,10 +357,27 @@ public final class FilmPlaybackMedia {
                 record.receive(.ended(occurrenceID: occurrenceID))
             }
         case .pictureInPictureChanged:
-            if event.pictureInPicture == .failed { record.model.reportMediaControlError(FilmPlaybackError.from(PlaybackVideoError.pictureInPictureFailed)) }
+            if event.pictureInPicture == .failed {
+                record.model.reportMediaControlError(FilmPlaybackError.from(PlaybackVideoError.pictureInPictureFailed))
+                #if os(iOS)
+                if UIApplication.shared.applicationState == .background {
+                    Task { await record.model.applicationDidEnterBackground() }
+                }
+                #endif
+            }
         case .systemOwnerEnded:
             record.receive(.systemOwnerEnded(occurrenceID: occurrenceID))
         }
+    }
+
+    func pauseForBackground(sessionID: UUID) {
+        guard current?.sessionID == sessionID, let attempt = lastAttempt else { return }
+        lease.pauseForBackground(attempt: attempt)
+    }
+
+    func resumeFromBackgroundSuspend(sessionID: UUID) {
+        guard current?.sessionID == sessionID else { return }
+        lease.resumeFromBackgroundSuspend()
     }
 
     func pause(sessionID: UUID) -> Bool {
@@ -304,9 +394,14 @@ public final class FilmPlaybackMedia {
         guard current?.sessionID == sessionID, let attempt = lastAttempt else { return false }
         return playback.resume(attempt: attempt, userInitiated: userInitiated)
     }
-    func seek(sessionID: UUID, to position: Double) {
-        guard current?.sessionID == sessionID else { return }
-        playback.seek(to: position)
+    func deactivateAudioIfEnded(sessionID: UUID) {
+        guard current?.sessionID == sessionID, let attempt = lastAttempt else { return }
+        playback.deactivateAudioIfEnded(attempt: attempt)
+    }
+    @discardableResult
+    func seek(sessionID: UUID, to position: Double, completion: (@MainActor () -> Void)? = nil) -> Bool {
+        guard current?.sessionID == sessionID, let attempt = lastAttempt else { return false }
+        return playback.seek(to: position, attempt: attempt, completion: completion)
     }
     func setRate(sessionID: UUID, rate: Double) {
         guard current?.sessionID == sessionID, let attempt = lastAttempt else { return }
@@ -315,8 +410,8 @@ public final class FilmPlaybackMedia {
     }
     func setVolume(sessionID: UUID, volume: Double) { if current?.sessionID == sessionID, let attempt = lastAttempt { _ = playback.setVolume(volume, attempt: attempt) } }
     func muteOutputTemporarily(sessionID: UUID) { if current?.sessionID == sessionID { playback.muteOutputTemporarily(attempt: lastAttempt) } }
-    func selectTrack(sessionID: UUID, id: Int, kind: PlaybackVideoTrack.Kind) async throws { guard let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try await lease.selectTrack(id, kind: kind, attempt: attempt) }
-    func disableSubtitle(sessionID: UUID) throws { guard let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try lease.disableSubtitle(attempt: attempt) }
+    func selectTrack(sessionID: UUID, id: Int, kind: PlaybackVideoTrack.Kind) async throws { guard current?.sessionID == sessionID, let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try await lease.selectTrack(id, kind: kind, attempt: attempt) }
+    func disableSubtitle(sessionID: UUID) throws { guard current?.sessionID == sessionID, let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try lease.disableSubtitle(attempt: attempt) }
     func currentDiagnostics(sessionID: UUID) -> PlaybackVideoDiagnostics? { current?.sessionID == sessionID ? lease.diagnostics : nil }
     func state(sessionID: UUID, occurrenceID: String) -> FilmMediaState? { current?.sessionID == sessionID && current?.occurrenceID == occurrenceID ? current?.state : nil }
     func startPictureInPicture(sessionID: UUID) {
@@ -336,15 +431,24 @@ public final class FilmPlaybackMedia {
     }
     func hasSystemOwner(sessionID: UUID) -> Bool { current?.sessionID == sessionID && lease.canContinueInBackground }
     #if os(iOS)
+    func stageWarmOutput(_ output: any PlaybackVideoOutput, model: FilmPlaybackModel, direction: Int) {
+        stagedWarmOutputs[ObjectIdentifier(output)] = output
+        surface.applyGravity(to: output)
+        if let view = output.presentationViewObject as? UIView {
+            model.onStageShortVideoWarmView?(view, direction)
+        }
+    }
+
     private func setVideoScale(_ scale: FilmVideoScale) {
         switch scale { case .fit: surface.aspect = .fit; case .fill: surface.aspect = .fill; case .stretch: surface.aspect = .stretch }
+        for output in stagedWarmOutputs.values { surface.applyGravity(to: output) }
     }
     #endif
-    func stop(sessionID: UUID, occurrenceID: String? = nil) async throws {
-        if current?.sessionID == sessionID && (occurrenceID == nil || current?.occurrenceID == occurrenceID) { try await lease.stop(); current = nil; lastAttempt = nil }
-        if pending?.sessionID == sessionID { try await lease.cancelPending(); pending = nil }
+    public func close() async throws {
+        try await lease.close()
+        warmRecords.removeAll()
+        pending = nil; current = nil; lastAttempt = nil
     }
-    public func close() async throws { warmRecords.removeAll(); try await lease.close(); pending = nil; current = nil; lastAttempt = nil }
 
 }
 
@@ -410,7 +514,7 @@ public final class FilmPlaybackChapterModel: ObservableObject {
                 self.segments = result
             } catch {
                 guard self.input == next else { return }
-                if !FilmPlaybackError.isCancelled(error), (error as? FilmPlaybackError)?.code != "STALE_SESSION" { self.error = error as? FilmPlaybackError ?? .init(code: "UPSTREAM_ERROR") }
+                if !FilmPlaybackError.isCancelled(error), !FilmPlaybackError.isStaleSession(error) { self.error = FilmPlaybackError.from(error, defaultCode: "UPSTREAM_ERROR") }
             }
         }
     }

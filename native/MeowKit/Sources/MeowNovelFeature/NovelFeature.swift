@@ -171,8 +171,8 @@ public final class NovelFeature: ObservableObject {
         return write
     }
 
-    public func makeReader(book: NovelBook) -> NovelReadingSession {
-        let session = NovelReadingSession(feature: self, book: book)
+    public func makeReader(book: NovelBook, fallbackCover: NovelBook? = nil) -> NovelReadingSession {
+        let session = NovelReadingSession(feature: self, book: book, fallbackCoverBook: fallbackCover)
         sessions[session.id] = session; return session
     }
     func releaseReader(_ session: NovelReadingSession) { sessions[session.id] = nil }

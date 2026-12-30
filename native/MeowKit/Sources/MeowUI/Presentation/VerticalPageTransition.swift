@@ -94,8 +94,11 @@ public final class VerticalPageTransition: NSObject, UIViewControllerTransitioni
     }
 }
 
+enum SlideModalAxis { case vertical, horizontal }
+
 @MainActor
 final class SlideModalAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+    private let axis: SlideModalAxis
     private let presenting: Bool
     private let interactive: Bool
     private let duration: TimeInterval
@@ -109,9 +112,11 @@ final class SlideModalAnimator: NSObject, UIViewControllerAnimatedTransitioning 
         interactive: Bool,
         duration: TimeInterval,
         resetToContainerBounds: Bool,
+        axis: SlideModalAxis,
         offscreenOffset: @escaping (CGRect, CGRect) -> CGFloat,
         completion: @escaping (Bool) -> Void
     ) {
+        self.axis = axis
         self.presenting = presenting
         self.interactive = interactive
         self.duration = duration
@@ -144,7 +149,8 @@ final class SlideModalAnimator: NSObject, UIViewControllerAnimatedTransitioning 
         }
         let container = context.containerView
         let frame = presenting ? context.finalFrame(for: controller) : context.initialFrame(for: controller)
-        let offscreen = CGAffineTransform(translationX: 0, y: offscreenOffset(frame, container.bounds))
+        let offset = offscreenOffset(frame, container.bounds)
+        let offscreen = axis == .horizontal ? CGAffineTransform(translationX: offset, y: 0) : CGAffineTransform(translationX: 0, y: offset)
         root.transform = .identity
         root.frame = frame
         if presenting {
@@ -181,7 +187,7 @@ final class SlideModalAnimator: NSObject, UIViewControllerAnimatedTransitioning 
 }
 
 @MainActor
-private final class VerticalPagePresentationController: UIPresentationController {
+final class VerticalPagePresentationController: UIPresentationController {
     override var shouldPresentInFullscreen: Bool { true }
     override var shouldRemovePresentersView: Bool { false }
     override var frameOfPresentedViewInContainerView: CGRect { containerView?.bounds ?? .zero }

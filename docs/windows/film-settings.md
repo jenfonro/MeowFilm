@@ -8,7 +8,7 @@
 
 魔法匹配包含固定区块及 5 组规则：剧集净化 `episodeCleanRegexRules`、集数匹配 `episodeRules`、电影匹配 `movieRules`、搜索净化 `aggregateRegexRules`、原始标题季度提取 `seasonRules`。五组共用默认数据、执行与预览语义，见[共同播放契约](../common/film/playback.md#选集净化与季度映射)及 [film-rules](../../packages/film-rules/README.md)。
 
-`FilmRuleService.ProcessAsync(request)` 通过 `film.rules.preview` 使用 Node 已应用快照；`ProcessAsync(request, draft)` 仅为预览提交明确草稿。两者由 Node 执行同一程序、返回同一 `FilmRuleResult`，预览不保存草稿。请求包含分区、文本以及搜索分区可空查询词；业务可直接消费 `OutputText`、命中、分组键、尾号保护与错误等结果，无需再写净化算法。实际影视搜索由 Node 捕获已应用规则快照并产生原始／聚合卡片，接通状态见[影视搜索](film-search.md)；正式播放的规则与 Node 会话边界见[影视播放页](film-playback.md)。
+`FilmRuleService.ProcessAsync(request)` 通过 `film.rules.preview` 使用 Node 已应用快照；`ProcessAsync(request, draft)` 仅为预览提交明确草稿。两者由 Node 执行同一程序、返回同一 `FilmRuleResult`，预览不保存草稿。请求包含分区、文本以及搜索分区可空查询词；业务可直接消费 `OutputText`、命中、分组键、尾号保护与错误等结果，无需再写净化算法。实际影视搜索由 Node 捕获已应用规则快照并产生原始／聚合卡片；聚合卡片按优先级带有序去重海报候选，详情与搜索卡片按顺序回退加载，接通状态见[影视搜索](film-search.md)；正式播放的规则与 Node 会话边界见[影视播放页](film-playback.md)。
 
 `ProcessedText` 始终表示已执行预处理后的文本，即使集数匹配组为空而报告“无匹配规则”，仍保留清洗结果；没有匹配替换时 `OutputText` 直接使用它，不退回未清洗原文。
 

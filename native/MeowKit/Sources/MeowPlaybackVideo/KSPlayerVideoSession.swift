@@ -259,6 +259,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     private var lastProgressEmitUptime: TimeInterval = 0
     private var confirmedPosition: Double = 0
     private var lastPublishedRate: Float = 0
+    private var backgroundSuspended = false
     private var isSeeking = false
     private var committed = false
     private var hasPresentedFirstFrame = false
@@ -407,8 +408,22 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         startClockLoop()
     }
 
+
+    public func setBackgroundSuspended(_ suspended: Bool) {
+        backgroundSuspended = suspended
+        (player?.view as? MetalPlayView)?.setBackgroundSuspended(suspended)
+        guard suspended else { return }
+        stopClockLoop()
+        player?.cancelPendingFrame()
+        player?.pause()
+        if let continuation = seekContinuation {
+            seekContinuation = nil
+            continuation.resume(throwing: PlaybackVideoError.cancelled)
+        }
+    }
+
     public func setRate(_ rate: Float) throws {
-        guard !cancelled, let player else { return }
+        guard !cancelled, !backgroundSuspended, let player else { return }
         guard rate.isFinite else { throw PlaybackVideoError.invalidInput }
         if rate <= 0 {
             player.pause()
@@ -636,7 +651,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     #endif
 
     private func handleClockTick() {
-        guard !cancelled, committed else { return }
+        guard !cancelled, !backgroundSuspended, committed else { return }
         updateSubtitleOverlay()
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastProgressEmitUptime >= 0.25 {
@@ -682,6 +697,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     }
 
     private func check() throws {
+        if backgroundSuspended { throw PlaybackVideoError.cancelled }
         try Task.checkCancellation()
         if cancelled { throw PlaybackVideoError.cancelled }
         if let failure { throw failure }

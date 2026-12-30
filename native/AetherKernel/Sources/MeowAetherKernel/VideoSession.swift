@@ -143,6 +143,7 @@ public final class AetherVideoSession {
     private let view = AetherPlayerView(frame: .zero)
     private var subscriptions = Set<AnyCancellable>()
     private var preparation: Task<Void, Error>?
+    private var backgroundSuspended = false
     private var seekOperation: Task<Double, Error>?
     private var renderings: [UUID: Task<Void, Error>] = [:]
     private var closing: Task<Void, Never>?
@@ -522,8 +523,18 @@ public final class AetherVideoSession {
         if rate > 0 { startProgressLoop() }
     }
 
+    public func setBackgroundSuspended(_ suspended: Bool) {
+        backgroundSuspended = suspended
+        guard suspended else { return }
+        stopProgressLoop()
+        seekOperation?.cancel()
+        renderings.values.forEach { $0.cancel() }
+        wakeFirstFrameWaiters()
+        engine.pause()
+    }
+
     public func setRate(_ rate: Float) throws {
-        guard !cancelled, committed else { return }
+        guard !cancelled, !backgroundSuspended, committed else { return }
         guard rate.isFinite else { throw AetherVideoFailure.outputFailed }
         if rate <= 0 {
             engine.pause()
@@ -659,7 +670,7 @@ public final class AetherVideoSession {
     #endif
 
     private func emitProgressIfDue() {
-        guard !cancelled, committed else { return }
+        guard !cancelled, !backgroundSuspended, committed else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastProgressEmitUptime >= 0.25 else { return }
         lastProgressEmitUptime = now
@@ -735,6 +746,7 @@ public final class AetherVideoSession {
     }
 
     private func check() throws {
+        if backgroundSuspended { throw AetherVideoFailure.cancelled }
         if cancelled || Task.isCancelled { throw AetherVideoFailure.cancelled }
         if let failure { throw failure }
     }

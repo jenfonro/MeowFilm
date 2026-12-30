@@ -47,6 +47,27 @@ public struct PosterCatalogArtwork {
             }
         )
     }
+
+    public static func urls(_ urls: [URL], images: ArtworkImages) -> Self {
+        let ordered = urls.reduce(into: [URL]()) { result, url in
+            if !result.contains(url) { result.append(url) }
+        }
+        return Self(
+            id: AnyHashable(ordered),
+            cached: {
+                for url in ordered {
+                    if let image = images.cached(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue) { return image }
+                }
+                return nil
+            },
+            load: {
+                for url in ordered {
+                    if let image = try? await images.read(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue).0 { return image }
+                }
+                return nil
+            }
+        )
+    }
 }
 
 public struct PosterCatalogCard: Equatable {

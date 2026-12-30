@@ -186,6 +186,10 @@ final class FilmRulePageViewController: SettingsFormViewController {
         updateControls()
     }
     private func updateControls() {
+        let hasDraft = owner.draft != nil
+        saveButton.isHidden = !hasDraft
+        inlineSaveButton.isHidden = !hasDraft
+        actions.isHidden = !hasDraft
         let enabled = owner.draft != nil && !owner.busy && !writing
         let saving = writing && writingButton == .save
         for editor in editors { editor.setEnabled(enabled) }

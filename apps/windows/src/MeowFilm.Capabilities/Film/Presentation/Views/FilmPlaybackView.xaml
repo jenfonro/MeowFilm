@@ -200,7 +200,7 @@
      </Grid>
      </local:AspectRatioDecorator>
      <Grid x:Name="MetadataPanel" local:CardClip.Radius="16" SizeChanged="MetadataPanel_SizeChanged">
-      <artwork:ArtworkImage x:Name="BackdropImage" Address="{x:Bind Page.DisplayBackdrop, Mode=OneWay}" DisplayIdentity="{x:Bind Page.TargetId, Mode=OneWay}" Stretch="UniformToFill" SmartCrop="True" ShowRetry="False" SmoothTransition="True" IsHitTestVisible="False" AutomationProperties.Name="影片头图" />
+      <artwork:ArtworkImage x:Name="BackdropImage" Address="{x:Bind Page.DisplayBackdrop, Mode=OneWay}" PosterCandidates="{x:Bind Page.DisplayBackdropCandidates, Mode=OneWay}" DisplayIdentity="{x:Bind Page.TargetId, Mode=OneWay}" Stretch="UniformToFill" SmartCrop="True" ShowRetry="False" SmoothTransition="True" IsHitTestVisible="False" AutomationProperties.Name="影片头图" />
       <Border x:Name="MetadataScrim" Visibility="Collapsed" IsHitTestVisible="False">
        <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
         <GradientStop Color="#00000000" Offset="0" />

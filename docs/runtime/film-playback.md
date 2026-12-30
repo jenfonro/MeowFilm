@@ -8,6 +8,8 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 
 `settingsChanged` 按 `film.rules`、`film.preferences`、`film.video-sources`、`cat.sources` 重读相关配置。Cat 先完成配置发布再通知 film；运行器按真实来源／账号身份变化失效 data、会话、搜索和清洗路由。仅标签变化不撤销健康媒体。
 
+真实后台挂起后由应用重绑 Cat 网关并重启已启用猫源 Worker；film 模块同时重绑本地 `streamCleaner` 回环监听并撤销旧监听上的路由。旧流不迁移到新回环地址，由播放业务在连接恢复后按当前会话重新解析；重绑不改变搜索会话的脱离时限或热会话数量上限。
+
 智能选源、季度、画质与失败边界的唯一规范见[共同播放契约](../common/film/playback.md)，搜索聚合见[共同搜索契约](../common/film/search.md)。本文件定义运行器协议与现行实现事实。
 
 ## 操作
@@ -110,6 +112,8 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 | `CLOSED/CANCELLED/TIMEOUT/RESOURCE_LIMIT` | 关闭、取消、计算截止或资源预算失败 |
 | `CAPABILITY_UNAVAILABLE/UNSUPPORTED_OPERATION` | 缺能力或来源不支持该动作，搜索游标可结束 |
 | `CORRUPT_STORAGE/STORAGE_ERROR/STORAGE_CONFLICT` | 存储损坏、读写失败或 CAS 冲突 |
+
+客户端不得把 `STALE_SESSION` 映射为用户通知。活跃可见的搜索会话收到 `STALE_SESSION`／`NOT_FOUND` 时最多静默重开一次，并仅在 `session.open` 成功接回有效快照后重新允许后续重开；停止、释放、隐藏或失效的搜索会话只清理本地观察身份，不重开、不提示。播放错误同样不因 stale session 向用户呈现。热会话空闲时限与数量上限不随该行为调整。
 | `SCRIPT_FAILURE/UPSTREAM_ERROR` | 脚本／上游真实失败；其他 provider 码按其契约传播 |
 | `PAN_INTERCEPTION_UNSUPPORTED` | 已开启接管但无法完成准确分享交接 |
 | `MEDIA_INVALID_PLAY/MEDIA_INVALID_URL/MEDIA_INVALID_HEADERS` | 清洗器播放输入、地址或头不合法 |
@@ -129,7 +133,7 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 普通直链直接交原生；HLS 重写与受支持 ClearKey CENC 才创建 localhost 路由。本地流处理 GET／HEAD、Range、子清单、分片／密钥映射和背压。progressive CENC MP4 以具体 resource 为作用域单飞缓存一次完整读取并解密的内存明文，后续 GET／HEAD 与 Range 直接复用；撤销时中断在途读取并等待排空后释放。分片 CENC 按 init／媒体分片规整，不转码。
 
-清洗器没有路由空闲超时。路由只随候选替换、session release、来源／账号 invalidate 或运行器关闭撤销，主动关闭在途响应并等待结算；单客户端断开关闭该次请求。新请求不能复活已撤销路由或密钥。模块先关闭会话、搜索、清洗器与规则，再排空 data／缓存及状态通知，最后关闭资料库和来源注册表。
+清洗器没有路由空闲超时。路由只随候选替换、session release、来源／账号 invalidate、后台回环重绑或运行器关闭撤销，主动关闭在途响应并等待结算；单客户端断开关闭该次请求。新请求不能复活已撤销路由或密钥。模块先关闭会话、搜索、清洗器与规则，再排空 data／缓存及状态通知，最后关闭资料库和来源注册表。
 
 清洗器接管上游播放包并返回本地回环地址时，会清空响应中的上游 `play.header`，避免原始请求头被继续用于本地代理请求。渐进式 CENC MP4 在资源作用域内仅完整拉取并解密一次；后续 Range 由解密缓冲按字节区间服务。HLS 识别不依赖文件扩展名，可依据响应内容类型或清单标记识别。DASH init 与媒体分片通过资源级单飞边界协调，媒体分片解密前确保 init 状态已完成。
 

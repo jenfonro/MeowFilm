@@ -1236,7 +1236,8 @@ CREATE TABLE ios_film_player_preferences (
     haptic_hold INTEGER NOT NULL CHECK (haptic_hold IN (0, 1)),
     haptic_brightness INTEGER NOT NULL CHECK (haptic_brightness IN (0, 1)),
     haptic_volume INTEGER NOT NULL CHECK (haptic_volume IN (0, 1)),
-    haptic_seek INTEGER NOT NULL CHECK (haptic_seek IN (0, 1))
+    haptic_seek INTEGER NOT NULL CHECK (haptic_seek IN (0, 1)),
+    auto_picture_in_picture INTEGER NOT NULL DEFAULT 0 CHECK (auto_picture_in_picture IN (0, 1))
 ) STRICT;
 
 CREATE TABLE ios_music_channel_selection (
@@ -1571,7 +1572,8 @@ CREATE INDEX idx_ios_music_feedback_dispatch ON ios_music_feedback_outbox(occurr
 -- module: data/ios/41_ios_novel.sql
 CREATE TABLE ios_novel_preferences (
     singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-    auto_switch_source INTEGER NOT NULL DEFAULT 1 CHECK (auto_switch_source IN (0, 1))
+    auto_switch_source INTEGER NOT NULL DEFAULT 1 CHECK (auto_switch_source IN (0, 1)),
+    search_concurrency INTEGER NOT NULL DEFAULT 64 CHECK (search_concurrency >= 1)
 ) STRICT;
 
 CREATE TABLE ios_novel_search_purify_rules (

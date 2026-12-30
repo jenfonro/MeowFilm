@@ -24,6 +24,11 @@ public enum RuntimeHTTPError: LocalizedError, Sendable, Equatable, CancellationE
     }
 }
 
+public enum RuntimeHTTPChannel: Sendable {
+    case rpc
+    case image
+}
+
 /// One HTTP client with ordinary and extended-deadline transports. Business modules
 /// borrow it; only its App owner closes and drains the URLSessions.
 public final class RuntimeHTTPClient: @unchecked Sendable {
@@ -58,7 +63,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = timeout
-        configuration.httpMaximumConnectionsPerHost = 32
+        configuration.httpMaximumConnectionsPerHost = 64
         // Each read owns its complete deadline so a single call can extend it.
         configuration.timeoutIntervalForResource = 0
         eventConfiguration = configuration.copy() as! URLSessionConfiguration
@@ -67,6 +72,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         eventConfiguration.timeoutIntervalForRequest = 0
         eventConfiguration.timeoutIntervalForResource = 0
         let imageConfiguration = configuration.copy() as! URLSessionConfiguration
+        imageConfiguration.timeoutIntervalForRequest = 0
         session = URLSession(configuration: configuration, delegate: RuntimeHTTPDelegate(state: state, isImage: false),
                              delegateQueue: delegateQueue)
         imageSession = URLSession(configuration: imageConfiguration, delegate: RuntimeHTTPDelegate(state: state, isImage: true),
@@ -82,7 +88,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         onHostUnreachable = { [weak parent] in parent?.invalidate() }
         state = RuntimeHTTPState(hasImageSession: false)
         let configuration = parent.eventConfiguration.copy() as! URLSessionConfiguration
-        configuration.httpMaximumConnectionsPerHost = 32
+        configuration.httpMaximumConnectionsPerHost = 64
         configuration.timeoutIntervalForRequest = 0
         configuration.timeoutIntervalForResource = 0
         eventConfiguration = configuration
@@ -178,6 +184,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
 
     public func call(module: RuntimeModule, operation: String,
                      parameters: RuntimeValue = .object([:]), timeout: RuntimeCallTimeout = .standard,
+                     channel: RuntimeHTTPChannel = .rpc,
                      onDispatch: (@Sendable () throws -> Void)? = nil) async throws -> RuntimeValue {
         guard !operation.isEmpty else {
             throw RuntimeHTTPError.invalidRequest
@@ -194,7 +201,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
             effectiveTimeout = seconds
         }
         let path = "/v1/\(module.rawValue)/\(operation)"
-        if effectiveTimeout == nil || effectiveTimeout! > self.timeout {
+        if case .rpc = channel, effectiveTimeout == nil || effectiveTimeout! > self.timeout {
             let transport = try state.rulesClient { RuntimeHTTPClient(rulesFor: self) }
             let value = try await transport.request(method: "POST", path: path,
                                                     body: body, module: module, timeout: effectiveTimeout,
@@ -205,7 +212,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         return try await request(method: "POST", path: path,
                                  body: body, module: module,
                                  timeout: effectiveTimeout,
-                                 onDispatch: onDispatch)
+                                 onDispatch: onDispatch,
+                                 channel: channel)
     }
 
     public func settingsChanged(_ change: RuntimeSettingsChange) async throws {
@@ -284,14 +292,19 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
 
     private func request(method: String, path: String, body: Data? = nil, raw: Bool = false,
                          module: RuntimeModule? = nil, timeout: TimeInterval? = nil,
-                             onDispatch: (@Sendable () throws -> Void)? = nil) async throws -> RuntimeValue {
+                         onDispatch: (@Sendable () throws -> Void)? = nil,
+                         channel: RuntimeHTTPChannel = .rpc) async throws -> RuntimeValue {
         guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
         guard !isClosed else { throw RuntimeHTTPError.closed }
         guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
             throw RuntimeHTTPError.invalidRequest
         }
         let requestID = UUID().uuidString.lowercased()
-        let deadline = timeout ?? self.timeout
+        let deadline: TimeInterval
+        switch channel {
+        case .rpc: deadline = timeout ?? self.timeout
+        case .image: deadline = timeout ?? 0
+        }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: deadline)
         request.httpMethod = method
         request.httpBody = body
@@ -317,7 +330,12 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                     state.start(continuation: continuation) {
                         do { try onDispatch?() }
                         catch { continuation.resume(throwing: error); return }
-                        let task = session.dataTask(with: outgoingRequest) { data, response, error in
+                        let transport: URLSession
+                        switch channel {
+                        case .rpc: transport = session
+                        case .image: transport = imageSession ?? session
+                        }
+                        let task = transport.dataTask(with: outgoingRequest) { data, response, error in
                             let cancellation = owner.finish()
                             if state.isClosed { continuation.resume(throwing: RuntimeHTTPError.closed) }
                             else if let cancellation { continuation.resume(throwing: cancellation) }

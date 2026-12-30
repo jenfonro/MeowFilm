@@ -7,7 +7,7 @@ enum FilmPlayerPreferencesRepository {
         "engine", "default_rate", "hold_rate", "seek_step", "shows_control_center", "recognizes_chapters",
         "single_tap_center", "single_tap_sides", "double_tap_center", "double_tap_sides",
         "swipe_volume", "swipe_brightness", "swipe_seek", "swipe_episodes",
-        "haptic_hold", "haptic_brightness", "haptic_volume", "haptic_seek", "video_scale",
+        "haptic_hold", "haptic_brightness", "haptic_volume", "haptic_seek", "video_scale", "auto_picture_in_picture",
     ]
 
     static func load(_ db: SQLiteConnection) throws -> FilmPlayerPreferences {
@@ -15,7 +15,7 @@ enum FilmPlayerPreferencesRepository {
             "SELECT engine, default_rate, hold_rate, seek_step, shows_control_center, recognizes_chapters, " +
             "single_tap_center, single_tap_sides, double_tap_center, double_tap_sides, " +
             "swipe_volume, swipe_brightness, swipe_seek, swipe_episodes, " +
-            "haptic_hold, haptic_brightness, haptic_volume, haptic_seek, video_scale " +
+            "haptic_hold, haptic_brightness, haptic_volume, haptic_seek, video_scale, auto_picture_in_picture " +
             "FROM ios_film_player_preferences WHERE singleton=1"
         , map: { cursor in
             guard let engine = PlaybackVideoEngine(rawValue: try cursor.text(0)),
@@ -46,6 +46,7 @@ enum FilmPlayerPreferencesRepository {
             prefs.hapticBrightness = try cursor.bool(15)
             prefs.hapticVolume = try cursor.bool(16)
             prefs.hapticSeek = try cursor.bool(17)
+            prefs.autoPictureInPicture = try cursor.bool(19)
             try prefs.normalize()
             return prefs
         }) else {
@@ -76,6 +77,7 @@ enum FilmPlayerPreferencesRepository {
             .bool(value.hapticVolume),
             .bool(value.hapticSeek),
             .text(value.videoScale.rawValue),
+            .bool(value.autoPictureInPicture),
         ]
         try db.upsert(
             "ios_film_player_preferences",

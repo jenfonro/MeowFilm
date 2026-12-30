@@ -663,41 +663,47 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         var nextEntry = ContentEntry(result.Book, next.IdentityKey, next.Chapters, result, anchor);
         var resetAnchor = (nextEntry.Anchor ?? new()) with { BlockIndex = -1, Utf16Offset = 0 };
         var preResolved = NovelAnchorResolver.Resolve(resetAnchor, previous: null, result.Blocks, result.Chapter);
-        await progressSerial.WaitAsync(ct);
+        CommitContent(nextEntry, next.Chapters, result, restoring: true, crossSource: true, preResolved: preResolved);
         try
         {
-            ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
-            pendingProgressAnchor = null;
-            var saved = library.Entries.FirstOrDefault(e => e.BookId == Entry.BookId);
-            if (saved is not null)
+            await progressSerial.WaitAsync(ct);
+            try
             {
-                if (saved.ReadAt is not null)
+                pendingProgressAnchor = null;
+                var saved = library.Entries.FirstOrDefault(e => e.BookId == Entry.BookId);
+                if (saved is not null)
                 {
-                    await library.RecordReadingAsync(nextEntry with
+                    if (saved.ReadAt is not null)
                     {
-                        OnShelf = saved.OnShelf,
-                        AddedAt = saved.AddedAt,
-                        PinnedAt = saved.PinnedAt,
-                        ReadAt = saved.ReadAt,
-                        Anchor = preResolved.Anchor
-                    }, ct);
+                        await library.RecordReadingAsync(nextEntry with
+                        {
+                            OnShelf = saved.OnShelf,
+                            AddedAt = saved.AddedAt,
+                            PinnedAt = saved.PinnedAt,
+                            ReadAt = saved.ReadAt,
+                            Anchor = preResolved.Anchor
+                        }, ct);
+                    }
+                    else
+                    {
+                        await library.SaveMetadataAsync(nextEntry with { Anchor = null, ReadAt = null }, ct);
+                    }
                 }
-                else
-                {
-                    // Keep unread on-shelf books free of synthetic read_at_ms=0 progress rows.
-                    await library.SaveMetadataAsync(nextEntry with { Anchor = null, ReadAt = null }, ct);
-                }
+                var cached = await library.ReadCandidateCacheAsync(next.IdentityKey, sources.Sources, ct);
+                var known = await rules.SourceCandidatesAsync(cached.Append(next.Book), next.Book, ct);
+                var acceptedKeys = known.Candidates.Where(candidate => candidate.SameBook && !candidate.NeedsConfirmation)
+                    .Select(candidate => candidate.InstallationId + "\n" + candidate.BookUrl).ToHashSet(StringComparer.Ordinal);
+                var accepted = cached.Append(next.Book).Where(book => acceptedKeys.Contains(book.SourceIdentity)).ToArray();
+                await library.SaveCandidateCacheAsync(next.IdentityKey, accepted, sources.Sources, ct);
             }
-            ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
-            CommitContent(nextEntry, next.Chapters, result, restoring: true, crossSource: true, preResolved: preResolved);
-            var cached = await library.ReadCandidateCacheAsync(next.IdentityKey, sources.Sources, ct);
-            var known = await rules.SourceCandidatesAsync(cached.Append(next.Book), next.Book, ct);
-            var acceptedKeys = known.Candidates.Where(candidate => candidate.SameBook && !candidate.NeedsConfirmation)
-                .Select(candidate => candidate.InstallationId + "\n" + candidate.BookUrl).ToHashSet(StringComparer.Ordinal);
-            var accepted = cached.Append(next.Book).Where(book => acceptedKeys.Contains(book.SourceIdentity)).ToArray();
-            await library.SaveCandidateCacheAsync(next.IdentityKey, accepted, sources.Sources, ct);
+            finally { progressSerial.Release(); }
         }
-        finally { progressSerial.Release(); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            DebugLog.Warn(DebugCategories.Novel, "reader", "switch_source.persist.failed",
+                new { book = next.Book.Name }, error: error);
+        }
     }, token);
 
     public Task SaveProgressAsync(NovelAnchor anchor, CancellationToken token = default)

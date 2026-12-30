@@ -165,8 +165,9 @@ final class NovelSourcesViewController: NovelManagementPage {
     private func networkImport() {
         var preview: NovelSourceImportPreview?
         let dialog = ManagementDialog(title: "网络导入", themeProvider: themeProvider)
-        let input = UITextView(); input.accessibilityIdentifier = "management.import.urls"; input.font = .systemFont(ofSize: 15); input.isScrollEnabled = true; input.heightAnchor.constraint(equalToConstant: 112).isActive = true
-        dialog.addBodyView(input)
+        let input = ManagementDialog.multilineInput(placeholder: "书源地址", minimumRows: 5)
+        input.accessibilityIdentifier = "management.import.urls"
+        dialog.addInput(input, title: "书源地址")
         dialog.submit = { [feature] in
             let urls = input.text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
             guard !urls.isEmpty else { throw NovelError.invalidRule(["请输入网络书源地址"]) }

@@ -127,7 +127,7 @@ public sealed partial class MusicLyricRowView : UserControl
             var wordHighlight = TryBrush("LyricHighlight") ?? SelectedWordHighlightBrush;
             var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(this);
             visual.Scale = activeLine ? new System.Numerics.Vector3(1.08f, 1.08f, 1) : System.Numerics.Vector3.One;
-            visual.Opacity = selected ? 1f : .72f;
+            visual.Opacity = 1f;
             for (int i = 0; i < WordsPanel.Children.Count; i++)
             {
                 if (WordsPanel.Children[i] is MusicLyricWordView word)

@@ -44,6 +44,7 @@ public protocol PlaybackVideoDecoding: AnyObject {
     func renderFirstVideoFrame() async throws
     func validateForCommit() throws
     func commit(rate: Float, volume: Float)
+    func setBackgroundSuspended(_ suspended: Bool)
     func setRate(_ rate: Float) throws
     func seek(to position: Double) async throws -> Double
     func selectTrack(_ id: Int, kind: PlaybackVideoTrack.Kind) async throws

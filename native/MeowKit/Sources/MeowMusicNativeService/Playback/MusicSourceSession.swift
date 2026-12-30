@@ -200,6 +200,8 @@ public actor MusicSourceSession {
                     return cached
                 }
             }
+        }
+        for tier in qualities {
             if let hit = try await explore(tier, cached: true, firstOnly: true) { return try await prepare(hit) }
         }
         for tier in qualities {

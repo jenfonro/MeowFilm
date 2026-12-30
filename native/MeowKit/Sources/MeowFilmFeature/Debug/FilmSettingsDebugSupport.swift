@@ -69,6 +69,7 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
                 "sections": .array(["rules", "search-rules", "season-rules", "cats", "videos", "metadata", "pan", "pan-routing", "preferences", "preferences-detail", "site-clean", "auto-prepare", "player"].map(DebugJSONValue.string)),
                 "values": .object([
                     "playerEngine": .string(String(describing: model.player.preferences.engine)),
+                    "autoPictureInPicture": .bool(model.player.preferences.autoPictureInPicture),
                     "playbackAvailable": .bool(model.playback != nil),
                     "homeVideosCount": .int(model.snapshot?.homeVideos.count ?? 0)
                 ])

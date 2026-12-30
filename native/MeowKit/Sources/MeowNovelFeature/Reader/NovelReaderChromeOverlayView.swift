@@ -160,6 +160,10 @@ final class NovelReaderChromeOverlayView: UIView {
         bottomBar.isHidden = inIntro
         chapterRow.isHidden = hasBottomSheet
         sides.isHidden = inIntro || hasBottomSheet
+        back.isHidden = false
+        shelf.isHidden = inIntro
+        source.isHidden = inIntro
+        more.isHidden = inIntro
         topBar.backgroundColor = surface
         bottomBar.backgroundColor = surface
         let dividerColor = ink.withAlphaComponent(0.12)

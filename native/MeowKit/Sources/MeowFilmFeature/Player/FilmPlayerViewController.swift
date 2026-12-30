@@ -55,7 +55,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                 : (region == .center ? preferences.doubleTapCenter : preferences.doubleTapSides)
             switch tap {
             case .none: break
-            case .toggleControls: interaction.controls = interaction.controls == .visible ? .hidden : .visible
+            case .toggleControls: interaction.controls = isShortVideo ? .visible : (interaction.controls == .visible ? .hidden : .visible)
             case .playPause: dispatch(.playPause)
             case .seek: if region != .center { dispatch(.seekByStep(forward: region == .right)) }
             }
@@ -95,7 +95,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             guard holdToken != nil else { return }
             interaction.hold = .active(rate: rate)
             if model.playerPreferences.hapticHold { feedback.selectionChanged() }
-            interaction.controls = .hidden
+            interaction.controls = isShortVideo ? .visible : .hidden
         case .endHold:
             if let holdToken { model.endTemporaryRate(holdToken) }
             holdToken = nil
@@ -114,12 +114,13 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         case .menuWillOpen(let id): interaction.openMenus.insert(id)
         case .menuDidClose(let id): interaction.openMenus.remove(id)
         case .controlsAutoHideScheduled: controlsAutoHideScheduled()
-        case .hideControls: interaction.controls = .hidden
+        case .hideControls: interaction.controls = isShortVideo ? .visible : .hidden
         case .orientationChanged: requestOrientationUpdate()
         case .setShortVideo(let enabled):
             PagePopupMenu.dismissActive(animated: false)
             interaction.panel = .none
             interaction.shortVideo = enabled
+            if enabled { interaction.controls = .visible }
             interaction.orientationPreference = enabled ? .portrait : .landscape
             interaction.screenLock = .unlocked
             lockFadeTask?.cancel(); lockFadeTask = nil; updateLockButton()
@@ -152,6 +153,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let effectiveShort = model.requestedShortVideoMode || model.snapshot?.player.shortVideo == true
         if effectiveShort != interaction.shortVideo {
             interaction.shortVideo = effectiveShort
+            if effectiveShort { interaction.controls = .visible }
             interaction.orientationPreference = effectiveShort ? .portrait : .landscape
             interaction.panel = .none; interaction.screenLock = .unlocked
             PagePopupMenu.dismissActive(animated: false)
@@ -191,6 +193,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     public var onDismiss: (() -> Void)?
     let model: FilmPlaybackModel
     let video = UIView()
+    let edgeDismissTransition = HorizontalEdgeDismissTransition()
     let shortVideoPager = FilmShortVideoPagerView()
     let top = UIStackView(), bottom = UIStackView()
     private let topGradientView = UIView(), bottomGradientView = UIView()
@@ -210,6 +213,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let activity = FilmBufferRingView()
     private let centerPlayButton = UIButton(type: .system)
     private let holdBadge = FilmHoldSpeedBadgeView()
+    private var holdBadgeTopConstraint: NSLayoutConstraint!
     private let seekPreview = FilmSeekPreviewCardView()
     var panStartBrightness: CGFloat?
     var hasExitedCancelZone = false
@@ -255,6 +259,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     var videoPan: UIPanGestureRecognizer!, hold: UILongPressGestureRecognizer!
     var videoPinch: UIPinchGestureRecognizer!
     var shortVideoDrag: Bool?
+    private var pendingShortVideoAutoAdvance = false
     var panInteraction: FilmPlayerPanInteraction?
     var holdToken: UUID?
     private var lastControlIdentity: FilmPlayerControlIdentity?
@@ -285,7 +290,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         interaction.shortVideo = model.requestedShortVideoMode || model.snapshot?.player.shortVideo == true
         interaction.orientationPreference = interaction.shortVideo ? .portrait : .landscape
         super.init(themeProvider: themeProvider)
-        modalPresentationStyle = .fullScreen
+        modalPresentationStyle = .custom
+        transitioningDelegate = edgeDismissTransition
+        modalPresentationCapturesStatusBarAppearance = true
         pageTitle = "播放"
     }
 
@@ -313,6 +320,20 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     public override func pageDidBecomeVisible() {
+        model.onStageShortVideoWarmView = { [weak self] view, direction in
+            guard let self, isShortVideo else { return }
+            shortVideoPager.mount(view, direction: direction)
+        }
+        model.onShortVideoTransitionReset = { [weak self] in self?.shortVideoPager.resetSettledTransform() }
+        model.onShortVideoAutoAdvanceRequested = { [weak self] in
+            guard let self, isShortVideo, !dismissing, UIApplication.shared.applicationState == .active,
+                  isPageVisible || edgeDismissTransition.isTransitioning else { return false }
+            if panInteraction != nil || shortVideoPager.isSettling || edgeDismissTransition.isTransitioning {
+                pendingShortVideoAutoAdvance = true
+            }
+            else { settleShortVideo(forward: true) }
+            return true
+        }
         model.setPresentationVisible(true, owner: presentationOwner)
         if model.executionStage == nil { _ = model.open() }
         interaction.controls = .visible
@@ -320,6 +341,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     public override func pageDidBecomeHidden() {
+        guard !edgeDismissTransition.isTransitioning else { return }
+        endPlayerVisibility()
+    }
+
+    private func endPlayerVisibility() {
+        shortVideoPager.resetSettledTransform()
+        pendingShortVideoAutoAdvance = false
+        model.onStageShortVideoWarmView = nil
+        model.onShortVideoAutoAdvanceRequested = nil
+        model.onShortVideoTransitionReset = nil
         model.setPresentationVisible(false, owner: presentationOwner)
         resetScreenLock()
         cancelVideoGestures()
@@ -332,6 +363,28 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        edgeDismissTransition.install(on: self)
+        edgeDismissTransition.canBeginEdgeDismissal = { [weak self] in
+            guard let self else { return false }
+            return !isInteractionLocked && !dismissing && !hasOpenOverlayPanel && openMenus.isEmpty &&
+                presentedViewController == nil && shortVideoDrag == nil && panInteraction == nil &&
+                !scrubbing && holdToken == nil
+        }
+        edgeDismissTransition.onEdgeDismissalBegan = { [weak self] in
+            self?.edgeReturnPresenter = self?.presentingViewController
+            self?.shortVideoPager.resetSettledTransform()
+        }
+        edgeDismissTransition.onTransitionEnded = { [weak self] presenting, completed in
+            guard let self, !presenting else { return }
+            defer { edgeReturnPresenter = nil }
+            guard completed else { continuePendingShortVideoAutoAdvance(); return }
+            guard !dismissing else { return }
+            dismissing = true
+            endPlayerVisibility()
+            model.beginPlayerExit()
+            restoreReturnOrientation(on: edgeReturnPresenter)
+            notifyDismiss()
+        }
         overrideUserInterfaceStyle = .dark
         view.accessibilityIdentifier = "film.player"
         view.backgroundColor = .black
@@ -356,9 +409,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             centerPlayButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             centerPlayButton.widthAnchor.constraint(equalToConstant: 62),
             centerPlayButton.heightAnchor.constraint(equalToConstant: 62),
-            holdBadge.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
             seekPreview.centerYAnchor.constraint(equalTo: view.centerYAnchor),
         ])
+        holdBadgeTopConstraint = holdBadge.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12)
+        holdBadgeTopConstraint.isActive = true
         stateLabel.font = .systemFont(ofSize: 15, weight: .regular)
         stateLabel.textColor = UIColor(red: 248/255, green: 250/255, blue: 252/255, alpha: 245/255)
         stateLabel.textAlignment = .center; stateLabel.numberOfLines = 0
@@ -604,6 +658,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         seek.isAccessibilityElement = true; seek.accessibilityTraits = .adjustable
         configure(shortVideoRateButton, title: "倍速", id: "short-rate") {}
         applyOptionMenu(shortVideoRateButton, title: "倍速", command: "rate", parameter: "rate")
+        shortVideoRateButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
         shortVideoTimeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         shortVideoTimeLabel.textColor = .white
         shortVideoTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -624,6 +679,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             if case .idle = interaction.seek { dispatch(.beginSeek(target: target, haptic: false)) }
             dispatch(.moveSeek(target: target, cancelling: isInsidePreview(seek.convert(point, to: view))))
             position.text = model.playbackTime(target)
+            shortVideoTimeLabel.text = position.text
         }
         seek.onFinish = { [weak self] completion in
             guard let self else { return }
@@ -789,7 +845,13 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let kind = snapshot?.work.kind
         let short = interaction.shortVideo
         shortVideoPager.setNeighbors(previous: snapshot?.player.canPrevious == true, next: snapshot?.player.canNext == true)
-        shortVideoPager.mount(previous: model.shortVideoWarmSlot(offset: -1), next: model.shortVideoWarmSlot(offset: 1))
+        if short {
+            for direction in [-1, 1] {
+                if let view = model.shortVideoWarmSlot(offset: direction)?.output.presentationViewObject as? UIView {
+                    shortVideoPager.mount(view, direction: direction)
+                }
+            }
+        }
         if displayedShortMode != short {
             displayedShortMode = short
             sourceLabel.isHidden = short; infoButton.isHidden = short
@@ -804,6 +866,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             }
             top.backgroundColor = short ? .clear : UIColor(white: 20.0 / 255, alpha: 0.45)
             bottom.backgroundColor = top.backgroundColor
+            holdBadgeTopConstraint.constant = short ? 8 : 12
+            bottom.directionalLayoutMargins = .init(top: short ? 2 : 8, leading: 10, bottom: short ? 2 : 8, trailing: 10)
         }
         let title = model.presentation?.work.title ?? snapshot?.work.title ?? ""
         let episode = snapshot?.player.activeEpisodeLabel ?? ""
@@ -840,7 +904,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         if position.text != positionText { position.text = positionText }
         let durationText = model.playbackTime(state.duration)
         if duration.text != durationText { duration.text = durationText }
-        let shortTime = positionText + " / " + durationText
+        let shortTime = positionText
         if shortVideoTimeLabel.text != shortTime { shortVideoTimeLabel.text = shortTime }
         let volumeValue = Float(state.volume)
         if volume.value != volumeValue { volume.value = volumeValue }
@@ -914,8 +978,49 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         updateControls()
     }
 
+    func settleShortVideo(forward: Bool?) {
+        let ready: Bool
+        if let forward, let slot = model.shortVideoWarmSlot(offset: forward ? 1 : -1), slot.isReady,
+           let view = slot.output.presentationViewObject as? UIView {
+            shortVideoPager.mount(view, direction: forward ? 1 : -1)
+            ready = true
+        } else {
+            ready = false
+        }
+        shortVideoPager.settle(forward: forward, holdAtTarget: ready) { [weak self] in
+            guard let self else { return }
+            guard let forward else { continuePendingShortVideoAutoAdvance(); return }
+            pendingShortVideoAutoAdvance = false
+            let heldSettlement = shortVideoPager.heldSettlement
+            guard let task = model.send(forward ? "next" : "previous") else {
+                shortVideoPager.resetSettledTransform()
+                model.finishShortVideoAutoAdvance()
+                return
+            }
+            Task { [weak self] in
+                await task.value
+                guard let self else { return }
+                if let heldSettlement, shortVideoPager.heldSettlement == heldSettlement {
+                    shortVideoPager.resetSettledTransform()
+                }
+                continuePendingShortVideoAutoAdvance()
+            }
+        }
+    }
+
+    func continuePendingShortVideoAutoAdvance() {
+        guard pendingShortVideoAutoAdvance, panInteraction == nil, !shortVideoPager.isSettling else { return }
+        pendingShortVideoAutoAdvance = false
+        if isPageVisible, !dismissing, !edgeDismissTransition.isTransitioning,
+           UIApplication.shared.applicationState == .active {
+            settleShortVideo(forward: true)
+        } else {
+            model.finishShortVideoAutoAdvance()
+        }
+    }
+
     private var keepsControlsVisible: Bool {
-        model.mediaState.paused || activity.isAnimating || model.mediaState.occurrenceID == nil ||
+        isShortVideo || model.mediaState.paused || activity.isAnimating || model.mediaState.occurrenceID == nil ||
             scrubbing || panInteraction != nil ||
             hasOpenOverlayPanel || !openMenus.isEmpty || presentedViewController != nil ||
             model.playerErrorMessage != nil ||
@@ -936,7 +1041,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         centerPlayButton.isHidden = isInteractionLocked || (!model.hasVideoOutput && model.liveResolution == nil) || !showPausedControl ||
             !centralStatus.isHidden || hasOpenOverlayPanel || !openMenus.isEmpty || presentedViewController != nil ||
             interaction.seek != .idle || holdToken != nil
-        let visible = !isInteractionLocked && interaction.controls == .visible
+        let visible = isShortVideo || (!isInteractionLocked && interaction.controls == .visible)
         skipChapter.isHidden = isShortVideo || model.skipSegment == nil || hasOpenOverlayPanel
         let controlsAlpha: CGFloat = visible ? 1 : 0
         if lastControlsVisible != visible {
@@ -1113,31 +1218,31 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         restoreBrightness()
         dismissing = true; cancelAutoHide()
         model.beginPlayerExit()
-            let presenter = presentingViewController
-            let orientation = returnOrientation
-            let finish: () -> Void = { [weak self, weak presenter] in
-                if let presenter, let orientation {
-                    presenter.setNeedsUpdateOfSupportedInterfaceOrientations()
-                    let mask: UIInterfaceOrientationMask?
-                    switch orientation {
-                    case .portrait: mask = .portrait
-                    case .portraitUpsideDown: mask = .portraitUpsideDown
-                    case .landscapeLeft: mask = .landscapeLeft
-                    case .landscapeRight: mask = .landscapeRight
-                    default: mask = nil
-                    }
-                    if let mask {
-                        presenter.viewIfLoaded?.window?.windowScene?.requestGeometryUpdate(.iOS(
-                            interfaceOrientations: mask
-                        ))
-                    }
-                }
-                self?.notifyDismiss()
-            }
-            dismissSelf(animated: false, completion: finish)
+        let presenter = presentingViewController
+        dismissSelf(animated: false) { [weak self, weak presenter] in
+            self?.restoreReturnOrientation(on: presenter)
+            self?.notifyDismiss()
+        }
+    }
+
+    private weak var edgeReturnPresenter: UIViewController?
+
+    private func restoreReturnOrientation(on presenter: UIViewController?) {
+        guard let presenter, let returnOrientation else { return }
+        presenter.setNeedsUpdateOfSupportedInterfaceOrientations()
+        let mask: UIInterfaceOrientationMask
+        switch returnOrientation {
+        case .portrait: mask = .portrait
+        case .portraitUpsideDown: mask = .portraitUpsideDown
+        case .landscapeLeft: mask = .landscapeLeft
+        case .landscapeRight: mask = .landscapeRight
+        default: return
+        }
+        presenter.viewIfLoaded?.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
     }
 
     public override func pageDidBecomeInactive() {
+        guard !edgeDismissTransition.isTransitioning else { return }
         cancelVideoGestures()
         restoreBrightness()
         cancelAutoHide()
@@ -1259,6 +1364,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 @MainActor
 class FilmPlayerButton: UIButton {
     override var alignmentRectInsets: UIEdgeInsets { .zero }
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -max(0, (44 - bounds.width) / 2), dy: -max(0, (44 - bounds.height) / 2)).contains(point)
+    }
 }
 
 private final class FilmSeekPreviewCardView: UIView {

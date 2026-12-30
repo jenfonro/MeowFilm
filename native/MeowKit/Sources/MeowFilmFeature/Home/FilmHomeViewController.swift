@@ -107,7 +107,7 @@ public final class FilmHomeViewController: PosterHomeViewController {
             textBadge: textBadge,
             label: label,
             accessibilityIdentifier: "film.poster.\(item.sourceID).\(item.id)",
-            artwork: .url(item.posterURL, images: images)
+            artwork: .urls(item.posterURLs, images: images)
         )
     }
 

@@ -47,6 +47,7 @@ public struct FilmSearchCard: Equatable, Sendable {
             title: entry.title,
             kind: entry.kind,
             posterURL: imageURL(entry.poster),
+            posterFallbackURLs: entry.posters.dropFirst().compactMap(imageURL),
             subtitle: label,
             entry: entry
         )

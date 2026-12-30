@@ -11,6 +11,8 @@ public sealed partial class NovelSettingsView
     private void RefreshSearchRules()
     {
         AutoSwitchCheck.IsChecked = module.Library.Appearance.AutoSwitchSource;
+        string concurrency = module.Library.Appearance.SearchConcurrency.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (SearchConcurrencyInput.Text != concurrency) SearchConcurrencyInput.Text = concurrency;
         string query = ruleQuery.Trim();
         SearchRuleList.SetRows(module.Library.SearchCleanRules.Select(r => new ManagementRow(r.Id, r.Pattern, r.Replacement, r.Enabled,
             () => Run(ct => EditSearchRuleAsync(r, ct)), enabled => Run(ct => SaveSearchRuleAsync(r with { Enabled = enabled }, ct)),

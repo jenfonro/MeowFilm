@@ -99,14 +99,25 @@ public actor MusicFeedbackService {
     public func consumePlaybackFeedback(_ sample: MusicPlaybackFeedbackSample) async throws {
         guard !closed else { throw MusicServiceError.closed }
         guard sample.resourceID == "music:" + sample.attemptID else { throw MusicServiceError.invalidRequest }
-        guard Self.valid(sample), let attempt = await playbackSession.activeAttempt(),
+        guard Self.valid(sample), let attempt = await playbackSession.activeAttempt(sample.attemptID),
               attempt.id == sample.attemptID, attempt.occurrenceID == sample.occurrenceID else {
             last = nil
             return
         }
+        let terminal = [.ended, .failed, .stopped].contains(sample.kind)
+        defer {
+            if terminal { Task { await playbackSession.finishFeedback(attemptID: sample.attemptID) } }
+        }
         if currentAttempt != sample.attemptID {
+            if terminal, currentAttempt != nil {
+                guard let attempt = await playbackSession.activeAttempt(),
+                      attempt.id == sample.attemptID, attempt.occurrenceID == sample.occurrenceID else { return }
+                try await replaceAttempt(attemptID: sample.attemptID, occurrenceID: sample.occurrenceID,
+                    preserving: occurrence == sample.occurrenceID)
+            } else {
             guard sample.kind == .playing else { return }
             try await replaceAttempt(attemptID: sample.attemptID, occurrenceID: sample.occurrenceID, preserving: occurrence == sample.occurrenceID)
+            }
         }
         guard !Task.isCancelled, occurrence == sample.occurrenceID,
               last == nil || sample.sequence > last!.sequence else { return }

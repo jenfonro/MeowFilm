@@ -10,7 +10,7 @@ import MeowStorage
 final class FilmCatEditorController: SettingsFormViewController {
     override var usesFormCardSurface: Bool { false }
     enum Mode {
-        case importLocal, edit(FilmCatSource), updateLocal(FilmCatSource)
+        case importLocal, importNetwork, edit(FilmCatSource), updateLocal(FilmCatSource)
     }
     let service: FilmSourceService
     let mode: Mode
@@ -30,6 +30,7 @@ final class FilmCatEditorController: SettingsFormViewController {
         super.init(themeProvider: themeProvider)
         switch mode {
         case .importLocal: pageTitle = "导入猫源"
+        case .importNetwork: pageTitle = "导入猫源"
         case .edit(let cat): pageTitle = "编辑猫源"; initialName = cat.name; initialURL = cat.sourceUrl ?? ""
         case .updateLocal(let cat): pageTitle = "更新猫源"; initialName = cat.name
         }
@@ -48,18 +49,19 @@ final class FilmCatEditorController: SettingsFormViewController {
     private var local: Bool {
         switch mode {
         case .importLocal, .updateLocal: return true
+        case .importNetwork: return false
         case .edit(let cat): return cat.sourceType == "local"
         }
     }
 
-    private var importing: Bool { if case .importLocal = mode { return true }; return false }
+    private var importing: Bool { if case .importLocal = mode { return true }; if case .importNetwork = mode { return true }; return false }
     private var isUpdatingLocal: Bool { if case .updateLocal = mode { return true }; return false }
 
     func render() {
         saveButton?.isBusy = busy
         name?.superview?.isHidden = isUpdatingLocal
         sourceURL?.superview?.isHidden = local
-        chooseFileButton?.isHidden = !importing && !isUpdatingLocal
+        chooseFileButton?.isHidden = !(local && importing) && !isUpdatingLocal
     }
 
     private func busyAccessory(_ rowID: String) -> SettingsListRow.Accessory {
@@ -102,16 +104,16 @@ final class FilmCatEditorController: SettingsFormViewController {
         }
     }
 
-    override func pageDidBecomeHidden() { onSaved = nil }
-
     func save() {
         guard !busy else { return }
-        if importing || isUpdatingLocal, file == nil {
+        if (isLocalImport || isUpdatingLocal), file == nil {
             enqueueError(FilmScriptFileSnapshot.FileError.scriptRequired.localizedDescription)
             return
         }
         commit()
     }
+
+    private var isLocalImport: Bool { if case .importLocal = mode { return true }; return false }
 
     private func commit() {
         guard !busy else { return }
@@ -124,12 +126,16 @@ final class FilmCatEditorController: SettingsFormViewController {
                 case .importLocal:
                     guard let source else { throw FilmScriptFileSnapshot.FileError.scriptRequired }
                     _ = try await service.importLocal(name: name, source: source)
+                case .importNetwork:
+                    _ = try await service.importNetwork(name: name, sourceURL: url)
                 case .edit(let cat): _ = try await service.editCat(cat.installationId, name: name, sourceURL: local ? nil : url)
                 case .updateLocal(let cat): _ = try await service.updateCat(cat.installationId, source: source)
                 }
                 busy = false; busyRowID = nil; render()
-                if isPageActive, isPageVisible, let onSaved { onSaved() }
-                else { enqueueNotice(title: "已保存") }
+                if let onSaved { onSaved() }
+                else if navigationController?.topViewController === self {
+                    navigationController?.popViewController(animated: true)
+                }
             } catch {
                 busy = false; busyRowID = nil; render()
                 if error is CancellationError || (error as? CancellationErrorRepresentable)?.isCancellationError == true || (error as? FilmSourceError)?.code == "CANCELLED" { return }

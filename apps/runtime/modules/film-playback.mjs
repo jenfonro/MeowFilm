@@ -209,6 +209,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
       };
     },
     clearMemoryCache: () => cache.clearMemory(),
+    rebind: () => streamCleaner.rebind(),
     async settingsChanged(change) {
       const { block } = change;
       debug?.emit({ level: 'info', cat: 'film-playback', sub: 'film.settings', event: 'settings.changed', data: { block } });

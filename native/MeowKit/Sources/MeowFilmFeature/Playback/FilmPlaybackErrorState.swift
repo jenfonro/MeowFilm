@@ -28,7 +28,7 @@ extension FilmPlaybackModel {
     public var detailStatusTitle: String? {
         if snapshot?.noSources == true || presentation == nil && opening { return nil }
         let error = actionError ?? snapshot?.error.map { FilmPlaybackError(code: $0) }
-        if let error, !FilmPlaybackError.isCancelled(error) { return error.localizedDescription }
+        if let error, !FilmPlaybackError.isCancelled(error), !FilmPlaybackError.isStaleSession(error) { return error.localizedDescription }
         if playbackStatus == .unavailable { return snapshot?.noSources == true ? nil : "未找到匹配片源" }
         return playbackStatus.title
     }
@@ -58,7 +58,7 @@ extension FilmPlaybackModel {
         let errors: [FilmPlaybackError?] = [actionError, observationError,
                                             snapshot?.error.map { FilmPlaybackError(code: $0) }]
         guard let error = errors.compactMap({ $0 })
-            .first(where: { !FilmPlaybackError.isCancelled($0) && $0.code != "NO_VIDEO_SOURCES" }) else { return nil }
+            .first(where: { !FilmPlaybackError.isCancelled($0) && !FilmPlaybackError.isStaleSession($0) && $0.code != "NO_VIDEO_SOURCES" }) else { return nil }
         guard liveResolution == nil || nativeStatus == .failed else { return nil }
         return error.localizedDescription
     }
@@ -66,12 +66,12 @@ extension FilmPlaybackModel {
     public var activeDirectoryErrorMessage: String? {
         if let code = snapshot?.directory.error {
             let error = FilmPlaybackError(code: code)
-            if !FilmPlaybackError.isCancelled(error) { return error.localizedDescription }
+            if !FilmPlaybackError.isCancelled(error), !FilmPlaybackError.isStaleSession(error) { return error.localizedDescription }
         }
-        if let error = observationError, !FilmPlaybackError.isCancelled(error) {
+        if let error = observationError, !FilmPlaybackError.isCancelled(error), !FilmPlaybackError.isStaleSession(error) {
             return error.localizedDescription
         }
-        if snapshot == nil, let error = actionError, !FilmPlaybackError.isCancelled(error), error.code != "NO_VIDEO_SOURCES" { return error.localizedDescription }
+        if snapshot == nil, let error = actionError, !FilmPlaybackError.isCancelled(error), !FilmPlaybackError.isStaleSession(error), error.code != "NO_VIDEO_SOURCES" { return error.localizedDescription }
         return nil
     }
 
@@ -80,6 +80,7 @@ extension FilmPlaybackModel {
         func visible(_ error: FilmPlaybackError?) -> FilmPlaybackError? {
             guard let error else { return nil }
             if FilmPlaybackError.isCancelled(error) { return nil }
+            if FilmPlaybackError.isStaleSession(error) { return nil }
             if error.code == "NO_VIDEO_SOURCES" || error.code == "NOT_CONFIGURED" && snapshot?.noSources == true { return nil }
             return error
         }

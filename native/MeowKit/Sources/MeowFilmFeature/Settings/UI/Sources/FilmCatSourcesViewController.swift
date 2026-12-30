@@ -84,11 +84,12 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
     }
     /// The badge carries the primary state; the detail line shows only the other dimension.
     private static func detail(for cat: FilmCatSource) -> String {
+        let modified = filmSourceDate(cat.modifiedAt)
         switch cat.state {
         case "ready", "starting", "stopped", "disabled":
-            return "更新：\(filmSourceState(cat.updateState))"
+            return "更新：\(filmSourceState(cat.updateState)) · \(modified)"
         default:
-            return "运行：\(filmSourceState(cat.state))"
+            return "运行：\(filmSourceState(cat.state)) · \(modified)"
         }
     }
 
@@ -112,13 +113,12 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
             )
             return
         }
-        let dialog = ManagementDialog.makeAddressImport(title: "导入猫源", themeProvider: themeProvider) { [service] address in
-            let name = URL(string: address)?.deletingPathExtension().lastPathComponent ?? "猫源"
-            _ = try await service.importNetwork(name: name, sourceURL: address)
-            return true
+        let editor = FilmCatEditorController(service: service, mode: .importNetwork, themeProvider: themeProvider)
+        editor.onSaved = { [weak self, weak editor] in
+            guard let self else { return }
+            if self.navigationController?.topViewController === editor { self.navigationController?.popViewController(animated: true) }
         }
-        dialog.view.accessibilityIdentifier = "film.cat.networkImport.modal"
-        presentPageModal(dialog)
+        navigationController?.pushViewController(editor, animated: true)
     }
 
     private func edit(_ cat: FilmCatSource) {

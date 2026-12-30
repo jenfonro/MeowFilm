@@ -81,6 +81,7 @@ final class InteractiveModalDriver {
         presenting: Bool,
         duration: TimeInterval,
         resetToContainerBounds: Bool,
+        axis: SlideModalAxis = .vertical,
         offscreenOffset: @escaping @MainActor (_ frame: CGRect, _ containerBounds: CGRect) -> CGFloat
     ) -> SlideModalAnimator {
         let value = SlideModalAnimator(
@@ -88,6 +89,7 @@ final class InteractiveModalDriver {
             interactive: !presenting && interaction != nil,
             duration: duration,
             resetToContainerBounds: resetToContainerBounds,
+            axis: axis,
             offscreenOffset: offscreenOffset
         ) { [weak self] completed in
             self?.animation = nil

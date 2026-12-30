@@ -19,6 +19,7 @@ public sealed class FilmSearchCardItem : IFilmCardDisplay, INotifyPropertyChange
     public string Id { get; }
     public string Title => entry.Title;
     public string Poster => entry.Poster;
+    public IReadOnlyList<string> PosterCandidates => entry.PosterCandidates;
     public string Score => entry.Score;
     public string TextBadge => entry.TextBadge;
     public string Subtitle => entry.SiteLabel.Length > 0 ? entry.SiteLabel : entry.Subtitle;
@@ -37,11 +38,12 @@ public sealed class FilmSearchCardItem : IFilmCardDisplay, INotifyPropertyChange
     internal void Apply(FilmSearchCardItem next)
     {
         if (entry.SameContent(next.entry)) return;
-        var previous = (Title, Poster, Score, TextBadge, Subtitle);
+        var previous = (Title, Poster, PosterCandidates, Score, TextBadge, Subtitle);
         entry = next.entry;
         SearchContext.Update(Id, entry);
         if (previous.Title != Title) Changed(nameof(Title));
         if (previous.Poster != Poster) Changed(nameof(Poster));
+        if (!previous.PosterCandidates.SequenceEqual(PosterCandidates, StringComparer.Ordinal)) Changed(nameof(PosterCandidates));
         if (previous.Score != Score) { Changed(nameof(Score)); Changed(nameof(HasScore)); }
         if (previous.TextBadge != TextBadge) { Changed(nameof(TextBadge)); Changed(nameof(HasTextBadge)); }
         if (previous.Subtitle != Subtitle) { Changed(nameof(Subtitle)); Changed(nameof(HasSubtitle)); }

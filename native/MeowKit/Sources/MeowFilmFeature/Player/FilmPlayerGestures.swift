@@ -21,6 +21,7 @@ extension FilmPlayerViewController {
             tap.require(toFail: hold)
         }
         for gesture in [singleTap!, doubleTap!, videoPan!, hold!] as [UIGestureRecognizer] {
+            gesture.require(toFail: edgeDismissTransition.edgeGesture)
             gesture.delegate = self
             video.addGestureRecognizer(gesture)
         }
@@ -29,8 +30,9 @@ extension FilmPlayerViewController {
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard canUseVideoGestures else { return false }
         let point = touch.location(in: video)
-        let horizontalInset = isShortVideo ? 0 : max(20, max(video.safeAreaInsets.left, video.safeAreaInsets.right))
-        guard point.x > horizontalInset, point.x < video.bounds.width - horizontalInset,
+        let leftEdgeInset = max(20, video.safeAreaInsets.left)
+        let rightEdgeInset = isShortVideo ? 0 : max(20, video.safeAreaInsets.right)
+        guard point.x > leftEdgeInset, point.x < video.bounds.width - rightEdgeInset,
               point.y > 20, point.y < video.bounds.height - 20 else { return false }
         if let hit = view.hitTest(touch.location(in: view), with: nil) {
             guard hit === video || hit.isDescendant(of: video) else { return false }
@@ -130,10 +132,8 @@ extension FilmPlayerViewController {
                 shortVideoDrag = nil
                 panInteraction = nil
                 let canSwitch = forward ? shortVideoPager.canNext : shortVideoPager.canPrevious
-                shortVideoPager.settle(forward: shouldSwitch && canSwitch ? forward : nil) { [weak self] in
-                    guard let self else { return }
-                    if shouldSwitch { self.dispatch(.episodeStep(forward: forward)) }
-                }
+                settleShortVideo(forward: shouldSwitch && canSwitch ? forward : nil)
+                if shouldSwitch && !canSwitch { dispatch(.episodeStep(forward: forward)) }
                 return
             }
             shortVideoDrag = nil
@@ -149,11 +149,13 @@ extension FilmPlayerViewController {
             }
             if cancelled { self.dispatch(.cancelGesture) }
             else { panStartBrightness = nil; self.dispatch(.endSeek) }
+            continuePendingShortVideoAutoAdvance()
         case .cancelled, .failed:
             let wasShortVideoDrag = shortVideoDrag == true
             shortVideoDrag = nil
             panInteraction = nil
-            if wasShortVideoDrag { shortVideoPager.settle(forward: nil) {} }
+            if wasShortVideoDrag { settleShortVideo(forward: nil) }
+            else { continuePendingShortVideoAutoAdvance() }
             self.dispatch(.cancelGesture)
         default: break
         }

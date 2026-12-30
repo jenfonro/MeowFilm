@@ -190,7 +190,9 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             themeProvider: assembly.pageAppearance) { [weak self] in self?.showFilmSearchResult($0) }
         var categories = [category]
         if let novel = assembly.novel {
-            categories.append(MeowfilmSearchComposition.novelCategory(feature: novel, themeProvider: assembly.pageAppearance) { [weak self] in self?.showNovel($0) })
+            categories.append(MeowfilmSearchComposition.novelCategory(feature: novel, themeProvider: assembly.pageAppearance) { [weak self] request in
+                self?.showNovel(request.book, fallbackCover: request.fallbackCoverBook)
+            })
         }
         pushPage(MusicSearchViewController(
             catalog: model.services.catalog, songs: model.services.songs, matcher: model.services.matcher,
@@ -332,6 +334,11 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     func showNovel(_ book: NovelBook, animated: Bool = true) {
         guard let novel = assembly.novel else { return }
         pushPage(makeNovelReaderViewController(session: novel.makeReader(book: book)), animated: animated)
+    }
+
+    private func showNovel(_ book: NovelBook, fallbackCover: NovelBook?, animated: Bool = true) {
+        guard let novel = assembly.novel else { return }
+        pushPage(makeNovelReaderViewController(session: novel.makeReader(book: book, fallbackCover: fallbackCover)), animated: animated)
     }
 
     func showFilmPersonalSection(_ sectionKind: PersonalLibrarySectionKind, animated: Bool = true) {

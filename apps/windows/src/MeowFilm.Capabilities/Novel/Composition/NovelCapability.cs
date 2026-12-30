@@ -242,7 +242,16 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             NovelSourceCallException { InnerException: BridgeException b } => b.Code,
             _ => null
         };
-        return code is { Length: > 0 } ? $"小说打开失败（{code}）" : "小说打开失败，请重试或换源";
+        return code switch
+        {
+            "SOURCE_FAILURE" => "书源请求失败，请重试或更换书源",
+            "SOURCE_NOT_FOUND" or "NOT_FOUND" => "书源或书籍不存在",
+            "SOURCE_DISABLED" => "书源已停用",
+            "NETWORK_ERROR" or "TIMEOUT" => "网络请求失败，请重试",
+            "INVALID_RESPONSE" => "书源返回内容无效",
+            "EMPTY_TOC" => "未找到目录",
+            _ => "小说打开失败，请重试或换源"
+        };
     }
 
     private async IAsyncEnumerable<IReadOnlyList<NovelBook>> StreamFallbackCandidatesAsync(
@@ -307,13 +316,13 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             .OrderBy(source => source.Order).ToArray();
         if (!searchSessions.TryGetValue(query, out var search))
         {
-            search = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync);
+            search = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync, Library.Appearance.SearchConcurrency);
             RegisterSearch(query, search);
             searchSessions.Add(query, search);
         }
         else if (!search.HasSameSources(sourceSnapshot))
         {
-            var replacement = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync);
+            var replacement = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync, Library.Appearance.SearchConcurrency);
             RegisterSearch(query, replacement);
             searchSessions[query] = replacement;
             foreach (var holder in search.Holders) holder.Rebind(replacement);
@@ -331,7 +340,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             await current.WaitForBatchAsync(token);
             return;
         }
-        var replacement = new NovelSearch(Sources, Rules, current.Query, current.Sources, RefreshSearchAsync);
+        var replacement = new NovelSearch(Sources, Rules, current.Query, current.Sources, RefreshSearchAsync, Library.Appearance.SearchConcurrency);
         RegisterSearch(current.Query, replacement);
         if (searchSessions.TryGetValue(current.Query, out var owner) && ReferenceEquals(owner, current))
             searchSessions[current.Query] = replacement;
@@ -360,7 +369,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         foreach (var (query, current) in searchSessions.ToArray())
         {
             if (current.HasSameSources(sourceSnapshot)) continue;
-            var replacement = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync);
+            var replacement = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync, Library.Appearance.SearchConcurrency);
             RegisterSearch(query, replacement);
             searchSessions[query] = replacement;
             foreach (var holder in current.Holders) holder.Rebind(replacement);

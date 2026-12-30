@@ -19,7 +19,8 @@ CREATE TABLE ios_film_player_preferences (
     haptic_hold INTEGER NOT NULL CHECK (haptic_hold IN (0, 1)),
     haptic_brightness INTEGER NOT NULL CHECK (haptic_brightness IN (0, 1)),
     haptic_volume INTEGER NOT NULL CHECK (haptic_volume IN (0, 1)),
-    haptic_seek INTEGER NOT NULL CHECK (haptic_seek IN (0, 1))
+    haptic_seek INTEGER NOT NULL CHECK (haptic_seek IN (0, 1)),
+    auto_picture_in_picture INTEGER NOT NULL DEFAULT 0 CHECK (auto_picture_in_picture IN (0, 1))
 ) STRICT;
 
 CREATE TABLE ios_music_channel_selection (

@@ -666,7 +666,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         media = measured;
         BackfillDuration(selected.Record);
         if (handoff || recordedEntry == selected.EntryId)
-            session.PreparedFile?.Played.TrySetResult(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            session.PreparedFile?.ConfirmPlayed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         if (handoff || !IsOpening && recordedEntry == selected.EntryId)
         {
             if (session.PreparedFile is null)
@@ -1280,7 +1280,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         if (!OwnsCurrent || current?.EntryId is not { } entry || recordedEntry == entry) return;
         recordedEntry = entry;
         if (current is { } startedSong && audio.DurationSeconds > 0) BackfillDuration(startedSong.Record);
-        source?.PreparedFile?.Played.TrySetResult(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        source?.PreparedFile?.ConfirmPlayed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         Started?.Invoke(entry, PositionSeconds, DurationSeconds, audio.Rate, mode);
         var accepted = media;
         await history.RecordPlayedHistoryAsync(entry, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());

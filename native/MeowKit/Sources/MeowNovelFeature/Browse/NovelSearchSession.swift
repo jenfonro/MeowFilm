@@ -29,6 +29,8 @@ public final class NovelSearchSession: ObservableObject {
     private var activeWaveID: UUID?
     private var waveKeyword = ""
     private var inFlight = 0
+    private var searchConcurrency = 64
+    private var pendingSources: [NovelSearchSourceState] = []
     private var mergeDebounceTask: Task<Void, Never>?
     private var activeMergeID: UUID?
     private var finishingWaveID: UUID?
@@ -73,6 +75,13 @@ public final class NovelSearchSession: ObservableObject {
         }
         configure(keyword, sources: feature.sources.filter { $0.enabled && $0.actions.contains("search") }, start: true)
     }
+    public func suspend() { active = false }
+    public func resume() {
+        guard !closed, !query.isEmpty else { return }
+        active = true
+        if let activeWaveID { launchPending(activeWaveID); finishIfIdle(activeWaveID); return }
+        if states.contains(where: { $0.status == .cancelled || $0.status == .idle }) { startWave(onlyPending: true) }
+    }
     private func configure(_ keyword: String, sources: [NovelSource], start: Bool) {
         cancel(); query = keyword; cards = []; lockedPosters = [:]; raw = []; mergeDirty = false; error = nil
         seenKeys = []
@@ -87,8 +96,24 @@ public final class NovelSearchSession: ObservableObject {
         if consumerCount == 0 { cancel() }
     }
     func candidates(for book: NovelBook) async throws -> [NovelBook] {
+        try await candidates(from: cards, for: book)
+    }
+    func candidates(from cards: [NovelSearchCard], for book: NovelBook) async throws -> [NovelBook] {
         let groups = cards.map { NovelSearchBook(book: $0.primaryBook, candidates: $0.candidates, groupKey: $0.id) }
         return try await feature.rules.sourceCandidates(groups, for: book).map(\.book)
+    }
+    func cardUpdates() -> AsyncStream<[NovelSearchCard]> {
+        AsyncStream { continuation in
+            let task = Task { @MainActor [weak self] in
+                guard let self else { continuation.finish(); return }
+                for await (cards, loading) in Publishers.CombineLatest($cards, $loading).receive(on: RunLoop.main).values {
+                    continuation.yield(cards)
+                    if !loading { break }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
     func waitForResults() async {
         if loading {
@@ -130,7 +155,28 @@ public final class NovelSearchSession: ObservableObject {
             "query": .string(waveKeyword),
             "sourceCount": .int(requested.count)
         ]))
-        for candidate in requested {
+        pendingSources = requested
+        Task { [weak self, library = feature.library] in
+            do {
+                let snapshot = try await library.snapshot()
+                guard let self, !closed, activeWaveID == waveID else { return }
+                searchConcurrency = snapshot.preferences.searchConcurrency
+                launchPending(waveID)
+            } catch {
+                guard let self, activeWaveID == waveID else { return }
+                for candidate in pendingSources {
+                    if let index = stateIndexByID[candidate.source.id] { states[index].status = .failed(error.localizedDescription) }
+                }
+                pendingSources = []
+                feature.web.setActive(false, owner: waveID)
+                activeWaveID = nil; loading = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+    private func launchPending(_ waveID: UUID) {
+        while active, activeWaveID == waveID, inFlight < searchConcurrency, !pendingSources.isEmpty {
+            let candidate = pendingSources.removeFirst()
             guard let stateIndex = stateIndexByID[candidate.source.id] else { continue }
             let source = candidate.source, page = candidate.page + 1
             guard feature.accepts(source) else { states[stateIndex].status = .cancelled; continue }
@@ -143,7 +189,7 @@ public final class NovelSearchSession: ObservableObject {
                     running[requestID] = nil
                     if activeWaveID == waveID {
                         inFlight -= 1
-                        finishIfIdle(waveID)
+                        launchPending(waveID)
                     }
                 }
                 guard !closed, activeWaveID == waveID else { return }
@@ -162,7 +208,7 @@ public final class NovelSearchSession: ObservableObject {
                         let added = incoming.filter { self.seenKeys.insert($0.installationId + "\n" + $0.bookUrl).inserted }
                         raw.append(contentsOf: added); states[index].page = page; states[index].status = added.isEmpty ? .exhausted : .loaded
                         if !added.isEmpty { mergeDirty = true; mergePendingSources += 1; scheduleMerge(immediate: mergePendingSources >= Self.mergeBatchThreshold) }
-                    case .failure(let failure): states[index].status = .failed(failure.localizedDescription)
+                    case .failure(let failure): states[index].status = .failed(NovelDiscoverySession.errorText(failure))
                     }
                 }
             }
@@ -170,7 +216,7 @@ public final class NovelSearchSession: ObservableObject {
         finishIfIdle(waveID)
     }
     private func finishIfIdle(_ waveID: UUID) {
-        if inFlight == 0, finishingWaveID != waveID {
+        if inFlight == 0, pendingSources.isEmpty, finishingWaveID != waveID {
             finishingWaveID = waveID
             Task { await finishWave(waveID) }
         }
@@ -245,6 +291,7 @@ public final class NovelSearchSession: ObservableObject {
         if let activeWaveID { feature.web.setActive(false, owner: activeWaveID) }
         mergeDirty = mergeDirty || activeMergeID != nil || finishingWaveID != nil
         activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false; active = false
+        pendingSources.removeAll()
         mergePendingSources = 0
         mergeDebounceTask?.cancel(); mergeDebounceTask = nil
         for index in states.indices { if states[index].status == .loading { states[index].status = .cancelled } }

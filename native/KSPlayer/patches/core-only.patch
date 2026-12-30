@@ -4324,24 +4324,14 @@
                  {
 --- a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
 +++ b/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
-@@ -8,6 +8,7 @@
- import AVFoundation
- import Combine
- import CoreMedia
+@@ -10,0 +11 @@
 +import IOSurface
- #if canImport(MetalKit)
- import MetalKit
- #endif
-@@ -20,12 +21,35 @@
-     var options: KSOptions { get set }
-     var displayLayer: AVSampleBufferDisplayLayer { get }
-     var pixelBuffer: PixelBufferProtocol? { get }
+@@ -22,0 +24 @@
 +    var playbackRate: Float { get set }
-     init(options: KSOptions)
-     func invalidate()
+@@ -24,0 +27,2 @@
 +    func fail()
 +    func finish()
-     func readNextFrame()
+@@ -25,0 +30,12 @@
 +    func flush(removingImage: Bool)
 +    @MainActor func cancelPendingFrame()
 +    @MainActor func waitForFirstFrame() async throws
@@ -4354,9 +4344,7 @@
 +    case finished
 +    case timedOut
 +    case presentationUnavailable
- }
-
- public final class MetalPlayView: UIView, VideoOutput {
+@@ -28,0 +45,8 @@
 +    private var lastAcceptedFrame: CMTime?
 +    private var lastPresentedFrame: CMTime?
 +    private var outputGeneration = UUID()
@@ -4365,13 +4353,7 @@
 +    private var failed = false
 +    private var finished = false
 +    private var legacyPreview = false
-     public var displayLayer: AVSampleBufferDisplayLayer {
-         displayView.displayLayer
-     }
-@@ -60,6 +84,13 @@
-     private var displayLink: CADisplayLink!
- //    private let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
-     public var options: KSOptions
+@@ -62,0 +87,7 @@
 +    public var playbackRate: Float = 1 {
 +        didSet {
 +            if let timebase = displayLayer.controlTimebase, !displayLink.isPaused {
@@ -4379,43 +4361,30 @@
 +            }
 +        }
 +    }
-     public weak var renderSource: OutputRenderSourceDelegate?
-     // AVSampleBufferAudioRenderer AVSampleBufferRenderSynchronizer AVSampleBufferDisplayLayer
-     var displayView = AVSampleBufferDisplayView() {
-@@ -68,14 +99,12 @@
-         }
-     }
-
+@@ -71 +102 @@
 -    private let metalView = MetalView()
 +    private var metalView: MetalView?
-     public weak var displayLayerDelegate: DisplayLayerDelegate?
-     public init(options: KSOptions) {
-         self.options = options
-         super.init(frame: .zero)
-         addSubview(displayView)
+@@ -77,2 +107,0 @@
 -        addSubview(metalView)
 -        metalView.isHidden = true
-         //        displayLink = CADisplayLink(block: renderFrame)
-         displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
-         // 一定要用common。不然在视频上面操作view的话，那就会卡顿了。
-@@ -84,11 +113,13 @@
-     }
-
-     public func play() {
+@@ -85,0 +115,11 @@
++    private var backgroundSuspended = false
++
++    @MainActor
++    public func setBackgroundSuspended(_ suspended: Bool) {
++        backgroundSuspended = suspended
++        if suspended {
++            pause()
++            cancelPendingFrame()
++        }
++    }
++
+@@ -86,0 +127,2 @@
++        guard !backgroundSuspended else { return }
 +        if let timebase = displayLayer.controlTimebase { CMTimebaseSetRate(timebase, rate: Double(playbackRate)) }
-         displayLink.isPaused = false
-     }
-
-     public func pause() {
-         displayLink.isPaused = true
+@@ -91,0 +134 @@
 +        if let timebase = displayLayer.controlTimebase { CMTimebaseSetRate(timebase, rate: 0) }
-     }
-
-     @available(*, unavailable)
-@@ -96,6 +127,17 @@
-         fatalError("init(coder:) has not been implemented")
-     }
-
+@@ -98,0 +142,11 @@
 +    private func prepareMetalView() -> MetalView? {
 +        if let metalView { return metalView }
 +        guard MTLCreateSystemDefaultDevice() != nil else { return nil }
@@ -4427,25 +4396,13 @@
 +        return view
 +    }
 +
-     override public func didAddSubview(_ subview: UIView) {
-         super.didAddSubview(subview)
-         subview.translatesAutoresizingMaskIntoConstraints = false
-@@ -107,9 +149,9 @@
-         ])
-     }
-
+@@ -110 +164 @@
 -    override public var contentMode: UIViewContentMode {
 +    override public var contentMode: ContentMode {
-         didSet {
+@@ -112 +166 @@
 -            metalView.contentMode = contentMode
 +            metalView?.contentMode = contentMode
-             switch contentMode {
-             case .scaleToFill:
-                 displayView.displayLayer.videoGravity = .resize
-@@ -142,22 +184,130 @@
-     #endif
-
-     public func flush() {
+@@ -144,0 +199,7 @@
 +        flush(removingImage: false)
 +    }
 +
@@ -4453,7 +4410,7 @@
 +        outputGeneration = UUID()
 +        lastAcceptedFrame = nil
 +        lastPresentedFrame = nil
-         pixelBuffer = nil
+@@ -146,3 +207,5 @@
 -        if displayView.isHidden {
 -            metalView.clear()
 -        } else {
@@ -4462,19 +4419,14 @@
 +            metalView?.isHidden = true
 +        }
 +        if removingImage {
-             displayView.displayLayer.flushAndRemoveImage()
+@@ -149,0 +213,3 @@
 +            metalView?.clear()
 +        } else {
 +            displayView.displayLayer.flush()
-         }
-     }
-
-     public func invalidate() {
+@@ -153,0 +220,2 @@
 +        invalidated = true
 +        outputGeneration = UUID()
-         displayLink.invalidate()
-     }
-
+@@ -156,0 +225,13 @@
 +    public func fail() {
 +        failed = true
 +    }
@@ -4488,11 +4440,9 @@
 +        waitGeneration = UUID()
 +    }
 +
-     public func readNextFrame() {
+@@ -157,0 +239 @@
 +        guard !invalidated else { return }
-         draw(force: true)
-     }
-
+@@ -160,0 +243,80 @@
 +    /// Observe actual native picture output, without starting either output.
 +    /// Older device OS versions use the existing KS Metal renderer for the
 +    /// first still image beneath the normal sample-buffer layer.
@@ -4573,44 +4523,22 @@
 +        return IOSurfaceGetID(displayed.takeUnretainedValue()) == IOSurfaceGetID(accepted.takeUnretainedValue())
 +    }
 +
- //    deinit {
- //        print()
- //    }
-@@ -169,6 +319,7 @@
-     }
-
-     private func draw(force: Bool) {
-+        guard !invalidated else { return }
-         autoreleasepool {
-             guard let frame = renderSource?.getVideoOutputRender(force: force) else {
-                 return
-@@ -185,15 +336,19 @@
-             if let pixelBuffer = pixelBuffer.cvPixelBuffer, options.isUseDisplayLayer() {
-                 if displayView.isHidden {
-                     displayView.isHidden = false
+@@ -171,0 +334 @@
++        guard !invalidated, !backgroundSuspended else { return }
+@@ -188,2 +351,2 @@
 -                    metalView.isHidden = true
 -                    metalView.clear()
 +                    metalView?.isHidden = true
 +                    metalView?.clear()
-                 }
-                 if let dar = options.customizeDar(sar: sar, par: par) {
-                     pixelBuffer.aspectRatio = CGSize(width: dar.width, height: dar.height * par.width / par.height)
-                 }
-                 checkFormatDescription(pixelBuffer: pixelBuffer)
+@@ -195 +358 @@
 -                set(pixelBuffer: pixelBuffer, time: cmtime)
 +                guard set(pixelBuffer: pixelBuffer, time: cmtime) else { return }
-             } else {
+@@ -196,0 +360,4 @@
 +                guard let metalView = prepareMetalView() else {
 +                    failed = true
 +                    return
 +                }
-                 if !displayView.isHidden {
-                     displayView.isHidden = true
-                     metalView.isHidden = false
-@@ -215,8 +370,16 @@
-                     metalView.metalLayer.edrMetadata = frame.edrMetadata
-                 }
-                 #endif
+@@ -218 +385,8 @@
 -                metalView.draw(pixelBuffer: pixelBuffer, display: options.display, size: size)
 +                let generation = outputGeneration
 +                guard metalView.draw(pixelBuffer: pixelBuffer, display: options.display, size: size,
@@ -4620,15 +4548,9 @@
 +                        self.lastPresentedFrame = cmtime
 +                    }
 +                }) else { return }
-             }
+@@ -219,0 +394 @@
 +            lastAcceptedFrame = cmtime
-             renderSource?.setVideo(time: cmtime, position: frame.position)
-         }
-     }
-@@ -233,9 +396,13 @@
-         }
-     }
-
+@@ -236,3 +411,7 @@
 -    private func set(pixelBuffer: CVPixelBuffer, time: CMTime) {
 -        guard let formatDescription else { return }
 -        displayView.enqueue(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time)
@@ -4639,65 +4561,26 @@
 +            CMTimebaseSetRate(timebase, rate: displayLink.isPaused ? 0 : Double(playbackRate))
 +        }
 +        return displayView.enqueue(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time)
-     }
- }
-
-@@ -271,7 +438,8 @@
-         }
-     }
-
+@@ -274 +453,2 @@
 -    func draw(pixelBuffer: PixelBufferProtocol, display: DisplayEnum, size: CGSize) {
 +    func draw(pixelBuffer: PixelBufferProtocol, display: DisplayEnum, size: CGSize,
 +              onPresented: (() -> Void)? = nil) -> Bool {
-         metalLayer.drawableSize = size
-         metalLayer.pixelFormat = KSOptions.colorPixelFormat(bitDepth: pixelBuffer.bitDepth)
-         let colorspace = pixelBuffer.colorspace
-@@ -295,9 +463,9 @@
-         }
-         guard let drawable = metalLayer.nextDrawable() else {
-             KSLog("[video] CAMetalLayer not readyForMoreMediaData")
+@@ -298 +478 @@
 -            return
 +            return false
-         }
+@@ -300 +480 @@
 -        render.draw(pixelBuffer: pixelBuffer, display: display, drawable: drawable)
 +        return render.draw(pixelBuffer: pixelBuffer, display: display, drawable: drawable, onPresented: onPresented)
-     }
- }
-
-@@ -321,7 +489,7 @@
-         if let controlTimebase {
-             displayLayer.controlTimebase = controlTimebase
-             CMTimebaseSetTime(controlTimebase, time: .zero)
+@@ -324 +504 @@
 -            CMTimebaseSetRate(controlTimebase, rate: 1.0)
 +            CMTimebaseSetRate(controlTimebase, rate: 0)
-         }
-     }
-
-@@ -330,7 +498,7 @@
-         fatalError("init(coder:) has not been implemented")
-     }
-
+@@ -333 +513 @@
 -    func enqueue(imageBuffer: CVPixelBuffer, formatDescription: CMVideoFormatDescription, time: CMTime) {
 +    func enqueue(imageBuffer: CVPixelBuffer, formatDescription: CMVideoFormatDescription, time: CMTime) -> Bool {
-         let timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
-         //        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: time, decodeTimeStamp: .invalid)
-         var sampleBuffer: CMSampleBuffer?
-@@ -341,6 +509,7 @@
-             }
-             if displayLayer.isReadyForMoreMediaData {
-                 displayLayer.enqueue(sampleBuffer)
+@@ -343,0 +524 @@
 +                return displayLayer.status != .failed
-             } else {
-                 KSLog("[video] AVSampleBufferDisplayLayer not readyForMoreMediaData. video time \(time), controlTime \(displayLayer.timebase.time) ")
-                 displayLayer.enqueue(sampleBuffer)
-@@ -359,6 +528,7 @@
-                 //                    }
-             }
-         }
+@@ -361,0 +543 @@
 +        return false
-     }
- }
-
 --- a/Sources/KSPlayer/MEPlayer/Model.swift
 +++ b/Sources/KSPlayer/MEPlayer/Model.swift
 @@ -8,6 +8,7 @@

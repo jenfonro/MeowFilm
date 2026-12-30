@@ -191,7 +191,7 @@ public sealed record NovelEntry(string BookId, string IdentityKey, NovelBook Boo
           Equals(Anchor, other.Anchor) &&
           Book.ContentEquals(other.Book)));
 }
-public sealed record NovelOpenRequest(NovelBook PrimaryBook, IReadOnlyList<NovelBook> FrozenCandidatesSnapshot, string CleanTitle);
+public sealed record NovelOpenRequest(NovelBook PrimaryBook, IReadOnlyList<NovelBook> FrozenCandidatesSnapshot, string CleanTitle, NovelBook? FallbackCoverBook = null);
 public sealed record NovelSearchCleanRule(string Id, string Pattern, string Replacement = "", bool IsRegex = true,
     [property: JsonPropertyName("isEnabled")] bool Enabled = true,
     [property: JsonPropertyName("timeoutMillisecond")] int TimeoutMs = 3000);
@@ -205,6 +205,15 @@ public sealed class NovelSearchDisplay : ICatalogCardDisplay, INotifyPropertyCha
     public string Title => title;
     public string Author => author;
     public string Poster => poster;
+    public IReadOnlyList<string> PosterCandidates
+    {
+        get
+        {
+            var values = candidates.Select(book => NovelSourceService.BuildCoverAddress(book.InstallationId, book.Revision, book.CoverUrl, book.BookUrl)).Where(address => address.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+            if (poster.Length > 0) { values.Remove(poster); values.Insert(0, poster); }
+            return values;
+        }
+    }
     public string ImageUrl => poster;
     public string Badge => badge;
     public string Subtitle => subtitle;
@@ -218,13 +227,13 @@ public sealed class NovelSearchDisplay : ICatalogCardDisplay, INotifyPropertyCha
         void Changed(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
         if (title != n.title) { title = n.title; Changed(nameof(Title)); }
         if (author != n.author) { author = n.author; Changed(nameof(Author)); }
-        if (poster != n.poster) { poster = n.poster; Changed(nameof(Poster)); Changed(nameof(ImageUrl)); }
+        if (poster != n.poster) { poster = n.poster; Changed(nameof(Poster)); Changed(nameof(PosterCandidates)); Changed(nameof(ImageUrl)); }
         if (badge != n.badge) { badge = n.badge; Changed(nameof(Badge)); Changed(nameof(TextBadge)); Changed(nameof(HasTextBadge)); }
         if (subtitle != n.subtitle) { subtitle = n.subtitle; Changed(nameof(Subtitle)); Changed(nameof(HasSubtitle)); }
         if (sourceCount != n.sourceCount) { sourceCount = n.sourceCount; Changed(nameof(SourceCount)); }
         if (!primaryBook.ContentEquals(n.primaryBook)) { primaryBook = n.primaryBook; Changed(nameof(PrimaryBook)); }
         if (candidates.Length != n.candidates.Length || !candidates.Select(c => c.SourceIdentity).SequenceEqual(n.candidates.Select(c => c.SourceIdentity), StringComparer.Ordinal))
-        { candidates = n.candidates; Changed(nameof(Candidates)); }
+        { candidates = n.candidates; Changed(nameof(Candidates)); Changed(nameof(PosterCandidates)); }
     }
     public string Id => DisplayKey;
     public string Score => "";
@@ -234,8 +243,8 @@ public sealed class NovelSearchDisplay : ICatalogCardDisplay, INotifyPropertyCha
     public bool HasSubtitle => Subtitle.Length > 0;
     public bool ShowPlayMark => false;
     public IEnumerable<MeowFilm.Desktop.Artwork.ArtworkItemResource> ArtworkResources =>
-        MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(Poster, DisplayKey);
-    public bool HasSameDisplay(ICatalogCardDisplay other) => other is NovelSearchDisplay n && DisplayKey == n.DisplayKey && Title == n.Title && Poster == n.Poster && Badge == n.Badge && Subtitle == n.Subtitle;
+        MeowFilm.Desktop.Artwork.ArtworkItemResource.Cover(PosterCandidates, DisplayKey);
+    public bool HasSameDisplay(ICatalogCardDisplay other) => other is NovelSearchDisplay n && DisplayKey == n.DisplayKey && Title == n.Title && Poster == n.Poster && PosterCandidates.SequenceEqual(n.PosterCandidates, StringComparer.Ordinal) && Badge == n.Badge && Subtitle == n.Subtitle;
 }
 
 public sealed record NovelRule
@@ -295,6 +304,7 @@ public sealed record NovelAppearance
     public string FontFamily { get; init; } = "Microsoft YaHei UI";
     public int FontWeight { get; init; } = 400;
     public bool AutoSwitchSource { get; init; } = true;
+    public int SearchConcurrency { get; init; } = 64;
     public double AnimateMs { get; init; } = 300;
     public double Brightness { get; init; } = 1.0;
     public double LineHeight { get; init; } = 1.9;

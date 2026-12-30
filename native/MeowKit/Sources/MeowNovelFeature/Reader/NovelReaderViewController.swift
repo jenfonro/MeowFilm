@@ -34,6 +34,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private var configuredFrames: [ObjectIdentifier: ConfiguredFrameSignature] = [:]
     private let overlay = NovelReaderChromeOverlayView(), autoOverlay = NovelReaderAutoReadOverlayView()
     private let positionLabel = UILabel()
+    private let introBack = UIButton(type: .system)
     private let scrim = UIControl()
     private(set) var sheet: UIView?
     private struct ReaderPresentationState {
@@ -132,6 +133,14 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         scrim.addAction(UIAction { [weak self] _ in self?.selectTab(.none) }, for: .touchUpInside)
         scrim.isHidden = true; view.addSubview(scrim); scrim.pinEdges(to: view)
         view.addSubview(overlay); overlay.translatesAutoresizingMaskIntoConstraints = false; overlay.pinEdges(to: view)
+        introBack.setImage(PageIcon.image(.back, size: 20), for: .normal)
+        introBack.accessibilityLabel = "返回"
+        introBack.accessibilityIdentifier = "novel.reader.intro.back"
+        introBack.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            materialize(); navigationController?.popViewController(animated: true)
+        }, for: .touchUpInside)
+        view.addSubview(introBack)
         view.addSubview(autoOverlay); autoOverlay.translatesAutoresizingMaskIntoConstraints = false; autoOverlay.pinEdges(to: view); autoOverlay.isHidden = true
         overlay.onPrevious = { [weak self] in self?.changeChapter(-1) }; overlay.onNext = { [weak self] in self?.changeChapter(1) }; overlay.onProgress = { [weak self] value in self?.seek(value) }
         overlay.onBack = { [weak self] in self?.materialize(); self?.navigationController?.popViewController(animated: true) }
@@ -193,6 +202,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let hasBottomSheet = [.catalog, .settings, .font, .background, .spacing, .more].contains(activePanel)
         let collapseChromeForSheet = hasBottomSheet || (!shouldShowOverlay && overlay.isCollapsedForBottomSheet)
         overlay.update(intro: inIntro, retained: session.shelfRetained, nightMode: readerPalette.isNight, hasBottomSheet: collapseChromeForSheet, surface: surface, ink: ink)
+        introBack.tintColor = ink
+        introBack.isHidden = !inIntro || menuShown
         overlay.more.isHidden = session.purchasableChapter == nil
         overlay.setPresented(shouldShowOverlay, inIntro: inIntro, animated: animated)
         autoOverlay.isHidden = activePanel != .automatic && activePanel != .paused
@@ -236,6 +247,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let safe = view.safeAreaLayoutGuide.layoutFrame
         let headerHeight: CGFloat = 20
         positionLabel.frame = CGRect(x: safe.minX + 16, y: safe.minY + 2, width: max(0, safe.width - 32), height: 16)
+        introBack.frame = CGRect(x: safe.minX + 8, y: safe.minY, width: 44, height: 44)
         intro.frame = CGRect(x: safe.minX, y: safe.minY + 48, width: safe.width, height: max(0, safe.height - 48))
         let bottomInset: CGFloat = 0
         if scroll.contentInset.bottom != bottomInset {
@@ -607,6 +619,10 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
 
     @objc private func tapped(_ tap: UITapGestureRecognizer) {
+        if session.chapterIndex == -1 {
+            presentation.menuVisible.toggle(); updateChrome(animated: true)
+            return
+        }
         guard !session.loading else { return }
         if activePanel == .automatic || activePanel == .paused {
             selectTab(activePanel == .automatic ? .paused : .automatic)

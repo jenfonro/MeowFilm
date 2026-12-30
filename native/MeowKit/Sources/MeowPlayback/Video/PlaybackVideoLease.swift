@@ -23,6 +23,8 @@ public final class PlaybackVideoLease {
     }
     public let owner: String
     #if os(iOS)
+    public var onCommitWarmOutput: (@MainActor (any PlaybackVideoOutput) -> Void)?
+    public var onRemoveWarmOutput: (@MainActor (any PlaybackVideoOutput) -> Void)?
     public var onStageOutput: (@MainActor (any PlaybackVideoOutput) -> Void)?
     public var onCommitOutput: (@MainActor (any PlaybackVideoOutput) -> Void)?
     public var onRemoveOutput: (@MainActor (any PlaybackVideoOutput) -> Void)?
@@ -35,8 +37,15 @@ public final class PlaybackVideoLease {
         return attempt
     }
     public var canContinueInBackground: Bool {
-        currentAttempt != nil && active?.hasActivePictureInPicture == true
+        currentAttempt != nil && active?.hasActiveOrStartingPictureInPicture == true
     }
+    public func pauseForBackground(attempt: PlayAttempt) {
+        coordinator.pauseForBackground(attempt: attempt)
+    }
+    public func resumeFromBackgroundSuspend() {
+        if let attempt = currentAttempt { coordinator.resumeFromBackgroundSuspend(attempt: attempt) }
+    }
+
     public var tracks: [PlaybackVideoTrack] { active?.kernel.tracks ?? [] }
     public var diagnostics: PlaybackVideoDiagnostics? { active?.kernel.diagnostics }
     public var bufferedPosition: Double { active?.kernel.bufferedPosition ?? 0 }
@@ -56,41 +65,58 @@ public final class PlaybackVideoLease {
     private var closed = false
     private var warmSlots: [ObjectIdentifier: WarmSlot] = [:]
 
-    public func prewarmSlot(_ media: PlaybackVideoMediaLease, initialRate: Double? = nil, showsNowPlaying: Bool = true) async throws -> PlaybackVideoLease.WarmSlot {
+    public func prewarmSlot(
+        _ media: PlaybackVideoMediaLease, initialRate: Double? = nil, showsNowPlaying: Bool = true,
+        onStageWarmOutput: @MainActor (any PlaybackVideoOutput) -> Void
+    ) async throws -> WarmSlot {
         guard !closed, let input = media.takeInput() else { throw PlaybackVideoError.staleAttempt }
-        func makeSession(_ engine: PlaybackVideoEngine?) throws -> OutputSession {
-            OutputSession(media: media, input: input, decoder: try coordinator.makeVideoDecoder(engine: engine), initialRate: initialRate, showsNowPlaying: showsNowPlaying)
+        func prepare(_ engine: PlaybackVideoEngine?) async throws -> OutputSession {
+            let session = OutputSession(media: media, input: input, decoder: try coordinator.makeVideoDecoder(engine: engine),
+                                        initialRate: initialRate, showsNowPlaying: showsNowPlaying)
+            do {
+                try await session.prepare()
+                try Task.checkCancellation()
+                session.output.volume = 0
+                onStageWarmOutput(session.output)
+                try await session.kernel.renderFirstVideoFrame()
+                try Task.checkCancellation()
+                try session.kernel.setRate(0)
+                guard !closed else { throw PlaybackVideoError.staleAttempt }
+                return session
+            } catch {
+                removeWarmOutput(session.output)
+                await session.closeLocal()
+                if Self.error(error) == .unsupportedFormat, session.kernel.engine == .aether, engine == nil {
+                    try Task.checkCancellation()
+                    return try await prepare(.ksplayer)
+                }
+                throw error
+            }
         }
-        var session = try makeSession(nil)
         do {
-            try await session.prepare()
-            session.output.volume = 0
-            try await session.kernel.renderFirstVideoFrame()
-            try session.kernel.setRate(0)
+            let session = try await prepare(nil)
+            let slot = WarmSlot(session: session, ready: true)
+            warmSlots[ObjectIdentifier(slot)] = slot
+            return slot
         } catch {
-            guard Self.error(error) == .unsupportedFormat, session.kernel.engine == .aether else { throw error }
-            await session.closeLocal()
-            session = try makeSession(.ksplayer)
-            try await session.prepare()
-            session.output.volume = 0
-            try await session.kernel.renderFirstVideoFrame()
-            try session.kernel.setRate(0)
+            try? await media.close()
+            throw error
         }
-        let slot = WarmSlot(session: session, ready: true); warmSlots[ObjectIdentifier(slot)] = slot; return slot
+    }
+
+    private func removeWarmOutput(_ output: any PlaybackVideoOutput) {
+        #if os(iOS)
+        onRemoveWarmOutput?(output)
+        #endif
     }
 
     public func promoteWarmSlot(_ slot: PlaybackVideoLease.WarmSlot, paused: Bool = false, retainCurrentAsWarmSlot: Bool = true) async throws -> (attempt: PlayAttempt, retainedPrevious: PlaybackVideoLease.WarmSlot?) {
         guard warmSlots.removeValue(forKey: ObjectIdentifier(slot)) != nil else { throw PlaybackVideoError.staleAttempt }
-        #if os(iOS)
-        onStageOutput?(slot.session.output)
-        #endif
         let result: (attempt: PlayAttempt, retained: OutputSession?)
         do {
             result = try await coordinator.commitWarmSlot(slot.session, lease: self, paused: paused, retainCurrent: retainCurrentAsWarmSlot)
         } catch {
-            #if os(iOS)
-            onRemoveOutput?(slot.session.output)
-            #endif
+            removeWarmOutput(slot.session.output)
             throw error
         }
         var retained: PlaybackVideoLease.WarmSlot?
@@ -110,21 +136,11 @@ public final class PlaybackVideoLease {
         return (result.attempt, retained)
     }
 
-    public func suspendActiveToWarmSlot() -> PlaybackVideoLease.WarmSlot? {
-        guard let active = coordinator.detachActiveTransport() else { return nil }
-        try? active.kernel.setRate(0); active.output.volume = 0
-        if active.kernel.seekable && active.kernel.position > 0.25 {
-            Task { @MainActor [weak active] in
-                guard let active else { return }
-                _ = try? await active.kernel.seek(to: 0)
-            }
-        }
-        let slot = WarmSlot(session: active, ready: true); warmSlots[ObjectIdentifier(slot)] = slot
-        self.active = nil
-        return slot
+    public func releaseWarmSlot(_ slot: PlaybackVideoLease.WarmSlot) async throws {
+        warmSlots.removeValue(forKey: ObjectIdentifier(slot))
+        removeWarmOutput(slot.session.output)
+        try await slot.session.close()
     }
-
-    public func releaseWarmSlot(_ slot: PlaybackVideoLease.WarmSlot) async throws { warmSlots.removeValue(forKey: ObjectIdentifier(slot)); try await slot.session.close() }
 
     init(
         coordinator: VideoPlaybackCoordinator, owner: String,
@@ -363,7 +379,7 @@ public final class PlaybackVideoLease {
         var failure: Error?
         let slots = Array(warmSlots.values)
         warmSlots.removeAll()
-        for slot in slots { do { try await slot.session.close() } catch { if failure == nil { failure = error } } }
+        for slot in slots { do { try await releaseWarmSlot(slot) } catch { if failure == nil { failure = error } } }
         do { try await drain() } catch { if failure == nil { failure = error } }
         if active === stopped { active = nil }
         if let id = attempt?.id, departing?.attempt.id == id { departing = nil }
@@ -376,9 +392,6 @@ public final class PlaybackVideoLease {
             binding?.cancel(); binding = nil
             departing = nil
         }
-        let slots = Array(warmSlots.values)
-        warmSlots.removeAll()
-        for slot in slots { try? await slot.session.close() }
         try await stop()
     }
 
@@ -406,9 +419,10 @@ public final class PlaybackVideoLease {
     }
     #endif
 
-    func commitOutput(_ output: any PlaybackVideoOutput) {
+    func commitOutput(_ output: any PlaybackVideoOutput, promoted: Bool) {
         #if os(iOS)
-        onCommitOutput?(output)
+        if promoted { onCommitWarmOutput?(output) }
+        else { onCommitOutput?(output) }
         #endif
     }
 
@@ -655,11 +669,12 @@ extension PlaybackVideoLease {
         }
 
         #if os(iOS)
-        var hasActivePictureInPicture: Bool { pictureInPicture?.isActive == true }
+        var hasActiveOrStartingPictureInPicture: Bool { pictureInPicture?.isStartingOrActive == true }
+        func syncAutomaticPictureInPicture(allowed: Bool) { pictureInPicture?.syncAutomaticStart(allowed: allowed) }
         var hasPictureInPictureOwner: Bool { pictureInPicture?.hasSystemOwner == true }
         var pictureInPictureState: PlaybackVideoPictureInPictureState { pictureInPicture?.state ?? .unavailable }
         func takeActivePictureInPicture() -> PlaybackVideoPictureInPicture? {
-            guard let pictureInPicture, pictureInPicture.isActive else { return nil }
+            guard let pictureInPicture, pictureInPicture.isStartingOrActive else { return nil }
             self.pictureInPicture = nil
             return pictureInPicture
         }
@@ -693,7 +708,7 @@ extension PlaybackVideoLease {
         func stopPictureInPicture() { pictureInPicture?.stop() }
         func updatePictureInPicture() { pictureInPicture?.invalidateState() }
         #else
-        var hasActivePictureInPicture: Bool { false }
+        var hasActiveOrStartingPictureInPicture: Bool { false }
         var hasPictureInPictureOwner: Bool { false }
         var pictureInPictureState: PlaybackVideoPictureInPictureState { .unavailable }
         func installPictureInPicture(

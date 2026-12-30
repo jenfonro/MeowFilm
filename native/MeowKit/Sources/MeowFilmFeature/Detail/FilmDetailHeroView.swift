@@ -13,8 +13,8 @@ extension FilmDetailViewController {
             return
         }
         var candidates: [URL] = []
-        for url in [detail.backdropURL, detail.item.largePosterURL, detail.item.posterURL]
-            .compactMap({ $0 }) where !candidates.contains(url) {
+        for url in ([detail.backdropURL, detail.item.largePosterURL, detail.item.posterURL].compactMap { $0 }
+                    + detail.item.posterFallbackURLs) where !candidates.contains(url) {
             candidates.append(url)
         }
         guard !hasLoadedHeroCandidates || candidates != displayedHeroURLs else { return }
@@ -33,11 +33,6 @@ extension FilmDetailViewController {
             poster.load(nil, displayIdentity: heroDisplayIdentity)
             if poster.image == nil {
                 heroUnavailable = true
-                if isViewLoaded, heroSpaceHeight != nil {
-                    heroPosterHeight = view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
-                    heroSpaceHeight.constant = heroPosterHeight
-                    view.setNeedsLayout()
-                }
                 updateHero()
             }
             return

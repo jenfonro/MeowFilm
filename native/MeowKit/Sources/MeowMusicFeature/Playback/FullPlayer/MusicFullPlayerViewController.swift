@@ -33,7 +33,10 @@ public final class MusicPlayerViewController: MusicPageViewController {
         }
     }
 
-    public override var prefersStatusBarHidden: Bool { true }
+    public override var prefersStatusBarHidden: Bool { false }
+    public override var preferredStatusBarStyle: UIStatusBarStyle {
+        traitCollection.userInterfaceStyle == .dark ? .lightContent : .darkContent
+    }
     public override func loadView() { view = playerView }
     public override var usesPageHeader: Bool { false }
     var isLyricExpanded: Bool { playerView.lyricExpanded }

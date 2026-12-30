@@ -11,6 +11,12 @@ func filmSourceState(_ raw: String) -> String {
     case "failed", "error": return "失败"
     case "success", "ok": return "成功"
     case "pending": return "等待中"
+    case "updated": return "已更新"
+    case "unchanged", "current": return "已是最新"
+    case "checking": return "检查中"
+    case "updating": return "更新中"
+    case "idle", "none", "never": return "未更新"
+    case "stopping": return "停止中"
     default: return raw
     }
 }
@@ -18,7 +24,8 @@ func filmSourceState(_ raw: String) -> String {
 func filmSourceStatusBadge(_ raw: String) -> (status: SettingsStatusBadge.Status, text: String) {
     switch raw {
     case "ready", "success", "ok": return (.success, filmSourceState(raw))
-    case "starting", "pending": return (.info, filmSourceState(raw))
+    case "starting", "pending", "checking", "updating", "stopping": return (.info, filmSourceState(raw))
+    case "updated", "unchanged", "current": return (.success, filmSourceState(raw))
     case "failed", "error": return (.danger, filmSourceState(raw))
     case "disabled": return (.warning, filmSourceState(raw))
     default: return (.neutral, filmSourceState(raw))
@@ -26,10 +33,9 @@ func filmSourceStatusBadge(_ raw: String) -> (status: SettingsStatusBadge.Status
 }
 
 func filmSourceDate(_ milliseconds: Int64?) -> String {
-    guard let milliseconds else { return "" }
+    guard let milliseconds else { return "—" }
     let formatter = DateFormatter()
-    formatter.dateStyle = .short
-    formatter.timeStyle = .short
+    formatter.dateFormat = "yyyy-MM-dd HH:mm"
     return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000))
 }
 

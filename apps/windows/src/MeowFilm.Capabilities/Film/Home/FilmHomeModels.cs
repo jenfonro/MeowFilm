@@ -136,6 +136,8 @@ public sealed record FilmCardItem(string Id, string Title, string Poster, string
     public bool ShowPlayMark => true;
     public FilmSearchContext? SearchContext { get; init; }
     public FilmEntry? Entry { get; init; }
+    public IReadOnlyList<string> PosterCandidates => Entry?.PosterCandidates is { Count: > 0 } candidates
+        ? candidates : string.IsNullOrWhiteSpace(Poster) ? [] : [Poster];
     public FilmCardItem ToCard() => this;
 
     public bool HasSameDisplay(ICatalogCardDisplay other) =>
