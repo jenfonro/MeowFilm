@@ -61,6 +61,7 @@ public sealed class NovelCatalogChapterItem : INotifyPropertyChanged
 public sealed partial class NovelCatalogDialogView : UserControl
 {
     private readonly NovelCapability module;
+    private readonly bool isReaderDrawer;
     private readonly Func<CancellationToken, Task<IReadOnlyList<NovelChapter>>>? refresh;
     private NovelCatalogChapterItem[] ascending;
     private NovelCatalogChapterItem[] descending;
@@ -78,12 +79,28 @@ public sealed partial class NovelCatalogDialogView : UserControl
         NovelCapability module,
         IReadOnlyList<NovelChapter> chapters,
         int currentIndex,
-        Func<CancellationToken, Task<IReadOnlyList<NovelChapter>>>? refresh)
+        Func<CancellationToken, Task<IReadOnlyList<NovelChapter>>>? refresh,
+        bool isReaderDrawer = false)
     {
         this.module = module;
         this.refresh = refresh;
+        this.isReaderDrawer = isReaderDrawer;
         this.currentIndex = currentIndex;
         InitializeComponent();
+        if (isReaderDrawer)
+        {
+            Margin = new Thickness(0);
+            MaxWidth = double.PositiveInfinity;
+            RootCard.CornerRadius = new CornerRadius(0);
+            RootCard.Padding = new Thickness(0);
+            RootContent.Padding = new Thickness(20, 10, 20, 18);
+            ReaderDrawerHairline.Visibility = Visibility.Visible;
+            RootCard.BorderThickness = new Thickness(0);
+            RootCard.Translation = System.Numerics.Vector3.Zero;
+            RootCard.Shadow = null;
+        }
+        else
+            RootCard.BorderThickness = new Thickness(1);
 
         var appearance = module.Library.ReadingAppearance;
         ascending = chapters.Select(c => new NovelCatalogChapterItem(c, c.Index == currentIndex, appearance)).ToArray();
@@ -110,7 +127,7 @@ public sealed partial class NovelCatalogDialogView : UserControl
         Func<CancellationToken, Task<IReadOnlyList<NovelChapter>>>? refresh = null)
     {
         token.ThrowIfCancellationRequested();
-        return new NovelCatalogDialogView(module, chapters, currentIndex, refresh)
+        return new NovelCatalogDialogView(module, chapters, currentIndex, refresh, isReaderDrawer: true)
         {
             lifetimeToken = token,
             requestClose = requestClose
@@ -183,6 +200,10 @@ public sealed partial class NovelCatalogDialogView : UserControl
         RequestedTheme = NovelTextStyle.IsDark(a) ? ElementTheme.Dark : ElementTheme.Light;
         RootCard.Background = new SolidColorBrush(NovelTextStyle.PanelColor(a));
         RootCard.BorderBrush = new SolidColorBrush(NovelTextStyle.PanelBorderColor(a));
+        if (isReaderDrawer)
+            ReaderDrawerHairline.Background = new SolidColorBrush(DesktopTheme.GetIsHighContrast(this)
+                ? SystemAppearance.GetElementColor(Windows.UI.ViewManagement.UIElementType.WindowText)
+                : NovelTextStyle.HairlineColor(a));
         GrabHandle.Background = new SolidColorBrush(NovelTextStyle.PanelBorderColor(a));
         HeadingText.Foreground = new SolidColorBrush(NovelTextStyle.PanelForeground(a));
         CountText.Foreground = new SolidColorBrush(NovelTextStyle.PanelMutedForeground(a));
