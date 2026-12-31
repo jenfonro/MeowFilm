@@ -90,9 +90,13 @@ JSON 的交换用途与内部关系持久化边界遵循[共享 SQLite 契约](.
 
 ## 启动隔离
 
-永久库或缓存库启动校验失败时，只显示维护页，不启动 Node、不发布 `database.ready`。维护页按角色展示故障，提供主动修复、清空全部数据、重试启动与退出。修复与重置互相独立，生成预览不写重置标记。图片和播放缓存的单类清理不承担数据库重建。
+永久库或缓存库启动校验失败时，只显示维护页，不启动 Node、不发布 `database.ready`。双库修复三态、资源索引对账、已知布局白名单、五大类无法识别汇总与 0 条免二次确认共同契约见[共享 SQLite 契约](../common/settings-storage.md#启动门禁与主动修复)。修复与重置互相独立，生成预览不写重置标记；图片和播放缓存的单类清理不承担数据库重建。
 
-修复预览在数据根的 `tmp/storage-repair/` 暂存候选库，按业务域与表列出恢复、跳过及无法判定的项目。仅缓存库故障时保留健康永久库；需要替换永久库时，确认当前预览后校验候选库并将原件及伴随文件归档至 `storage-v1/repair-archive/`。缓存库及图片、音频资源在确认时丢弃重建。取消或主动退出清理未启用的预览。启用、重试和清空后都重新校验双库并创建全新装配，安装完成才发布就绪。
+iOS 端差异与边界：
+- 已知布局白名单中 `storage-v1/` 仅包含 `repair-archive` 目录与双库主体及伴随文件（`-wal`/`-shm`/`-journal`），不含 Windows 锁文件；所有路径校验与未知项清理均基于 `lstat` 不跟随符号链接。
+- 永久库修复安全边界跳过表为 `ios_music_feedback_outbox`、`ios_music_sync_fences`、`ios_music_sync_fence_members` 与 `sync_outbox_events`，并清空 `ios_music_sync_selections` 与 `ios_music_sync_state` 的覆盖摘要、待确认及批准令牌。
+- 缓存库资源索引对账按 iOS 命名规范执行：`resources-v1/artwork` 对应 `cached_images.filename`（`<uuid>.bin` / `.part`），`resources-v1/music-audio` 对应 `ios_music_audio_files.file`（`<uuid>.{mp3,flac,m4a,wav,ogg,audio}` / `.part`），`resources-v1/film-video` 对应 `film_video_cache_blocks.filename`（`<64hex>-<index>.block` / `.<UUID>.tmp`）；清空失索引资源子目录后保持 `isExcludedFromBackup = true`。
+- 0 条无法识别项时自动提交修复并重新启动；存在无法识别项时在预览页按非零大类折叠展示，确认修复、重试或清空后均重新校验双库并创建全新装配，安装完成才发布就绪；取消修复或主动退出清理未提交的暂存目录。
 
 
 封面字节缓存的 LRU 访问时间以 `cached_images.updated_at_ms` 保存。定时刷写不取消自身；刷写使用 pending touch 快照，在 SQLite 写入提交成功后仅移除仍与快照时间戳相同的记录，失败则保留待后续刷写。

@@ -607,4 +607,6 @@ Windows 会话文件顶层包含 `sessionToken`；Control API 请求必须发送
 Windows `novel.book` 兼容映射至当前书籍阅读器导读／阅读态，`novel.reader` 直达原生阅读器；阅读器命令支持 `panel`（`catalog`、`switch_source`、`settings[:font|spacing|tips|click]`、`click_zones`、`intro_modal`、`auto_read`、`auto_pause`、`none`）与 `seek_ratio`。`settings.novel` 分段为 `sources | rules | clean`，`setting.action` 支持 `open_dialog`、`scroll_source_editor` 与 `close_dialog`。影视播放支持 `shortvideo` 命令与 `panel: "rate"`。
 
 ### 隔离维护态
-隔离态 health 回执包含 `isolated: true` 与 `storageFault`（分别标示 data/cache 故障），唯一允许的导航目标是 `app.maintenance`。正常业务、存储查询和运行器调用在隔离态拒绝；维护动作通过统一 debug action 执行。
+隔离态 `GET /debug/v1/health` 回执包含 `isolated: true` 与 `storageFault`（分别标示 data/cache 故障），唯一允许的导航目标是 `app.maintenance`。正常业务、存储查询和运行器调用在隔离态拒绝；维护动作通过统一 debug action 执行，共同动作包括 `maintenance.repair.preview`、`maintenance.repair.confirm`、`maintenance.repair.cancel`、`maintenance.category.toggle`、`maintenance.retry`、`maintenance.reset_all`、`dialog.action` 与 `app.quit`（Windows 另支持 `window.close_request`）。
+
+`maintenance.repair.preview` 触发完整扫描与候选库暂存：若无法识别数据项为 0，自动提交修复并触发重启进入主界面，回执包含 `autoCommitted: true`、`stage: "restarting"` 与 `preview: null`；若存在 ≥ 1 条无法识别项，停在 `preview_ready` 并返回 `autoCommitted: false` 与按五大类（`music`、`film`、`novel`、`common`、`unknown`）汇总的非零分类预览结构。`maintenance.category.toggle` 在 `preview_ready` 态按 `category`（及可选布尔 `expanded`）切换分类展开状态，非零分类缺失返回 `404 NOT_FOUND`。`GET /debug/v1/ui/content` 仅投影当前界面可见分组与分类汇总预览（不含已移除的按库诊断行与恢复明细）。

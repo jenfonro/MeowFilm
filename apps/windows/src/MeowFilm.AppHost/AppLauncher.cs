@@ -545,29 +545,93 @@ public static class AppLauncher
                     }
                     maintenance.PreviewRequested += async () =>
                     {
+                        if (maintenance.StageIsBusy || maintenance.Stage is not ("idle" or "error"))
+                            throw DebugApiException.InvalidState("Maintenance repair preview cannot start in the current state.");
                         maintenance.SetBusy("previewing");
-                        try { maintenance.SetPreview(await repair.PreparePreviewAsync(diagnosis, token)); }
-                        catch (Exception error) { maintenance.SetError(error); }
+                        StorageRepairPreview preview;
+                        try
+                        {
+                            preview = await Task.Run(() => repair.PreparePreviewAsync(diagnosis, token), token);
+                        }
+                        catch (Exception error)
+                        {
+                            maintenance.SetError(error, clearPreview: true);
+                            throw;
+                        }
+                        if (preview.UnrecognizedCount == 0)
+                        {
+                            maintenance.SetBusy("applying");
+                            try
+                            {
+                                await Task.Run(() => repair.CommitPreparedRepairAsync(preview.RepairId, token), token);
+                                maintenance.ClearPreviewToIdle();
+                                await RestartAsync();
+                                return true;
+                            }
+                            catch (Exception error)
+                            {
+                                repair.CancelPreparedRepair(preview.RepairId);
+                                maintenance.SetError(error, clearPreview: true);
+                                throw;
+                            }
+                        }
+                        maintenance.SetPreview(preview);
+                        return false;
                     };
                     maintenance.CancelRequested += () =>
                     {
                         if (maintenance.Preview is { } preview) repair.CancelPreparedRepair(preview.RepairId);
-                        maintenance.SetBusy("idle");
                     };
                     maintenance.ConfirmRequested += async () =>
                     {
                         if (maintenance.Preview is not { } preview || maintenance.Stage != "preview_ready")
-                            throw new InvalidOperationException("INVALID_STATE");
+                            throw DebugApiException.InvalidState("The repair preview is no longer current.");
                         maintenance.SetBusy("applying");
-                        try { await repair.CommitPreparedRepairAsync(preview.RepairId, token); await RestartAsync(); }
-                        catch (Exception error) { maintenance.SetError(error); }
+                        try
+                        {
+                            await Task.Run(() => repair.CommitPreparedRepairAsync(preview.RepairId, token), token);
+                            maintenance.ClearPreviewToIdle();
+                            await RestartAsync();
+                        }
+                        catch (Exception error)
+                        {
+                            repair.CancelPreparedRepair(preview.RepairId);
+                            maintenance.SetError(error, clearPreview: true);
+                            throw;
+                        }
                     };
-                    maintenance.RetryRequested += RestartAsync;
+                    maintenance.RetryRequested += async () =>
+                    {
+                        if (maintenance.StageIsBusy)
+                            throw DebugApiException.InvalidState("Maintenance operation is currently busy.");
+                        try
+                        {
+                            await RestartAsync();
+                        }
+                        catch (Exception error)
+                        {
+                            maintenance.SetError(error);
+                            throw;
+                        }
+                    };
                     maintenance.ResetRequested += async () =>
                     {
+                        if (maintenance.StageIsBusy)
+                            throw DebugApiException.InvalidState("Maintenance operation is currently busy.");
+                        if (maintenance.Preview is { } preview) repair.CancelPreparedRepair(preview.RepairId);
+                        maintenance.ClearPreviewToIdle();
                         maintenance.SetBusy("resetting");
-                        try { await Task.Run(userData.RequestReset, token); await Task.Run(userData.Clear, token); await RestartAsync(); }
-                        catch (Exception error) { maintenance.SetError(error); }
+                        try
+                        {
+                            await Task.Run(userData.RequestReset, token);
+                            await Task.Run(userData.Clear, token);
+                            await RestartAsync();
+                        }
+                        catch (Exception error)
+                        {
+                            maintenance.SetError(error, clearPreview: true);
+                            throw;
+                        }
                     };
                     maintenance.QuitRequested += () =>
                     {
@@ -591,15 +655,32 @@ public static class AppLauncher
                                 string button = DebugParams.GetString(parameters, "action") ?? "dismiss";
                                 return await maintenance.DebugDialogActionAsync(button);
                             }
-                            if (action == "maintenance.repair.preview") { await maintenance.RequestPreviewAsync(); return new { stage = maintenance.Stage }; }
+                            if (action == "maintenance.repair.preview")
+                            {
+                                bool autoCommitted = await maintenance.RequestPreviewAsync();
+                                if (autoCommitted)
+                                    return new { executed = true, autoCommitted = true, stage = "restarting", preview = (object?)null };
+                                return new { executed = true, autoCommitted = false, stage = maintenance.Stage, preview = maintenance.BuildPreviewDebugSnapshot() };
+                            }
                             if (action == "maintenance.repair.confirm")
                             {
                                 if (maintenance.Preview is not { } prepared || DebugParams.GetString(parameters, "repairId") != prepared.RepairId || maintenance.Stage != "preview_ready")
                                     throw DebugApiException.InvalidState("The repair preview is no longer current.");
-                                await maintenance.RequestConfirmAsync(); return new { stage = maintenance.Stage };
+                                await maintenance.RequestConfirmAsync();
+                                return new { executed = true, stage = "restarting" };
                             }
-                            if (action == "maintenance.repair.cancel") { maintenance.RequestCancel(); return new { stage = maintenance.Stage }; }
-                            if (action == "maintenance.retry") { await RestartAsync(); return new { stage = "restarting" }; }
+                            if (action == "maintenance.repair.cancel")
+                            {
+                                if (maintenance.StageIsBusy)
+                                    throw DebugApiException.InvalidState("Maintenance operation is currently busy.");
+                                maintenance.RequestCancel();
+                                return new { executed = true, stage = maintenance.Stage };
+                            }
+                            if (action == "maintenance.retry")
+                            {
+                                await maintenance.RequestRetryAsync();
+                                return new { executed = true, stage = "restarting" };
+                            }
                             if (action == "maintenance.reset_all") throw DebugApiException.InvalidState("Reset must be confirmed through the visible dialog.");
                             if (action is "app.quit" or "window.close_request") { maintenance.RequestQuit(); return new { quitting = true }; }
                             throw DebugApiException.InvalidState("Action is unavailable in isolation mode.");

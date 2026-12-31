@@ -64,6 +64,6 @@ JSON 的外部交换及脚本私有卷边界遵循[共享 SQLite 契约](../comm
 
 ## 数据根与隔离启动
 
-数据根、单实例唤醒和运行器会话严格绑定：唤醒管道使用 `Local\` 前缀且每个 data root 独立，`sessionToken` 不落入用户设置。永久库或缓存库任一无法打开、身份／版本／Schema 校验失败或 SQLite WAL 文件头损坏时，AppHost 在创建业务 owner 与 NodeRuntime 前关闭两侧句柄并进入隔离维护外壳；此时不写 `database.ready`，不开放业务存储查询。维护外壳提供 Schema 驱动修复预览与确认、清空全部数据、重试启动和退出；永久库原件归档保留，缓存库按可重建数据处理。
+数据根、单实例唤醒和运行器会话严格绑定：唤醒管道使用 `Local\` 前缀且每个 data root 独立，`sessionToken` 不落入用户设置。永久库或缓存库任一无法打开、身份／版本／Schema 校验失败或 SQLite WAL 文件头损坏时，AppHost 在创建业务 owner 与 NodeRuntime 前关闭两侧句柄并进入隔离维护外壳；此时不写 `database.ready`，不开放业务存储查询。维护外壳提供开始修复、清空全部数据、重试启动和退出应用：永久库需修复时原件归档至 `storage-v1/repair-archive`，缓存库按健康保留、可读时在暂存区按现行 Schema 重建并保留有效缓存表与资源、不可读时重建空库并清理失索引资源目录的三态处理；缓存重建提交前对 `resources-v1/{artwork, music-audio, film-video}` 与对应索引表（`cached_images` 映射 `<filename>.resource`、`windows_music_audio_files` 映射 `<file_name>`、`film_video_cache_entities`／`film_video_cache_blocks` 按复合主键 `(entity_id, block_index)` 对账）剪枝悬空行并精准清理失索引子目录、孤儿资源与内部瞬态文件，其余索引完好的子目录完整保留。已知布局白名单覆盖 `<dataRoot>` 顶层 `storage-v1`、`resources-v1`、`tmp`、`music`（`sources`）、`cat`（`sources`、`volumes`），以及 `storage-v1` 下的 `repair-archive`、双库伴随文件与 4 个跨进程锁文件（`data-initialize.lock`、`data-maintenance.lock`、`cache-initialize.lock`、`cache-maintenance.lock`）；白名单外未知路径及重解析点纳入无法识别列表并在提交时安全清理（不穿透符号链接／联接点）。修复扫描将无法识别或受损清理项按音乐、影视、小说、通用、未知五大类汇总并支持展开明细（不展示正常恢复明细）；当扫描结果为 0 条无法识别项时，免二次确认直接自动完成提交修复并重启进入主界面。
 
 原生影视收藏由 `film.playback.library` owner 写入 `film_favorites`；影视与小说历史由历史页注入的可见期取消令牌约束，切换历史标签或离开页面停止对应新读取。
