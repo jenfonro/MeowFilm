@@ -23,6 +23,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     private FilmWorkSnapshot? workInfo;
     private bool isListLayout, overviewExpanded, favorite, favoriteBusy, searchMoreBusy, episodesMoreBusy;
     private string connectionError = "";
+    private bool seededFromCache, usingCachedPresentation;
 
     internal FilmPlaybackPage(FilmCardItem item, FilmEntry entry,
         FilmPlaybackSession session, FilmLibrary? library, OwnerDispatcher dispatcher, FilmPlaybackSettings? preferences = null)
@@ -58,7 +59,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     {
         selectedMetadataSource = null;
         DirectoryView = null;
-        EpisodeDirectory.Apply("empty", default, "", "");
+        EpisodeDirectory.Apply("empty", default, "", "", []);
         Changed(nameof(Episodes));
         Changed(nameof(Candidates));
     }
@@ -129,7 +130,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         (Sources.Count > 0 || HasMoreCandidates || SourcesPending);
     public bool ShowLinePicker => snapshot?.LineMenu.Visible == true && Lines.Count > 1;
     public bool CanBrowseLines => HasExecution && ShowLinePicker && Lines.Count > 0 &&
-        (!ListLoading || snapshot?.Directory.Refreshing == true);
+        (!ListLoading || Episodes.Count > 0 || Candidates.Count > 0);
     public string SourcePlaceholder =>
         NoSources && SourcesPending ? "正在加载站点源…" :
         TerminalNoSources ? "暂无可用视频源" :
@@ -161,7 +162,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     public bool CanBrowseRaw => HasExecution &&
         DirectoryRawItems.ValueKind == JsonValueKind.Array && DirectoryRawItems.GetArrayLength() > 0 &&
-        ListError.Length == 0 && !ListLoading;
+        ListError.Length == 0 && (!ListLoading || Episodes.Count > 0 || Candidates.Count > 0);
 
     public bool HasMoreCandidates => snapshot?.SourceMenu.CanLoadMore == true || snapshot?.SourceMenu.LoadingMore == true;
     public bool CanSearchMore => HasExecution && !NoSources && !searchMoreBusy &&
@@ -173,7 +174,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool CanLoadMoreEpisodes => SourceId == "smart" && HasExecution && !episodesMoreBusy &&
         snapshot?.Directory.CanLoadMore == true && !snapshot.Directory.LoadingMore;
 
-    public bool ListLoading => snapshot is null || snapshot.Directory.Loading;
+    public bool ListLoading => !(usingCachedPresentation && (Episodes.Count > 0 || Candidates.Count > 0)) && (snapshot is null || snapshot.Directory.Loading);
     public string ListError => ShowListStatus && snapshot?.Directory.Error is { Length: > 0 } err && err != "NO_VIDEO_SOURCES"
         ? FilmPlaybackError.Message(err, "加载失败")
         : "";
@@ -239,6 +240,23 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool ReportFailed => (snapshot?.ReportError.Length ?? 0) > 0;
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    internal void SeedCachedPresentation(FilmPlaybackSnapshot? cached)
+    {
+        if (cached is null) return;
+        snapshot = cached;
+        workInfo = cached.Work;
+        SynchronizeSelections(sources, cached.SourceMenu.Options);
+        SynchronizeSelections(lines, cached.LineMenu.Options);
+        SynchronizeSelections(seasons, cached.Directory.Seasons);
+        foreach (var season in seasons) season.IsSelected = season.Season == cached.Directory.SelectedSeason;
+        EpisodeDirectory.Apply(cached.Directory.Mode, cached.Directory.Items, Poster, Overview, EpisodeFallbackCandidates);
+        SynchronizeCards(recommendations, cached.Work.RelatedCards);
+        UpdateEpisodeRanges();
+        seededFromCache = true;
+        usingCachedPresentation = true;
+        Changed("");
+    }
+
     internal void Apply(FilmPlaybackSnapshot value)
     {
         bool oldCanShortVideo = CanShortVideo;
@@ -254,10 +272,30 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             string previousEpisodeLabel = PlayerEpisodeLabel;
             var previousWork = workInfo;
 
+            bool cachedLoading = usingCachedPresentation && (value.EntryResolution == "loading" ||
+                value.Directory.Loading && value.Directory.Items.ValueKind == JsonValueKind.Array && value.Directory.Items.GetArrayLength() == 0) &&
+                !value.NoSources && string.IsNullOrEmpty(value.Directory.Error);
+            bool onlySourceMenuChanged = previous is not null && !previous.SourceMenu.SameContent(value.SourceMenu) &&
+                previous.SourceMenu.SelectedId == value.SourceMenu.SelectedId && previous.LineMenu.SameContent(value.LineMenu) &&
+                previous.Directory.SameContent(value.Directory) && previous.Work.SameContent(value.Work) &&
+                previous.Player.SamePresentation(value.Player) && previous.NoSources == value.NoSources && previous.SourcesPending == value.SourcesPending;
+            if (cachedLoading) return;
             snapshot = value;
             Changed(nameof(DisplayBackdrop));
             Changed(nameof(DisplayBackdropCandidates));
             workInfo = value.Work;
+            if (previousWork?.Logo != workInfo.Logo) { Changed(nameof(Logo)); Changed(nameof(HasLogo)); }
+            if (value.NoSources || !string.IsNullOrEmpty(value.Directory.Error))
+            {
+                usingCachedPresentation = false;
+                Session.InvalidatePresentationCache(Entry);
+            }
+            else if (!value.Directory.Loading && value.EntryResolution != "loading" &&
+                (value.EntryResolution == "matched" || value.Directory.Items.ValueKind == JsonValueKind.Array && value.Directory.Items.GetArrayLength() > 0 || value.Work.Summary.Length > 0))
+            {
+                usingCachedPresentation = false;
+                Session.RememberPresentation(Entry, value);
+            }
 
             if (previousTargetId != TargetId) favorite = false;
 
@@ -279,13 +317,14 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             foreach (var season in seasons) season.IsSelected = season.Season == selectedSeason;
 
             bool directoryChanged = false;
-            bool keepExistingWhileRefreshing = value.Directory.Loading && value.Directory.Refreshing &&
+            bool sameBrowseScope = previous is not null && previous.SourceMenu.SelectedId == value.SourceMenu.SelectedId && previous.Directory.SelectedSeason == value.Directory.SelectedSeason;
+            bool keepExistingWhileRefreshing = value.Directory.Loading && sameBrowseScope &&
                 (Episodes.Count > 0 || Candidates.Count > 0) &&
                 value.Directory.Items.ValueKind == JsonValueKind.Array &&
                 value.Directory.Items.GetArrayLength() == 0;
             if (!keepExistingWhileRefreshing)
             {
-                directoryChanged = EpisodeDirectory.Apply(value.Directory.Mode, value.Directory.Items, Poster, Overview);
+                directoryChanged = EpisodeDirectory.Apply(value.Directory.Mode, value.Directory.Items, Poster, Overview, EpisodeFallbackCandidates);
             }
             EpisodeDirectory.SyncPlaying(Session.HasOutput && Session.IsPlaying);
             if (UpdateEpisodeRanges()) directoryChanged = true;
@@ -308,7 +347,12 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
                 Changed(nameof(Candidates));
             }
             bool sourcesStateChanged = previous is null || previous.SourcesPending != value.SourcesPending || previous.NoSources != value.NoSources;
-            if (previous is null || !previous.SourceMenu.SameContent(value.SourceMenu) || !previous.LineMenu.SameContent(value.LineMenu) || !previous.Directory.SameContent(value.Directory) || metadataChanged || sourcesStateChanged) Changed("");
+            if (onlySourceMenuChanged)
+            {
+                Changed(nameof(Sources)); Changed(nameof(CanBrowseSources)); Changed(nameof(HasMoreCandidates));
+                Changed(nameof(CanSearchMore)); Changed(nameof(SearchingMore)); Changed(nameof(SourcePlaceholder));
+            }
+            else if (previous is null || !previous.SourceMenu.SameContent(value.SourceMenu) || !previous.LineMenu.SameContent(value.LineMenu) || !previous.Directory.SameContent(value.Directory) || metadataChanged || sourcesStateChanged) Changed("");
             if (previous is null || previous.SourceMenu.LoadingMore != value.SourceMenu.LoadingMore) Changed(nameof(SearchingMore));
             if (previous?.ReportError != value.ReportError) Changed(nameof(ReportFailed));
             if (previous is null || previous.Player.ShortVideo != value.Player.ShortVideo) Changed(nameof(ShortVideo));
@@ -631,6 +675,21 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         return Session.CommandAsync("browse.season", new { season });
     }
     public string Title => workInfo?.Title is { Length: > 0 } t ? t : Entry.Title;
+    public string Logo => workInfo?.Logo ?? "";
+    public bool HasLogo => Logo.Length > 0;
+    internal bool SeededFromCache => seededFromCache;
+    internal int EpisodeFallbackCandidatesCount => EpisodeFallbackCandidates.Count;
+    private IReadOnlyList<string> EpisodeFallbackCandidates
+    {
+        get
+        {
+            var values = new List<string>();
+            void Add(string? address) { if (!string.IsNullOrWhiteSpace(address) && !values.Contains(address, StringComparer.Ordinal)) values.Add(address); }
+            foreach (var address in DisplayBackdropCandidates) Add(address);
+            Add(Poster);
+            return values;
+        }
+    }
 
     public string Poster => workInfo?.Poster is { Length: > 0 } p ? p :
         Entry.Poster.Length > 0 ? Entry.Poster : Item.Poster;

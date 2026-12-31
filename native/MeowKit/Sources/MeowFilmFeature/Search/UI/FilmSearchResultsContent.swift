@@ -16,7 +16,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
         func displayChanged(from old: Self) -> Bool {
             item.identity != old.item.identity || item.title != old.item.title ||
-                item.posterURL != old.item.posterURL || item.posterFallbackURLs != old.item.posterFallbackURLs || textBadge != old.textBadge || label != old.label
+                item.posterURL != old.item.posterURL || (item.posterURL == nil && item.posterFallbackURLs != old.item.posterFallbackURLs) || textBadge != old.textBadge || label != old.label
         }
     }
 
@@ -97,11 +97,13 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         dataSource = UICollectionViewDiffableDataSource(collectionView: collection) { [weak self] view, path, key in
             guard let self, let entry = self.projection[key] else { return nil }
             let cell = view.dequeueReusableCell(withReuseIdentifier: PosterCatalogCell.reuseIdentifier, for: path)
-            let card = FilmHomeViewController.makePosterCard(
-                entry.item,
-                images: self.images,
+            let card = PosterCatalogCard(
+                id: entry.selection.id,
+                title: entry.item.title,
                 textBadge: entry.textBadge,
-                label: entry.label
+                label: entry.label,
+                accessibilityIdentifier: "film.poster.\(entry.item.sourceID).\(entry.item.id)",
+                artwork: .urls(entry.item.posterURLs, images: self.images)
             )
             (cell as? PosterCatalogCell)?.configure(card: card, theme: self.theme)
             return cell
@@ -253,10 +255,12 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
             let update = projection.update(section: 0, items: entries, id: \.id) { $1.displayChanged(from: $0) }
             if update.structureChanged || !update.changedItemIDs.isEmpty {
                 let mode = raw
-                dataSource.apply(update.snapshot, animatingDifferences: hasAppliedInitialSnapshot && !visible.isEmpty) { [weak self, weak session] in
+                UIView.performWithoutAnimation {
+                    dataSource.apply(update.snapshot, animatingDifferences: false) { [weak self, weak session] in
                     guard let self, let session, self.session === session, self.raw == mode else { return }
                     self.restoreOffset(restoringOffset)
                     self.resumeVisibleArtworks()
+                    }
                 }
             }
             hasAppliedInitialSnapshot = !visible.isEmpty

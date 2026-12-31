@@ -258,6 +258,10 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             {
                 targetId = playback.TargetId,
                 title = playback.Title,
+                hasLogo = playback.HasLogo,
+                seededFromCache = playback.SeededFromCache,
+                overviewExpanded = playback.OverviewExpanded,
+                episodeFallbackCandidatesCount = playback.EpisodeFallbackCandidatesCount,
                 displayBackdrop = playback.DisplayBackdrop,
                 canTogglePlayback = playback.CanTogglePlayback,
                 shortVideoButton = playback.ShortVideo,

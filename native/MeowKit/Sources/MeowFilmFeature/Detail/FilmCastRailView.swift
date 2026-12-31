@@ -110,8 +110,12 @@ final class FilmCastRailView: FilmHorizontalRailView<FilmCastRailMember, FilmCas
                    configure: { $0.configure(member: $1.member, images: $2, theme: $3) }, applyTheme: { $0.applyTheme($1) }, resume: { $0.resumePendingLoad() })
     }
     func apply(members: [FilmCastMember], theme: PageTheme) {
-        // Cast order is part of identity because a person can have several roles in one work.
-        let indexed = members.enumerated().map { FilmCastRailMember(id: "\($0.offset):\($0.element.name):\($0.element.role)", member: $0.element) }
+        var occurrences: [String: Int] = [:]
+        let indexed = members.map { member -> FilmCastRailMember in
+            let occurrence = occurrences[member.id, default: 0]
+            occurrences[member.id] = occurrence + 1
+            return FilmCastRailMember(id: occurrence == 0 ? member.id : "\(member.id):\(occurrence)", member: member)
+        }
         super.apply(items: indexed, theme: theme, id: { $0.id }, isChanged: { $0 != $1 })
     }
 }
@@ -145,6 +149,7 @@ final class FilmCastCell: UICollectionViewCell {
     private let role = UILabel()
     private let stack = UIStackView()
     private var currentURL: URL?
+    private var currentDisplayIdentity: String?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -168,12 +173,13 @@ final class FilmCastCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         currentURL = nil
+        currentDisplayIdentity = nil
         portrait?.load(nil)
     }
 
     func resumePendingLoad() {
         guard let currentURL else { return }
-        portrait?.load(currentURL)
+        portrait?.load(currentURL, displayIdentity: currentDisplayIdentity)
     }
 
     func configure(member: FilmCastMember, images: ArtworkImages, theme: PageTheme) {
@@ -190,9 +196,11 @@ final class FilmCastCell: UICollectionViewCell {
             portrait = created
             art = created
         }
+        currentDisplayIdentity = member.id
+        art.crossfadesOnImageChange = true
         if currentURL != member.portraitURL {
             currentURL = member.portraitURL
-            art.load(member.portraitURL)
+            art.load(member.portraitURL, displayIdentity: member.id)
         }
         name.text = member.name
         role.text = member.role
@@ -201,6 +209,7 @@ final class FilmCastCell: UICollectionViewCell {
     }
 
     func applyTheme(_ theme: PageTheme) {
+        portrait?.crossfadesOnImageChange = true
         portrait?.backgroundColor = UIColor(theme.chip)
         name.textColor = UIColor(theme.ink)
         role.textColor = UIColor(theme.muted)
