@@ -88,21 +88,28 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     func install(surface: any PageDockPlayerHosting) {
         loadViewIfNeeded()
         let dock = MeowfilmDockView(surface: surface)
-        dock.onSelectPage = { [weak self] page in self?.onSelectPage?(page) }
-        dock.onDockHeightChanged = { [weak self] in
-            guard let self, self.isViewLoaded else { return }
-            self.updateNavigationBottomInset()
-            self.view.setNeedsLayout()
-        }
         dock.accessibilityIdentifier = "app.dock"
-        view.addSubview(dock)
         dock.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(dock)
         NSLayoutConstraint.activate([
             dock.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             dock.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             dock.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
         self.dock = dock
+        dock.onSelectPage = { [weak self] page in self?.onSelectPage?(page) }
+        dock.onPrepareDockLayout = { [weak self] in
+            guard let self, self.isViewLoaded, self.view.window != nil else { return }
+            UIView.performWithoutAnimation {
+                self.view.layoutIfNeeded()
+            }
+        }
+        dock.onDockHeightChanged = { [weak self] in
+            guard let self, self.isViewLoaded else { return }
+            self.updateNavigationBottomInset()
+            self.view.setNeedsLayout()
+            if self.view.window != nil { self.view.layoutIfNeeded() }
+        }
         dock.applyTheme(theme)
         dock.setNavigationVisible(rootVisible)
         dock.setPlayerSurfaceVisible(!miniPlayerHidden)
