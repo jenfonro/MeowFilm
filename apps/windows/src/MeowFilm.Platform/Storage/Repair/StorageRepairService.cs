@@ -203,7 +203,7 @@ public sealed class StorageRepairService(string dataRoot)
             if (cols.Length == 0 || table == "storage_identity") continue;
             foreach (string unknown in sourceCols.Except(targetCols, StringComparer.Ordinal))
                 skipped.Add(new("storage", table + "." + unknown, "UNRECOGNIZED_COLUMN", 0));
-            if (table is "windows_music_feedback_outbox" or "windows_music_sync_pending_items")
+            if (table is "windows_music_feedback_outbox" or "windows_music_sync_pending_items" or "sync_outbox_events")
             { skipped.Add(new("storage", table, "DISCARDED_SAFETY_BOUNDARY", await CountRowsForReport(src, table, token, uncertain).ConfigureAwait(false))); continue; }
             if (targetInfo.Any(column => column.NotNull && column.DefaultValue is null && !cols.Contains(column.Name, StringComparer.Ordinal)))
             { skipped.Add(new("storage", table, "MISSING_REQUIRED_COLUMN", await CountRowsForReport(src, table, token, uncertain).ConfigureAwait(false))); continue; }

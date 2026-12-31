@@ -102,11 +102,13 @@ enum FilmFavoriteRepository {
         if try db.execute("DELETE FROM film_favorites WHERE target_id=?", [.text(record.targetID)]) > 0 {
             let current = try db.ownerRevision(ownerKey)
             _ = try db.commitOwnerRevision(ownerKey, expectedRevision: current)
+            try SyncOutboxWriter.recordDelete(db, domain: "film_favorite", entityKey: record.targetID)
             return false
         }
         try insert(record, db)
         let current = try db.ownerRevision(ownerKey)
         _ = try db.commitOwnerRevision(ownerKey, expectedRevision: current)
+        try SyncOutboxWriter.recordUpsert(db, domain: "film_favorite", entityKey: record.targetID)
         return true
     }
 

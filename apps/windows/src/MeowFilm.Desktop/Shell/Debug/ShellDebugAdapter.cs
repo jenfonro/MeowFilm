@@ -15,7 +15,7 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
 {
     private static readonly IReadOnlyList<string> ShellTargets =
     [
-        "settings.general", "settings.cache", "settings.media-controls"
+        "settings.general", "settings.general.sync", "settings.cache", "settings.media-controls"
     ];
 
     private static readonly IReadOnlyList<string> BaseActions =
@@ -24,7 +24,12 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
         "list.load_more", "search.submit", "dialog.action", "setting.set", "setting.action",
         "window.close_request", "app.quit", "search.scope.open", "search.scope.select",
         "search.history.open", "search.history.close", "search.history.select", "search.history.remove", "search.history.clear",
-        "dropdown.open", "dropdown.select", "dropdown.close", "nonclient.refresh"
+        "dropdown.open", "dropdown.select", "dropdown.close", "nonclient.refresh",
+        "sync.profile.get", "sync.profile.save", "sync.server.setup", "sync.connect.resolve", "sync.connect.cancel",
+        "sync.trigger", "sync.disconnect", "sync.password.change",
+        "sync.users.list", "sync.users.create", "sync.users.update", "sync.users.delete",
+        "sync.package.export", "sync.package.import", "sync.subdir.migrate",
+        "sync.handoff.probe", "sync.music_cookies.get"
     ];
 
     public bool IsWindowReady => shell.IsLoaded && !shell.IsClosing && !shell.IsClosed;
@@ -306,7 +311,9 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
                     {
                         if (string.IsNullOrWhiteSpace(path))
                             throw DebugApiException.InvalidArgument("'export_settings' requires non-empty 'path'.");
-                        await dm.ExportToFileAsync(path, cancellationToken);
+                        bool includeMusicAccounts = DebugParams.GetBool(parameters, "includeMusicAccounts") ?? true;
+                        await dm.ExportToFileAsync(path, includeMusicAccounts, cancellationToken);
+                        outcome = new { executed = true, command = cmd, path, url, includeMusicAccounts };
                     }
                     else
                     {
@@ -315,10 +322,12 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
                             : await dm.ImportFromFileAsync(path!, cancellationToken);
                         outcome = new { executed = true, command = cmd, path, url, receipt = receipt.ToJsonObject() };
                     }
-                    if (string.Equals(cmd, "export_settings", StringComparison.OrdinalIgnoreCase))
-                        outcome = new { executed = true, command = cmd, path, url };
                 }
                 else throw DebugApiException.InvalidArgument($"Unsupported general settings command '{cmd}'.");
+            }
+            else if (normalized.StartsWith("sync.", StringComparison.Ordinal))
+            {
+                outcome = await HandleSyncDebugActionAsync(normalized, parameters, cancellationToken);
             }
             else if (normalized is not ("setting.set" or "setting.action") &&
                      ResolveForegroundOverlayAdapter(out var overlayTarget) is { } overlayAdapter)
@@ -730,10 +739,11 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
             {
                 await OpenPageTargetAsync(matchedPage, normalized, parameters, cancellationToken);
             }
-            else if (normalized is "settings.general" or "settings.cache" or "settings.media-controls")
+            else if (normalized is "settings.general" or "settings.general.sync" or "settings.cache" or "settings.media-controls")
             {
                 string section = normalized == "settings.cache" ? "cache"
                     : normalized == "settings.media-controls" ? "shortcuts"
+                    : normalized == "settings.general.sync" ? "sync"
                     : DebugParams.GetString(parameters, "section") ?? "appearance";
                 await OpenSettingsDomainAsync("general", section, cancellationToken);
             }

@@ -20,7 +20,7 @@ const musicScriptContract = contracts.music.contract;
  * Native hosts supply the data root, file selection and presentation.
  * ScriptHost executes guest code in isolated QuickJS heaps.
  */
-export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) {
+export function createMusicScriptModule({ dataRoot, openDatabase, debug, syncOutbox = false } = {}) {
   const activeNetwork = createNodeNetwork({ debug, debugCategory: 'music-playback', debugSub: 'music.script.http' });
   requireValue(typeof dataRoot === 'string' && typeof activeNetwork === 'function');
   const failures = new Map(), observations = new Map();
@@ -59,6 +59,7 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
     observations,
     active,
     live,
+    syncOutbox,
   });
 
   function guard(signal) {
@@ -269,35 +270,41 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
       return { item: catalogApi.view(catalogApi.find(params.installationId)) };
     }),
     'music.script.sources.add': business(['installationId', 'sourceRevision'], undefined, importer.addFromUpload),
-    'music.script.sources.download': business(['url', 'installationId', 'enabled'], ['url'], importer.downloadSource),
-    'music.script.sources.edit': business(['installationId', 'name', 'url'], ['installationId'], (params, signal) => {
+    'music.script.sources.download': business(['url', 'installationId', 'enabled', 'suppressOutbox'], ['url'], importer.downloadSource),
+    'music.script.sources.edit': business(['installationId', 'name', 'url', 'suppressOutbox'], ['installationId'], (params, signal) => {
       installation(params.installationId);
+      requireValue(params.suppressOutbox === undefined || typeof params.suppressOutbox === 'boolean', 'INVALID_REQUEST');
       requireValue(params.name !== undefined || params.url !== undefined);
       if (params.name !== undefined) requireValue(plainText(params.name, undefined, false) && params.name.trim().length > 0);
       const url = params.url === undefined ? undefined : sourceURL(params.url);
       requireValue(url === undefined || catalogApi.find(params.installationId).origin.kind === 'network');
+      const suppressOutbox = params.suppressOutbox === true;
       return locked(params.installationId, signal, async () => {
         await catalogApi.edit(params.installationId, target => {
           if (params.name !== undefined) target.name = params.name.trim();
           if (url !== undefined) target.origin = { kind: 'network', url };
-        });
+        }, { suppressOutbox });
         return { item: catalogApi.view(catalogApi.find(params.installationId)) };
       });
     }),
-    'music.script.sources.update': business(['installationId', 'sourceRevision'], ['installationId'], importer.updateSource),
-    'music.script.sources.rollback': business(['installationId'], undefined, (params, signal) => {
+    'music.script.sources.update': business(['installationId', 'sourceRevision', 'suppressOutbox'], ['installationId'], importer.updateSource),
+    'music.script.sources.rollback': business(['installationId', 'suppressOutbox'], ['installationId'], (params, signal) => {
       installation(params.installationId);
+      requireValue(params.suppressOutbox === undefined || typeof params.suppressOutbox === 'boolean', 'INVALID_REQUEST');
+      const suppressOutbox = params.suppressOutbox === true;
       const item = catalogApi.find(params.installationId);
       requireValue(item.previous, 'ROLLBACK_UNAVAILABLE');
       interrupt(params.installationId);
       return locked(params.installationId, signal, scoped => {
         const current = catalogApi.find(params.installationId);
         requireValue(current.previous, 'ROLLBACK_UNAVAILABLE');
-        return invoker.replace(current.id, current.previous, current.current, scoped);
+        return invoker.replace(current.id, current.previous, current.current, scoped, { suppressOutbox });
       });
     }),
-    'music.script.sources.enable': business(['installationId'], undefined, (params, signal) => {
+    'music.script.sources.enable': business(['installationId', 'suppressOutbox'], ['installationId'], (params, signal) => {
       installation(params.installationId);
+      requireValue(params.suppressOutbox === undefined || typeof params.suppressOutbox === 'boolean', 'INVALID_REQUEST');
+      const suppressOutbox = params.suppressOutbox === true;
       catalogApi.find(params.installationId);
       return locked(params.installationId, signal, async scoped => {
         const item = catalogApi.find(params.installationId);
@@ -308,7 +315,7 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
             const declared = catalogApi.declaredOf(record);
             if (target.enabled && catalogApi.sameDeclaration(target.declared, declared)) return false;
             target.enabled = true; target.declared = declared;
-          });
+          }, { suppressOutbox });
           observations.set(item.id, host.observe(item.id));
           await endEngineUse(item.id);
         } catch (error) {
@@ -318,8 +325,10 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
         return { item: catalogApi.view(catalogApi.find(item.id)) };
       });
     }),
-    'music.script.sources.disable': business(['installationId'], undefined, (params, signal) => {
+    'music.script.sources.disable': business(['installationId', 'suppressOutbox'], ['installationId'], (params, signal) => {
       installation(params.installationId);
+      requireValue(params.suppressOutbox === undefined || typeof params.suppressOutbox === 'boolean', 'INVALID_REQUEST');
+      const suppressOutbox = params.suppressOutbox === true;
       const admitted = catalogApi.find(params.installationId);
       interrupt(params.installationId);
       if (admitted.enabled) failures.set(admitted.id, { contentHash: admitted.current.contentHash, code: 'SOURCE_DISABLED' });
@@ -328,15 +337,17 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
         sources.remove(item.id); observations.delete(item.id);
         let cleanupFailure;
         try { await retire(item.id); } catch (error) { cleanupFailure = error; }
-        await catalogApi.edit(item.id, target => { if (!target.enabled) return false; target.enabled = false; });
+        await catalogApi.edit(item.id, target => { if (!target.enabled) return false; target.enabled = false; }, { suppressOutbox });
         requireValue(!cleanupFailure && !live(item.id), 'SCRIPT_CLEANUP');
         cleanup(item.id);
         failures.delete(item.id);
         return { item: catalogApi.view(catalogApi.find(item.id)) };
       });
     }),
-    'music.script.sources.remove': business(['installationId'], undefined, (params, signal) => {
+    'music.script.sources.remove': business(['installationId', 'suppressOutbox'], ['installationId'], (params, signal) => {
       installation(params.installationId);
+      requireValue(params.suppressOutbox === undefined || typeof params.suppressOutbox === 'boolean', 'INVALID_REQUEST');
+      const suppressOutbox = params.suppressOutbox === true;
       const admitted = catalogApi.find(params.installationId);
       interrupt(params.installationId);
       if (admitted.enabled) failures.set(admitted.id, { contentHash: admitted.current.contentHash, code: 'SOURCE_DISABLED' });
@@ -345,7 +356,7 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
         sources.remove(item.id); observations.delete(item.id);
         let cleanupFailure;
         try { await retire(item.id); } catch (error) { cleanupFailure = error; }
-        await catalogApi.commit(next => { next.installations = next.installations.filter(entry => entry?.id !== item.id); });
+        await catalogApi.commit(next => { next.installations = next.installations.filter(entry => entry?.id !== item.id); }, { suppressOutbox });
         failures.delete(item.id); catalogApi.collect();
         requireValue(!cleanupFailure && !live(item.id), 'SCRIPT_CLEANUP');
         cleanup(item.id);

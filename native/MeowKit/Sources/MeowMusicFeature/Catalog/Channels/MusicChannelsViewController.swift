@@ -8,8 +8,9 @@ import MeowUI
 
 @MainActor
 public final class MusicChannelsViewController: MusicPageViewController, UIPageViewControllerDataSource,
-    UIPageViewControllerDelegate, PrimaryPageHeaderConfiguring
+    UIPageViewControllerDelegate, PrimaryPageHeaderConfiguring, MusicHandoffEligiblePage
 {
+    public var isMusicHandoffEligible: Bool { true }
     let catalog: MusicCatalogService
     let preferences: MusicPreferencesService
     let recommendations: MusicRecommendationService

@@ -4,6 +4,7 @@ import MeowJSON
 import MeowDebug
 import MeowMusicPlatform
 import MeowRuntime
+import MeowStorage
 
 private struct MusicScriptTransport: Sendable {
     let connection: RuntimeHTTPClient
@@ -36,6 +37,7 @@ private extension RuntimeValue {
 /// Thin adapter of music.script.v3. The shared module owns installations,
 /// source bytes, checks and request-bound guest storage under the App data root.
 public actor NativeMusicScriptService {
+    private let dataDatabase: SQLiteDatabase?
     private let connect: @Sendable () async throws -> RuntimeHTTPClient
     private var connection: RuntimeHTTPClient?
     private var connecting: Task<RuntimeHTTPClient, Error>?
@@ -50,8 +52,27 @@ public actor NativeMusicScriptService {
     }
     private var pending: [UUID: Work] = [:]
 
-    public init(connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) {
+    public init(dataDatabase: SQLiteDatabase? = nil, connection: @escaping @Sendable () async throws -> RuntimeHTTPClient) {
+        self.dataDatabase = dataDatabase
         connect = connection
+    }
+
+    private func isNetworkInstallation(_ installationID: String) async -> Bool {
+        guard let dataDatabase else { return false }
+        return (try? await dataDatabase.read { db in
+            try db.queryOne(
+                "SELECT origin_kind FROM music_script_installations WHERE installation_id = ?",
+                [.text(installationID)],
+                map: { try $0.text(0) }
+            ) == "network"
+        }) ?? false
+    }
+
+    private func notifyOutboxIfNetwork(_ installationID: String, suppressed: Bool) async {
+        guard !suppressed else { return }
+        if await isNetworkInstallation(installationID) {
+            SyncOutboxWriter.notifyReady(domain: "music_sources")
+        }
     }
 
     /// App assembly starts the borrower explicitly; subsequent calls automatically
@@ -173,45 +194,69 @@ public actor NativeMusicScriptService {
         }
     }
     public func importScriptSource(_ data: Data, fileName: String) async throws -> MusicScriptSourceItem {
-        try await perform { service in
+        let suppressed = SQLiteSyncOutboxSuppression.isActive
+        let item = try await perform { service in
             try await service.upload(data, fileName: fileName, operation: "sources.add",
-                                     installationID: UUID().uuidString.lowercased())
+                                     installationID: UUID().uuidString.lowercased(),
+                                     suppressOutbox: suppressed)
         }
+        await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
+        return item
     }
     private var uploadRevision = 0
 
     private func upload(_ data: Data, fileName: String, operation: String,
-                        installationID: String) async throws -> MusicScriptSourceItem {
+                        installationID: String, suppressOutbox: Bool = false) async throws -> MusicScriptSourceItem {
         uploadRevision += 1
         let revision = uploadRevision
         do {
             try await transport().upload(data, installationID: installationID, revision: revision, basename: fileName)
             try Task.checkCancellation()
-            let result = try await row(operation, ["installationId": .string(installationID),
-                                                   "sourceRevision": .number(Double(revision))])
+            var params: RuntimeObject = [
+                "installationId": .string(installationID),
+                "sourceRevision": .number(Double(revision)),
+            ]
+            if suppressOutbox { params["suppressOutbox"] = .bool(true) }
+            let result = try await row(operation, params)
             return try Self.item(result)
         } catch { throw Self.failure(error) }
     }
     public func downloadScriptSource(from url: URL, installationID: String? = nil, enabled: Bool? = nil) async throws -> MusicScriptSourceItem {
-        try await perform { service in
+        let suppressed = SQLiteSyncOutboxSuppression.isActive
+        let item = try await perform { service in
             var parameters: RuntimeObject = ["url": .string(url.absoluteString)]
             if let installationID, !installationID.isEmpty {
                 parameters["installationId"] = .string(installationID)
             }
             if let enabled { parameters["enabled"] = .bool(enabled) }
+            if suppressed { parameters["suppressOutbox"] = .bool(true) }
             return try Self.item(await service.row("sources.download", parameters))
         }
+        await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
+        return item
     }
     public func setScriptSourceEnabled(_ id: String, enabled: Bool) async throws -> MusicScriptSourceItem {
-        try await perform { service in
-            return try Self.item(await service.row(enabled ? "sources.enable" : "sources.disable", ["installationId": .string(id)]))
+        let suppressed = SQLiteSyncOutboxSuppression.isActive
+        let item = try await perform { service in
+            var parameters: RuntimeObject = ["installationId": .string(id)]
+            if suppressed { parameters["suppressOutbox"] = .bool(true) }
+            return try Self.item(await service.row(enabled ? "sources.enable" : "sources.disable", parameters))
         }
+        await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
+        return item
     }
     public func setOnRemoved(_ handler: (@Sendable (String) async throws -> Void)?) { onRemoved = handler }
     public func removeScriptSource(_ id: String) async throws {
+        let suppressed = SQLiteSyncOutboxSuppression.isActive
+        let wasNetwork = suppressed ? false : await isNetworkInstallation(id)
         try await perform { service in
-            _ = try await service.call("sources.remove", ["installationId": .string(id)])
+            var parameters: RuntimeObject = ["installationId": .string(id)]
+            if suppressed { parameters["suppressOutbox"] = .bool(true) }
+            _ = try await service.call("sources.remove", parameters)
             try await service.onRemoved?(id)
+        }
+        if wasNetwork && !suppressed {
+            SyncOutboxWriter.notifyReady(domain: "music_sources")
         }
     }
     public func scriptSourceDetail(_ id: String) async throws -> MusicScriptSourceDetail {
@@ -222,26 +267,44 @@ public actor NativeMusicScriptService {
         }
     }
     public func editScriptSource(_ id: String, name: String, networkURL: String? = nil) async throws -> MusicScriptSourceItem {
-        try await perform { service in
+        let suppressed = SQLiteSyncOutboxSuppression.isActive
+        let item = try await perform { service in
             var parameters: RuntimeObject = ["installationId": .string(id), "name": .string(name)]
             if let networkURL { parameters["url"] = .string(networkURL) }
+            if suppressed { parameters["suppressOutbox"] = .bool(true) }
             return try Self.item(await service.row("sources.edit", parameters))
         }
+        await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
+        return item
     }
     public func updateScriptSource(_ id: String) async throws -> MusicScriptSourceItem {
-        try await perform { service in
-            return try Self.item(await service.row("sources.update", ["installationId": .string(id)]))
+        let suppressed = SQLiteSyncOutboxSuppression.isActive
+        let item = try await perform { service in
+            var parameters: RuntimeObject = ["installationId": .string(id)]
+            if suppressed { parameters["suppressOutbox"] = .bool(true) }
+            return try Self.item(await service.row("sources.update", parameters))
         }
+        await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
+        return item
     }
     public func updateScriptSource(_ id: String, data: Data, fileName: String) async throws -> MusicScriptSourceItem {
-        try await perform { service in
-            try await service.upload(data, fileName: fileName, operation: "sources.update", installationID: id)
+        let suppressed = SQLiteSyncOutboxSuppression.isActive
+        let item = try await perform { service in
+            try await service.upload(data, fileName: fileName, operation: "sources.update",
+                                     installationID: id, suppressOutbox: suppressed)
         }
+        await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
+        return item
     }
     public func rollbackScriptSource(_ id: String) async throws -> MusicScriptSourceItem {
-        try await perform { service in
-            return try Self.item(await service.row("sources.rollback", ["installationId": .string(id)]))
+        let suppressed = SQLiteSyncOutboxSuppression.isActive
+        let item = try await perform { service in
+            var parameters: RuntimeObject = ["installationId": .string(id)]
+            if suppressed { parameters["suppressOutbox"] = .bool(true) }
+            return try Self.item(await service.row("sources.rollback", parameters))
         }
+        await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
+        return item
     }
     public func checkScriptSource(_ id: String) async throws -> MusicScriptSourceItem {
         try await perform { service in

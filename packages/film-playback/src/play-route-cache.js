@@ -5,10 +5,41 @@ import { isAbsolute } from 'node:path';
 const fault = code => Object.assign(new Error(code), { code });
 const now = () => Date.now();
 
+const MAX_SHARED_ROUTES = 128;
+
 /** Durable upstream playback routes, deliberately separate from process-local loopback URLs. */
 export function createPlayRouteCache(dataRoot, openDatabase) {
-  if (dataRoot === undefined) return { read: async () => undefined, save: async route => route, updateIdentity: async () => {},
-    invalidate: async () => {}, invalidateSource: async () => {}, invalidateAccount: async () => {}, invalidateScope: async () => {}, close: async () => {} };
+  const sharedRoutes = new Map();
+  function readShared(routeKey, sharedRevision, at = now()) {
+    if (!Number.isSafeInteger(sharedRevision) || sharedRevision <= 0) return undefined;
+    const key = `${sharedRevision}\0${routeKey}`;
+    const entry = sharedRoutes.get(key);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= at) {
+      sharedRoutes.delete(key);
+      return undefined;
+    }
+    entry.updatedAt = at;
+    sharedRoutes.delete(key);
+    sharedRoutes.set(key, entry);
+    return entry;
+  }
+  function saveShared(route, sharedRevision) {
+    if (!Number.isSafeInteger(sharedRevision) || sharedRevision <= 0) return route;
+    const at = now();
+    const key = `${sharedRevision}\0${route.routeKey}`;
+    const stored = { ...route, sharedRevision, createdAt: route.createdAt ?? at, updatedAt: at };
+    sharedRoutes.delete(key);
+    sharedRoutes.set(key, stored);
+    while (sharedRoutes.size > MAX_SHARED_ROUTES) {
+      sharedRoutes.delete(sharedRoutes.keys().next().value);
+    }
+    return stored;
+  }
+  function invalidateShared() { sharedRoutes.clear(); }
+
+  if (dataRoot === undefined) return { read: async () => undefined, save: async route => route, readShared, saveShared, invalidateShared, updateIdentity: async () => {},
+    invalidate: async () => { invalidateShared(); }, invalidateSource: async () => { invalidateShared(); }, invalidateAccount: async () => { invalidateShared(); }, invalidateScope: async () => { invalidateShared(); }, close: async () => { invalidateShared(); } };
   if (typeof dataRoot !== 'string' || !isAbsolute(dataRoot)) throw fault('STORAGE_ERROR');
   const database = openDatabase(dataRoot, { role: 'cache' });
   const ready = database.execute('DELETE FROM film_play_routes WHERE expires_at_ms<=?', [now()]);
@@ -78,16 +109,29 @@ export function createPlayRouteCache(dataRoot, openDatabase) {
     await database.execute('UPDATE film_play_routes SET entity_id=?,probe_content_type=?,probe_total_bytes=?,probe_accept_ranges=?,updated_at_ms=? WHERE route_key=?',
       [entityId, probeMeta?.contentType ?? '', probeMeta?.totalBytes ?? null, probeMeta?.acceptRanges ? 1 : 0, now(), routeKey]);
   }
-  async function invalidate(routeKey) { check(); await database.execute('DELETE FROM film_play_routes WHERE route_key=?', [routeKey]); }
-  async function invalidateSource(sourceKey) { check(); await database.execute('DELETE FROM film_play_routes WHERE source_key=?', [sourceKey]); }
+  async function invalidate(routeKey) {
+    check();
+    for (const key of [...sharedRoutes.keys()]) {
+      if (key.endsWith(`\0${routeKey}`)) sharedRoutes.delete(key);
+    }
+    await database.execute('DELETE FROM film_play_routes WHERE route_key=?', [routeKey]);
+  }
+  async function invalidateSource(sourceKey) {
+    check();
+    for (const [key, entry] of [...sharedRoutes.entries()]) {
+      if (entry.sourceKey === sourceKey) sharedRoutes.delete(key);
+    }
+    await database.execute('DELETE FROM film_play_routes WHERE source_key=?', [sourceKey]);
+  }
   async function invalidateScope(scope) {
     check();
     if (typeof scope === 'string') {
       if (['pan', 'baidu', 'quark', 'uc', 'tianyi', 'yidong'].includes(scope)) return invalidateAccount();
-      if (scope === 'source') return database.execute("DELETE FROM film_play_routes WHERE source_engine='cat'", []);
+      if (scope === 'source') { invalidateShared(); return database.execute("DELETE FROM film_play_routes WHERE source_engine='cat'", []); }
       return invalidateSource(scope);
     }
     if (!['source', 'script-account'].includes(scope?.kind)) return;
+    invalidateShared();
     const columns = [
       ['source_engine', scope.kind === 'script-account' ? 'cat' : scope.engine],
       ['installation_id', scope.installationId],
@@ -96,13 +140,18 @@ export function createPlayRouteCache(dataRoot, openDatabase) {
     const where = columns.map(([column]) => column + '=?').join(' AND ');
     await database.execute('DELETE FROM film_play_routes' + (where ? ' WHERE ' + where : ''), columns.map(([, value]) => value));
   }
-  async function invalidateAccount() { check(); await database.execute("DELETE FROM film_play_routes WHERE account_revision<>''", []); }
+  async function invalidateAccount() {
+    check();
+    invalidateShared();
+    await database.execute("DELETE FROM film_play_routes WHERE account_revision<>''", []);
+  }
   async function close() {
     if (closing) return closing;
+    invalidateShared();
     closing = Promise.resolve().then(() => database.close()).finally(() => { closed = true; });
     return closing;
   }
-  return { ready, read, save, updateIdentity, invalidate, invalidateSource, invalidateAccount, invalidateScope, close };
+  return { ready, read, save, readShared, saveShared, invalidateShared, updateIdentity, invalidate, invalidateSource, invalidateAccount, invalidateScope, close };
 }
 
 export function playRouteKey(source, candidate, accountRevision = '') {

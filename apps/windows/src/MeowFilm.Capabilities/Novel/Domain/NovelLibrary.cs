@@ -257,6 +257,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
             }, ct);
             if (result.Changed)
             {
+                SyncOutboxHelper.NotifyCommitted("novel_book", id);
                 if (entries is not null)
                 {
                     var removed = result.RemovedIds.Length > 0 ? result.RemovedIds.ToHashSet(StringComparer.Ordinal) : null;
@@ -338,15 +339,23 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         {
             var result = await database.WriteAsync(db =>
             {
+                var deletedIds = db.Query("SELECT book_id FROM novel_books WHERE on_shelf = 0", r => r.GetString(0));
+                var updatedIds = db.Query("SELECT p.book_id FROM novel_progress p INNER JOIN novel_books b ON b.book_id = p.book_id WHERE b.on_shelf = 1", r => r.GetString(0));
                 int deletedProgress = db.Execute("DELETE FROM novel_progress");
                 int deletedBooks = db.Execute("DELETE FROM novel_books WHERE on_shelf = 0");
                 bool any = deletedProgress > 0 || deletedBooks > 0;
-                if (any) db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                if (any)
+                {
+                    foreach (var bookId in deletedIds) SyncOutboxHelper.EnqueueInTransaction(db, "novel_book", bookId, "delete", availableAtMs: 0);
+                    foreach (var bookId in updatedIds) SyncOutboxHelper.EnqueueInTransaction(db, "novel_book", bookId, "upsert", availableAtMs: 0);
+                    db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                }
                 var (records, _, _) = NovelLibraryStore.LoadAll(db);
                 return (Changed: any, Entries: records.Select(FromRecord).ToArray());
             }, ct);
             if (result.Changed)
             {
+                SyncOutboxHelper.NotifyCommitted("novel_book", "");
                 entries = result.Entries;
                 Changed?.Invoke(this, new NovelLibraryChangeEventArgs(entries: true));
             }
@@ -414,7 +423,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                     if (!appearancePending) return;
                     snapshot = Appearance;
                 }
-                await database.WriteAsync(db =>
+                bool appearanceWritten = await database.WriteAsync(db =>
                 {
                     var current = NovelLibraryStore.ReadAppearance(db) ?? new NovelAppearance();
                     if (Equals(current, snapshot)) return false;
@@ -422,6 +431,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                     db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
                     return true;
                 }, CancellationToken.None);
+                if (appearanceWritten) SyncOutboxHelper.NotifyCommitted("novel_settings", "singleton");
                 lock (appearanceGate)
                 {
                     // A completed write never replaces a newer preview.
@@ -454,7 +464,171 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                 return true;
             }, ct);
             this.rules = values;
-            if (changed) { rulesRevision++; Changed?.Invoke(this, new NovelLibraryChangeEventArgs(rules: true)); }
+            if (changed)
+            {
+                SyncOutboxHelper.NotifyCommitted("novel_settings", "singleton");
+                rulesRevision++;
+                Changed?.Invoke(this, new NovelLibraryChangeEventArgs(rules: true));
+            }
+            return true;
+        }
+        finally { serial.Release(); }
+    }, token);
+
+    /// <summary>G6-fix2 explicit release after awaiting SaveProgress on leave/deactivate.</summary>
+    public async Task ReleaseReadingOutboxAsync(string? bookId, CancellationToken token = default)
+    {
+        if (string.IsNullOrEmpty(bookId)) return;
+        await SyncOutboxHelper.ReleasePendingThrottleAsync(database, "novel_book", bookId, token).ConfigureAwait(false);
+        SyncOutboxHelper.NotifyCommitted("novel_book", bookId);
+    }
+
+    /// <summary>Reloads in-memory library state after remote sync writes under isApplyingRemote.</summary>
+    public Task ReloadAfterSyncAsync(CancellationToken token = default) => work.Run(async ct =>
+    {
+        await serial.WaitAsync(ct);
+        try
+        {
+            var (loadedRecords, loadedAppearance, loadedRules) = await database.ReadSnapshotAsync(NovelLibraryStore.LoadAll, ct);
+            entries = loadedRecords.Select(FromRecord).ToArray();
+            lock (appearanceGate) { appearance = loadedAppearance; readingAppearance = null; appearancePending = false; }
+            rules = loadedRules; rulesRevision++;
+            initialized = true;
+            Changed?.Invoke(this, new NovelLibraryChangeEventArgs(entries: true, appearance: true, rules: true));
+            return true;
+        }
+        finally { serial.Release(); }
+    }, token);
+
+    /// <summary>Applies a remote novel_book sync record (shelf, reading progress, and variables) under isApplyingRemote.</summary>
+    public Task ApplyRemoteBookAsync(string bookId, JsonElement? payload, bool deleted, long afterSeq = 0, bool forceOverwrite = false, CancellationToken token = default) => work.Run(async ct =>
+    {
+        await serial.WaitAsync(ct);
+        try
+        {
+            if (!initialized) await LoadAsync(ct);
+            var result = await database.WriteAsync(db =>
+            {
+                if (!forceOverwrite && SyncOutboxHelper.HasNewerOutboxInTransaction(db, "novel_book", bookId, afterSeq))
+                    return (Changed: false, Entries: entries);
+
+                var currentRec = NovelLibraryStore.FindEntry(db, bookId);
+                var current = currentRec is null ? null : FromRecord(currentRec);
+
+                if (deleted || payload is not { ValueKind: JsonValueKind.Object } obj)
+                {
+                    if (current is null) return (Changed: false, Entries: entries);
+                    bool removed = NovelLibraryStore.DeleteEntry(db, bookId);
+                    if (!removed) return (Changed: false, Entries: entries);
+                    db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                    var (allAfterDel, _, _) = NovelLibraryStore.LoadAll(db);
+                    return (Changed: true, Entries: allAfterDel.Select(FromRecord).ToArray());
+                }
+
+                string Str(string k, string fb = "") => obj.TryGetProperty(k, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString()! : fb;
+                string instId = Str("installationId", current?.Book.InstallationId ?? "");
+                string bookUrl = Str("bookUrl", current?.Book.BookUrl ?? "");
+                if (instId.Length == 0 || bookUrl.Length == 0) return (Changed: false, Entries: entries);
+
+                long rev = obj.TryGetProperty("revision", out var rp) && rp.ValueKind == JsonValueKind.Number && rp.TryGetInt64(out long r) && r > 0
+                    ? r : Math.Max(1L, current?.Book.Revision ?? 1L);
+                string identityKey = Str("identityKey", current?.IdentityKey ?? "");
+                bool onShelf = obj.TryGetProperty("onShelf", out var os) && os.ValueKind == JsonValueKind.True;
+                DateTimeOffset? addedAt = obj.TryGetProperty("addedAtMs", out var aa) && aa.ValueKind == JsonValueKind.Number && aa.TryGetInt64(out long aMs) && aMs > 0
+                    ? DateTimeOffset.FromUnixTimeMilliseconds(aMs) : current?.AddedAt;
+                DateTimeOffset? pinnedAt = obj.TryGetProperty("pinnedAtMs", out var pa) && pa.ValueKind == JsonValueKind.Number && pa.TryGetInt64(out long pMs) && pMs > 0
+                    ? DateTimeOffset.FromUnixTimeMilliseconds(pMs) : null;
+
+                // Section 3 #10: absent or null progress MUST clear novel_progress row!
+                NovelAnchor? anchor = null;
+                DateTimeOffset? readAt = null;
+                if (obj.TryGetProperty("progress", out var prog) && prog.ValueKind == JsonValueKind.Object)
+                {
+                    string chUrl = prog.TryGetProperty("chapterUrl", out var cu) && cu.ValueKind == JsonValueKind.String ? cu.GetString()! : "";
+                    string chTitle = prog.TryGetProperty("chapterTitle", out var ctp) && ctp.ValueKind == JsonValueKind.String ? ctp.GetString()! : "";
+                    int chIdx = prog.TryGetProperty("chapterIndex", out var ci) && ci.ValueKind == JsonValueKind.Number && ci.TryGetInt32(out int ciVal) && ciVal >= 0 ? ciVal : 0;
+                    int blkIdx = prog.TryGetProperty("blockIndex", out var bi) && bi.ValueKind == JsonValueKind.Number && bi.TryGetInt32(out int biVal) && biVal >= 0 ? biVal : 0;
+                    int utf16 = prog.TryGetProperty("utf16Offset", out var uo) && uo.ValueKind == JsonValueKind.Number && uo.TryGetInt32(out int uoVal) && uoVal >= 0 ? uoVal : 0;
+                    double ratio = prog.TryGetProperty("ratio", out var rt) && rt.ValueKind == JsonValueKind.Number && rt.TryGetDouble(out double rtVal) && double.IsFinite(rtVal) ? Math.Clamp(rtVal, 0, 1) : 0;
+                    long readMs = prog.TryGetProperty("readAtMs", out var rm) && rm.ValueKind == JsonValueKind.Number && rm.TryGetInt64(out long rmVal) && rmVal > 0 ? rmVal : 0;
+                    if (chUrl.Length > 0 && readMs > 0)
+                    {
+                        anchor = new NovelAnchor(chUrl, chTitle, chIdx, blkIdx, utf16, ratio);
+                        readAt = DateTimeOffset.FromUnixTimeMilliseconds(readMs);
+                    }
+                }
+
+                if (!onShelf && readAt is null)
+                {
+                    if (current is null) return (Changed: false, Entries: entries);
+                    bool removed = NovelLibraryStore.DeleteEntry(db, bookId);
+                    if (!removed) return (Changed: false, Entries: entries);
+                    db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                    var (allAfterDel, _, _) = NovelLibraryStore.LoadAll(db);
+                    return (Changed: true, Entries: allAfterDel.Select(FromRecord).ToArray());
+                }
+
+                // Section 3 #10: absent or null variables MUST clear novel_book_variables rows!
+                JsonElement bookData = obj.TryGetProperty("variables", out var varsEl) && varsEl.ValueKind == JsonValueKind.Object
+                    ? varsEl.Clone()
+                    : default;
+
+                var book = new NovelBook(
+                    instId, rev, bookUrl,
+                    Str("name", current?.Book.Name ?? ""),
+                    Str("author", current?.Book.Author ?? ""),
+                    Str("coverUrl", current?.Book.CoverUrl ?? ""),
+                    Str("intro", current?.Book.Intro ?? ""),
+                    Str("tocUrl", current?.Book.TocUrl ?? ""),
+                    Str("latestChapterTitle", current?.Book.LatestChapterTitle ?? ""),
+                    bookData);
+                int chapterCount = obj.TryGetProperty("chapterCount", out var cc) && cc.ValueKind == JsonValueKind.Number && cc.TryGetInt32(out int ccVal) && ccVal >= 0
+                    ? ccVal : (current?.ChapterCount ?? 0);
+                var nextEntry = new NovelEntry(bookId, identityKey, book, onShelf, addedAt, pinnedAt, readAt, anchor, chapterCount, current?.ContentSignature ?? "");
+
+                NovelLibraryStore.UpsertEntry(db, ToRecord(nextEntry));
+                db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                var (allRecords, _, _) = NovelLibraryStore.LoadAll(db);
+                return (Changed: true, Entries: allRecords.Select(FromRecord).ToArray());
+            }, ct);
+
+            if (result.Changed)
+            {
+                entries = result.Entries;
+                Changed?.Invoke(this, new NovelLibraryChangeEventArgs(entries: true, changedBookIds: [bookId]));
+            }
+            return true;
+        }
+        finally { serial.Release(); }
+    }, token);
+
+    /// <summary>Prunes non-dirty novel books missing from a fullReplace remote snapshot.</summary>
+    public Task PruneMissingRemoteBooksAsync(IReadOnlySet<string> keepIds, bool respectDirty = true, CancellationToken token = default) => work.Run(async ct =>
+    {
+        await serial.WaitAsync(ct);
+        try
+        {
+            var result = await database.WriteAsync(db =>
+            {
+                var dirty = respectDirty
+                    ? db.Query("SELECT DISTINCT entity_key FROM sync_outbox_events WHERE domain='novel_book'", r => r.GetString(0)).ToHashSet(StringComparer.Ordinal)
+                    : new HashSet<string>(StringComparer.Ordinal);
+                var existing = db.Query("SELECT book_id FROM novel_books", r => r.GetString(0));
+                bool any = false;
+                foreach (var id in existing)
+                {
+                    if (keepIds.Contains(id) || dirty.Contains(id)) continue;
+                    if (db.Execute("DELETE FROM novel_books WHERE book_id=$id", ("$id", id)) > 0) any = true;
+                }
+                if (any) db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                var (records, _, _) = NovelLibraryStore.LoadAll(db);
+                return (Changed: any, Entries: records.Select(FromRecord).ToArray());
+            }, ct);
+            if (result.Changed)
+            {
+                entries = result.Entries;
+                Changed?.Invoke(this, new NovelLibraryChangeEventArgs(entries: true));
+            }
             return true;
         }
         finally { serial.Release(); }

@@ -48,12 +48,12 @@ internal static class FilmMetadataSettingsStore
         IStorageDatabase database,
         Func<FilmMetadataSettings, FilmMetadataSettings> update,
         CancellationToken token, long? expectedRevision = null) =>
-        database.WriteAsync(db =>
+        database.WriteAsync<(FilmMetadataSettings Settings, bool Changed)>(db =>
         {
             var expected = expectedRevision is { } revision ? new StorageRevision(revision) : db.Revision(TmdbOwner);
             var current = ReadTmdb(db) ?? TmdbDefaults;
             var next = update(current);
-            if (current == next) return (current, false);
+            if (current == next) return (Settings: current, Changed: false);
             db.Execute("""
                 INSERT INTO tmdb_settings(
                     singleton,api_base,image_base,api_key,access_token,language,region,include_adult,row_revision)
@@ -76,8 +76,13 @@ internal static class FilmMetadataSettingsStore
                 ("$region", next.Region),
                 ("$includeAdult", next.IncludeAdult));
             db.CommitRevision(TmdbOwner, expected);
-            return (next, true);
-        }, token);
+            SyncOutboxHelper.EnqueueInTransaction(db, "film_scraper", "singleton", "upsert");
+            return (Settings: next, Changed: true);
+        }, token).ContinueWith(t =>
+        {
+            if (t.IsCompletedSuccessfully && t.Result.Changed) SyncOutboxHelper.NotifyCommitted("film_scraper", "singleton");
+            return t.GetAwaiter().GetResult();
+        }, TaskContinuationOptions.ExecuteSynchronously);
 
     internal static FilmDoubanSettings? ReadDouban(DatabaseSession db) =>
         db.TryQuerySingle("""
@@ -102,12 +107,12 @@ internal static class FilmMetadataSettingsStore
         IStorageDatabase database,
         Func<FilmDoubanSettings, FilmDoubanSettings> update,
         CancellationToken token, long? expectedRevision = null) =>
-        database.WriteAsync(db =>
+        database.WriteAsync<(FilmDoubanSettings Settings, bool Changed)>(db =>
         {
             var expected = expectedRevision is { } revision ? new StorageRevision(revision) : db.Revision(DoubanOwner);
             var current = ReadDouban(db) ?? DoubanDefaults;
             var next = update(current);
-            if (current == next) return (current, false);
+            if (current == next) return (Settings: current, Changed: false);
             db.Execute("""
                 INSERT INTO douban_settings(
                     singleton,api_base,search_base,image_base,api_proxy,image_proxy,cookie,row_revision)
@@ -128,6 +133,11 @@ internal static class FilmMetadataSettingsStore
                 ("$imageProxy", next.ImageProxy),
                 ("$cookie", next.Cookie));
             db.CommitRevision(DoubanOwner, expected);
-            return (next, true);
-        }, token);
+            SyncOutboxHelper.EnqueueInTransaction(db, "film_scraper", "singleton", "upsert");
+            return (Settings: next, Changed: true);
+        }, token).ContinueWith(t =>
+        {
+            if (t.IsCompletedSuccessfully && t.Result.Changed) SyncOutboxHelper.NotifyCommitted("film_scraper", "singleton");
+            return t.GetAwaiter().GetResult();
+        }, TaskContinuationOptions.ExecuteSynchronously);
 }

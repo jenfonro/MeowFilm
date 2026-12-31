@@ -130,6 +130,17 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
         }, token).ConfigureAwait(false);
     }
 
+    internal async Task ClearSharedPrefixAsync(string? platform, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        string pattern = string.IsNullOrEmpty(platform) ? "shared:%" : $"shared:{platform}:%";
+        await database.WriteAsync(db =>
+        {
+            db.Execute("DELETE FROM windows_music_playback_sources WHERE account_scope LIKE $pattern", ("$pattern", pattern));
+            return true;
+        }, token).ConfigureAwait(false);
+    }
+
     internal async Task<(int EntryCount, long StoredBytes, int MaximumBytes)> GetStatsAsync(CancellationToken token = default)
     {
         var row = await database.ReadAsync(

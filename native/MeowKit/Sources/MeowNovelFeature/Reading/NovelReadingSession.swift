@@ -743,8 +743,21 @@ public final class NovelReadingSession: ObservableObject {
         }
     }
     public func flush() async {
-        savePosition()
-        if let task = positionSave { await task.value }
+        var succeeded = true
+        while positionDirty || positionSave != nil {
+            if positionSave == nil {
+                savePosition()
+            }
+            guard let task = positionSave else { break }
+            let ok = await task.value
+            if !ok {
+                succeeded = false
+                break
+            }
+        }
+        if succeeded && !book.id.isEmpty {
+            await feature.library.releasePendingProgressOutbox(bookID: book.id)
+        }
     }
     public func pauseAutomatic() { automatic = false; savePosition() }
     public func suspend() {

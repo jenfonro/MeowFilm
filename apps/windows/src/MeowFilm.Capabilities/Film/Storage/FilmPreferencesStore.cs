@@ -76,6 +76,7 @@ internal static class FilmPreferencesStore
             WriteList(db, "siteCleanKeywords", current?.SiteCleanKeywords, next.SiteCleanKeywords);
 
             db.CommitRevision(Owner, expected);
+            SyncOutboxHelper.EnqueueInTransaction(db, "film_preferences", "singleton", "upsert");
             return (next, true);
         }, token);
 

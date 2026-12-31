@@ -394,7 +394,7 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
     {
         long next = library.NextId;
         var created = new MusicCollectionRecord(
-            "playlist:" + next, name, "playlist", 0, false, false, false, [], [],
+            "playlist:" + Guid.NewGuid().ToString("D"), name, "playlist", 0, false, false, false, [], [],
             new Dictionary<string, MusicCollectionIntentRecord>(StringComparer.Ordinal));
         library = library with
         {

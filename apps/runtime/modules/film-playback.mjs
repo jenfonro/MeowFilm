@@ -18,11 +18,11 @@ import {
 import { tmdbQuery } from './metadata/tmdb-query.mjs';
 
 /** App-owned business module, borrowing already-assembled provider owners. */
-export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, debug }) {
+export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, debug, syncHooks = null }) {
   requireValue(object(providers) && ['cat', 'pan', 'tmdb', 'douban'].every(id => providers[id]));
   const providerPorts = Object.freeze(providers);
   const cache = createPlaybackCache();
-  const library = createPlaybackLibrary({ dataRoot, openDatabase });
+  const library = createPlaybackLibrary({ dataRoot, openDatabase, syncHooks });
   const sourceRegistry = createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase });
   const catalog = createFilmCatalog();
   const streamCleaner = createStreamCleaner({ debug });
@@ -30,7 +30,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
   const rules = createFilmRulesService({ dataRoot, openDatabase, debug });
   const search = createFilmSearchService({ data, rules, catalog, sourceRegistry, dataRoot, openDatabase, debug });
   const moduleReady = Promise.all([library.ready, sourceRegistry.ready, data.playRoutes.ready, search.ready]);
-  const service = createPlaybackService({ data, library, streamCleaner, rules, sourceRegistry, catalog, debug });
+  const service = createPlaybackService({ data, library, streamCleaner, rules, sourceRegistry, catalog, debug, syncHooks });
   const spec = contracts.film;
   let closed = false, closing;
 
@@ -55,6 +55,9 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
   subscriptions.push(providerPorts.pan.accounts.subscribe(event => {
     if (event.kind === 'account-changed') return trackInvalidation(invalidate(event.provider));
   }));
+  if (syncHooks?.subscribeSharedPan) {
+    subscriptions.push(syncHooks.subscribeSharedPan(() => trackInvalidation(invalidate('pan'))));
+  }
   subscriptions.push(providerPorts.tmdb.onStateChanged(() => trackInvalidation(observeProviderChange('tmdb', undefined, { succeeded: true }))));
   subscriptions.push(providerPorts.douban.onStateChanged(() => trackInvalidation(observeProviderChange('douban', undefined, { succeeded: true }))));
 

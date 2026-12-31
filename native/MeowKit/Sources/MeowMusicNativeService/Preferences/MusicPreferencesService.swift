@@ -3,6 +3,7 @@ import Foundation
 import MeowContracts
 import MeowJSON
 import MeowMusicPlatform
+import MeowRuntime
 import MeowStorage
 import Synchronization
 
@@ -187,12 +188,14 @@ public final class MusicPreferencesService: Sendable {
     public func updatePlaybackPreferences(_ change: MusicSettingsChange) async throws -> MusicPlaybackPreferences {
         let value = try await dataDatabase.transaction { [self] db in try applyPlaybackChange(db, change: change) }
         cache(value)
+        SyncOutboxWriter.notifyReady(domain: "music_settings")
         return value
     }
 
     func updatePlaybackPreferencesSync(_ change: MusicSettingsChange) throws -> MusicPlaybackPreferences {
         let value = try dataDatabase.transactionSync { db in try applyPlaybackChange(db, change: change) }
         cache(value)
+        SyncOutboxWriter.notifyReady(domain: "music_settings")
         return value
     }
 
@@ -229,6 +232,7 @@ public final class MusicPreferencesService: Sendable {
                                ("officialEnabled", change.officialSources?.map(\.rawValue))] {
             if let values { try Self.writeList(db, scope: scope, kind: kind, values: values) }
         }
+        try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
         return try readPlayback(db)
     }
 
@@ -263,6 +267,7 @@ public final class MusicPreferencesService: Sendable {
             let invalidate = homeSourceInvalidation.withLock { $0 }
             try await invalidate?()
             notifyChanged()
+            SyncOutboxWriter.notifyReady(domain: "music_settings")
         }
         return value
     }
@@ -273,6 +278,7 @@ public final class MusicPreferencesService: Sendable {
         try db.execute("INSERT OR IGNORE INTO music_catalog_source(scope) VALUES(?)", [.text(scope)])
         guard try db.execute("UPDATE music_catalog_source SET platform=?,revision=revision+1 WHERE scope=? AND revision=?",
             [.text(platform.rawValue), .text(scope), .integer(ifRevision)]) == 1 else { throw MusicServiceError.staleRevision }
+        try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
         return try readHomeSelection(db)
     }
 
@@ -310,6 +316,7 @@ public final class MusicPreferencesService: Sendable {
         cache(result)
         if change.platforms != nil || change.enabledPlatforms != nil { try await songs.reprojectArtwork(metadataPolicy: result) }
         notifyChanged()
+        SyncOutboxWriter.notifyReady(domain: "music_settings")
         return result
     }
 
@@ -327,6 +334,7 @@ public final class MusicPreferencesService: Sendable {
         if let enabled = change.enabledPlatforms {
             try Self.writeList(db, scope: scope, kind: "metadataEnabled", values: MusicPlatformID.allCases.filter(enabled.contains).map(\.rawValue))
         }
+        try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
         return try Self.readMetadata(db, scope: scope)
     }
 
@@ -353,7 +361,9 @@ public final class MusicPreferencesService: Sendable {
     }
 
     public func updateSearchPreferences(_ value: MusicSearchPreferences, expectedRevision: Int) async throws -> MusicSearchPreferencesSnapshot {
-        try await dataDatabase.transaction { [self] db in try applySearch(db, value: value, expectedRevision: expectedRevision) }
+        let result = try await dataDatabase.transaction { [self] db in try applySearch(db, value: value, expectedRevision: expectedRevision) }
+        SyncOutboxWriter.notifyReady(domain: "music_settings")
+        return result
     }
 
     private func applySearch(_ db: SQLiteConnection, value: MusicSearchPreferences, expectedRevision: Int) throws -> MusicSearchPreferencesSnapshot {
@@ -384,6 +394,7 @@ public final class MusicPreferencesService: Sendable {
                     [.text(scope), .text(kind), .integer(position), .text(platform.rawValue)])
             }
         }
+        try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
         return .init(preferences: normalized, revision: expectedRevision + 1)
     }
 
@@ -405,17 +416,22 @@ public final class MusicPreferencesService: Sendable {
     }
 
     public func setPlaybackFeedback(platform: MusicAccountPlatform, enabled: Bool, expectedRevision: Int) async throws -> MusicPlaybackFeedbackSettings {
-        try await dataDatabase.transaction { [self] db in try applyFeedback(db, platform: platform, enabled: enabled, expectedRevision: expectedRevision) }
+        let result = try await dataDatabase.transaction { [self] db in try applyFeedback(db, platform: platform, enabled: enabled, expectedRevision: expectedRevision) }
+        SyncOutboxWriter.notifyReady(domain: "music_settings")
+        return result
     }
 
     func setPlaybackFeedbackSync(platform: MusicAccountPlatform, enabled: Bool, expectedRevision: Int) throws -> MusicPlaybackFeedbackSettings {
-        try dataDatabase.transactionSync { db in try applyFeedback(db, platform: platform, enabled: enabled, expectedRevision: expectedRevision) }
+        let result = try dataDatabase.transactionSync { db in try applyFeedback(db, platform: platform, enabled: enabled, expectedRevision: expectedRevision) }
+        SyncOutboxWriter.notifyReady(domain: "music_settings")
+        return result
     }
 
     private func applyFeedback(_ db: SQLiteConnection, platform: MusicAccountPlatform, enabled: Bool, expectedRevision: Int) throws -> MusicPlaybackFeedbackSettings {
         try advanceRevision(db, expected: expectedRevision)
         try db.upsert("music_feedback_platforms", columns: ["scope", "platform", "enabled"],
             values: [.text(scope), .text(platform.rawValue), .bool(enabled)], key: ["scope", "platform"])
+        try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
         return try readFeedback(db)
     }
 

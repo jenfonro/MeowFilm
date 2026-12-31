@@ -29,7 +29,8 @@ public static class AppLauncher
         Func<IReadOnlyList<IDesktopModule>, IReadOnlyList<IDesktopPage>>? createPages = null,
         Func<Task>? stopPlayback = null,
         DebugLaunchOptions? debugOptions = null,
-        Func<AppAppearance, AppClosePreferences, AppMediaControlSettings, AppCachePreferences, IReadOnlyList<IDesktopModule>, IDesktopDataManagement>? createDataManagement = null)
+        Func<AppAppearance, AppClosePreferences, AppMediaControlSettings, AppCachePreferences, IReadOnlyList<IDesktopModule>, IDesktopDataManagement>? createDataManagement = null,
+        Func<IRuntimeClient, IStorageDatabase, IStorageDatabase, IReadOnlyList<IDesktopModule>, IReadOnlyList<IDesktopPage>, IDesktopSyncService>? createSyncService = null)
     {
         var paths = AppDataPaths.Resolve(debugOptions);
         CancellationTokenSource startupCancellation = new();
@@ -232,6 +233,7 @@ public static class AppLauncher
             AppCachePreferences? cachePreferences = null;
             AppSearchHistory? searchHistory = null;
             IDesktopDataManagement? dataManagement = null;
+            IDesktopSyncService? syncService = null;
             var modules = new List<IDesktopModule>();
             IAsyncDisposable? windowAttachment = null;
             ShellWindow? shell = null;
@@ -259,7 +261,7 @@ public static class AppLauncher
                     new(() => runtime?.DisposeAsync() ?? ValueTask.CompletedTask, Retryable: true),
                     new(() => cacheStore?.DisposeAsync() ?? ValueTask.CompletedTask, Retryable: true),
                     new(() => dataStore?.DisposeAsync() ?? ValueTask.CompletedTask, Retryable: true)
-                ], sharedParticipants: new IAsyncDisposable?[] { mediaControls, appearance, closePreferences, dataManagement as IAsyncDisposable, cachePreferences, searchHistory }
+                ], sharedParticipants: new IAsyncDisposable?[] { mediaControls, appearance, closePreferences, dataManagement as IAsyncDisposable, syncService as IAsyncDisposable, cachePreferences, searchHistory }
                     .OfType<IAsyncDisposable>());
             }
             try
@@ -389,7 +391,9 @@ public static class AppLauncher
                         if (!replacing) resetStarted = false;
                     }
                 }
-                shell = new ShellWindow(modules, createPages?.Invoke(modules) ?? [],
+                var pages = createPages?.Invoke(modules) ?? [];
+                syncService = createSyncService?.Invoke(runtime, dataStore, cacheStore, modules, pages);
+                shell = new ShellWindow(modules, pages,
                     () =>
                     {
                         if (resetDrainEntered && !lifecycle.IsReleased)
@@ -405,7 +409,8 @@ public static class AppLauncher
                     },
                     appearance, closePreferences, mediaControls: mediaControls,
                     resetUserData: ResetAsync, dataManagement: dataManagement,
-                    cachePreferences: cachePreferences, artwork: artwork, searchHistory: searchHistory) { Title = AppIdentity.Name };
+                    cachePreferences: cachePreferences, artwork: artwork, searchHistory: searchHistory,
+                    syncService: syncService) { Title = AppIdentity.Name };
                 Volatile.Write(ref activeShell, shell);
                 activeDebugHost = shell.DebugHost;
                 if (DebugLog.IsEnabled)
@@ -486,6 +491,7 @@ public static class AppLauncher
                     try
                     {
                         await RunExitStepAsync("shutdown.artwork_store_error", () => artworkDiskStore?.DisposeAsync().AsTask() ?? Task.CompletedTask);
+                        await RunExitStepAsync("shutdown.sync_service_error", () => (syncService as IAsyncDisposable)?.DisposeAsync().AsTask() ?? Task.CompletedTask);
                         await RunExitStepAsync("shutdown.data_management_error", () => (dataManagement as IAsyncDisposable)?.DisposeAsync().AsTask() ?? Task.CompletedTask);
                         await RunExitStepAsync("shutdown.settings_error", async () => { if (appearance is not null) await appearance.DisposeAsync(); if (mediaControls is not null) await mediaControls.DisposeAsync(); if (closePreferences is not null) await closePreferences.DisposeAsync(); if (cachePreferences is not null) await cachePreferences.DisposeAsync(); if (searchHistory is not null) await searchHistory.DisposeAsync(); });
                         await Task.WhenAll(

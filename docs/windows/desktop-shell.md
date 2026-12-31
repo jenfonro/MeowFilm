@@ -13,6 +13,7 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
   - `Management/` — 虚拟化管理列表基础设施（`ManagementList`、`ManagementListStatus`）
   - `MediaControls/` — 媒体控制设置与全局/应用内快捷键窗口附件
   - `Navigation/` — 导航条目与图标契约（`NavigationItem`、`NavigationIcon`）
+  - `Sync/` — 中性云同步端口（`IDesktopSyncService`、`IMusicHandoffEligibleSurface`）、云同步设置页（`SyncSettingsView`）、管理员用户管理弹窗（`SyncUsersDialogView`）与连接/迁移/导入/切播确认弹窗（`SyncDialogs`）
   - `Shell/` — 按职责分为 4 个子目录：
     - `Shell/Window/` — `DesktopWindow`、`NativeCaption`、`DesktopTrayIcon`、`DesktopTrayIcon.Native`、`DesktopSystemSettings`、`ShellWindowStartupSize`
     - `Shell/Coordinators/` — `ShellModuleCoordinator`（模块与公共页挂载/串行请求/导航历史及恢复）、`ShellSidebarCoordinator`（主导航与分组同步/自定义侧栏）、`ShellInputCoordinator`（快捷键与焦点/指针保护）、`ShellCloseCoordinator`（关闭偏好/托盘/退出编排）、`ShellSearchCoordinator`、`ShellSurfaceCoordinator`（播放器详情与队列的准入/挂载/动画/退休）
@@ -35,7 +36,8 @@ Desktop 只拥有原生 WinUI 3 壳、导航/历史、设置展示、窗口及�
 - Shell 在首次显示前按主显示器整屏物理像素计算默认窗口并换算为 DIP；高 DPI 启动默认尺寸为 `1240×800` DIP，最小可调整尺寸为 `900×580` DIP，均按当前窗口 DPI 约束，不以较小历史值覆盖。`Resize` 将 DIP 交回物理窗口尺寸，`DisplayArea.WorkArea` 和 `AppWindow.Move` 完成首次居中；`WM_GETMINMAXINFO` 约束最小跟踪尺寸。
 - 页头贡献绑定组件持有的展示代次和取消边界。切页、设置、关闭或换源时先撤销旧操作准入、订阅与插槽；卸载时释放这些资源，重新加载读取当前贡献并建立新代次。已访问能力的内容树隐藏保留不延长其页头生命周期，壳按展示切换显式退休页头，不等待内容树卸载；通过不透明位置恢复历史同样经过请求的页头代次边界。源事件在 UI dispatcher 上核对源和代次，切走再返回同一源也拒绝旧事件；同源刷新保留同一插槽实例及其编辑／焦点状态，替换的动作项不能再执行。动作触发页面切换后由页面请求自己的生命周期接管，旧页头令牌和迟到完成不能覆盖新标题、操作或状态。
 - 模块属性通知只按壳实际消费的导航、视图、标题及可选侧栏／沉浸属性调度到 UI 队列；导航仅同步成员，播放器替换仅更新播放器与全局表面准入，当前展示变化才重新呈现壳。普通播放进度、歌曲等业务属性由其绑定消费者处理，不触发壳读取；页头贡献通过 `HeaderChanged` 更新，浮层操作通过 `GlobalSurfaceRequested` 接收。同一展示代次、顺序和动作实例的页头刷新保留动作项与按钮，只更新实际变化的启用态；真正替换／重排动作或退休展示时才更新动作集合，执行时仍检查当前准入。
-- 设置页的标题显示在返回按钮右侧，其内容插槽紧随标题，不使用右侧页头操作区；设置分类共用 `SettingsTabHost` 与 `MeowFilm.SettingsTab`，以单一滑动指示器呈现选中项并随横向滚动标签同步裁剪；二级导航栏保留底部分割线与内容间距，使用 `MeowFilm.SettingsNavigationBar` 的边距及内边距契约；所有普通内容区都直接衔接紧凑页头，不再叠加额外顶距。
+- 设置页的标题显示在返回按钮右侧，其内容插槽紧随标题，不使用右侧页头操作区；设置分类共用 `SettingsTabHost` 与 `MeowFilm.SettingsTab`，以单一滑动指示器呈现选中项并随横向滚动标签同步裁剪；通用设置提供 `appearance`、`sources`、`cache`、`sync`（`SyncSettingsView`）、`data`、`window`、`shortcuts` 分区，数据导出前先弹窗选择是否包含音乐平台账号；二级导航栏保留底部分割线与内容间距，使用 `MeowFilm.SettingsNavigationBar` 的边距及内边距契约；所有普通内容区都直接衔接紧凑页头，不再叠加额外顶距。
+- `ShellWindow` 在冷启动就绪与真实后台/最小化切回前台时通知 `IDesktopSyncService` 触发前景同步，并按 `IMusicHandoffEligibleSurface`（音乐首页、歌单频道及搜索结果全部/单曲/歌单标签）在异步探测前后复核表面可见且无遮挡弹窗，命中对端 10 分钟内活跃播放队列时弹窗询问切换本机续播；同一条对端在播信息按 `(平台, CurrentEntryId, CurrentTrackTitle, CurrentTrackArtist)` 仅消费一次（`consume-once`，不含 `UpdatedAtMs`，切页或 5 分钟心跳续期不重复弹窗，仅对端切新歌、停播重播或切换连接后重新提示，非允许页绝不提前消费）。
 - `DesktopHeaderContribution.Slot` 接受页面自有的 WinUI `FrameworkElement`；`SlotPlacement` 支持 `Automatic`／`Leading`／`Trailing`。自动布局在显示标题时把插槽放在标题后，否则放在右侧动作前。页面可自行组合标签、筛选或多行内容并选择插槽位置，组件不读取页面身份。组件调用方以 `headingFallback` 选择显示标题，普通页面的标题继续只更新窗口及内容无障碍名称，不新增可见标题。设置集成通过 `PageHeaderHost` 访问其标题／插槽，不在窗口保留旧布局名称别名。
 - 搜索框只存在一份。App 装配 `IDesktopSearchPage` 时，壳通过其 `Targets`／`SubmitAsync` 将不透明目标与关键词送到同一公共结果页；页头 `SearchTargetId`／`SearchContextId` 只提供上下文默认值，不含业务分派。仅页面／结果分类变化自动联动目标，普通刷新不覆盖手选；手选不提交、不改输入。未装配公共搜索页的消费者保留原搜索 owner 入口。设置及从设置进入的设置型公共页隐藏并禁用搜索。模块草稿按 owner 与 route/search 隔离；公共搜索页单独保留未提交草稿与 `Query`，播放返回不会把它写入原模块草稿。
 - `IDesktopSearchPage.ContentOwner` 允许应用将 owner 原有视图投影进公共页，进入时从原主宿主解除，`Deactivate` 时归还；没有第二份控件树。该 owner 在公共页内仍可发出其普通内容导航。公共页以 `Destination.PageId` 与模块不透明位置一起进入同一历史序列，返回／前进按历史恢复原页，不另存 origin 或使用返回搜索捷径。具体四分类与影视／音乐编排属于 Capabilities 的[统一结果页](film-search.md)，Desktop 不依赖业务类型。

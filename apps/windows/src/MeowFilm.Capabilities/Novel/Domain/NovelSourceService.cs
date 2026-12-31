@@ -472,6 +472,81 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
             finally { changes.Release(); }
         }, token);
 
+    /// <summary>Exports all novel sources in the frozen sync schema (Section 3 #4: protocolName + JSON string definition).</summary>
+    public async Task<JsonArray> ExportSyncItemsAsync(CancellationToken token = default)
+    {
+        var items = await ExportAllDefinitionsAsync(token).ConfigureAwait(false);
+        var arr = new JsonArray();
+        foreach (var s in items)
+        {
+            arr.Add(new JsonObject
+            {
+                ["installationId"] = s.InstallationId,
+                ["revision"] = s.Revision,
+                ["name"] = s.Name,
+                ["sourceUrl"] = s.SourceUrl,
+                ["group"] = s.Group,
+                ["order"] = s.Order,
+                ["enabled"] = s.Enabled,
+                ["enabledExplore"] = s.EnabledExplore,
+                ["protocolName"] = s.Protocol,
+                ["definition"] = s.Definition ?? "{}"
+            });
+        }
+        return arr;
+    }
+
+    /// <summary>Incrementally upserts or deletes a single novel source from cloud sync without replacing siblings (R3-05).</summary>
+    public Task ApplyRemoteSourceAsync(string installationId, JsonElement? payload, bool deleted, long afterSeq = 0, bool forceOverwrite = false, CancellationToken token = default) =>
+        work.Run(async ct =>
+        {
+            await changes.WaitAsync(ct);
+            try
+            {
+                if (!await configuration.ApplyRemoteSingleAsync(installationId, payload, deleted, afterSeq, forceOverwrite, ct))
+                    return true;
+                PublishConfiguration();
+                try { await NotifyConfigurationAsync(); }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Novel, "settings", "sources.sync_apply_failed", error: error); }
+                return true;
+            }
+            finally { changes.Release(); }
+        }, token);
+
+    /// <summary>Replaces all novel sources from shared config or fullReplace frozen items[] array.</summary>
+    public Task ReplaceAllFromSyncAsync(JsonElement items, bool respectDirty = false, CancellationToken token = default) =>
+        work.Run(async ct =>
+        {
+            await changes.WaitAsync(ct);
+            try
+            {
+                if (!await configuration.ReplaceAllFromSyncAsync(items, respectDirty, ct))
+                    return true;
+                PublishConfiguration();
+                try { await NotifyConfigurationAsync(); }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Novel, "settings", "sources.sync_apply_failed", error: error); }
+                return true;
+            }
+            finally { changes.Release(); }
+        }, token);
+
+    /// <summary>Prunes non-dirty novel sources missing from a fullReplace remote snapshot.</summary>
+    public Task PruneMissingRemoteSourcesAsync(IReadOnlySet<string> keepIds, bool respectDirty = true, CancellationToken token = default) =>
+        work.Run(async ct =>
+        {
+            await changes.WaitAsync(ct);
+            try
+            {
+                if (!await configuration.PruneMissingRemoteAsync(keepIds, respectDirty, ct))
+                    return true;
+                PublishConfiguration();
+                try { await NotifyConfigurationAsync(); }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Novel, "settings", "sources.sync_apply_failed", error: error); }
+                return true;
+            }
+            finally { changes.Release(); }
+        }, token);
+
     public async Task<JsonArray> ExportCookiesTransferJsonAsync(CancellationToken token = default) =>
         (JsonArray)JsonNode.Parse((await ExportCookiesAsync(token)).GetRawText())!;
 

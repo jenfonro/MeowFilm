@@ -121,7 +121,31 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     session.playback.position = position;
     session.playback.duration = duration;
     session.playback.paused = input.paused;
-    await lifecycle.saveHistory(session, current, input.ended === true);
+    if (input.ended === true) {
+      lifecycle.cancelSyncTimer(session);
+      await lifecycle.saveHistory(session, current, true, { immediate: true });
+      current.endedRecorded = true;
+      current.lastCommittedState = { position, duration, paused: input.paused, ended: true };
+    } else if (input.paused === true) {
+      // R1-14: Only start pause final-sync timer on transition into paused (changedPause) or if already running;
+      // repeated paused heartbeats AFTER the pause-final timer already fired and stopped do NOT restart a new 60s timer!
+      if (changedPause) {
+        session.playback.pendingPauseFinalSync = true;
+        const cycleEndMs = session.playback.syncCycleEndMs || lifecycle.scheduleSyncTimer(session);
+        await lifecycle.saveHistory(session, current, false, { immediate: false, availableAtMs: cycleEndMs });
+      } else {
+        const availableAtMs = session.playback.syncTimer ? session.playback.syncCycleEndMs : Number.MAX_SAFE_INTEGER;
+        await lifecycle.saveHistory(session, current, false, { immediate: false, availableAtMs });
+      }
+    } else {
+      // R1-14: Resuming from paused -> playing cancels any old timer and starts a fresh full 60s cycle!
+      session.playback.pendingPauseFinalSync = false;
+      if (changedPause) {
+        lifecycle.cancelSyncTimer(session);
+      }
+      const cycleEndMs = lifecycle.scheduleSyncTimer(session);
+      await lifecycle.saveHistory(session, current, false, { immediate: false, availableAtMs: cycleEndMs });
+    }
     if (runtime.isClosed() || session.playback.released || session.playback.current !== current) return snapshot.build(session);
     if (input.ended === true) session.playback.stage = 'ended';
     if (input.ended !== true || changedPause) lifecycle.report(session, 'progress', current, changedPause);

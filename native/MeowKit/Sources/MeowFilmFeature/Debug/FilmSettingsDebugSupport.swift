@@ -44,6 +44,9 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
         case "videos":
             page = FilmVideoSourcesViewController(service: model.sources, initialSnapshot: model.snapshot, themeProvider: themeProvider)
         case "metadata":
+            if isServerStandardUser {
+                throw DebugAPIError.invalidState("Scraper settings hidden for server standard user")
+            }
             page = FilmDataSourceSettingsViewController(model: model, themeProvider: themeProvider)
         case "pan":
             page = PanAccountsViewController(model: model.pan, themeProvider: themeProvider)
@@ -82,14 +85,18 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
     public var debugErrorText: String? { model.loadError }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(
+        var visibleSections = ["rules", "search-rules", "season-rules", "cats", "videos", "metadata", "pan", "pan-routing", "preferences", "preferences-detail", "site-clean", "auto-prepare", "player", "danmaku"]
+        if isServerStandardUser {
+            visibleSections.removeAll { $0 == "metadata" }
+        }
+        return DebugContentSnapshot(
             target: "settings.film",
             kind: "settings",
             error: model.loadError,
             settings: .object([
                 "domain": .string("film"),
                 "section": .string("root"),
-                "sections": .array(["rules", "search-rules", "season-rules", "cats", "videos", "metadata", "pan", "pan-routing", "preferences", "preferences-detail", "site-clean", "auto-prepare", "player", "danmaku"].map(DebugJSONValue.string)),
+                "sections": .array(visibleSections.map(DebugJSONValue.string)),
                 "values": .object([
                     "defaultRate": .number(model.player.preferences.defaultRate),
                     "danmakuPersonMask": .bool(model.player.preferences.danmakuPersonMask),
@@ -97,7 +104,8 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
                     "playerEngine": .string(String(describing: model.player.preferences.engine)),
                     "autoPictureInPicture": .bool(model.player.preferences.autoPictureInPicture),
                     "playbackAvailable": .bool(model.playback != nil),
-                    "homeVideosCount": .int(model.snapshot?.homeVideos.count ?? 0)
+                    "homeVideosCount": .int(model.snapshot?.homeVideos.count ?? 0),
+                    "isServerStandardUser": .bool(isServerStandardUser)
                 ])
             ])
         )

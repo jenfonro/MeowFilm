@@ -66,6 +66,132 @@ public sealed class FilmLibrary(IStorageDatabase database, MeowFilm.Core.Runtime
         finally { Exit(); }
         if (changed)
         {
+            SyncOutboxHelper.NotifyCommitted("film_favorite", record.TargetId);
+            Changed?.Invoke(this, EventArgs.Empty);
+            FavoritesChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public async Task ApplyRemoteFavoriteAsync(string targetId, System.Text.Json.JsonElement? payload, bool deleted, long afterSeq = 0, bool forceOverwrite = false, CancellationToken token = default)
+    {
+        Enter();
+        bool changed;
+        try
+        {
+            await gate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                Check(); token.ThrowIfCancellationRequested();
+                if (deleted || payload is not { ValueKind: System.Text.Json.JsonValueKind.Object } obj)
+                {
+                    var stub = new FilmFavoriteRecord(targetId, "", "", "", "", "", "", null, null, null, null, null, null, 0, null);
+                    changed = await database.WriteAsync(db =>
+                    {
+                        if (!forceOverwrite && SyncOutboxHelper.HasNewerOutboxInTransaction(db, "film_favorite", targetId, afterSeq))
+                            return false;
+                        return FilmFavoritesStore.SetFavorite(db, stub, false);
+                    }, CancellationToken.None).ConfigureAwait(false);
+                }
+                else
+                {
+                    string Str(string k, string fb = "") => obj.TryGetProperty(k, out var p) && p.ValueKind == System.Text.Json.JsonValueKind.String ? p.GetString()! : fb;
+                    string? OptStr(string k) => obj.TryGetProperty(k, out var p) && p.ValueKind == System.Text.Json.JsonValueKind.String ? p.GetString() : null;
+                    int? OptInt(string k) => obj.TryGetProperty(k, out var p) && p.ValueKind == System.Text.Json.JsonValueKind.Number && p.TryGetInt32(out int v) ? v : null;
+                    long addedAt = obj.TryGetProperty("addedAtMs", out var ap) && ap.ValueKind == System.Text.Json.JsonValueKind.Number && ap.TryGetInt64(out long a)
+                        ? a : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    string? tmdbKind = null, doubanKind = null, doubanId = null;
+                    int? tmdbId = null;
+                    if (obj.TryGetProperty("tmdb", out var tm) && tm.ValueKind == System.Text.Json.JsonValueKind.Object)
+                    {
+                        tmdbKind = tm.TryGetProperty("kind", out var tk) && tk.ValueKind == System.Text.Json.JsonValueKind.String ? tk.GetString() : null;
+                        tmdbId = tm.TryGetProperty("id", out var ti) && ti.ValueKind == System.Text.Json.JsonValueKind.Number && ti.TryGetInt32(out int tid) ? tid : null;
+                    }
+                    if (obj.TryGetProperty("douban", out var dbEl) && dbEl.ValueKind == System.Text.Json.JsonValueKind.Object)
+                    {
+                        doubanKind = dbEl.TryGetProperty("kind", out var dk) && dk.ValueKind == System.Text.Json.JsonValueKind.String ? dk.GetString() : null;
+                        doubanId = dbEl.TryGetProperty("id", out var di) && di.ValueKind == System.Text.Json.JsonValueKind.String ? di.GetString() : null;
+                    }
+                    FilmSiteEntryRef? siteEntry = null;
+                    if (obj.TryGetProperty("siteEntry", out var se) && se.ValueKind == System.Text.Json.JsonValueKind.Object)
+                    {
+                        string sSourceKey = se.TryGetProperty("sourceKey", out var sk) && sk.ValueKind == System.Text.Json.JsonValueKind.String ? sk.GetString()! : "";
+                        string? sInstId = se.TryGetProperty("installationId", out var si) && si.ValueKind == System.Text.Json.JsonValueKind.String ? si.GetString() : null;
+                        string? sSiteKey = se.TryGetProperty("siteKey", out var ssk) && ssk.ValueKind == System.Text.Json.JsonValueKind.String ? ssk.GetString() : null;
+                        string sDetailKind = se.TryGetProperty("detailIdKind", out var sdk) && sdk.ValueKind == System.Text.Json.JsonValueKind.String ? sdk.GetString()! : "text";
+                        string sDetailText = se.TryGetProperty("detailIdText", out var sdt) && sdt.ValueKind == System.Text.Json.JsonValueKind.String ? sdt.GetString()! : "";
+                        string sRawTitle = se.TryGetProperty("rawTitle", out var srt) && srt.ValueKind == System.Text.Json.JsonValueKind.String ? srt.GetString()! : "";
+                        string sRemark = se.TryGetProperty("remark", out var srm) && srm.ValueKind == System.Text.Json.JsonValueKind.String ? srm.GetString()! : "";
+                        string sPoster = se.TryGetProperty("poster", out var sps) && sps.ValueKind == System.Text.Json.JsonValueKind.String ? sps.GetString()! : "";
+                        if (sSourceKey.Length > 0 && sDetailText.Length > 0)
+                        {
+                            System.Text.Json.JsonElement detailIdEl = sDetailKind == "number" && long.TryParse(sDetailText, out long numId)
+                                ? System.Text.Json.JsonSerializer.SerializeToElement(numId)
+                                : System.Text.Json.JsonSerializer.SerializeToElement(sDetailText);
+                            siteEntry = new FilmSiteEntryRef(sSourceKey, sInstId, sSiteKey, detailIdEl, sRawTitle, sRemark, sPoster);
+                        }
+                    }
+                    var record = new FilmFavoriteRecord(
+                        targetId,
+                        Str("keyword", Str("title", targetId)),
+                        Str("title", Str("keyword", targetId)),
+                        Str("poster"),
+                        Str("score"),
+                        Str("textBadge"),
+                        Str("subtitle"),
+                        OptStr("contentKind"),
+                        OptInt("year"),
+                        tmdbKind, tmdbId, doubanKind, doubanId,
+                        addedAt,
+                        siteEntry);
+                    changed = await database.WriteAsync(db =>
+                    {
+                        if (!forceOverwrite && SyncOutboxHelper.HasNewerOutboxInTransaction(db, "film_favorite", targetId, afterSeq))
+                            return false;
+                        return FilmFavoritesStore.SetFavorite(db, record, true);
+                    }, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            finally { gate.Release(); }
+        }
+        finally { Exit(); }
+        if (changed)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+            FavoritesChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public async Task PruneMissingRemoteFavoritesAsync(IReadOnlySet<string> keepIds, bool respectDirty = true, CancellationToken token = default)
+    {
+        Enter();
+        bool changed;
+        try
+        {
+            await gate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                Check();
+                changed = await database.WriteAsync(db =>
+                {
+                    var dirty = respectDirty
+                        ? db.Query("SELECT DISTINCT entity_key FROM sync_outbox_events WHERE domain='film_favorite'", r => r.GetString(0)).ToHashSet(StringComparer.Ordinal)
+                        : new HashSet<string>(StringComparer.Ordinal);
+                    var all = db.Query("SELECT target_id FROM film_favorites", r => r.GetString(0));
+                    bool any = false;
+                    foreach (var id in all)
+                    {
+                        if (keepIds.Contains(id) || dirty.Contains(id)) continue;
+                        if (db.Execute("DELETE FROM film_favorites WHERE target_id=$id", ("$id", id)) > 0) any = true;
+                    }
+                    if (any) db.CommitRevision(FilmFavoritesStore.Owner, db.Revision(FilmFavoritesStore.Owner));
+                    return any;
+                }, CancellationToken.None).ConfigureAwait(false);
+            }
+            finally { gate.Release(); }
+        }
+        finally { Exit(); }
+        if (changed)
+        {
             Changed?.Invoke(this, EventArgs.Empty);
             FavoritesChanged?.Invoke(this, EventArgs.Empty);
         }

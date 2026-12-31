@@ -7,14 +7,14 @@ using MeowFilm.Platform.Storage;
 
 namespace MeowFilm.Capabilities;
 
-internal static class StorageValueJson
+public static class StorageValueJson
 {
     private static readonly JsonWriterOptions WriterOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    internal static JsonElement ToJsonElement(StorageValue? value)
+    public static JsonElement ToJsonElement(StorageValue? value)
     {
         var buffer = new ArrayBufferWriter<byte>(256);
         using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
@@ -26,7 +26,7 @@ internal static class StorageValueJson
         return doc.RootElement.Clone();
     }
 
-    internal static string ToJsonString(StorageValue? value)
+    public static string ToJsonString(StorageValue? value)
     {
         var buffer = new ArrayBufferWriter<byte>(256);
         using (var writer = new Utf8JsonWriter(buffer, WriterOptions))

@@ -15,7 +15,7 @@ App 最低 iOS18；Swift Package 的 macOS15 目标仅用于 `scripts/verify-nat
 | `apps/ios/Debug` | `--debug` 调试控制面、分类日志与底层诊断宿主（按 `Host/`、`Navigation/`、`Inspection/`、`Actions/` 分层） |
 | `apps/ios/Navigation` | 根容器、普通页面导航、播放器及其他非导航呈现的路由 |
 | `apps/ios/Presentation` | 主页面外壳、页头、底部导航和播放器停靠区 |
-| `apps/ios/runtime` | iOS socketpair 单行启动握手／共享 SQLite 接入／失败边界与 music/cat/source/pan/tmdb/douban/film/netease/music-platform 九模块薄 entry，复用公共 JS 模块 |
+| `apps/ios/runtime` | iOS socketpair 单行启动握手／共享 SQLite 接入／失败边界与 music/cat/source/pan/tmdb/douban/film/netease/music-platform/sync 十模块薄 entry，复用公共 JS 模块 |
 
 工程文件由 `scripts/ios/generate-ios-project.py` 生成。App 编译上述应用职责目录；NodeMobile.xcframework 链接并嵌入签名，完整 JS 载荷作为 `Runtime` 资源随包签名；构建输入准备见[发布](release.md)。
 
@@ -33,7 +33,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 跨页共享控件的现行契约：`SettingsStatusBadge.Status` 为五档（中性／信息蓝／成功／警告／错误），左侧统一 6×6 圆点胶囊；`SettingsTheme.info` 提供信息蓝语义色。`ManagementListView.Row.statusBadge` 由管理表行复用该五档圆点胶囊并纳入 diff 显示签名，猫源、视频源、书源与音源管理表统一消费。`SettingsSwitch` 与搜索工具栏的 `CompactSettingsSwitch` 分别以 0.78 倍和 0.72 倍显示原生开关，保留 44×44pt 触达区。异步操作转圈统一下沉到触发按钮内部：`SettingsActionButton.isBusy`、`PageHeaderButton.isBusy`、`PageHeaderTextButton.isBusy` 在忙碌时隐藏自身文字／图标、保持宽度并禁用点击（`SettingsActionButton` 同时提供紧凑胶囊与无底纯文本内联样式）；`ManagementDialog.submit` 的确认按钮内嵌转圈并在真实回执结算前保持浮窗打开，出错时留在窗内提示。`FloatingCardDialogController` 默认卡片按原生手机比例（圆角 16、标题 17pt、关闭 13pt）。`PagePopupMenu.PresentationOptions.themeOverride` 允许宿主显式指定深色主题，不受锚点所处页面配色限制。`ArtworkView.portraitCropFocus` 在竖图装入横框时基于偏上焦点计算一次裁切，避免切掉人物头部。`SearchResultContent.trailingAccessoryView` 使结果页可把辅助控件挂在分类 Tab 行右侧末尾。`CircularPlayButton`、`SelectionCardTableCell`、`LoadMoreTableFooterView` 与 `PageUnderlineTabsView` 作为通用 UIKit 组件跨业务页复用。网盘与音乐账号登录浮窗在页签切换时保留未过期二维码与草稿，切回直接续轮询。
 
-根「设置」只承载 `[通用, 音乐, 影视, 小说]` 四类入口；「通用」进入二级页 `[偏好设置, 缓存管理, 数据管理]`，由各自 owner 处理页面和操作。外部 `meowfilm.settings` 交换经 `MeowJSON.JSONObject.decodeValue` 保留实际字段及精确数字材料；小说来源、背景图和规则字段遵循[共享存储交换契约](../common/settings-storage.md#共享设置直读与变更通知)，不以整份 JSON 作为内部设置模型。
+根「设置」只承载 `[通用, 音乐, 影视, 小说]` 四类入口；「通用」进入二级页 `[偏好设置, 缓存管理, 数据管理, 云同步]`，由各自 owner 处理页面和操作。「数据管理」导出全部数据时确认是否包含音乐平台账号；「云同步」支持 HTTP 服务、OpenList 与 WebDAV 三后端及单人／服务器模式、连接包导出导入与管理员用户管理。外部 `meowfilm.settings` 交换经 `MeowJSON.JSONObject.decodeValue` 保留实际字段及精确数字材料；小说来源、背景图和规则字段遵循[共享存储交换契约](../common/settings-storage.md#共享设置直读与变更通知)，不以整份 JSON 作为内部设置模型。
 
 全部设置子页以设置首页的文字角色为基准：主标签和操作为系统 Body Regular，次要资料和分组标题为 Subheadline Regular，继续响应 Dynamic Type。普通单行和单行输入框以 42pt 为基础高度；菜单、开关和数字附件使用紧凑视觉高度，不额外撑大普通行，触达区与视觉尺寸分离。共享开关保护 44pt 横向占位，填充分配不能移动其共同右边缘。两行账号及真实多行表单可按内容增长。同级主文字字号一致，分组标题不采用系统 increased／加粗样式；首内容外边界以搜索净化页为基准，由 `SettingsVisualMetrics.contentTopSpacing` 统一为 20pt。有首节标题时标题是首内容；没有标题时取首卡，供应商切换和管理搜索同样取实际可见边界。设置表首节 header、手动滚动及整体表单统一消费共同度量，后续组间距、表单内部边距和公共页头高度不变。
 
@@ -43,7 +43,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 `MeowfilmLaunchController` 持有启动阶段及装配生命周期。`loading` 由 `MeowfilmLaunchViewController` 展示，先处理未完成的清除请求，再在主线程外校验双库并准备资源。任一库启动失败即进入 `isolated(StorageStartupDiagnosis)`，以独立[维护页](storage.md#启动隔离)取代业务根页面，不创建业务装配或运行器。其他引导或排空失败进入 `failed`；关闭失败时保留旧装配，不允许重置越过排空。仅安装完成才发布 `ready(MeowfilmAssembly)` 并挂载业务协调器。
 
-装配并行启动运行器的九模块校验和本地 SQLite 预读。发布各域模型前，小说装入书架、阅读偏好和书源，影视装入规则、来源、播放偏好、刮削配置、网盘接管与本地账号，音乐装入偏好、错源和搜索设置。首帧直接消费这些本地状态，不等待账号在线验证。运行器启动结果与本地模型安装分别处理，运行器启动失败不阻止五主栏展示；`MeowfilmNetworkAccessMonitor` 仅异步观察网络。初始网络失败由 `MeowfilmCoordinator` 协调，并通过中性的 `PageViewController.retryIfInitialNetworkFailed()` 自动恢复。运行器失败在主界面通过顶部非阻塞通知报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可用，后续业务入口可重试连接。`RuntimeSession` 与 `MeowRuntime` 在前台执行健康检查，并通过持久 `AF_UNIX` 监督通道原地 `rebind`；单个运行器会话结束时重建会话。仅物理 Node 进程退出或显式关闭属于不可恢复终止。
+装配并行启动运行器的十模块校验和本地 SQLite 预读。发布各域模型前，小说装入书架、阅读偏好和书源，影视装入规则、来源、播放偏好、刮削配置、网盘接管与本地账号，音乐装入偏好、错源和搜索设置，并在装配层挂载 `SyncCoordinator` 承担原生出箱投影、单飞推送、远端增量应用、共享 VIP 音乐 Cookie 租约池与 5 页跨端切播探测（同一对端在播曲目身份仅消费提示一次，避免跨页重复弹窗）。首帧直接消费这些本地状态，不等待账号在线验证。运行器启动结果与本地模型安装分别处理，运行器启动失败不阻止五主栏展示；`MeowfilmNetworkAccessMonitor` 仅异步观察网络。初始网络失败由 `MeowfilmCoordinator` 协调，并通过中性的 `PageViewController.retryIfInitialNetworkFailed()` 自动恢复。运行器失败在主界面通过顶部非阻塞通知报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可用，后续业务入口可重试连接。`RuntimeSession` 与 `MeowRuntime` 在前台执行健康检查，并通过持久 `AF_UNIX` 监督通道原地 `rebind`；单个运行器会话结束时重建会话。仅物理 Node 进程退出或显式关闭属于不可恢复终止。
 
 原生音乐和账号服务准备本地账号、首页来源与展示快照后发布模型；不等待远端账号校验、首页 HTTP 或全部脚本装载完成。关闭后不再发布迟到模型。普通终止停止播放，不等待业务排空；同进程用户数据重置先持久记录请求并停止交互／新任务准入，再等待音乐、影视、小说、图片、Web、运行器与存储所有者实际关闭。排空成功后删除应用自有数据根，释放旧装配、页面、导航和缓存，在同一进程内建立新双库、业务 owner、运行器及根页面。排空或删除失败保留重置请求，中断后的冷启动在开库前完成该请求。删除完成不代表重新可用，重置回执须等新装配就绪。正常重置无需退出或手动重启应用。
 
@@ -61,7 +61,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 | `MeowPlayback` | 受控媒体输入、音乐播放、唯一系统媒体会话与播放所有权 | Contracts、Debug、MeowAudio |
 | `MeowPlaybackVideo` | 显式注入共享协调器的视频解码／原生视图输出、候选内核选择与有界能力回退 | Contracts、Debug、Playback、KSPlayer、MeowAetherKernel |
 | `MeowUI` | 纯 UIKit 中性主题、窗口渐变、页面生命周期、自绘页头、导航栈与转场、统一设置底座、三层弹层、搜索页与图片加载基建 | Contracts、Debug |
-| `MeowRuntime` | runtime.http.v1 客户端、精确 JSON 值、事件观察／取消／关闭与持久 `AF_UNIX` 监督通道（支持前台探活、原地 `rebind` 与单次会话重建）；启动 fd 自 `node_start` 起由 Node 独占，其 `Socket` 销毁时关闭，Swift 不二次关闭 | Contracts、Debug、JSON、Storage |
+| `MeowRuntime` | runtime.http.v1 客户端（含 `SyncRuntimeClient` 与 `SyncOutboxWriter`）、精确 JSON 值、事件观察／取消／关闭与持久 `AF_UNIX` 监督通道（支持前台探活、原地 `rebind` 与单次会话重建）；启动 fd 自 `node_start` 起由 Node 独占，其 `Socket` 销毁时关闭，Swift 不二次关闭 | Contracts、Debug、JSON、Storage |
 | `MeowMusicPlatform` | 唯一歌曲与领域值契约、平台客户端与目录解码、账号会话／交换、HTTP 与文件缓存 | Contracts、Debug、JSON、Storage、Runtime |
 | `MeowMusicNativeService` | `MusicNativeApplication` 装配按表直写的 Songs、Preferences、Library、Sync、Queue、History、Search 与 Catalog 服务／Store，以及 Recommendations、Playback、Feedback、Lyrics、Scripting | Contracts、Debug、JSON、Platform、Runtime、Storage |
 | `MeowMusicFeature` | `MusicFeature` 生命周期、曲库／队列／来源会话／播放／元数据窄控制器、UIKit 界面、音乐外观与 `SearchHistory*`；显式消费独立音乐服务，`MusicUIRouting` 解耦 App 导航 | Contracts、Debug、Storage、Playback、UI、Platform、NativeService |
@@ -115,7 +115,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 - 页面只订阅实际需要的字段 publisher；管理输入显式消费 `SettingsInputAppearance`，图标使用系统符号身份，通用控件不通过整对象观察或额外布尔外观模式承载业务状态。
 - 应用图标统一经公共图标组件按显式场景尺寸度量渲染，或经已登记的系统符号入口获取；业务页面不直接构造系统符号字符串，目录卡片占位符号也使用受控符号枚举。全屏影视播放器的控制栏显隐、互斥面板、进度预览与取消、临时倍速、屏幕锁定和方向偏好由单一播放器交互状态统一持有；渲染仅应用状态快照，不隐式派发业务命令或创建异步任务。
 - 子视图不得反向调用 `superview?.layoutIfNeeded()` 或 `window?.layoutIfNeeded()`，容器布局动画统一由拥有者协调。
-- `PageViewController` 通过声明式 `PageChromePolicy` 暴露底部栏／迷你播放器／沉浸态／设置根分支能力，`MeowfilmCoordinator` 与 `MeowfilmRootContainerViewController` 只消费该策略；主页面自定义页头通过中性协议 `PrimaryPageHeaderConfiguring` 注入，`MeowfilmPrimaryShellViewController` 消费 `PageHeaderDescriptor`，`MeowfilmRootContainerViewController`／`MeowfilmDockView` 消费 `PageDockPlayerHosting`，主壳与底座由 `PageAppearanceStore` 驱动，均不依赖或强转具体业务控制器类型。
+- `PageViewController` 通过声明式 `PageChromePolicy` 暴露底部栏／迷你播放器／沉浸态／设置根分支能力，`MeowfilmCoordinator` 与 `MeowfilmRootContainerViewController` 只消费该策略；主页面自定义页头通过中性协议 `PrimaryPageHeaderConfiguring` 注入，跨端音乐切播探测通过中性协议 `MusicHandoffEligiblePage` 由当前可见页声明资格，`MeowfilmPrimaryShellViewController` 消费 `PageHeaderDescriptor` 并转发 `MusicHandoffEligiblePage`，`MeowfilmRootContainerViewController`／`MeowfilmDockView` 消费 `PageDockPlayerHosting`，主壳与底座由 `PageAppearanceStore` 驱动，均不依赖或强转具体业务控制器类型。
 - 系统深浅色跟随系统外观；停靠迷你播放栏（`MusicPlayerSurface` 胶囊与 `.card` 展开态）、`MusicPlaybackControlsView`、全局搜索子页、全屏 `MusicPlayerViewController` 与 `MusicFMSettingsViewController` 均响应 `UITraitUserInterfaceStyle` 动态切换深浅色。播放器背景、唱片材质、唱臂与歌词采用对应外观，不重建播放会话。
 
 ### 系统选择器与文件生命周期

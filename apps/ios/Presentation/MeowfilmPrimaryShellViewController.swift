@@ -5,7 +5,10 @@ import MeowUI
 /// tasks; retained containment forwards only the visible page's UIKit lifecycle.
 /// Each primary page keeps its own header, which moves with that page.
 @MainActor
-final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRecognizerDelegate {
+final class MeowfilmPrimaryShellViewController: PageViewController, UIGestureRecognizerDelegate, MusicHandoffEligiblePage {
+    var isMusicHandoffEligible: Bool {
+        (activeContentViewController as? any MusicHandoffEligiblePage)?.isMusicHandoffEligible ?? false
+    }
     /// Recommend, channels, film and library are separate pages with separate headers.
     override var usesPageHeader: Bool { false }
     override var noticeHost: (any PageNoticeHost)? {

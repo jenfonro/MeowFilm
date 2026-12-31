@@ -67,3 +67,11 @@
 ## 请求触发权益复核
 
 平台请求派发时通知账号 owner；权益缺失、已过期或到达复核时间时，同账号共享一次后台读取，不阻塞原请求。权益查询自身不触发刷新，账号切换隔离旧结果，失败不增加固定冷却。
+
+## 多用户云同步、共享 VIP 与跨端队列
+
+`music_accounts` 新增 `share_enabled` 列并在 `MusicAccountsView` 暴露每平台「参与共享」开关；本地登录换号（`user_id` 变更）或登出在同一 SQLite 事务内强制重置 `share_enabled = 0` 并立即发布本人最新有效 VIP 快照（按 `(platform, scope, user_id)` 核对详情缓存中的 VIP 有效性与过期时间），远端同步同 `user_id` 时保留同步值。
+
+服务器模式下，`MusicOfficialAudioClient` 经 `IMusicSharedVipLeaseProvider` 获取他人共享 VIP 租约，仅对 `audio`／`audio.options` 走单请求隔离通路 `MusicPlatformClient.CandidateAsync(..., lease.Cookie, lease.AccountId, token)`，URL 缓存作用域使用 `"shared:<platform>:<cookieHashPrefix>"`，并在写缓存前与交付返回前二次复核该租约仍有效；共享池变更或过期时立即取消对应平台在途共享音频请求并清理 `"shared:"` 前缀缓存，不触碰 `MusicAccountOwner` 本人会话，搜索、目录、歌单、歌词与 `feedback` 始终仅用本人凭据。
+
+`MusicCollectionService` 与 `MusicLibrarySyncEngine` 新建本地歌单统一分配全局唯一 ID `playlist:<uuid>`（`favorites` 保持固定，已有绑定复用已认领 `collection_id`）；同步交换载荷（歌单及队列）携带内联曲目与来源元数据，接收端先经 `MusicSongService.AdoptSongsAsync` 持久化认领为本机 `song_id` 再写入集合或队列。本端队列变动按 300ms 防抖上报 `sync.queues.put(platform: "windows")`，播放中每 5 分钟续期，暂停、停止与退出立即上报 `isPlaying: false`；跨端音乐接力按对端平台与曲目身份实行 `consume-once`（同一在播曲目只提示一次，不含 `UpdatedAtMs`）。

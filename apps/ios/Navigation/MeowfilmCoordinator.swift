@@ -2,6 +2,7 @@
 import UIKit
 import Combine
 import MeowDebug
+import MeowRuntime
 import MeowUI
 import MeowMusicFeature
 import MeowMusicNativeService
@@ -95,6 +96,10 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         assembly.$music.receive(on: RunLoop.main).sink { [weak self] model in
             if let model { self?.install(model) }
         }.store(in: &observations)
+        assembly.$sync.receive(on: RunLoop.main).sink { [weak self] sync in
+            if let sync { self?.bindSync(sync) }
+        }.store(in: &observations)
+        if let sync = assembly.sync { bindSync(sync) }
         assembly.$novel.receive(on: RunLoop.main).sink { [weak self] feature in
             guard let self, let feature else { return }
             feature.web.installSilentRunner(window: window, rules: feature.rules)
@@ -226,8 +231,76 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         MusicSettingsViewController(model: model, appearance: assembly.appearance, themeProvider: assembly.pageAppearance,
             tempRoot: tempRoot, noticeHost: root, router: self)
     }
+    private func bindSync(_ sync: SyncCoordinator) {
+        sync.isHandoffPageEligible = { [weak self] in
+            guard let self,
+                  UIApplication.shared.applicationState == .active,
+                  self.root.presentedViewController == nil,
+                  self.filmPlayer == nil,
+                  self.player == nil,
+                  let top = self.navigation.topViewController else {
+                return false
+            }
+            return (top as? any MusicHandoffEligiblePage)?.isMusicHandoffEligible == true
+        }
+        sync.onPromptMusicHandoff = { [weak self, weak sync] slot, onFinished in
+            guard let self, let sync else {
+                onFinished(false)
+                return
+            }
+            MeowfilmSyncDialogs.presentMusicHandoffPrompt(
+                on: self.presenter(),
+                slot: slot,
+                onTakeover: { [weak self, weak sync] in
+                    guard let self, let sync else { return }
+                    Task { @MainActor [weak self, weak sync] in
+                        guard let sync else { return }
+                        do {
+                            try await sync.takeoverWindowsQueue()
+                        } catch {
+                            self?.root.enqueueError(error.localizedDescription)
+                        }
+                    }
+                },
+                onFinished: onFinished
+            )
+        }
+    }
+
     func makeFilmSettingsViewController(model: FilmSettingsModel) -> FilmSettingsViewController {
-        FilmSettingsViewController(model: model, themeProvider: assembly.pageAppearance)
+        FilmSettingsViewController(
+            model: model,
+            themeProvider: assembly.pageAppearance,
+            isServerStandardUser: assembly.sync?.isServerStandardUser ?? false
+        )
+    }
+    func makeSyncSettingsViewController() -> MeowfilmSyncSettingsViewController? {
+        guard let sync = assembly.sync else { return nil }
+        let page = MeowfilmSyncSettingsViewController(
+            sync: sync,
+            tempRoot: assembly.resources?.tempRoot,
+            themeProvider: assembly.pageAppearance
+        )
+        page.noticeHost = root
+        page.openUsers = { [weak self, weak page] in
+            guard let self else { return }
+            guard let usersVC = self.makeSyncUsersViewController() else {
+                page?.enqueueError("用户管理暂不可用")
+                return
+            }
+            self.pushPage(usersVC, animated: true)
+        }
+        return page
+    }
+    func makeSyncUsersViewController() -> MeowfilmSyncUsersViewController? {
+        guard let sync = assembly.sync else { return nil }
+        let page = MeowfilmSyncUsersViewController(
+            sync: sync,
+            tempRoot: assembly.resources?.tempRoot,
+            themeProvider: assembly.pageAppearance
+        )
+        page.noticeHost = root
+        return page
     }
     func makeNovelSettingsViewController(feature: NovelFeature, tempRoot: URL) -> NovelSettingsViewController {
         NovelSettingsViewController(feature: feature, tempRoot: tempRoot, themeProvider: assembly.pageAppearance)
@@ -321,6 +394,14 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         page.openDataManagement = { [weak self] in
             guard let self else { return }
             pushPage(makeDataManagementViewController(), animated: true)
+        }
+        page.openSync = { [weak self, weak page] in
+            guard let self else { return }
+            guard let syncVC = makeSyncSettingsViewController() else {
+                page?.enqueueError("云同步暂不可用")
+                return
+            }
+            pushPage(syncVC, animated: true)
         }
         return page
     }

@@ -35,6 +35,7 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
     private let syncStatusLabel = UILabel()
     let syncFavoritesSwitch = SettingsSwitch()
     let syncPlaylistsSwitch = SettingsSwitch()
+    let shareEnabledSwitch = SettingsSwitch()
     private let syncContainer = UIStackView()
     private var refreshProfileButton: SettingsActionButton!
     private var logoutButton: SettingsActionButton!
@@ -106,6 +107,9 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         }
         addSwitch("歌单同步", control: syncPlaylistsSwitch, identifier: "syncPlaylists") { [weak self] in
             self?.actions.perform(.playlists($0))
+        }
+        addSwitch("参与共享", control: shareEnabledSwitch, identifier: "shareEnabled") { [weak self] in
+            self?.actions.perform(.shareEnabled($0))
         }
         addBodyView(syncContainer)
         syncStatusLabel.font = .preferredFont(forTextStyle: .subheadline)
@@ -230,8 +234,10 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         let selection = sync.selection(platform)
         if syncFavoritesSwitch.isOn != selection.favorites { syncFavoritesSwitch.setOn(selection.favorites, animated: view.window != nil) }
         if syncPlaylistsSwitch.isOn != selection.playlists { syncPlaylistsSwitch.setOn(selection.playlists, animated: view.window != nil) }
+        if shareEnabledSwitch.isOn != account.shareEnabled { shareEnabledSwitch.setOn(account.shareEnabled, animated: view.window != nil) }
         syncFavoritesSwitch.isEnabled = ready && (signedIn || (account.phase == .requiresValidation && syncFavoritesSwitch.isOn))
         syncPlaylistsSwitch.isEnabled = ready && (signedIn || (account.phase == .requiresValidation && syncPlaylistsSwitch.isOn))
+        shareEnabledSwitch.isEnabled = hasSession && !accounts.isBusy
         syncConfirmButton.isHidden = !sync.needsDestructiveConfirmation
         syncConfirmButton.isBusy = sync.busy && activeSyncAction == .confirmDestructive
         syncConfirmButton.isEnabled = sync.canSync
@@ -363,6 +369,12 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
             kind: syncPlaylistsSwitch.isOn ? "toggle_on" : "toggle_off",
             enabled: syncPlaylistsSwitch.isEnabled
         ))
+        items.append(DebugDialogActionDescriptor(
+            index: items.count,
+            label: "参与共享",
+            kind: shareEnabledSwitch.isOn ? "toggle_on" : "toggle_off",
+            enabled: shareEnabledSwitch.isEnabled
+        ))
         return items
     }
 
@@ -381,6 +393,9 @@ final class MusicAccountDetailViewController: FloatingCardDialogController {
         case "歌单同步":
             let next = !syncPlaylistsSwitch.isOn
             actions.perform(.playlists(next))
+        case "参与共享":
+            let next = !shareEnabledSwitch.isOn
+            actions.perform(.shareEnabled(next))
         default: break
         }
     }

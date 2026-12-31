@@ -146,7 +146,8 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
             "library", "library.music", "library.film", "library.novel",
             "film.home", "film.data", "film.detail", "film.playback",
             "novel.home", "novel.data", "novel.book", "novel.reader", "search",
-            "settings.general", "settings.music", "settings.film", "settings.novel", "settings.cache"
+            "settings.general", "settings.general.sync", "settings.general.sync.users",
+            "settings.music", "settings.film", "settings.novel", "settings.cache"
         ]
         let unsupportedTargets = [
             "history", "history.film", "history.novel", "settings.media-controls"
@@ -154,7 +155,14 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
         let actions = [
             "menu.open", "menu.action", "menu.reorder", "menu.close", "section.item.invoke", "section.more", "tab.select",
             "list.item.invoke", "list.load_more", "search.submit",
-            "dialog.action", "setting.set", "setting.action", "app.quit"
+            "dialog.action", "setting.set", "setting.action", "app.quit",
+            "sync.profile.get", "sync.profile.save", "sync.server.setup",
+            "sync.connect.resolveInitial", "sync.connect.cancelPending", "sync.password.change",
+            "sync.users.list", "sync.users.create", "sync.users.update", "sync.users.delete",
+            "sync.package.export", "sync.package.import", "sync.subdir.migrate",
+            "sync.trigger", "sync.queues.get", "sync.queues.put",
+            "sync.handoff.probe", "sync.handoff.takeover", "sync.disconnect",
+            "sync.cookies.publish", "sync.shared.publish"
         ]
         let waitConditions = [
             "idle", "route", "section_count", "row_count", "playback_state", "dialog", "log_event", "images_settled"

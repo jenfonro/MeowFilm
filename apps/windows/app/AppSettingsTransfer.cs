@@ -31,7 +31,7 @@ internal sealed class AppSettingsTransfer(
     private Task? disposal;
     public bool IsBusy => busy;
 
-    public async Task<bool> ExportAsync(FrameworkElement owner)
+    public async Task<bool> ExportAsync(FrameworkElement owner, bool includeMusicAccounts = true)
     {
         if (stopping || busy) return false;
         busy = true;
@@ -39,7 +39,7 @@ internal sealed class AppSettingsTransfer(
         {
             var path = await DesktopFilePicker.SaveAsync(owner, "导出", "meowfilm-settings", ".json");
             if (string.IsNullOrWhiteSpace(path)) return false;
-            await ExportToFileAsync(path, lifetime.Token); return true;
+            await ExportToFileAsync(path, includeMusicAccounts, lifetime.Token); return true;
         }
         finally { busy = false; }
     }
@@ -55,7 +55,7 @@ internal sealed class AppSettingsTransfer(
         }
         finally { busy = false; }
     }
-    public async Task ExportToFileAsync(string path, CancellationToken cancellationToken = default)
+    public async Task ExportToFileAsync(string path, bool includeMusicAccounts = true, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
@@ -64,7 +64,7 @@ internal sealed class AppSettingsTransfer(
         {
             if (stopping) return;
             busy = true;
-            var obj = await BuildExportObjectAsync(linked.Token);
+            var obj = await BuildExportObjectAsync(includeMusicAccounts, linked.Token);
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(obj, WriteOptions);
             var directory = Path.GetDirectoryName(Path.GetFullPath(path));
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
@@ -175,9 +175,11 @@ internal sealed class AppSettingsTransfer(
             throw new InvalidDataException("SETTINGS_FORMAT_UNSUPPORTED");
     }
 
-    private async Task<JsonObject> BuildExportObjectAsync(CancellationToken ct)
+    private async Task<JsonObject> BuildExportObjectAsync(bool includeMusicAccounts, CancellationToken ct)
     {
         var (musicAppearance, musicCatalogSource, musicVolume, desktopLyrics, musicJson) = await music.ExportTransferAsync(ct);
+        if (!includeMusicAccounts)
+            musicJson.Remove("accounts");
         return new JsonObject
         {
             ["format"] = "meowfilm.settings", ["version"] = 1,

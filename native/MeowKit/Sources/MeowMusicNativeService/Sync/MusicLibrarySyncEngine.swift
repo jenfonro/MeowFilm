@@ -2,6 +2,7 @@
 // Intent precedence and stable anchor merging adapted from iWebPlus collection.ts.
 import Foundation
 import MeowMusicPlatform
+import MeowRuntime
 import MeowStorage
 
 public actor MusicLibrarySyncEngine {
@@ -63,13 +64,12 @@ public actor MusicLibrarySyncEngine {
                     collection = existing
                     index = bound.1
                 } else {
-                    let next = try db.queryOne("SELECT next_id FROM music_library_state WHERE scope=?", [.text(scope)]) { try $0.integer(0) }!
-                    try db.execute("UPDATE music_library_state SET next_id=next_id+1 WHERE scope=?", [.text(scope)])
-                    collection = .init(id: "playlist:\(next)", title: remote.name)
+                    collection = .init(id: "playlist:\(UUID().uuidString.lowercased())", title: remote.name)
                     try db.execute(
                         "INSERT INTO music_collections(scope,collection_id,position,name,kind) VALUES(?,?,(SELECT coalesce(max(position)+1,0) FROM music_collections WHERE scope=?),?,'playlist')",
                         [.text(scope), .text(collection.id), .text(scope), .text(remote.name)]
                     )
+                    try SyncOutboxWriter.recordUpsert(db, domain: "music_collection", entityKey: collection.id)
                     index = try Self.bindingIndex(db, scope: scope, collectionID: collection.id, platform: accountPlatform, accountID: snapshotAccountID, remoteID: remote.id)
                 }
                 let previous = collection
@@ -387,6 +387,7 @@ public actor MusicLibrarySyncEngine {
 
     private func committed(_ ids: Set<String>) throws {
         if !ids.isEmpty { try dataDatabase.writeSync { try songs.didCommit($0, ids: ids) } }
+        SyncOutboxWriter.notifyReady(domain: "music_collection")
     }
 
     private struct Incoming {
@@ -465,12 +466,11 @@ public actor MusicLibrarySyncEngine {
                     if let binding { localID = binding.localID }
                     else if remote.kind == .favorites { localID = "favorites" }
                     else {
-                        let next = try db.queryOne("SELECT next_id FROM music_library_state WHERE scope=?", [.text(scope)]) { try $0.integer(0) }!
-                        try db.execute("UPDATE music_library_state SET next_id=next_id+1 WHERE scope=?", [.text(scope)])
-                        localID = "playlist:\(next)"
+                        localID = "playlist:\(UUID().uuidString.lowercased())"
                         try db.execute("INSERT INTO music_collections(scope,collection_id,position,name,kind) VALUES(?,?,(SELECT coalesce(max(position)+1,0) FROM music_collections WHERE scope=?),?,'playlist')",
                                        [.text(scope), .text(localID), .text(scope), .text(remote.name)])
                         try db.execute("UPDATE music_library_state SET library_revision=library_revision+1 WHERE scope=?", [.text(scope)])
+                        try SyncOutboxWriter.recordUpsert(db, domain: "music_collection", entityKey: localID)
                     }
                     incoming[localID, default: []].append(.init(platform: platform, accountID: accountID, remote: remote,
                         binding: binding, writable: selection.pushKinds.contains(remote.kind) && remote.writable))
@@ -484,6 +484,7 @@ public actor MusicLibrarySyncEngine {
                     try db.execute("UPDATE music_collections SET deleted=1,revision=revision+1 WHERE scope=? AND collection_id=? AND deleted=0", key)
                     try db.execute("DELETE FROM music_collection_intents WHERE scope=? AND collection_id=?", key)
                     try db.execute("UPDATE music_library_state SET library_revision=library_revision+1 WHERE scope=?", [.text(scope)])
+                    try SyncOutboxWriter.recordDelete(db, domain: "music_collection", entityKey: id)
                 }
             }
             for (id, rows) in incoming {
@@ -611,6 +612,11 @@ public actor MusicLibrarySyncEngine {
             try db.execute("INSERT INTO music_collection_songs(scope,collection_id,position,song_id) VALUES(?,?,?,?)", [.text(scope), .text(collection.id), .integer(position), .text(id)])
         }
         try db.execute("UPDATE music_library_state SET library_revision=library_revision+1 WHERE scope=?", [.text(scope)])
+        if collection.deleted {
+            try SyncOutboxWriter.recordDelete(db, domain: "music_collection", entityKey: collection.id)
+        } else {
+            try SyncOutboxWriter.recordUpsert(db, domain: "music_collection", entityKey: collection.id)
+        }
     }
 
     private static func bindingIndex(_ db: SQLiteConnection, scope: String, collectionID: String, platform: MusicAccountPlatform, accountID: String, remoteID: String) throws -> Int {

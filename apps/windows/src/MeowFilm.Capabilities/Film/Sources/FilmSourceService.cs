@@ -833,6 +833,96 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         if (!group.Touched && group.Unadopted == 0 && group.Unchanged == 0) group.Unchanged++;
         return new SettingsTransferReceipt([group]);
     }
+
+    /// <summary>
+    /// Incrementally upserts or deletes a single network cat script by installationId without touching sibling scripts (R3-05).
+    /// </summary>
+    public Task ApplyRemoteCatScriptAsync(string installationId, JsonElement? payload, bool deleted, long afterSeq = 0, bool forceOverwrite = false, CancellationToken ct = default) =>
+        RunAsync(async token =>
+        {
+            RuntimeSettingsChange? change = null;
+            await InStateAsync(async innerToken =>
+            {
+                await LoadAsync(innerToken).ConfigureAwait(false);
+                var saved = await CatSourceSettingsStore.UpdateWithSessionAsync(database, (db, current) =>
+                {
+                    if (!forceOverwrite && SyncOutboxHelper.HasNewerOutboxInTransaction(db, "film_cat_sources", installationId, afterSeq))
+                        return current;
+
+                    var list = current.Scripts.ToList();
+                    int idx = list.FindIndex(s => s.InstallationId == installationId);
+
+                    if (deleted || payload is not { ValueKind: JsonValueKind.Object } obj)
+                    {
+                        if (idx < 0 || list[idx].SourceType != "network") return current;
+                        list.RemoveAt(idx);
+                        var removedNext = current with { Scripts = list };
+                        change = CatSettingsChange(current, removedNext);
+                        return removedNext;
+                    }
+
+                    string url = TryGetString(obj, "sourceUrl", out var u) ? u.Trim() : "";
+                    if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                        uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo) || url.Any(char.IsControl))
+                        return current;
+                    string name = TryGetString(obj, "name", out var n) && !string.IsNullOrWhiteSpace(n) ? n.Trim() : url;
+                    bool enabled = TryGetBool(obj, "enabled", out bool en) ? en : (idx >= 0 ? list[idx].Enabled : true);
+                    long rev = TryGetInt64(obj, "inputRevision", out long r) && r >= 1 ? r : (idx >= 0 ? list[idx].InputRevision : 1);
+                    if (idx >= 0 && list[idx].SourceType != "network") return current;
+
+                    var nextItem = new CatSourceConfiguration(installationId, name, "network", url, null, null, enabled, rev);
+                    if (idx >= 0)
+                    {
+                        if (list[idx] == nextItem) return current;
+                        list[idx] = nextItem;
+                    }
+                    else
+                    {
+                        list.Add(nextItem);
+                    }
+                    var updatedNext = current with { Scripts = list };
+                    change = CatSettingsChange(current, updatedNext);
+                    return updatedNext;
+                }, innerToken).ConfigureAwait(false);
+
+                if (change is not null)
+                {
+                    foreach (var key in probes.Keys.ToArray()) InvalidateProbe(key);
+                    ApplyConfiguration(saved.Scripts);
+                }
+            }, token).ConfigureAwait(false);
+            if (change is not null) await NotifyAndConvergeCatConfigurationAsync(change, token).ConfigureAwait(false);
+        }, ct);
+
+    /// <summary>Prunes non-dirty network cat scripts missing from a fullReplace remote snapshot.</summary>
+    public Task PruneMissingRemoteCatScriptsAsync(IReadOnlySet<string> keepIds, bool respectDirty = true, CancellationToken ct = default) =>
+        RunAsync(async token =>
+        {
+            RuntimeSettingsChange? change = null;
+            await InStateAsync(async innerToken =>
+            {
+                await LoadAsync(innerToken).ConfigureAwait(false);
+                var saved = await CatSourceSettingsStore.UpdateWithSessionAsync(database, (db, current) =>
+                {
+                    var dirty = respectDirty
+                        ? db.Query("SELECT DISTINCT entity_key FROM sync_outbox_events WHERE domain='film_cat_sources'", r => r.GetString(0)).ToHashSet(StringComparer.Ordinal)
+                        : new HashSet<string>(StringComparer.Ordinal);
+                    var nextScripts = current.Scripts.Where(s =>
+                        s.SourceType != "network" || keepIds.Contains(s.InstallationId) || dirty.Contains(s.InstallationId)).ToList();
+                    if (nextScripts.Count == current.Scripts.Count) return current;
+                    var next = current with { Scripts = nextScripts };
+                    change = CatSettingsChange(current, next);
+                    return next;
+                }, innerToken).ConfigureAwait(false);
+
+                if (change is not null)
+                {
+                    foreach (var key in probes.Keys.ToArray()) InvalidateProbe(key);
+                    ApplyConfiguration(saved.Scripts);
+                }
+            }, token).ConfigureAwait(false);
+            if (change is not null) await NotifyAndConvergeCatConfigurationAsync(change, token).ConfigureAwait(false);
+        }, ct);
     public async Task<SettingsTransferReceipt> ImportVideoSourcesTransferJsonAsync(JsonElement vsEl, CancellationToken ct = default)
     {
         var configuredSources = await settings.ReadAsync(ct).ConfigureAwait(false);

@@ -21,7 +21,17 @@ public actor MusicAccountSessionService {
     private var drains: [UUID: @Sendable (MusicAccountPlatform, MusicAccountDrainReason) async throws -> Void] = [:]
     private var observers: [UUID: AsyncStream<MusicAccountChange>.Continuation] = [:]
     private var logins: [UUID: MusicAccountPlatform] = [:]
+    private var onShareableAccountsChanged: (@Sendable () async -> Void)?
     private static let owner = "music.accounts.v1"
+
+    public func setOnShareableAccountsChanged(_ handler: (@Sendable () async -> Void)?) {
+        onShareableAccountsChanged = handler
+    }
+
+    private func notifyShareableAccountsChanged() {
+        guard let handler = onShareableAccountsChanged else { return }
+        Task { await handler() }
+    }
 
     public init(database: SQLiteDatabase, cacheDatabase: SQLiteDatabase? = nil, platformClient: MusicPlatformClient,
                 cacheLifecycle: (@Sendable (MusicNativeCacheLifecycleEvent) async -> Void)? = nil) {
@@ -54,10 +64,11 @@ public actor MusicAccountSessionService {
     }
 
     private static func read(_ db: SQLiteConnection, platform: MusicAccountPlatform, cached: (generation: Int, membership: MusicAccountMembership)? = nil) throws -> MusicAccountSnapshot {
-        try db.queryOne("SELECT generation, cookie, scope, validated_at_ms, profile_user_id, profile_display_name, profile_avatar FROM music_accounts WHERE platform=?",
+        try db.queryOne("SELECT generation, cookie, scope, validated_at_ms, profile_user_id, profile_display_name, profile_avatar, share_enabled FROM music_accounts WHERE platform=?",
                         [.text(platform.rawValue)]) { row in
             let userID = try row.optionalText(4), cookie = try row.optionalText(1)
             let generation = try row.integer(0)
+            let shareEnabled = try row.bool(7)
             let membership = cached.flatMap { $0.generation == generation ? $0.membership : nil }
             let credential = try cookie.map {
                 try AccountCredential(siteKey: platform.rawValue, userID: userID ?? "", cookie: $0)
@@ -65,9 +76,10 @@ public actor MusicAccountSessionService {
             return MusicAccountSnapshot(platform: platform, generation: generation, scope: try row.optionalText(2),
                 validatedAt: try row.optionalDateFromMillis(3), userID: userID,
                 profile: cookie == nil ? nil : .init(nickname: try row.optionalText(5) ?? "",
-                    avatarURL: try row.optionalText(6).flatMap(URL.init(string:)), membership: membership ?? .init()), credential: credential)
+                    avatarURL: try row.optionalText(6).flatMap(URL.init(string:)), membership: membership ?? .init()),
+                credential: credential, shareEnabled: cookie == nil ? false : shareEnabled)
         } ?? MusicAccountSnapshot(platform: platform, generation: 0, scope: nil, validatedAt: nil,
-                                  userID: nil, profile: nil, credential: nil)
+                                  userID: nil, profile: nil, credential: nil, shareEnabled: false)
     }
 
     private static func membership(from value: RuntimeValue) -> MusicAccountMembership {
@@ -87,7 +99,109 @@ public actor MusicAccountSessionService {
         let raw = try database.readSync { try Self.read($0, platform: platform) }
         guard let scope = raw.scope, let userID = raw.userID,
               let details = try detailsStore.load(platform: platform, scope: scope, userID: userID) else { return raw }
-        return MusicAccountSnapshot(platform: platform, generation: raw.generation, scope: scope, validatedAt: raw.validatedAt, userID: userID, profile: details.profile, credential: raw.credential)
+        return MusicAccountSnapshot(platform: platform, generation: raw.generation, scope: scope, validatedAt: raw.validatedAt, userID: userID, profile: details.profile, credential: raw.credential, shareEnabled: raw.shareEnabled)
+    }
+
+    public func shareEnabled(platform: MusicAccountPlatform) throws -> Bool {
+        try snapshot(platform: platform).shareEnabled
+    }
+
+    public func setShareEnabled(_ enabled: Bool, platform: MusicAccountPlatform, skipIfDirtyAfterSeq: Int64? = nil) async throws -> MusicAccountStatus {
+        guard !closed else { throw MusicServiceError.closed }
+        let baseline = try snapshot(platform: platform)
+        guard baseline.credential != nil else { throw MusicServiceError.authRequired }
+        if baseline.shareEnabled == enabled { return baseline.status }
+        let updatedRow = try database.transactionSync { db -> MusicAccountSnapshot? in
+            if let seqLimit = skipIfDirtyAfterSeq,
+               let maxDirty = try db.queryOne(
+                   "SELECT MAX(seq) FROM sync_outbox_events WHERE domain = 'music_accounts' AND entity_key = ?",
+                   [.text(platform.rawValue)],
+                   map: { try $0.optionalInt64(0) }
+               ) ?? nil,
+               maxDirty > seqLimit {
+                return nil
+            }
+            let revision = try db.ownerRevision(Self.owner)
+            let persisted = try Self.read(db, platform: platform)
+            guard persisted.generation == baseline.generation, persisted.scope == baseline.scope, persisted.credential != nil else {
+                throw SQLiteStorageError.conflict
+            }
+            try db.execute("UPDATE music_accounts SET share_enabled=? WHERE platform=?", [.bool(enabled), .text(platform.rawValue)])
+            try db.commitOwnerRevision(Self.owner, expectedRevision: revision)
+            try SyncOutboxWriter.recordUpsert(db, domain: "music_accounts", entityKey: platform.rawValue)
+            return try Self.read(db, platform: platform)
+        }
+        guard updatedRow != nil else { return try snapshot(platform: platform).status }
+        SyncOutboxWriter.notifyReady(domain: "music_accounts")
+        let updated = try snapshot(platform: platform)
+        for observer in observersDetails.values { observer.yield(updated) }
+        notifyShareableAccountsChanged()
+        return updated.status
+    }
+
+    /// Collects strictly eligible shareable VIP accounts by exact `(platform, account_scope, user_id)` detail match
+    /// (`share_enabled == 1 && rights_vip == true && rights_expires_at_ms > nowMs`).
+    public func shareableVIPAccounts(now: Date = Date()) throws -> [(platform: MusicAccountPlatform, userID: String, nickname: String, cookie: String, vipExpiresAtMs: Int64)] {
+        guard !closed else { throw MusicServiceError.closed }
+        let nowMs = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+        var result: [(platform: MusicAccountPlatform, userID: String, nickname: String, cookie: String, vipExpiresAtMs: Int64)] = []
+        for platform in MusicAccountPlatform.allCases {
+            let snap = try snapshot(platform: platform)
+            guard snap.shareEnabled, let cred = snap.credential, let userID = snap.userID, !userID.isEmpty,
+                  let membership = snap.profile?.membership, membership.vip == true,
+                  let expiresAt = membership.expiresAt else { continue }
+            let expiresMs = Int64((expiresAt.timeIntervalSince1970 * 1000.0).rounded())
+            guard expiresMs > nowMs else { continue }
+            let label = snap.profile?.nickname.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            result.append((platform: platform, userID: userID, nickname: label.isEmpty ? platform.title : label, cookie: cred.cookie, vipExpiresAtMs: expiresMs))
+        }
+        return result
+    }
+
+    /// Applies a remotely synced personal account record without writing back to `sync_outbox_events`.
+    /// Same `user_id` retains the synced `shareEnabled`; different `user_id` or sign-out forces `share_enabled = 0`.
+    /// When `skipIfDirtyAfterSeq` is non-nil, the check runs inside the SQLite write transaction to prevent TOCTOU overwrites.
+    public func applyRemoteAccount(
+        platform: MusicAccountPlatform,
+        userID: String?,
+        cookie: String?,
+        nickname: String,
+        avatarURL: URL?,
+        shareEnabled: Bool,
+        skipIfDirtyAfterSeq: Int64? = nil
+    ) async throws {
+        guard !closed else { throw MusicServiceError.closed }
+        try await SyncOutboxWriter.withApplyingRemote {
+            let baseline = try self.snapshot(platform: platform)
+            guard let userID, !userID.isEmpty, let cookie, !cookie.isEmpty else {
+                if baseline.credential != nil {
+                    _ = try await self.replaceWithReceipt(
+                        platform: platform, credential: nil, profile: nil, validatedAt: nil,
+                        expected: baseline, preserveShareEnabled: false,
+                        skipIfDirtyAfterSeq: skipIfDirtyAfterSeq
+                    )
+                }
+                return
+            }
+            let cred = try AccountCredential(siteKey: platform.rawValue, userID: userID, cookie: cookie)
+            let sameUser = baseline.userID == userID
+            let targetShare = sameUser ? shareEnabled : false
+            if let existing = baseline.credential, existing.userID == cred.userID, existing.cookie == cred.cookie {
+                if baseline.shareEnabled != targetShare {
+                    _ = try await self.setShareEnabled(targetShare, platform: platform, skipIfDirtyAfterSeq: skipIfDirtyAfterSeq)
+                }
+                return
+            }
+            _ = try await self.replaceWithReceipt(
+                platform: platform,
+                credential: cred,
+                profile: .init(nickname: nickname, avatarURL: avatarURL),
+                validatedAt: nil,
+                expected: baseline,
+                preserveShareEnabled: targetShare,
+                skipIfDirtyAfterSeq: skipIfDirtyAfterSeq
+            )
+        }
     }
     public func statuses() throws -> [MusicAccountStatus] {
         try MusicAccountPlatform.allCases.map { try snapshot(platform: $0).status }
@@ -181,7 +295,8 @@ public actor MusicAccountSessionService {
 
     @discardableResult
     func replaceWithReceipt(platform: MusicAccountPlatform, credential: AccountCredential?, profile: MusicAccountProfile?,
-                 validatedAt: Date?, expected: MusicAccountSnapshot) async throws -> (snapshot: MusicAccountSnapshot, runtimePublished: Bool) {
+                 validatedAt: Date?, expected: MusicAccountSnapshot, preserveShareEnabled: Bool? = nil,
+                 skipIfDirtyAfterSeq: Int64? = nil) async throws -> (snapshot: MusicAccountSnapshot, runtimePublished: Bool) {
         try check(expected)
         let expectedRevision = try database.readSync { try $0.ownerRevision(Self.owner) }
         transitions.insert(platform)
@@ -189,6 +304,13 @@ public actor MusicAccountSessionService {
         let sameUser = credential != nil && expected.scope != nil && expected.userID == credential?.userID
         let scope = credential.map { _ in sameUser ? expected.scope! : UUID().uuidString.lowercased() }
         let nextGeneration = expected.generation + 1
+        // F8: Local sign-out or switching to a different user_id MUST reset share_enabled = 0 in the same SQLite transaction.
+        let nextShareEnabled: Bool
+        if credential == nil || !sameUser {
+            nextShareEnabled = false
+        } else {
+            nextShareEnabled = preserveShareEnabled ?? expected.shareEnabled
+        }
         let nextMembership: MusicAccountMembership?
         if credential != nil, let profile {
             if profile.membership.vip == nil, expected.userID == credential?.userID,
@@ -196,20 +318,38 @@ public actor MusicAccountSessionService {
                 nextMembership = expected.profile?.membership
             } else { nextMembership = profile.membership }
         } else { nextMembership = nil }
-        let current = try database.transactionSync { db in
+        let committed = try database.transactionSync { db -> MusicAccountSnapshot? in
+            if let seqLimit = skipIfDirtyAfterSeq,
+               let maxDirty = try db.queryOne(
+                   "SELECT MAX(seq) FROM sync_outbox_events WHERE domain = 'music_accounts' AND entity_key = ?",
+                   [.text(platform.rawValue)],
+                   map: { try $0.optionalInt64(0) }
+               ) ?? nil,
+               maxDirty > seqLimit {
+                return nil
+            }
             guard try db.ownerRevision(Self.owner) == expectedRevision else { throw SQLiteStorageError.conflict }
             let persisted = try Self.read(db, platform: platform)
             guard persisted.generation == expected.generation, persisted.scope == expected.scope else { throw SQLiteStorageError.conflict }
-            try db.upsert("music_accounts", columns: ["platform", "generation", "cookie", "scope", "validated_at_ms",
+            try db.upsert("music_accounts", columns: ["share_enabled", "platform", "generation", "cookie", "scope", "validated_at_ms",
                 "profile_platform", "profile_user_id", "profile_display_name", "profile_avatar"], values: [
-                    .text(platform.rawValue), .integer(nextGeneration), .optional(credential?.cookie),
+                    .bool(nextShareEnabled), .text(platform.rawValue), .integer(nextGeneration), .optional(credential?.cookie),
                     .optional(scope), .optionalEpochMillis(validatedAt),
                     .optional(credential.map { _ in platform.rawValue }), .optional(credential?.userID),
                     .optional(credential.map { _ in profile?.nickname ?? "" }), .optional(profile?.avatarURL?.absoluteString)
                 ], key: ["platform"])
             try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
+            if credential == nil {
+                try SyncOutboxWriter.recordDelete(db, domain: "music_accounts", entityKey: platform.rawValue)
+            } else {
+                try SyncOutboxWriter.recordUpsert(db, domain: "music_accounts", entityKey: platform.rawValue)
+            }
             return try Self.read(db, platform: platform)
         }
+        guard let current = committed else {
+            return (try snapshot(platform: platform), true)
+        }
+        SyncOutboxWriter.notifyReady(domain: "music_accounts")
         let drainReason: MusicAccountDrainReason
         if let credential, let scope { drainReason = sameUser ? .credentialRefresh(userID: credential.userID, scope: scope) : .signedIn(userID: credential.userID, scope: scope) } else { drainReason = .signedOut }
         var runtimeOk = false
@@ -224,6 +364,7 @@ public actor MusicAccountSessionService {
             if [.runtimeConnectionFailed, .runtimeLaunchFailed, .closed].contains(failure) { runtimeOk = false } else if drainFailure == nil { drainFailure = error }
         }
         for observer in observers.values { observer.yield(.init(previous: expected, current: refreshed)) }
+        notifyShareableAccountsChanged()
         if let drainFailure { throw drainFailure }
         return (refreshed, runtimeOk)
     }
@@ -341,6 +482,7 @@ public actor MusicAccountSessionService {
         } else {
             for observer in observersDetails.values { observer.yield(updated) }
         }
+        notifyShareableAccountsChanged()
         return updated.status
     }
     public func invalidate(_ account: MusicAccountSnapshot) async throws {

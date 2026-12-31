@@ -155,6 +155,27 @@ final class MeowfilmDataManagementViewController: SettingsListViewController {
     }
 
     func startExport() {
+        guard transfer != nil else {
+            enqueueError("数据服务暂不可用")
+            return
+        }
+        guard canPresentPageAlert, !isTransferBusy, !requestingReset else { return }
+        presentPageAlert(
+            title: "导出全部数据",
+            message: "是否包含音乐平台账号？",
+            actions: [
+                PageAlertAction(title: "包含") { [weak self] in
+                    self?.performExport(includeMusicAccounts: true)
+                },
+                PageAlertAction(title: "不包含") { [weak self] in
+                    self?.performExport(includeMusicAccounts: false)
+                },
+                PageAlertAction(title: "取消", style: .cancel),
+            ]
+        )
+    }
+
+    private func performExport(includeMusicAccounts: Bool) {
         guard let transfer else {
             enqueueError("数据服务暂不可用")
             return
@@ -166,7 +187,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController {
             self?.activity = nil
             self?.renderSections()
         }) { [weak self] in
-            let bytes = try await transfer.exportData()
+            let bytes = try await transfer.exportData(includeMusicAccounts: includeMusicAccounts)
             guard let self, self.isPageActive, let root = self.tempDirectory?.rootURL else { return }
             self.clearActivePicker()
             self.activity = .exporting
@@ -273,7 +294,7 @@ extension MeowfilmDataManagementViewController: DebugSettingsListConfigurable {
                 return .object(["opened": .string("dialog.import_url")])
             case ("export", _), (nil, 2):
                 startExport()
-                return .object(["started": .string("export_settings")])
+                return .object(["opened": .string("dialog.export_confirm"), "started": .string("export_settings")])
             case ("clear_user_data", _), (nil, 3):
                 guard confirmUserDataReset() else {
                     throw DebugAPIError.invalidState(
@@ -294,9 +315,15 @@ extension MeowfilmDataManagementViewController: DebugSettingsListConfigurable {
                     tempDirectory?.rootURL.appendingPathComponent("meowfilm-settings.json").path else {
                     throw MeowfilmSettingsTransferError.unavailable
                 }
-                let saved = try await transfer.exportToFile(path: path)
+                let includeMusicAccounts = request.params["includeMusicAccounts"]?.boolValue ?? true
+                let saved = try await transfer.exportToFile(path: path, includeMusicAccounts: includeMusicAccounts)
                 renderSections()
-                return .object(["executed": .bool(true), "command": .string(cmd), "path": .string(saved.path)])
+                return .object([
+                    "executed": .bool(true),
+                    "command": .string(cmd),
+                    "path": .string(saved.path),
+                    "includeMusicAccounts": .bool(includeMusicAccounts),
+                ])
             case "import_settings":
                 guard let transfer else { throw DebugAPIError.invalidState("Settings transfer unavailable") }
                 guard let path = request.params["path"]?.stringValue, !path.isEmpty else {

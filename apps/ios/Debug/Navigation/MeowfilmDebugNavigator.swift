@@ -467,6 +467,10 @@ extension MeowfilmDebugHost {
         // --- Settings ---
         case "settings.general":
             try await openSettings(domain: "general", section: params["section"]?.stringValue)
+        case "settings.general.sync":
+            try await openSettings(domain: "general", section: "sync")
+        case "settings.general.sync.users":
+            try await openSettings(domain: "general", section: "sync.users")
         case "settings.music":
             try await openSettings(domain: "music", section: params["section"]?.stringValue)
         case "settings.film":
@@ -550,14 +554,29 @@ extension MeowfilmDebugHost {
         switch domain {
         case "general":
             baseStack.append(coordinator.makeGeneralSettingsViewController())
-            let pages: [String: () -> UIViewController] = [
-                "appearance": { coordinator.makeAppearanceSettingsViewController() },
-                "cache": { coordinator.makeCacheManagementViewController() },
-                "data": { coordinator.makeDataManagementViewController() }
-            ]
             if let section, !["", "root", "sources"].contains(section) {
-                guard let makePage = pages[section] else { throw DebugAPIError.notFound("Unknown general settings section: \(section)") }
-                baseStack.append(makePage())
+                switch section {
+                case "appearance":
+                    baseStack.append(coordinator.makeAppearanceSettingsViewController())
+                case "cache":
+                    baseStack.append(coordinator.makeCacheManagementViewController())
+                case "data":
+                    baseStack.append(coordinator.makeDataManagementViewController())
+                case "sync":
+                    guard let syncVC = coordinator.makeSyncSettingsViewController() else {
+                        throw DebugAPIError.invalidState("Sync settings unavailable")
+                    }
+                    baseStack.append(syncVC)
+                case "sync.users":
+                    guard let syncVC = coordinator.makeSyncSettingsViewController(),
+                          let usersVC = coordinator.makeSyncUsersViewController() else {
+                        throw DebugAPIError.invalidState("Sync users settings unavailable")
+                    }
+                    baseStack.append(syncVC)
+                    baseStack.append(usersVC)
+                default:
+                    throw DebugAPIError.notFound("Unknown general settings section: \(section)")
+                }
             }
             coordinator.navigation.setViewControllers(baseStack, animated: false)
 

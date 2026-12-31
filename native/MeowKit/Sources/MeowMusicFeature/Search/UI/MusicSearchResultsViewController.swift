@@ -28,7 +28,13 @@ private final class MusicSearchTrailingAccessoryHost: UIView {
 }
 
 @MainActor
-public final class MusicSearchResultsViewController: SearchPageViewController, UITableViewDelegate {
+public final class MusicSearchResultsViewController: SearchPageViewController, UITableViewDelegate, MusicHandoffEligiblePage {
+    public var isMusicHandoffEligible: Bool {
+        switch selected {
+        case .all, .songs, .playlists: return true
+        case .additional: return false
+        }
+    }
     enum Kind: Hashable {
         case all, songs, playlists, additional(String)
         static let music: [Kind] = [.all, .songs, .playlists]

@@ -10,7 +10,7 @@ flowchart TD
     WIN["Windows 原生 UI 与外壳 (WinUI 3 + MeowFilm.*)"]
     DATA["永久数据 SQLite (meowfilm-data.sqlite3)"]
     CACHE["可重建缓存 SQLite (meowfilm-cache.sqlite3)"]
-    RUNTIME["内嵌共享 Node 运行器 (9 模块)"]
+    RUNTIME["内嵌共享 Node 运行器 (10 模块)"]
     SCRIPTS["脚本执行 (QuickJS-NG 0.18.0 / Cat Worker 沙箱)"]
     IKERNEL["iOS 输出内核 (AudioKernel / KSPlayer / AetherKernel)"]
     WKERNEL["Windows 输出内核 (AudioKernel / MpvKernel)"]
@@ -43,7 +43,8 @@ flowchart TD
 ## 共同契约
 
 - [架构与工程设计理念](common/design-philosophy.md)
-- [共同契约索引](common/README.md) — 按页面、设置存储、音乐平台和验证职责维护，端侧 API、存储与实现差异仍在各端文档。
+- [共同契约索引](common/README.md) — 按页面、设置存储、多端同步、音乐平台和验证职责维护，端侧 API、存储与实现差异仍在各端文档。
+- [多后端多端同步与多用户共享](common/sync-multiuser.md) — HTTP v1 / OpenList / WebDAV 三后端契约、共享权限边界、脏指针出箱触发与安全迁移状态机。
 - [跨端 Debug 模式与调试接口](common/debug-mode.md) — Windows、iOS 与共用 Node 运行时的运行期 `--debug` 开关、分类日志、本地 Control API、底层诊断与跨端 CLI 共同契约。
 
 ## 共用脚本运行时

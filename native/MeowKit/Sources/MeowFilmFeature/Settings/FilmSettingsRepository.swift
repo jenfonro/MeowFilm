@@ -114,8 +114,12 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                         .bool(next.includeAdult)
                     ]
                 )
+                try SyncOutboxWriter.recordUpsert(db, domain: "film_scraper", entityKey: "singleton")
         }
-        if !fields.isEmpty { await changed(.tmdb(fields: fields)) }
+        if !fields.isEmpty {
+            await changed(.tmdb(fields: fields))
+            SyncOutboxWriter.notifyReady(domain: "film_scraper")
+        }
         return result
     }
 
@@ -143,8 +147,12 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                         .text(next.apiProxy), .text(next.imageProxy), .text(next.cookie)
                     ]
                 )
+                try SyncOutboxWriter.recordUpsert(db, domain: "film_scraper", entityKey: "singleton")
         }
-        if !fields.isEmpty { await changed(.douban(fields: fields)) }
+        if !fields.isEmpty {
+            await changed(.douban(fields: fields))
+            SyncOutboxWriter.notifyReady(domain: "film_scraper")
+        }
         return result
     }
 
@@ -202,12 +210,19 @@ public final class FilmSettingsRepository: @unchecked Sendable {
                     throw FilmSettingsStorageError.conflict
                 }
                 _ = try Self.advance(db, block: .panAccounts)
+                let cleared = cookie == nil && username == nil && password == nil && authorization == nil && refreshedAtMs == nil
+                if cleared {
+                    try SyncOutboxWriter.recordDelete(db, domain: "film_pan_accounts", entityKey: provider)
+                } else {
+                    try SyncOutboxWriter.recordUpsert(db, domain: "film_pan_accounts", entityKey: provider)
+                }
                 return try Self.loadPanAccounts(db)
             }
         }
         let action = cookie == nil && username == nil && password == nil && authorization == nil && refreshedAtMs == nil
             ? "clear" : "replace"
         if notify { await changed(.panAccounts(providers: [provider], action: action)) }
+        SyncOutboxWriter.notifyReady(domain: "film_pan_accounts")
         return result
     }
 
@@ -224,19 +239,58 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         notify: Bool = true
     ) async throws -> (value: CatSourcesSettings, revision: Int64, change: RuntimeSettingsChange?) {
         let result = try await mapErrors {
-            try await database.transaction { db -> (value: CatSourcesSettings, revision: Int64, change: RuntimeSettingsChange?) in
+            try await database.transaction { db -> (value: CatSourcesSettings, revision: Int64, change: RuntimeSettingsChange?, wroteOutbox: Bool) in
                 let before = try Self.loadCatSources(db)
                 let next = try edit(before.value)
                 if let existing = before.value, existing == next {
-                    return (existing, before.revision, nil)
+                    return (existing, before.revision, nil, false)
                 }
                 try Self.saveCatSources(db, value: next, previous: before.value)
                 let nextRevision = try Self.advance(db, block: .catSources)
-                return (next, nextRevision, Self.catSourcesChange(before.value ?? .empty, next))
+                let previous = before.value ?? .empty
+                let prevNetworkByID = Dictionary(
+                    uniqueKeysWithValues: previous.scripts
+                        .filter { $0.sourceType == "network" }
+                        .map { ($0.installationId, $0) }
+                )
+                let nextNetworkByID = Dictionary(
+                    uniqueKeysWithValues: next.scripts
+                        .filter { $0.sourceType == "network" }
+                        .map { ($0.installationId, $0) }
+                )
+                var wroteOutbox = false
+                for (id, script) in nextNetworkByID where prevNetworkByID[id] != script {
+                    try SyncOutboxWriter.recordUpsert(db, domain: "film_cat_sources", entityKey: id)
+                    wroteOutbox = true
+                }
+                for id in prevNetworkByID.keys where nextNetworkByID[id] == nil {
+                    try SyncOutboxWriter.recordDelete(db, domain: "film_cat_sources", entityKey: id)
+                    wroteOutbox = true
+                }
+                let metaChanged = previous.port != next.port ||
+                    previous.providers != next.providers ||
+                    previous.mappings != next.mappings
+                if metaChanged && !SyncOutboxWriter.isApplyingRemote {
+                    let ts = SyncOutboxWriter.nowMillis()
+                    let inserted = try db.execute(
+                        """
+                        INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+                        SELECT 'film_cat_sources', '__shared_meta__', 'upsert', 'pending', 0, ?
+                        WHERE EXISTS (
+                            SELECT 1 FROM sync_profile
+                            WHERE singleton = 1 AND enabled = 1 AND mode = 'server' AND server_role = 'admin'
+                        )
+                        """,
+                        [.integer(ts)]
+                    )
+                    if inserted > 0 { wroteOutbox = true }
+                }
+                return (next, nextRevision, Self.catSourcesChange(previous, next), wroteOutbox)
             }
         }
         if notify, let change = result.change { await changed(change) }
-        return result
+        if result.wroteOutbox { SyncOutboxWriter.notifyReady(domain: "film_cat_sources") }
+        return (result.value, result.revision, result.change)
     }
 
     // MARK: - Rules
@@ -254,8 +308,12 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         let (result, groups) = try await updateSingletonOwner(block: .rules, expectedRevision: expectedRevision, load: Self.loadRules,
             defaults: { try FilmRuleSet.defaults() }, edit: edit, changedFields: Self.ruleChangedGroups) { db, next, previous in
             try Self.saveRules(db, value: next, previous: previous)
+            try SyncOutboxWriter.recordUpsert(db, domain: "film_preferences", entityKey: "singleton")
         }
-        if !groups.isEmpty { await changed(.filmRules(groups: groups)) }
+        if !groups.isEmpty {
+            await changed(.filmRules(groups: groups))
+            SyncOutboxWriter.notifyReady(domain: "film_preferences")
+        }
         return result
     }
 
@@ -273,8 +331,12 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         let (result, fields) = try await updateSingletonOwner(block: .preferences, load: Self.loadPreferences,
             defaults: { .defaults }, edit: edit, changedFields: Self.preferenceChangedFields) { db, next, previous in
             try Self.savePreferences(db, value: next, previous: previous)
+            try SyncOutboxWriter.recordUpsert(db, domain: "film_preferences", entityKey: "singleton")
         }
-        if !fields.isEmpty { await changed(.filmPreferences(fields: fields)) }
+        if !fields.isEmpty {
+            await changed(.filmPreferences(fields: fields))
+            SyncOutboxWriter.notifyReady(domain: "film_preferences")
+        }
         return result
     }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import Foundation
 import MeowMusicPlatform
+import MeowRuntime
 import MeowStorage
 
 public actor MusicCollectionService {
@@ -71,6 +72,7 @@ public actor MusicCollectionService {
         try await queue.flushDurableState()
         try await history.flushDurableState()
         await sync.notifyLocalMutation()
+        SyncOutboxWriter.notifyReady(domain: "music_collection")
     }
 
     public func createPlaylist(name: String, references: [MusicReference] = []) async throws -> MusicCollection {
@@ -78,9 +80,7 @@ public actor MusicCollectionService {
         let input = try await queue.resolveReferences(references)
         let saved = try dataDatabase.transactionSync { db in
             try MusicCollectionsStore.ensureFavorites(db, scope: scope)
-            let next = try db.queryOne("SELECT next_id FROM music_library_state WHERE scope=?", [.text(scope)]) { try $0.integer(0) }!
-            try db.execute("UPDATE music_library_state SET next_id=next_id+1 WHERE scope=?", [.text(scope)])
-            let row = MusicCollection(id: "playlist:\(next)", title: name, order: try promote(input, db: db), revision: 1, manualOrder: true, locallyCreated: true)
+            let row = MusicCollection(id: "playlist:\(UUID().uuidString.lowercased())", title: name, order: try promote(input, db: db), revision: 1, manualOrder: true, locallyCreated: true)
             try MusicCollectionsStore.save(db, scope: scope, collection: row, expectedRevision: nil)
             return row
         }
@@ -144,6 +144,7 @@ public actor MusicCollectionService {
             try MusicCollectionsStore.save(db, scope: scope, collection: row, expectedRevision: requested.revision)
         }
         await sync.notifyLocalMutation()
+        SyncOutboxWriter.notifyReady(domain: "music_collection")
     }
 
     public func saveNetworkPlaylist(_ collection: MusicPublicBrowseCollection, intent: MusicQueueAuthorization) async throws -> MusicCollection {
@@ -173,9 +174,7 @@ public actor MusicCollectionService {
         let saved = try intent.perform {
             try dataDatabase.transactionSync { db in
                 try MusicCollectionsStore.ensureFavorites(db, scope: scope)
-                let next = try db.queryOne("SELECT next_id FROM music_library_state WHERE scope=?", [.text(scope)]) { try $0.integer(0) }!
-                try db.execute("UPDATE music_library_state SET next_id=next_id+1 WHERE scope=?", [.text(scope)])
-                let row = MusicCollection(id: "playlist:\(next)", title: title, order: try promote(input, db: db), revision: 1, manualOrder: true, locallyCreated: true)
+                let row = MusicCollection(id: "playlist:\(UUID().uuidString.lowercased())", title: title, order: try promote(input, db: db), revision: 1, manualOrder: true, locallyCreated: true)
                 try MusicCollectionsStore.save(db, scope: scope, collection: row, expectedRevision: nil)
                 return row
             }

@@ -229,6 +229,13 @@ internal static class Program
                     film,
                     panAccounts!,
                     novel);
+            },
+            createSyncService: (runtime, dataStorage, _, capabilities, _) =>
+            {
+                var music = capabilities.OfType<MusicCapability>().Single();
+                var film = capabilities.OfType<FilmCapability>().Single();
+                var novel = capabilities.OfType<NovelCapability>().Single();
+                return new SyncCoordinator(runtime, dataStorage, music, film, panAccounts!, novel);
             });
     }
 

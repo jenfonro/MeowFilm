@@ -7,6 +7,45 @@ import Darwin
 import Glibc
 #endif
 
+/// Cross-thread sync outbox suppression scope and commit notification bridge.
+/// Propagated automatically across `SQLiteDatabase.write` / `writeSync` GCD hops so
+/// remote sync application never echoes back into `sync_outbox_events`.
+public enum SQLiteSyncOutboxSuppression {
+    @TaskLocal private static var taskLocalSuppressed: Bool = false
+    private static let threadDictionaryKey = "meowfilm.sqlite.syncOutboxSuppressed"
+    private static let mutationHandlerLock = NSLock()
+    private nonisolated(unsafe) static var mutationHandler: (@Sendable (String) -> Void)?
+
+    public static var isActive: Bool {
+        taskLocalSuppressed || (Thread.current.threadDictionary[threadDictionaryKey] as? Bool == true)
+    }
+
+    public static func withSuppressed<T>(_ operation: () async throws -> T) async rethrows -> T {
+        try await $taskLocalSuppressed.withValue(true, operation: operation)
+    }
+
+    public static func withSuppressedSync<T>(_ operation: () throws -> T) rethrows -> T {
+        let dict = Thread.current.threadDictionary
+        let previous = dict[threadDictionaryKey]
+        dict[threadDictionaryKey] = true
+        defer {
+            if let previous { dict[threadDictionaryKey] = previous }
+            else { dict.removeObject(forKey: threadDictionaryKey) }
+        }
+        return try operation()
+    }
+
+    public static func setMutationHandler(_ handler: (@Sendable (String) -> Void)?) {
+        mutationHandlerLock.withLock { mutationHandler = handler }
+    }
+
+    public static func notifyReady(domain: String) {
+        guard !isActive else { return }
+        let handler = mutationHandlerLock.withLock { mutationHandler }
+        handler?(domain)
+    }
+}
+
 /// Closed failures never contain SQL parameters, credentials or file paths.
 public enum SQLiteStorageError: Error, Equatable, Sendable {
     case invalidPath, invalidSchema, invalidValue, constraint, conflict, busy
@@ -746,7 +785,13 @@ public final class SQLiteDatabase: @unchecked Sendable {
         }
         guard !Thread.isMainThread else { throw SQLiteStorageError.mainThreadAccess }
         try requireOpen()
-        return try writeQueue.sync { try borrowWrite(action) }
+        let suppressOutbox = SQLiteSyncOutboxSuppression.isActive
+        return try writeQueue.sync {
+            if suppressOutbox {
+                return try SQLiteSyncOutboxSuppression.withSuppressedSync { try borrowWrite(action) }
+            }
+            return try borrowWrite(action)
+        }
     }
 
     public func read<T: Sendable>(_ action: @escaping @Sendable (SQLiteConnection) throws -> T) async throws -> T {
@@ -779,9 +824,15 @@ public final class SQLiteDatabase: @unchecked Sendable {
     public func write<T: Sendable>(_ action: @escaping @Sendable (SQLiteConnection) throws -> T) async throws -> T {
         try Task.checkCancellation()
         try requireOpen()
+        let suppressOutbox = SQLiteSyncOutboxSuppression.isActive
         return try await withCheckedThrowingContinuation { continuation in
             writeQueue.async {
-                continuation.resume(with: Result { try self.borrowWrite(action) })
+                continuation.resume(with: Result {
+                    if suppressOutbox {
+                        return try SQLiteSyncOutboxSuppression.withSuppressedSync { try self.borrowWrite(action) }
+                    }
+                    return try self.borrowWrite(action)
+                })
             }
         }
     }

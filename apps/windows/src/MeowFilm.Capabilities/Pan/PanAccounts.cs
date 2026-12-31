@@ -386,7 +386,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         return new JsonObject { ["accounts"] = result };
     }
 
-    public async Task<SettingsTransferGroupResult> ImportTransferJsonAsync(JsonElement panBlock, CancellationToken token = default)
+    public async Task<SettingsTransferGroupResult> ImportTransferJsonAsync(JsonElement panBlock, CancellationToken token = default, long? skipIfDirtyAfterSeq = null)
     {
         var result = new SettingsTransferGroupResult("pan", "accounts");
         if (!panBlock.TryGetProperty("accounts", out var accountsValue)) return result;
@@ -431,7 +431,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
             try { imports[property.Name] = PanSettingsStore.ParseImport(property.Name, fields); }
             catch (BridgeException) { result.AddUnadopted("invalid_credential"); }
         }
-        var imported = await new PanCredentialRepository(store).ImportAsync(imports, token).ConfigureAwait(false);
+        var imported = await new PanCredentialRepository(store).ImportAsync(imports, token, skipIfDirtyAfterSeq).ConfigureAwait(false);
         foreach (var provider in imported.Changed) settings.InvalidateProvider(provider);
         result.Applied += imported.Applied;
         result.Unchanged += imported.Unchanged;

@@ -16,6 +16,7 @@ public partial class GeneralSettingsView : UserControl
     private readonly IDesktopClosePreferences? closePreferences;
     private readonly IDesktopDataManagement? dataManagement;
     private readonly IDesktopCachePreferences? cachePreferences;
+    private readonly IDesktopSyncService? syncService;
     private readonly Action? resetUserData;
     private ComboBoxItem? customImageCacheLimitItem;
     private ComboBoxItem? customFilmVideoCacheLimitItem;
@@ -23,15 +24,17 @@ public partial class GeneralSettingsView : UserControl
     private string currentArea = "appearance";
     internal string CurrentArea => currentArea;
     internal IDesktopDataManagement? DataManagement => dataManagement;
+    internal IDesktopSyncService? SyncService => syncService;
     public GeneralSettingsView(IDesktopAppearance appearance, IEnumerable<IDesktopGeneralSettingsSource> sources,
         IDesktopClosePreferences? closePreferences = null, IDesktopMediaControlSettings? mediaControls = null,
         Action? resetUserData = null, IDesktopDataManagement? dataManagement = null,
-        IDesktopCachePreferences? cachePreferences = null)
+        IDesktopCachePreferences? cachePreferences = null, IDesktopSyncService? syncService = null)
     {
         this.appearance = appearance;
         this.closePreferences = closePreferences;
         this.dataManagement = dataManagement;
         this.cachePreferences = cachePreferences;
+        this.syncService = syncService;
         this.resetUserData = resetUserData;
         InitializeComponent();
         RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (owner, _) =>
@@ -89,6 +92,12 @@ public partial class GeneralSettingsView : UserControl
             ShortcutsArea.Visibility = Visibility.Visible;
         }
         else ShortcutsArea.Visibility = Visibility.Collapsed;
+        if (syncService is not null)
+        {
+            SyncPage.Content = new SyncSettingsView(syncService);
+            SyncArea.Visibility = Visibility.Visible;
+        }
+        else SyncArea.Visibility = Visibility.Collapsed;
         foreach (var source in sources)
         {
             if (source.AppearanceSettingsView is { } appearanceView) AppearanceContributions.Children.Add(appearanceView);
@@ -177,6 +186,7 @@ public partial class GeneralSettingsView : UserControl
         DataManagementPage.Visibility = area == "data" ? Visibility.Visible : Visibility.Collapsed;
         WindowBehaviorPage.Visibility = area == "window" ? Visibility.Visible : Visibility.Collapsed;
         ShortcutsPage.Visibility = area == "shortcuts" ? Visibility.Visible : Visibility.Collapsed;
+        SyncPage.Visibility = area == "sync" ? Visibility.Visible : Visibility.Collapsed;
         SettingsScroller.ChangeView(null, 0, null, true);
     }
 
@@ -239,6 +249,18 @@ public partial class GeneralSettingsView : UserControl
             {
                 isBusy = dataManagement.IsBusy
             },
+            sync = syncService?.Profile is { } sp ? new
+            {
+                enabled = sp.Enabled,
+                providerKind = sp.ProviderKind,
+                mode = sp.Mode,
+                serverRole = sp.ServerRole,
+                credentialsHidden = sp.CredentialsHidden,
+                musicSyncMode = sp.MusicSyncMode,
+                novelFollowServer = sp.NovelFollowServer,
+                migrationPaused = sp.MigrationPaused,
+                pendingInitialConnection = sp.PendingInitialConnection
+            } : null,
             canResetUserData = resetUserData is not null
         };
     }
@@ -432,14 +454,16 @@ public partial class GeneralSettingsView : UserControl
         }};
         await DesktopModalHost.ShowDialogAsync(this, request);
     }
-    private void ExportSettings_Click(object sender, RoutedEventArgs e)
+    private async void ExportSettings_Click(object sender, RoutedEventArgs e)
     {
         if (dataManagement is null || dataManagement.IsBusy) return;
+        var includeMusicAccounts = await SyncDialogs.ShowExportMusicAccountsChoiceAsync(this);
+        if (includeMusicAccounts is null || !IsLoaded) return;
         BeginDataTransfer(ExportSettingsButton);
         _ = RunDataTransferAsync(ExportSettingsButton,
             async () =>
             {
-                bool completed = await dataManagement.ExportAsync(this);
+                bool completed = await dataManagement.ExportAsync(this, includeMusicAccounts.Value);
                 if (completed && IsLoaded)
                     NoticeOutlet.Post(this, "已导出全部设置数据");
             },

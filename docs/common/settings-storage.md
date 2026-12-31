@@ -17,9 +17,9 @@ iOS 原生客户端、Windows 原生客户端及同一 App 内的 Node 运行器
   严禁将双端表混装到同一份产物中，也严禁在 `cache` 库建立指向 `data` 库的跨库外键。
 - 唯一生成与静态校验入口为 `scripts/storage/generate-schema.py`（支持 `--check` 门禁，在内存 SQLite 中验证可执行性、外键合法性、核心表 `storage_identity` / `owner_revisions`、全表 `STRICT`、全部含 `node_id` 表的 value-tree 主键末列与复合父外键，以及经 `SAVEPOINT` 写入验证的根节点／边拓扑、父节点存在性、非负数组索引和值类型互斥约束、`snake_case` 命名、全部外键子列被非部分索引前缀覆盖和零冗余前导重复显式索引）。表归属从各源文件所在目录层推导：外键不得指向目标顺序中更上层的表，`windows_`／`ios_` 表前缀与对应平台目录层双向一致。门禁拒绝 `shape_mask`／`null_mask` 列、`*_extensions` 列或表、`ALTER`／`DROP`／`PRAGMA user_version`，以及缺少 `_ms` 的 `_at`／`_until`／`_time` 时间点列；`*_at_ms`／`*_until_ms` 必须为 `INTEGER`。日历日与时长列不按时间点列处理。
 - 固定输出六份独立产物（并同步两份 iOS 镜像）：
-  - `packages/storage/generated/schema-data-standalone.sql`（40 表 / 12 索引）、`schema-cache-standalone.sql`（8 表 / 6 索引）（`core + runtime`）：独立 Node 运行器与验收工具使用。
-  - `packages/storage/generated/schema-data-windows.sql`（120 表 / 54 索引）、`schema-cache-windows.sql`（36 表 / 35 索引）（`core + runtime + shared + music + windows`）：Windows 原生客户端嵌入资源与 Windows Node 运行器校验使用，不得包含任何 `ios_*` 表。
-  - `packages/storage/generated/schema-data-ios.sql`（120 表 / 54 索引）、`schema-cache-ios.sql`（34 表 / 28 索引）（`core + runtime + shared + music + ios`，同步镜像至 `native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql` 与 `storage-cache-schema.sql`）：iOS 原生客户端与 iOS Node 运行器校验使用，不得包含任何 `windows_*` 表。
+  - `packages/storage/generated/schema-data-standalone.sql`（40 表 / 12 索引）、`schema-cache-standalone.sql`（14 表 / 9 索引）（`core + runtime`）：独立 Node 运行器与验收工具使用。
+  - `packages/storage/generated/schema-data-windows.sql`（126 表 / 57 索引）、`schema-cache-windows.sql`（54 表 / 44 索引）（`core + runtime + shared + music + windows`）：Windows 原生客户端嵌入资源与 Windows Node 运行器校验使用，不得包含任何 `ios_*` 表。
+  - `packages/storage/generated/schema-data-ios.sql`（125 表 / 57 索引）、`schema-cache-ios.sql`（51 表 / 37 索引）（`core + runtime + shared + music + ios`，同步镜像至 `native/MeowKit/Sources/MeowStorage/Resources/storage-data-schema.sql` 与 `storage-cache-schema.sql`）：iOS 原生客户端与 iOS Node 运行器校验使用，不得包含任何 `windows_*` 表。
 - `@meowfilm/storage`（目录按职责分为 `packages/storage/src/{engine,schema,query,values}/`）由运行器装配根调用 `createStorageHost({ driver, initialize, target, observer })` 构造宿主（`target` 为 `standalone | windows | ios`，schema SQL 缓存归宿主实例），宿主按 `openDatabase(dataRoot, { role: 'data' | 'cache' })` 分别打开与校验双库，`close()` 等待全部连接排空；运行时业务模块由装配根显式注入 `openDatabase` 函数给各自构造入口。任一库的根 schema identity（`application_id`、`user_version = 1` 与 `storage_identity.schema_hash`）不匹配即启动失败，不执行数据库升级。
 
 ## 存储格式与边界
@@ -110,7 +110,7 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 设置转移导入采用 omit-preserve 语义：输入中省略的 owner、字段或集合保持目标现值；仅对导入载荷明确提供的值执行 CAS 提交。空集合只有在载荷明确声明为空时才清空，不把缺失字段解释为删除。
 
 ### 启动门禁与主动修复
-双库（永久库与缓存库）任一打开、身份或 schema 校验失败时，应用进入隔离维护外壳，不装配业务模块或运行器。缓存库按“丢弃并重建”处理；永久库按当前内置 Schema 通过单事务导入抢救可识别数据，保留有效业务状态并归档原件，未决出箱与破坏性同步授权按修复契约清理。音乐同步的单槽 `confirmation_*`、两通道 `overwrite_*_digest` 和按平台保存的 `approved_confirmation_token` 均清空，修复不能重授已审阅的写权限。
+双库（永久库与缓存库）任一打开、身份或 schema 校验失败时，应用进入隔离维护外壳，不装配业务模块或运行器。缓存库按“丢弃并重建”处理；永久库按当前内置 Schema 通过单事务导入抢救可识别数据，保留有效业务状态并归档原件，未决出箱（`sync_outbox_events`）与破坏性同步授权按修复契约清理。音乐同步的单槽 `confirmation_*`、两通道 `overwrite_*_digest` 和按平台保存的 `approved_confirmation_token` 均清空，修复不能重授已审阅的写权限。
 
 ## 设置导入回执与小说规则约束
 
@@ -124,7 +124,7 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 
 影视弹幕的共享单例为 `film_danmaku_settings`，字段语义见[影视播放](film/playback.md#弹幕)。人像防挡仅由 iOS 播放器偏好所有者写入 `ios_film_player_preferences.danmaku_person_mask`（默认关），弹幕设置只组合观察并转交变更。默认倍速分别由 `ios_film_player_preferences.default_rate` 与 `windows_film_player_preferences.default_rate` 持有，临时手势倍速不入库。
 
-`music_accounts.share_enabled` 默认关；`sync_profile`、`sync_domain_cursors`、`sync_tombstones` 仅预留同步配置、域游标与删除记录的结构，不启用共享账号或跨设备同步。VIP 权益及到期时间以各端现有账号详情为准，不另存第二份。
+`music_accounts.share_enabled` 默认关；`sync_profile`、`sync_outbox_events`、`sync_peer_cursors`、`sync_domain_cursors`、`sync_tombstones` 承载多后端同步配置、强类型脏指针出箱（零 `payload_json`、`state IN ('pending', 'inflight')` 与 `available_at_ms` 窗口隔离）、对端水位、域游标及删除墓碑，详见[多后端多端同步与多用户共享](sync-multiuser.md)。VIP 权益及到期时间以各端现有账号详情为准，不另存第二份。
 
 ## 搜索缓存
 

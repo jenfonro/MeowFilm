@@ -67,6 +67,7 @@ public actor NovelLibrary {
         let savedID = try await database.transaction { db in
             try NovelLibraryRepository.retain(record, shelf: shelf, db)
         }
+        SyncOutboxWriter.notifyReady(domain: "novel_book")
         var updated = book
         updated.id = savedID
         return updated
@@ -76,6 +77,7 @@ public actor NovelLibrary {
         try await database.transaction { db in
             try NovelLibraryRepository.setShelf(id, present: present, db)
         }
+        SyncOutboxWriter.notifyReady(domain: "novel_book")
         DebugRuntime.log(.novel, sub: "shelf", event: "set", level: .debug, data: .object([
             "bookId": .string(id),
             "present": .bool(present)
@@ -86,6 +88,7 @@ public actor NovelLibrary {
         try await database.transaction { db in
             try NovelLibraryRepository.clearHistory(db)
         }
+        SyncOutboxWriter.notifyReady(domain: "novel_book")
         DebugRuntime.log(.novel, sub: "history", event: "clear", level: .debug)
     }
     @discardableResult
@@ -97,10 +100,28 @@ public actor NovelLibrary {
         guard !book.installationId.isEmpty, !book.bookUrl.isEmpty else {
             throw NovelError.invalidInput("书籍数据无效")
         }
-        return try await database.transaction { db in
-            try Self.projectEntry(NovelLibraryRepository.record(Self.makeStorageRecord(book, identity: identity, onShelf: false), anchor: anchor, db))
+        let result = try await database.transaction { db in
+            try NovelLibraryRepository.record(Self.makeStorageRecord(book, identity: identity, onShelf: false), anchor: anchor, db)
+        }
+        let projected = try Self.projectEntry(result.entry)
+        if result.isFirstHistory {
+            SyncOutboxWriter.notifyReady(domain: "novel_book")
+        } else {
+            SyncOutboxWriter.notifyReady(domain: "novel_book.throttled")
+        }
+        return projected
+    }
+
+    public func releasePendingProgressOutbox(bookID: String) async {
+        guard !closed, !bookID.isEmpty else { return }
+        let released = (try? await database.transaction { db in
+            try SyncOutboxWriter.releasePending(db, domain: "novel_book", entityKey: bookID)
+        }) ?? 0
+        if released > 0 {
+            SyncOutboxWriter.notifyReady(domain: "novel_book")
         }
     }
+
     public func updateSettings(_ update: @escaping @Sendable (inout NovelReadingSettings) throws -> Void) async throws {
         try checkOpen()
         try await database.transaction { db in
@@ -109,6 +130,7 @@ public actor NovelLibrary {
             guard Self.validSettings(settings) else { throw NovelError.invalidInput("阅读排版设置无效") }
             try NovelLibraryRepository.saveSettings(settings, db)
         }
+        SyncOutboxWriter.notifyReady(domain: "novel_settings")
     }
     public func saveSettings(_ settings: NovelReadingSettings) async throws {
         try await updateSettings { $0 = settings }
@@ -136,6 +158,7 @@ public actor NovelLibrary {
             try NovelLibraryRepository.saveRules(rules, previous: previous, db)
         }
         cachedRules = rules
+        SyncOutboxWriter.notifyReady(domain: "novel_settings")
     }
     public static func find(in entries: [NovelLibraryEntry], book: NovelBook, identity: String) -> NovelLibraryEntry? {
         if let byID = entries.first(where: { $0.id == book.id }) { return byID }

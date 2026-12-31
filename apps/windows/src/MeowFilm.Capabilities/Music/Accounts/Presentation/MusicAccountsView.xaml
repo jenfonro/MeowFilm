@@ -26,15 +26,16 @@
    <ScrollViewer x:Name="AccountTableScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" SizeChanged="AccountTableScroll_SizeChanged"
                  IsTabStop="False"
                  AutomationProperties.Name="平台账号表">
-    <local:AccountTableMeasurePanel x:Name="AccountTable" MinWidth="640"><Grid>
+    <local:AccountTableMeasurePanel x:Name="AccountTable" MinWidth="720"><Grid>
      <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <Grid x:Name="AccountTableHeader" Margin="7,0">
       <Grid.ColumnDefinitions>
        <ColumnDefinition Width="168"/><ColumnDefinition Width="8"/>
        <ColumnDefinition Width="*"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
-       <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="84"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="84"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="84"/><ColumnDefinition Width="8"/>
+       <ColumnDefinition Width="84"/><ColumnDefinition Width="8"/>
        <ColumnDefinition Width="184"/>
       </Grid.ColumnDefinitions>
       <TextBlock Text="平台" Style="{StaticResource Settings.TableHeader}"/>
@@ -42,7 +43,8 @@
       <TextBlock Grid.Column="4" Text="播放上报" Style="{StaticResource Settings.TableHeader}" HorizontalAlignment="Center"/>
       <TextBlock Grid.Column="6" Text="收藏同步" Style="{StaticResource Settings.TableHeader}" HorizontalAlignment="Center"/>
       <TextBlock Grid.Column="8" Text="歌单同步" Style="{StaticResource Settings.TableHeader}" HorizontalAlignment="Center"/>
-      <TextBlock Grid.Column="10" Text="操作" Style="{StaticResource Settings.TableHeader}" HorizontalAlignment="Center"/>
+      <TextBlock Grid.Column="10" Text="参与共享" Style="{StaticResource Settings.TableHeader}" HorizontalAlignment="Center"/>
+      <TextBlock Grid.Column="12" Text="操作" Style="{StaticResource Settings.TableHeader}" HorizontalAlignment="Center"/>
      </Grid>
      <Border x:Name="AccountBody" Grid.Row="1" Style="{StaticResource Settings.ListSurface}">
       <ItemsControl x:Name="PlatformSettingsList"
@@ -53,9 +55,10 @@
           <Grid.ColumnDefinitions>
            <ColumnDefinition Width="168"/><ColumnDefinition Width="8"/>
            <ColumnDefinition Width="*"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
-           <ColumnDefinition Width="96"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="84"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="84"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="84"/><ColumnDefinition Width="8"/>
+           <ColumnDefinition Width="84"/><ColumnDefinition Width="8"/>
            <ColumnDefinition Width="184"/>
           </Grid.ColumnDefinitions>
           <Grid VerticalAlignment="Center">
@@ -121,6 +124,12 @@
            <TextBlock Style="{StaticResource Music.AccountDash}" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Visible}"/>
           </Grid>
           <Grid Grid.Column="10">
+           <CheckBox Style="{StaticResource Music.AccountPreferenceSwitch}"
+                     Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}" IsEnabled="{x:Bind Source.CanToggleShare,Mode=OneWay,FallbackValue=False}" IsChecked="{x:Bind Source.ShareEnabled,Mode=OneWay,FallbackValue=False}"
+                     Tag="{x:Bind Source}" Click="Share_Click" AutomationProperties.Name="{x:Bind Name,Converter={StaticResource Settings.SuffixName},ConverterParameter=参与共享}"/>
+           <TextBlock Style="{StaticResource Music.AccountDash}" Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},ConverterParameter=Not,FallbackValue=Visible}"/>
+          </Grid>
+          <Grid Grid.Column="12">
            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Visibility="{x:Bind Source.IsLoggedIn,Mode=OneWay,Converter={StaticResource MeowFilm.Visible},FallbackValue=Collapsed}">
             <Button Content="下载歌单" Tag="{x:Bind Source}" Click="DownloadPlaylists_Click" Style="{StaticResource MeowFilm.ManagementRowButton}"

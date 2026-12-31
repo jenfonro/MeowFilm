@@ -221,7 +221,7 @@ export function createMusicInvoker({
   }
 
   /** Caller owns this installation's operation; catalog publication is synchronous. */
-  async function replace(id, current, previous, signal, { origin, enabled } = {}) {
+  async function replace(id, current, previous, signal, { origin, enabled, suppressOutbox = false } = {}) {
     const finalEnabled = enabled === undefined ? catalogApi.find(id).enabled : enabled;
     guard(signal);
     const item = catalogApi.find(id);
@@ -235,7 +235,7 @@ export function createMusicInvoker({
           if (origin) target.origin = origin;
           target.enabled = finalEnabled;
           if (record) target.declared = catalogApi.declaredOf(record);
-        });
+        }, { suppressOutbox });
       }
       if (record) {
         observations.set(id, host.observe(id));
@@ -263,7 +263,7 @@ export function createMusicInvoker({
           enabled: finalEnabled,
           ...(origin ? { origin } : {}),
         });
-      });
+      }, { suppressOutbox });
       if (record) observations.set(id, host.observe(id));
     } catch (error) {
       if (record && !isClosed()) {

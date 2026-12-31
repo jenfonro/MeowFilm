@@ -20,6 +20,7 @@
                    Style="{StaticResource MeowFilm.SettingsTab}" Checked="Area_Checked" KeyDown="Area_KeyDown"
                    AutomationProperties.Name="窗口行为"/>
       <RadioButton x:Name="ShortcutsArea" Content="快捷键" Tag="shortcuts" Visibility="Collapsed" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Area_Checked" KeyDown="Area_KeyDown"/>
+      <RadioButton x:Name="SyncArea" Content="云同步" Tag="sync" Visibility="Collapsed" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Area_Checked" KeyDown="Area_KeyDown" AutomationProperties.Name="云同步"/>
      </StackPanel>
     </local:SettingsTabHost>
    </ScrollViewer>
@@ -122,6 +123,7 @@
      </Border>
     </StackPanel>
     <ContentControl x:Name="ShortcutsPage" Visibility="Collapsed" HorizontalContentAlignment="Stretch"/>
+    <ContentControl x:Name="SyncPage" Visibility="Collapsed" HorizontalContentAlignment="Stretch"/>
    </Grid>
   </ScrollViewer>
  </Grid>

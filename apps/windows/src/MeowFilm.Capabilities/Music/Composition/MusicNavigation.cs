@@ -7,6 +7,10 @@ namespace MeowFilm.Capabilities;
 public sealed partial class MusicCapability
 {
     internal string CurrentRoute { get; private set; } = "catalog-home";
+    public bool IsMusicHandoffEligible =>
+        CurrentRoute == "catalog-home" ||
+        CurrentRoute == "catalog-channels" ||
+        CurrentRoute.StartsWith("catalog-channel/", StringComparison.Ordinal);
     private MusicContentController[] ContentControllers => [Home, Explore, Detail, Discovery, Library];
     private void DeactivateContent() { foreach (var controller in ContentControllers) controller.Deactivate(); optionalReads.IsActive = false; }
     internal void SetContentVisible(bool visible)

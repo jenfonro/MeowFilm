@@ -1005,7 +1005,16 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private async Task SaveAndPauseCoreAsync()
     {
         PauseReadingCore(save: false);
+        string? bookId = (renderedSession ?? module.Session)?.Entry.BookId;
         await SavePositionCoreAsync();
+        await module.Library.ReleaseReadingOutboxAsync(bookId);
+    }
+
+    private async Task SaveAndReleaseReadingOutboxAsync()
+    {
+        string? bookId = (renderedSession ?? module.Session)?.Entry.BookId;
+        await SavePositionCoreAsync();
+        await module.Library.ReleaseReadingOutboxAsync(bookId);
     }
 
     private async Task ShowReaderSheetAsync(
@@ -1417,12 +1426,12 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     {
         if (isPopoutHost)
         {
-            module.RunUi(_ => SavePositionCoreAsync());
+            module.RunUi(_ => SaveAndReleaseReadingOutboxAsync());
             return;
         }
         if (IsReaderPoppedOut) return;
         PauseReadingCore();
-        module.RunUi(_ => SavePositionCoreAsync());
+        module.RunUi(_ => SaveAndReleaseReadingOutboxAsync());
     }
 
     private void WindowStateChanged(object? sender, EventArgs e)
@@ -1431,13 +1440,14 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         if (attachedWindow?.WindowState == DesktopWindowState.Minimized)
         {
             PauseReadingCore();
-            module.RunUi(_ => SavePositionCoreAsync());
+            module.RunUi(_ => SaveAndReleaseReadingOutboxAsync());
         }
     }
 
     private void WindowClosed(object sender, WindowEventArgs e)
     {
-        PauseReadingCore(save: !disposed);
+        PauseReadingCore(save: false);
+        if (!disposed) module.RunUi(_ => SaveAndReleaseReadingOutboxAsync());
         DetachWindow();
     }
 

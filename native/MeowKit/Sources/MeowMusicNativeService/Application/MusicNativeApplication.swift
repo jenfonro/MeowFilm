@@ -65,7 +65,7 @@ public actor MusicNativeApplication {
             history: history, officialAudio: officialAudio, accountSessions: accountSessions, platformCatalog: platformCatalog,
             chorusCache: chorusCache, audioFileCache: audioFileCache, presentationCache: presentationCache,
             recommendations: recommendations)
-        let scripts = NativeMusicScriptService(connection: connection)
+        let scripts = NativeMusicScriptService(dataDatabase: dataDatabase, connection: connection)
         self.platformClient = platformClient
         self.platformCatalog = platformCatalog
         self.accountSessions = accountSessions

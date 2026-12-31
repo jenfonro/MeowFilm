@@ -42,8 +42,23 @@ public partial class FilmSettingsView
 
         private FilmDoubanSettings? savedDouban;
         private bool metadataLoaded, metadataBusy, metadataFailed;
+        private bool isServerStandardUser;
         private string? metadataProvider;
-        public bool HasMetadataSettings => metadata is not null;
+        public bool HasMetadataSettings => metadata is not null && !isServerStandardUser;
+        internal void SetServerStandardUser(bool value)
+        {
+            if (isServerStandardUser == value) return;
+            isServerStandardUser = value;
+            Changed(nameof(HasMetadataSettings));
+            if (value && section == "metadata")
+            {
+                section = "rules";
+                var rulesTab = SettingsNavigation.Children.OfType<RadioButton>()
+                    .FirstOrDefault(r => string.Equals(r.Tag as string, "rules", StringComparison.OrdinalIgnoreCase));
+                if (rulesTab is not null) rulesTab.IsChecked = true;
+                ApplySectionVisibility("rules");
+            }
+        }
         public bool MetadataLoaded => metadataLoaded;
         public bool MetadataBusy => metadataBusy;
         public bool MetadataIdle => !metadataBusy;

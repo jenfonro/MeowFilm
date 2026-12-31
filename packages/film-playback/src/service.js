@@ -23,6 +23,7 @@ export function createPlaybackService({
   sourceRegistry,
   catalog = createFilmCatalog(),
   debug,
+  syncHooks = null,
 }) {
   const sessions = new Map();
   const sessionsByKey = new Map();
@@ -100,7 +101,7 @@ export function createPlaybackService({
   }
 
   const runtime = Object.freeze({
-    data, library, streamCleaner, rules, sourceRegistry, catalog, debug,
+    data, library, streamCleaner, rules, sourceRegistry, catalog, debug, syncHooks,
     sessions, sessionsByKey, episodeMaps,
     isClosed: () => closed, closeSignal: closeController.signal, preferences, get, tracked,
     publish(session) {
@@ -136,9 +137,11 @@ export function createPlaybackService({
   const snapshot = createSessionSnapshot({ runtime, metadata, browsing, selection });
   const lifecycle = createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot });
   onReplacingCurrent = (session, previous) => {
+    lifecycle.cancelSyncTimer(session);
     if (!previous || !previous.hasProgress) return;
     lifecycle.report(session, 'stopped', previous, true);
-    return lifecycle.saveHistory(session, previous);
+    if (previous.endedRecorded) return;
+    return lifecycle.saveHistory(session, previous, false, { immediate: true });
   };
   const commands = createSessionCommands({ runtime, metadata, candidates, browsing, selection, lifecycle, snapshot });
 

@@ -460,7 +460,7 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         let required: [(RuntimeModule, String)] = [
             (.music, "0.8.0"), (.cat, "0.2.0"), (.source, "0.3.0"), (.pan, "0.1.0"),
             (.tmdb, "0.1.0"), (.douban, "0.1.0"), (.film, "0.1.0"),
-            (.netease, "0.1.0"), (.musicPlatform, "0.1.0")
+            (.netease, "0.1.0"), (.musicPlatform, "0.1.0"), (.sync, "0.1.0")
         ]
         for (module, version) in required {
             guard let item = modules.first(where: { $0["id"].stringValue == module.rawValue }),

@@ -50,7 +50,7 @@ public sealed class MusicNativeApplication : IAsyncDisposable
         Platform.BindSessions(Accounts, Accounts.OnPlatformRequest);
         PlatformCatalog = new(Platform, Accounts);
         SourceCache = new(cacheStore); LyricsCache = new(cacheStore);
-        Scripts = new(runtime);
+        Scripts = new(runtime, dataStore);
         SongMatcher = new(Songs, new(cacheStore), PlatformCatalog);
         Catalog = new(PlatformCatalog, Songs, Collections);
         VipPage = new(Accounts, Platform);

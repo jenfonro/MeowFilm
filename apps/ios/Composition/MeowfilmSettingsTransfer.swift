@@ -67,7 +67,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         self.assembly = assembly
     }
 
-    func exportData() async throws -> Data {
+    func exportData(includeMusicAccounts: Bool = true) async throws -> Data {
         guard !isBusy else { throw MeowfilmSettingsTransferError.busy }
         guard let assembly, !assembly.closed, let resources = assembly.resources else {
             throw MeowfilmSettingsTransferError.unavailable
@@ -75,7 +75,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         isBusy = true
         defer { isBusy = false }
 
-        let root = try await buildExportDocument(assembly: assembly, resources: resources)
+        let root = try await buildExportDocument(assembly: assembly, resources: resources, includeMusicAccounts: includeMusicAccounts)
         return try JSONObject.encode(root)
     }
 
@@ -176,10 +176,10 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         if activeImportTask != nil { activeImportTask = nil }
     }
 
-    func exportToFile(path: String) async throws -> URL {
+    func exportToFile(path: String, includeMusicAccounts: Bool = true) async throws -> URL {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw MeowfilmSettingsTransferError.invalidFile }
-        let bytes = try await exportData()
+        let bytes = try await exportData(includeMusicAccounts: includeMusicAccounts)
         let url = URL(fileURLWithPath: trimmed).standardizedFileURL
         try AtomicFileWriter.write(bytes, to: url)
         return url
@@ -208,7 +208,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         }
     }
 
-    private func buildExportDocument(assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws -> [String: Any] {
+    private func buildExportDocument(assembly: MeowfilmAssembly, resources: MeowfilmResources, includeMusicAccounts: Bool) async throws -> [String: Any] {
         let appearance = assembly.appearance.exportTransferFields()
         let search = try await resources.music.preferences.exportSearchTransferFields()
         let playback = try await resources.music.preferences.exportPlaybackTransferFields()
@@ -218,6 +218,16 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         var novel = try await resources.novelLibrary.exportTransferFields()
         novel["sources"] = try await resources.novelSources.exportTransferFields()
         novel["cookies"] = try await NovelSourceClient(runtime: resources.novelRuntime).exportCookiesTransferFields()
+        var musicSection: [String: Any] = [
+            "playback": musicPlayback, "online": playback.online,
+            "sourceExclusions": try await resources.music.exclusions.exportSourceExclusionsTransferFields(),
+            "search": search.search, "feedback": try await resources.music.preferences.exportFeedbackTransferFields(),
+            "sync": try await resources.music.sync.exportTransferFields(),
+            "scripts": try await resources.music.scripts.exportTransferFields(),
+        ]
+        if includeMusicAccounts {
+            musicSection["accounts"] = try await resources.music.accountTransfers.exportTransferJSON()
+        }
         return [
             "format": "meowfilm.settings", "version": 1,
             "general": ["imageCacheLimitMb": assembly.cachePreferences.imageCacheLimitMb,
@@ -235,12 +245,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 "rules": try await resources.filmRules.exportTransferFields(), "cat": sources.cat,
                 "videoSources": sources.videoSources],
             "pan": ["accounts": try await resources.filmSettings.exportPanTransferFields()],
-            "music": ["accounts": try await resources.music.accountTransfers.exportTransferJSON(),
-                "playback": musicPlayback, "online": playback.online,
-                "sourceExclusions": try await resources.music.exclusions.exportSourceExclusionsTransferFields(),
-                "search": search.search, "feedback": try await resources.music.preferences.exportFeedbackTransferFields(),
-                "sync": try await resources.music.sync.exportTransferFields(),
-                "scripts": try await resources.music.scripts.exportTransferFields()],
+            "music": musicSection,
             "novel": novel,
         ]
     }

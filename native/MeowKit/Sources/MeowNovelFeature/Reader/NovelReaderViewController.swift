@@ -297,6 +297,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         materialize()
         if activePanel == .automatic { selectTab(.paused) }
         session.pauseAutomatic(); stopClock()
+        Task { [session] in await session.flush() }
     }
 
     private func consumeSessionFeedback() {

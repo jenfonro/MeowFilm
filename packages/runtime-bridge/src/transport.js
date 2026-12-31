@@ -162,7 +162,9 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTi
       function finish() {
         if (settled || !reqClosed || !responseClosed || decoders.size || ((failure || stopping) && !socketClosed) || !failure && !ended) return;
         settled = true; socket?.removeListener('close', onSocketClose);
-        socket?.removeListener('lookup', onLookup); socket?.removeListener(connectEvent, onConnect); requests.delete(req);
+        if (onLookup) socket?.removeListener('lookup', onLookup);
+        if (connectEvent && onConnect) socket?.removeListener(connectEvent, onConnect);
+        requests.delete(req);
         chunks = []; if (failure) reject(failure); else resolve(ended.value);
       }
       function fail(problem) { failure ??= problem; chunks = []; for (const decoder of decoders) decoder.destroy(); incoming?.destroy(); req?.destroy(); socket?.destroy(); finish(); }
@@ -194,7 +196,8 @@ export function createTransport({ error, timeoutMs = 0, keepAlive = true, idleTi
         req.on('error', cause => { if (!stopping) fail(fault('NETWORK_ERROR', cause)); });
         req.once('close', () => {
           reqClosed = true;
-          socket?.removeListener('lookup', onLookup); socket?.removeListener(connectEvent, onConnect);
+          if (onLookup) socket?.removeListener('lookup', onLookup);
+          if (connectEvent && onConnect) socket?.removeListener(connectEvent, onConnect);
           if (!incoming && !failure && !stopping) fail(fault('NETWORK_ERROR'));
           finish();
         });

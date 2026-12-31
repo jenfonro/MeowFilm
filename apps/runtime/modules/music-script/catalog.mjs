@@ -58,6 +58,7 @@ export function createMusicCatalog({
   observations,
   active,
   live,
+  syncOutbox = false,
 }) {
   let sourceFiles;
   try { sourceFiles = new PrivateSources(dataRoot, 'music'); }
@@ -89,33 +90,54 @@ export function createMusicCatalog({
   }
 
   /** Serialize catalog changes and publish only after the typed transaction commits. */
-  function commit(change) {
+  function commit(change, { suppressOutbox = false } = {}) {
     const work = catalogWrites.then(async () => {
       await ready;
       // Nested installation snapshots are replaced as units; keep unconsumed declarations intact.
       const current = catalog();
       const next = { ...current, installations: current.installations.map(item => ({ ...item })) };
       if (change(next) === false) return;
+      const emitOutbox = Boolean(syncOutbox) && !suppressOutbox;
+      const nowMs = Date.now();
       const before = new Map(current.installations.map((item, index) => [item.id, { item, index }]));
       const after = new Map(next.installations.map((item, index) => [item.id, { item, index }]));
       const removed = [...before.keys()].filter(id => !after.has(id));
       const mutations = [];
-      for (const id of removed) mutations.push(persistence.statements.removeInstallation(id));
+      for (const id of removed) {
+        const oldItem = before.get(id)?.item;
+        mutations.push(persistence.statements.removeInstallation(id, {
+          syncOutbox: emitOutbox,
+          originKind: oldItem?.origin?.kind ?? null,
+          nowMs,
+        }));
+      }
       const reordered = removed.length === 0 && before.size === after.size &&
         [...before.keys()].some(id => before.get(id).index !== after.get(id).index);
       if (reordered) mutations.push(persistence.statements.reorderInstallations([...after.keys()]));
       for (const [id, value] of after) {
         const old = before.get(id);
-        if (!old) mutations.push(persistence.statements.upsertInstallation(value.item, value.index));
-        else if (old.item !== value.item) {
+        if (!old) {
+          mutations.push(persistence.statements.upsertInstallation(value.item, value.index, {
+            syncOutbox: emitOutbox,
+            nowMs,
+          }));
+        } else if (old.item !== value.item) {
           const previous = old.item, updated = value.item;
           const headerChanged = previous.name !== updated.name || previous.enabled !== updated.enabled ||
             canonical(previous.origin) !== canonical(updated.origin) ||
             canonical(previous.current) !== canonical(updated.current) ||
             canonical(previous.previous) !== canonical(updated.previous) || (!reordered && old.index !== value.index);
+          const syncChanged = previous.name !== updated.name || previous.enabled !== updated.enabled ||
+            canonical(previous.origin) !== canonical(updated.origin) ||
+            previous.current?.contentHash !== updated.current?.contentHash;
           const declarationChanged = canonical(previous.declared) !== canonical(updated.declared);
           const checkChanged = canonical(previous.check) !== canonical(updated.check);
-          if (headerChanged) mutations.push(persistence.statements.updateHeader(id, updated, value.index));
+          if (headerChanged) {
+            mutations.push(persistence.statements.updateHeader(id, updated, value.index, {
+              syncOutbox: emitOutbox && syncChanged,
+              nowMs,
+            }));
+          }
           if (declarationChanged) mutations.push(persistence.statements.upsertInstallation(updated, value.index, {
             updateDeclared: true, updateChecks: false,
           }));
@@ -133,12 +155,12 @@ export function createMusicCatalog({
     return work;
   }
 
-  function edit(id, change) {
+  function edit(id, change, options) {
     return commit(next => {
       const target = next.installations.find(entry => entry?.id === id);
       requireValue(target, 'SOURCE_NOT_FOUND');
       return change(target);
-    });
+    }, options);
   }
 
   /** Source files no installation references any more. An orphan grants nothing. */
@@ -248,12 +270,12 @@ export function createMusicCatalog({
     };
   }
 
-  async function add(id, prepared, origin) {
+  async function add(id, prepared, origin, options) {
     await commit(next => {
       requireValue(!next.installations.some(item => item?.id === id), 'STALE_SOURCE');
       next.installations.push({ id, name: prepared.name, origin, enabled: false,
         current: prepared.version, previous: null, declared: null, check: null });
-    });
+    }, options);
     return { item: view(find(id)) };
   }
 

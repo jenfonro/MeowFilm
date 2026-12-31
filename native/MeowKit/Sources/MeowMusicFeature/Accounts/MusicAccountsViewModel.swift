@@ -160,6 +160,12 @@ import MeowUI
             try await readStatuses()
         }
     }
+    public func setShareEnabled(_ platform: MusicAccountPlatform, enabled: Bool) {
+        perform { [self] in
+            _ = try await service.setShareEnabled(enabled, platform: platform)
+            try await readStatuses()
+        }
+    }
     public func selectLogin(_ platform: MusicAccountPlatform) {
         guard active else { return }
         perform(transition: true) { [self] in

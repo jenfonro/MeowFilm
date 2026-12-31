@@ -35,7 +35,8 @@ public sealed class MusicPlatformSettingsRow : INotifyPropertyChanged, IAsyncDis
         nameof(IsLoggedIn), nameof(ShowLogin), nameof(CanLogin), nameof(CanEditFeedback),
         nameof(CanDownloadPlaylists), nameof(CanToggleFavoritesSync), nameof(CanTogglePlaylistsSync), nameof(ShowActionDash), nameof(DisplayName), nameof(Membership),
         nameof(Avatar), nameof(CanRefresh), nameof(CanLogout), nameof(IsRefreshing), nameof(DetailsStatus),
-        nameof(FeedbackEnabled), nameof(FavoritesSyncEnabled), nameof(PlaylistsSyncEnabled)
+        nameof(FeedbackEnabled), nameof(FavoritesSyncEnabled), nameof(PlaylistsSyncEnabled),
+        nameof(ShareEnabled), nameof(CanToggleShare)
     ];
     private static readonly string[] FeedbackProperties = [nameof(FeedbackEnabled), nameof(CanEditFeedback)];
     private static readonly string[] SyncProperties = [nameof(FavoritesSyncEnabled), nameof(PlaylistsSyncEnabled), nameof(CanDownloadPlaylists), nameof(CanToggleFavoritesSync), nameof(CanTogglePlaylistsSync)];
@@ -64,6 +65,8 @@ public sealed class MusicPlatformSettingsRow : INotifyPropertyChanged, IAsyncDis
     public bool FeedbackEnabled => feedback.Enabled;
     public bool FavoritesSyncEnabled => sync.Favorites;
     public bool PlaylistsSyncEnabled => sync.Playlists;
+    public bool ShareEnabled => Account.ShareEnabled;
+    public bool CanToggleShare => IsLoggedIn && owner.CanEdit && !owner.AccountBusy;
     internal MusicFeedbackPlatformRow Feedback => feedback;
     internal MusicLibrarySyncPlatformRow Sync => sync;
 
