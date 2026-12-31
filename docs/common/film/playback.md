@@ -190,4 +190,4 @@ sequenceDiagram
 
 ### 播放路由与视频磁盘缓存
 
-影视播放路由按来源、站点与账号 revision 持久记录于 `film_play_routes`，包含地址、请求头、格式、探测元数据及有效期；命中有效路由时可跳过重复取址，来源或账号失效会按作用域清理。明确的 HTTP(S) 直链不进入 Node 回环清洗器。双端视频字节缓存使用 `film_video_cache_*` 关系与 `<dataRoot>/resources-v1/film-video/` 目录，按块滑窗预读并以 LRU 淘汰；图片与视频容量设置分别由 `app_cache_settings.image_cache_limit_mb` 和 `film_video_cache_limit_mb` 管理。
+影视播放路由按来源、站点与账号 revision 持久记录于 `film_play_routes`，包含地址、请求头、格式、探测元数据及有效期；命中有效路由时可跳过重复取址，来源或账号失效会按作用域清理。明确的 HTTP(S) 直链不进入 Node 回环清洗器。双端视频字节缓存使用 `film_video_cache_*` 关系与 `<dataRoot>/resources-v1/film-video/` 目录；小文件整片持续预拉，大文件按播放位置滑窗预拉并以 LRU 淘汰。本地可 Range 的 ClearKey 渐进流可进入盘缓存，远端刷新只热切普通直链上游；地址失效时同一实体单飞刷新，失败则延迟到本地已缓存内容耗尽后才暴露 `MEDIA_URL_EXPIRED`，不自动换源。硬盘缓存关闭时由 `film_video_memory_buffer_mb` 控制播放器内存缓冲（`NULL` 为平台默认），缓冲进度综合本地盘缓存与播放器内存缓冲；图片与视频容量设置分别由 `app_cache_settings.image_cache_limit_mb`、`film_video_cache_limit_mb` 和 `film_video_memory_buffer_mb` 管理。

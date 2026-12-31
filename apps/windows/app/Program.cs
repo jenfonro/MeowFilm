@@ -58,6 +58,8 @@ internal static class Program
                         : musicPlayback is { HasMedia: true } or { IsPlaying: true });
                 musicPlayback = new NativeAudioPlayback(acquireOutput: playbackCoordinator.AcquireMusicAsync);
                 filmPlayback = new FilmPlayback(acquireOutput: playbackCoordinator.AcquireFilmAsync);
+                filmPlayback.UpdateBufferPolicy(cachePreferences!.FilmVideoCacheLimitMb > 0, cachePreferences.FilmVideoMemoryBufferMb);
+                cachePreferences.AttachFilmVideoBufferPolicy(filmPlayback.UpdateBufferPolicy);
                 musicPlayback.StateChanged += (_, _) =>
                 {
                     if (musicPlayback is { HasMedia: false, IsPlaying: false })

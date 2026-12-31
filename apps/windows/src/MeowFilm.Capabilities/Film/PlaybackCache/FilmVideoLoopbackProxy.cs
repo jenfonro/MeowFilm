@@ -101,6 +101,15 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
             }
             end = Math.Min(end, route.Identity.TotalBytes - 1);
             if (start < 0 || end < start) { await WriteUnsatisfied(stream, route.Identity.TotalBytes, token); return; }
+            if (!head)
+            {
+                try { await cache.EnsureBlockForReadAsync(route.Identity.EntityId, start / FilmVideoDiskCache.BlockSize, token); }
+                catch (FilmVideoUpstreamExpiredException)
+                {
+                    await WriteHeader(stream, "410 Gone", 0, "X-MeowFilm-Error: MEDIA_URL_EXPIRED\r\n", token);
+                    return;
+                }
+            }
             string status = partial ? "206 Partial Content" : "200 OK";
             long length = end - start + 1;
             string extras = $"Content-Type: {route.Identity.ContentType}\r\nAccept-Ranges: bytes\r\n" +

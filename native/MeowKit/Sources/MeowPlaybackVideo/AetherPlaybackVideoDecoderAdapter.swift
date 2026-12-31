@@ -61,10 +61,11 @@ final class AetherPlaybackVideoDecoderAdapter: PlaybackVideoDecoding {
     var onPlaybackIntent: (@MainActor (Bool) -> Void)? { didSet { session.onPlaybackIntent = onPlaybackIntent } }
     var onEnd: (@MainActor () -> Void)? { didSet { session.onEnd = onEnd } }
 
-    init() throws {
+    init(bufferPolicy: PlaybackVideoBufferPolicy) throws {
         session = try AetherVideoSession()
         session.onFailure = { [weak self] in self?.onFailure?(Self.error($0)) }
     }
+    func setBufferPolicy(_ policy: PlaybackVideoBufferPolicy) {}
     func prepare(url: URL, format: String?, clearKeys: [String: Data],
                  position: Double, headers: [String: String]) async throws {
         do {

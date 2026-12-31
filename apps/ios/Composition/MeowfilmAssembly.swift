@@ -40,8 +40,8 @@ final class MeowfilmAssembly: ObservableObject {
     var videoPlayback: VideoPlaybackCoordinator {
         if let existing = initializedVideoPlayback { return existing }
         installPlaybackDebugLogHandlersIfNeeded()
-        let created = VideoPlaybackCoordinator(ownership: playbackOwnership, decoderFactory: {
-            [playerPreferences] engine in
+        let created = VideoPlaybackCoordinator(ownership: playbackOwnership, initialBufferPolicy: cachePreferences.filmVideoBufferPolicy, decoderFactory: {
+            [playerPreferences] engine, bufferPolicy in
             let logHandler: (@Sendable (String, String) -> Void)?
             if DebugRuntime.current != nil {
                 logHandler = { category, message in
@@ -54,7 +54,7 @@ final class MeowfilmAssembly: ObservableObject {
             }
             return try makePlaybackVideoDecoder(
                 engine: engine ?? playerPreferences.preferences.engine,
-                aetherLogHandler: logHandler
+                aetherLogHandler: logHandler, bufferPolicy: bufferPolicy
             )
         })
         initializedVideoPlayback = created
@@ -212,6 +212,7 @@ final class MeowfilmAssembly: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.cancelFilmBackgroundTask()
+                Task { try? await resources.filmVideoLoopbackProxy.rebindIfNeeded() }
                 let models = self.filmModels
                 let wasBackgrounded = self.wasActuallyBackgrounded
                 self.wasActuallyBackgrounded = false
@@ -286,6 +287,7 @@ final class MeowfilmAssembly: ObservableObject {
     private func install(_ resources: MeowfilmResources) async {
         guard !closed, !Task.isCancelled else { return }
         initializedFilmHome?.attach(sourceService: resources.filmSourceSettings, connection: { try await resources.scriptSession.connection() })
+        cachePreferences.onFilmVideoBufferPolicyChanged = { [weak self] policy in self?.initializedVideoPlayback?.updateVideoBufferPolicy(policy) }
         cachePreferencesErrorObservation = cachePreferences.$persistenceError.compactMap { $0 }.sink { [weak self] message in
             self?.coordinatorErrorHandler?("图片缓存设置失败：\(message)")
         }
@@ -294,6 +296,7 @@ final class MeowfilmAssembly: ObservableObject {
         catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "appearance.bind.failed", error: error) }
         do { try await cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache, filmVideoDiskCache: resources.filmVideoDiskCache) }
         catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "cachePreferences.bind.failed", error: error) }
+        initializedVideoPlayback?.updateVideoBufferPolicy(cachePreferences.filmVideoBufferPolicy)
         do { try await volumeStore.bind(database: resources.database) }
         catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "volumeStore.bind.failed", error: error) }
         await playerPreferences.bind(database: resources.database)
@@ -717,7 +720,7 @@ extension MeowfilmAssembly {
                           request: @escaping @Sendable () async throws -> FilmPlaybackRequest) throws -> FilmPlaybackModel {
         guard !closed, let resources else { throw FilmPlaybackError(code: "CLOSED") }
         if filmSessionOwner.media == nil {
-            let media = try FilmPlaybackMedia(playback: videoPlayback, preferences: playerPreferences, willCommit: { [weak self] in
+            let media = try FilmPlaybackMedia(playback: videoPlayback, preferences: playerPreferences, videoCache: resources.filmVideoDiskCache, videoProxy: resources.filmVideoLoopbackProxy, willCommit: { [weak self] in
                 self?.music?.playback.mediaHandoffCompletion()
             })
             media.restoreUI = restoreFilmPlaybackUI

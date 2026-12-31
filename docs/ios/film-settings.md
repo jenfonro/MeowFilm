@@ -161,4 +161,4 @@ App 关闭先停止接纳规则执行／来源任务；规则适配的 prepare�
 
 ### 图片与视频缓存上限
 
-通用缓存设置分别保存图片 `image_cache_limit_mb` 与影视视频 `film_video_cache_limit_mb`，导入、导出、清空和重置均保持两者独立；视频缓存目录位于 `<dataRoot>/resources-v1/film-video/`。
+通用缓存设置分别保存图片 `image_cache_limit_mb`、影视视频 `film_video_cache_limit_mb` 与可空内存缓冲 `film_video_memory_buffer_mb`；硬盘缓存关闭时显示内存缓冲设置，导入、导出、清空和重置分别处理这些值；视频缓存目录位于 `<dataRoot>/resources-v1/film-video/`。内存缓冲值为 `32..4096 MB`，未设置时 iOS 默认 `256 MB`，由 `KSPlayer` 字节上限控流；系统内存警告会收紧运行期上限。

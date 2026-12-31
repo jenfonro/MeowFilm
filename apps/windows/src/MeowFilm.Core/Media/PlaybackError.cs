@@ -50,6 +50,8 @@ public static class PlaybackError
     public const string WrongThread = "MEDIA_WRONG_THREAD";
     public const string Disposed = "MEDIA_DISPOSED";
 
+    public const string UrlExpired = "MEDIA_URL_EXPIRED";
+
     public const string FilmFormatUnsupported = "FILM_FORMAT_UNSUPPORTED";
     public const string FilmEncryptionUnsupported = "FILM_ENCRYPTION_UNSUPPORTED";
     public const string FilmDecodeFailed = "FILM_DECODE_FAILED";

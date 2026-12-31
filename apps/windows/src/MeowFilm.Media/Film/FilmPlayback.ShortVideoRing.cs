@@ -31,7 +31,7 @@ public sealed partial class FilmPlayback
             {
                 try
                 {
-                    await InitializeSessionAsync(session, activeTarget, candidate, 0);
+                    await InitializeSessionAsync(session, activeTarget, candidate, 0, isPrebuffer: true);
                     session.SelectedCandidate = candidate; session.Loaded = false;
                     session.Renderer!.ResetFirstPresent(); StartEventLoop(session);
                     Command(session.Handle, "loadfile", candidate.Address.AbsoluteUri, "replace");
@@ -82,7 +82,7 @@ public sealed partial class FilmPlayback
     private async Task RetainPreviousAsync(Session session)
     {
         if (session.EventDisposed || session.EventTask is not { IsCompleted: false } || session.SelectedCandidate is null || session.Renderer is null || session.Renderer.RenderFailure is not null || !session.Loaded || session.Error is not null || string.IsNullOrWhiteSpace(session.Identity)) { await RetireAsync(session); return; }
-        await commands.WaitAsync(); try { if (session.Handle != 0) { SetProperty(session.Handle,"pause","yes"); SetProperty(session.Handle,"mute","yes"); SetProperty(session.Handle,"time-pos","0"); } } finally { commands.Release(); }
+        await commands.WaitAsync(); try { if (session.Handle != 0) { ApplyBufferOptions(session.Handle, true); SetProperty(session.Handle,"pause","yes"); SetProperty(session.Handle,"mute","yes"); SetProperty(session.Handle,"time-pos","0"); } } finally { commands.Release(); }
         Session? evicted = null; lock (ringGate) { shortVideoRing[session.Identity] = session; if (shortVideoRing.Count > 2) { var x=shortVideoRing.First(); shortVideoRing.Remove(x.Key); evicted=x.Value; } }
         if (evicted is not null) await RetireAsync(evicted);
     }
