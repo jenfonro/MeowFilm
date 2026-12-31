@@ -5,32 +5,31 @@ import MeowUI
 @MainActor
 extension FilmDetailViewController {
     func renderEpisodes() {
-        let snapshot = model?.presentation
+        let snapshot = effectivePresentation
         let items = snapshot?.directory.items ?? []
-        let loading = isDirectoryLoading && items.isEmpty && episodeCollection.currentItems.isEmpty
-        episodeLoadingSlot.isHidden = !loading
-        episodeLoadingHeight.constant = loading ? 120 : 0
-        if loading { episodeLoadingIndicator.startAnimating() } else { episodeLoadingIndicator.stopAnimating() }
-
-        if isDirectoryLoading && items.isEmpty && !episodeCollection.currentItems.isEmpty { return }
+        let loading = isDirectoryLoading && items.isEmpty
+        let keepExisting = loading && !episodeCollection.currentItems.isEmpty
+        if loading && !keepExisting { episodeLoadingIndicator.startAnimating() } else { episodeLoadingIndicator.stopAnimating() }
+        episodeCollection.isHidden = items.isEmpty && !keepExisting
+        episodeLoadingIndicator.isHidden = !loading || keepExisting
         renderHeaderFacts()
+        if keepExisting { return }
         let seasons = snapshot?.directory.seasons ?? []
         loadMoreEpisodes.isHidden = snapshot?.sourceMenu.selectedID != "smart" || snapshot?.directory.canLoadMore != true
         loadMoreEpisodes.isEnabled = snapshot?.directory.loadingMore != true
         let hideSeasonRow = seasons.isEmpty && items.isEmpty && loadMoreEpisodes.isHidden
-        seasonRow.isHidden = hideSeasonRow
-        seasonRowContainer?.isHidden = hideSeasonRow
+        episodeActions.isHidden = hideSeasonRow
         episodeMore.isHidden = items.isEmpty
         renderSeason(snapshot)
 
         guard let snapshot, !items.isEmpty else {
-            episodeCollection.isHidden = true
             clearEpisodeCollection()
             episodeRangeBar.configure(items: [], mode: "empty", theme: theme) { _, _ in }
             updateRanges(animated: false)
             return
         }
         episodeCollection.isHidden = false
+        episodeLoadingIndicator.isHidden = true
         episodeRangeBar.configure(items: items, mode: snapshot.directory.mode, theme: theme) { [weak self] bucket, firstItemID in
             guard let self else { return }
             self.programmaticRangeTargetBucket = bucket
@@ -42,7 +41,7 @@ extension FilmDetailViewController {
     }
 
     func handleEpisodeViewportAnchorChanged(itemID: String) {
-        guard let items = model?.presentation?.directory.items,
+        guard let items = effectivePresentation?.directory.items,
               let item = items.first(where: { $0.id == itemID }) else { return }
         let bucket = FilmEpisodeRangeBarView.bucket(for: item)
         if let target = programmaticRangeTargetBucket {
@@ -56,7 +55,7 @@ extension FilmDetailViewController {
         episodeRangeButton.isHidden = !episodeRangeBar.hasRanges
         if !episodeRangeBar.hasRanges { rangesExpanded = false }
         episodeRangeButton.tintColor = UIColor(rangesExpanded ? theme.accent : theme.ink)
-        seasonButton.isHidden = rangesExpanded || model?.presentation?.directory.seasons.isEmpty != false
+        seasonButton.isHidden = rangesExpanded || effectivePresentation?.directory.seasons.isEmpty != false
         if animated { episodeRangeBar.isHidden = false }
         if rangesExpanded {
             rangeCollapsedWidth.isActive = false
@@ -82,7 +81,7 @@ extension FilmDetailViewController {
         guard !episodeCollection.currentItems.isEmpty || episodeDirectory != nil else { return }
         if let previous = episodeDirectory { episodeOffsets[previous] = episodeCollection.contentOffset }
         let width = max(240, view.safeAreaLayoutGuide.layoutFrame.width)
-        episodeCollection.apply(items: [], viewportWidth: width, theme: theme)
+        episodeCollection.apply(items: [], viewportWidth: width, theme: theme, mode: effectivePresentation?.directory.mode ?? "episodes")
         episodeDirectory = nil
         pendingActiveEpisodeScroll = nil
         lastActiveEpisodeScroll = nil
@@ -137,12 +136,19 @@ extension FilmDetailViewController {
             season: snapshot.directory.selectedSeason
         )
         let available = model?.canSelectFromPresentation == true
-        let fallbackArt = detail.item.posterURL ?? detail.item.largePosterURL
-        let episodes = FilmPlaybackPresentation.episodes(
-            from: items,
-            mode: snapshot.directory.mode,
-            fallbackArtworkURL: fallbackArt
-        )
+            || (model?.executionStage != nil && !snapshot.noSources && snapshot.directory.error == nil && !items.isEmpty)
+            || (cachedPresentation != nil && !items.isEmpty)
+        let episodes = FilmPlaybackPresentation.episodes(from: items, mode: snapshot.directory.mode,
+                                                          fallbackArtworkURL: nil)
+        var coordinateCounts: [String: Int] = [:]
+        for row in items {
+            if let season = snapshot.directory.selectedSeason, let episode = row.episode {
+                coordinateCounts["\(season):\(episode)", default: 0] += 1
+            }
+        }
+        let fallbackCandidates = ([resolvedHeroURL, detail.backdropURL, detail.item.largePosterURL,
+                                   detail.item.posterURL].compactMap { $0 } + detail.item.posterFallbackURLs)
+            .reduce(into: [URL]()) { if !$0.contains($1) { $0.append($1) } }
         let playing = model?.playbackStatus == .playing
         var rows: [FilmEpisodeListItem] = []
         rows.reserveCapacity(items.count)
@@ -162,8 +168,17 @@ extension FilmDetailViewController {
                     }
                 }
             }
+            let stableID: String
+            if snapshot.directory.mode == "episodes", let season = snapshot.directory.selectedSeason,
+               let episodeNumber = row.episode, coordinateCounts["\(season):\(episodeNumber)"] == 1 {
+                stableID = "ep:\(season):\(episodeNumber)"
+            } else { stableID = itemID }
+            let artworkCandidates = ([episode.artworkURL].compactMap { $0 } + fallbackCandidates)
+                .reduce(into: [URL]()) { if !$0.contains($1) { $0.append($1) } }
             rows.append(FilmEpisodeListItem(
-                id: itemID,
+                stableID: stableID,
+                itemID: itemID,
+                artworkCandidates: artworkCandidates,
                 episode: episode,
                 accessibilityID: "film.item.\(itemID)",
                 enabled: available && handler != nil,
@@ -176,11 +191,11 @@ extension FilmDetailViewController {
         let activeID = items.first(where: { $0.active })?.id
         if episodeDirectory != key {
             if let previous = episodeDirectory { episodeOffsets[previous] = episodeCollection.contentOffset }
-            episodeCollection.apply(items: rows, viewportWidth: width, theme: theme)
+            episodeCollection.apply(items: rows, viewportWidth: width, theme: theme, mode: snapshot.directory.mode)
             episodeCollection.setContentOffset(episodeOffsets[key] ?? .zero, animated: false)
             episodeDirectory = key
         } else {
-            episodeCollection.apply(items: rows, viewportWidth: width, theme: theme)
+            episodeCollection.apply(items: rows, viewportWidth: width, theme: theme, mode: snapshot.directory.mode)
         }
         scrollToActiveEpisode(directory: key, activeID: activeID)
     }
@@ -202,9 +217,14 @@ extension FilmDetailViewController {
     }
 
     func playSelection() {
-        guard let model, model.canStartPlayback else { return }
-        model.playSelection()
-        onPresentPlayback?()
+        guard let model else { return }
+        if model.canStartPlayback {
+            model.playSelection()
+            onPresentPlayback?()
+        } else if cachedPresentation != nil {
+            pendingCachedPlayShortVideo = false
+            activatePlaybackIfVisible()
+        }
     }
 }
 #endif

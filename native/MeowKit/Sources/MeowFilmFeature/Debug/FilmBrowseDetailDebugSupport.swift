@@ -536,7 +536,7 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        let snap = model?.presentation ?? model?.snapshot
+        let snap = effectivePresentation
         let sources = (snap?.sourceMenu.options ?? []).prefix(maxItems).enumerated().map { idx, s -> DebugJSONValue in
             .object([
                 "index": .int(idx),
@@ -592,6 +592,34 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             "episodesCount": .int(snap?.directory.items.count ?? 0),
             "virtualizedEpisodeItems": .int(episodeCollection.currentItems.count),
             "visibleEpisodeCells": .int(episodeCollection.collectionView.visibleCells.count),
+            "titleMode": .string(logo.isHidden ? "text" : "logo"),
+            "titleOverlayBottomY": .number(Double(titleOverlayHost.frame.maxY)),
+            "logoFrame": .object(["x": .number(Double(logo.convert(logo.bounds, to: heroSpace).minX)),
+                                   "y": .number(Double(logo.convert(logo.bounds, to: heroSpace).minY)),
+                                   "width": .number(Double(logo.bounds.width)), "height": .number(Double(logo.bounds.height))]),
+            "headerFactsText": .string(metadata.text ?? ""),
+            "headerFactsFrame": .object(["x": .number(Double(headerFactsContainer.frame.minX)), "y": .number(Double(headerFactsContainer.frame.minY)),
+                                           "width": .number(Double(headerFactsContainer.frame.width)), "height": .number(Double(headerFactsContainer.frame.height))]),
+            "headerFactsHasDate": .bool(dateLabel.text != nil),
+            "playButtonMinY": .number(Double(play.convert(play.bounds, to: content).minY)),
+            "favoriteInHeader": .bool(favoriteInHeader),
+            "favoriteHasBackdrop": .bool(favorite.hasBackdrop),
+            "backHasBackdrop": .bool(false),
+            "summaryExpanded": .bool(summaryExpanded),
+            "summaryLinkColorHex": .string(theme.dark ? "#60A5FA" : "#2563EB"),
+            "seededFromCache": .bool(seededFromCache),
+            "episodeSectionMinY": .number(Double(episodeContentSlot.frame.minY)),
+            "episodeContentSlotHeight": .number(Double(episodeContentSlot.frame.height)),
+            "episodeContentSlotMaxY": .number(Double(episodeContentSlot.frame.maxY)),
+            "castHeadingMinY": .number(Double(castHeadingContainer?.frame.minY ?? 0)),
+            "castHeadingHidden": .bool(castHeadingContainer?.isHidden ?? true),
+            "resolvedHeroURL": .optional(resolvedHeroURL?.absoluteString),
+            "visibleEpisodeArtworks": .array(episodeCollection.visibleArtworkCrops.map { item in
+                .object(["itemId": .string(item.id), "url": .optional(item.url?.absoluteString), "state": .string(item.state),
+                         "normalizedCropRect": .object([
+                    "x": .number(Double(item.crop.minX)), "y": .number(Double(item.crop.minY)),
+                    "width": .number(Double(item.crop.width)), "height": .number(Double(item.crop.height))])])
+            }),
             "renderPlaybackCount": metrics["film.detail.renderPlayback"] ?? .int(0),
             "applyThemeCount": metrics["film.detail.applyTheme"] ?? .int(0)
         ])
@@ -608,6 +636,29 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
 
     public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
         switch request.action {
+        case "summary.toggle":
+            summaryTapped()
+            view.layoutIfNeeded()
+            return .object([
+                "summaryExpanded": .bool(summaryExpanded),
+                "summaryText": .string(summary.attributedText?.string ?? summary.text ?? ""),
+                "episodeSectionMinY": .number(Double(episodeContentSlot.frame.minY)),
+                "castHeadingMinY": .number(Double(castHeadingContainer?.frame.minY ?? 0)),
+            ])
+        case "scroll.offset":
+            let requestedY = CGFloat(request.params["y"]?.doubleValue ?? 0)
+            let minimumY = -scroll.adjustedContentInset.top
+            let maximumY = max(minimumY, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+            let clampedY = min(max(requestedY, minimumY), maximumY)
+            scroll.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
+            view.layoutIfNeeded()
+            updateHero()
+            return .object([
+                "offsetY": .number(Double(scroll.contentOffset.y)),
+                "headerAlpha": .number(Double(pageHeader.background.alpha)),
+                "favoriteHasBackdrop": .bool(favorite.hasBackdrop),
+                "backHasBackdrop": .bool(false),
+            ])
         case "list.item.invoke":
             guard let model else { throw DebugAPIError.invalidState("Film playback model unavailable") }
             let items = (model.presentation ?? model.snapshot)?.directory.items ?? []

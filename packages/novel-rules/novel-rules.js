@@ -270,12 +270,20 @@
 
   function searchDisplay(input) {
     if (!Array.isArray(input.books) || !Array.isArray(input.sources) || !Array.isArray(input.cleanRules)) throw fault('INVALID_INPUT');
-    const sourceMap = new Map(input.sources.map((source, index) => {
-      const key = text(source.installationId || source.sourceKey || source.key || source.sourceUrl);
-      return [key, source];
-    }));
     const sourceOrder = new Map(input.sources.map((source, index) => [text(source.installationId || source.sourceKey || source.key || source.sourceUrl), index]));
     const cleanRules = prepareSearchRules(input.cleanRules);
+    const queryText = text(input.query);
+    const cleanedQuery = cleanSearch({ text: queryText, rules: input.cleanRules }, cleanRules).text;
+    const toSimplified = value => [...text(value)].map(character => traditionalToSimplified[character] || character).join('');
+    const normalizeRelevanceText = value => fold(toSimplified(value));
+    const normalizeRelevanceTitle = value => normalizeRelevanceText(value)
+      .replace(/(?:(?:最新章节|全文阅读|免费阅读|无弹窗|章节目录))+$/g, '');
+    const normalizeRelevanceAuthor = value => {
+      const author = toSimplified(value).replace(/^作者[:：\s]*/, '').replace(/[著作]$/g, '');
+      const normalizedAuthor = fold(author);
+      return /^(未知|佚名|无|匿名|null|undefined)$/i.test(normalizedAuthor) ? '' : normalizedAuthor;
+    };
+    const normalizedQuery = normalizeRelevanceTitle(cleanedQuery || queryText);
     const chapterBadge = book => {
       const chapter = text(book.latestChapterTitle || book.latestChapter || book.lastChapterTitle).trim();
       const normalized = chapter.replace(/[０-９]/g, c => String('０１２３４５６７８９'.indexOf(c)));
@@ -287,16 +295,43 @@
       }
       return chapter.length > 14 ? `${chapter.slice(0, 13)}…` : chapter;
     };
-    const decorate = book => {
+    const books = input.books.map(book => {
       const name = bookName(book);
       return { ...book, name: cleanSearch({ text: name, rules: input.cleanRules }, cleanRules).text };
+    });
+    const relevance = (book, authorText) => {
+      const title = normalizeRelevanceTitle(bookName(book)), author = normalizeRelevanceAuthor(authorText);
+      if (!normalizedQuery) return [0, 0, 0, 0];
+      if (title === normalizedQuery) return [7, 0, 0, 0];
+      const titleIndex = title.indexOf(normalizedQuery), titleLengthDiff = title.length - normalizedQuery.length;
+      if (title.startsWith(normalizedQuery)) return [6, titleLengthDiff, 0, 0];
+      if (titleIndex >= 0) return [5, titleIndex, titleLengthDiff, 0];
+      if (author === normalizedQuery) return [4, 0, 0, 0];
+      const authorIndex = author.indexOf(normalizedQuery);
+      if (authorIndex >= 0) return [3, author.startsWith(normalizedQuery) ? 0 : 1, authorIndex, author.length - normalizedQuery.length];
+      const queryCharacters = [...normalizedQuery];
+      let cursor = 0, firstIndex = -1, lastIndex = -1;
+      for (const [index, character] of [...title].entries()) {
+        if (character !== queryCharacters[cursor]) continue;
+        if (firstIndex < 0) firstIndex = index;
+        lastIndex = index;
+        cursor++;
+        if (cursor === queryCharacters.length) break;
+      }
+      if (cursor === queryCharacters.length) return [2, lastIndex - firstIndex, titleLengthDiff, 0];
+      const hitCount = [...new Set(queryCharacters)].filter(character => title.includes(character) || author.includes(character)).length;
+      if (hitCount) return [1, -hitCount / normalizedQuery.length, title.length, 0];
+      return [0, 0, 0, 0];
     };
-    const books = input.books.map(decorate);
-    const sourceName = book => {
-      const key = sourceIdentity(book), source = sourceMap.get(key);
-      return text(source?.name || source?.sourceName || book.sourceName || key);
+    const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
+    const compareCards = (left, right) => {
+      const leftScore = relevance(left.book, left.author), rightScore = relevance(right.book, right.author);
+      if (leftScore[0] !== rightScore[0]) return rightScore[0] - leftScore[0];
+      for (let index = 1; index < leftScore.length; index++) {
+        if (leftScore[index] !== rightScore[index]) return leftScore[index] - rightScore[index];
+      }
+      return compareText(left.t, right.t) || compareText(left.a, right.a) || compareText(left.displayKey, right.displayKey);
     };
-    const sorted = list => list.slice().sort((a, b) => (sourceOrder.get(sourceIdentity(a)) ?? Number.MAX_SAFE_INTEGER) - (sourceOrder.get(sourceIdentity(b)) ?? Number.MAX_SAFE_INTEGER));
     const groups = new Map();
     for (const [bookIndex, book] of books.entries()) {
       const key = identity(book).key || JSON.stringify(['unidentified', bookIndex]);
@@ -306,7 +341,8 @@
     const cards = [];
     const lockedPosters = { ...(input.previousPosters || {}) };
     for (const [groupKey, grouped] of groups) {
-      const candidates = sorted(grouped), primaryBook = candidates[0], displayKey = input.rawMode ? '' : groupKey;
+      const candidates = grouped.slice().sort((a, b) => (sourceOrder.get(sourceIdentity(a)) ?? Number.MAX_SAFE_INTEGER) - (sourceOrder.get(sourceIdentity(b)) ?? Number.MAX_SAFE_INTEGER));
+      const primaryBook = candidates[0], displayKey = input.rawMode ? '' : groupKey;
       const posterBook = candidates.find(book => text(book.coverUrl || book.cover || book.poster));
       const poster = input.rawMode ? text(primaryBook.coverUrl || primaryBook.cover || primaryBook.poster)
         : text(lockedPosters[displayKey]) || text(posterBook?.coverUrl || posterBook?.cover || posterBook?.poster);
@@ -316,13 +352,18 @@
         const count = input.rawMode ? 1 : candidates.length;
         const cardPoster = input.rawMode ? text(book.coverUrl || book.cover || book.poster) : poster;
         if (!input.rawMode && cardPoster) lockedPosters[key] = cardPoster;
-        cards.push({ displayKey: key, title: bookName(book), author: text(book.author), poster: cardPoster,
-          badge: chapterBadge(book), subtitle: input.rawMode || count === 1 ? sourceName(book) : '聚合', sourceCount: count,
-          primaryBook: input.rawMode ? book : primaryBook, candidates: input.rawMode ? [book] : candidates });
+        const author = text(book.author).trim() || (input.rawMode ? '' : text(candidates.find(candidate => text(candidate.author).trim())?.author).trim());
+        cards.push({ displayKey: key, title: bookName(book), author, poster: cardPoster,
+          badge: chapterBadge(book), subtitle: author, sourceCount: count,
+          primaryBook: input.rawMode ? book : primaryBook, candidates: input.rawMode ? [book] : candidates,
+          book, t: normalizeRelevanceTitle(bookName(book)), a: normalizeRelevanceAuthor(author) });
       }
     }
+    cards.sort(compareCards);
+    for (const card of cards) { delete card.book; delete card.t; delete card.a; }
     return { cards, lockedPosters };
   }
+
 
   // The fixed Reader character table is inserted below, not a user dictionary.
   const simplifiedToTraditional = Object.create(null), traditionalToSimplified = Object.create(null);

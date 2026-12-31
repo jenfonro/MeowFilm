@@ -43,7 +43,7 @@ public sealed class FilmSearchCardItem : IFilmCardDisplay, INotifyPropertyChange
         SearchContext.Update(Id, entry);
         if (previous.Title != Title) Changed(nameof(Title));
         if (previous.Poster != Poster) Changed(nameof(Poster));
-        if (!previous.PosterCandidates.SequenceEqual(PosterCandidates, StringComparer.Ordinal)) Changed(nameof(PosterCandidates));
+        if (!(previous.Poster == Poster && Poster.Length > 0) && !previous.PosterCandidates.SequenceEqual(PosterCandidates, StringComparer.Ordinal)) Changed(nameof(PosterCandidates));
         if (previous.Score != Score) { Changed(nameof(Score)); Changed(nameof(HasScore)); }
         if (previous.TextBadge != TextBadge) { Changed(nameof(TextBadge)); Changed(nameof(HasTextBadge)); }
         if (previous.Subtitle != Subtitle) { Changed(nameof(Subtitle)); Changed(nameof(HasSubtitle)); }
@@ -76,8 +76,22 @@ internal sealed class FilmSearchCardProjection(JsonElement json, IReadOnlyList<J
     }
     internal void Apply(ObservableCollection<FilmSearchCardItem> items)
     {
-        KeyedCollectionSync.Sync(items, Cards, card => card.Id,
-            (existing, wanted) => existing.Apply(wanted), StringComparer.Ordinal);
+        var wantedIds = Cards.Select(card => card.Id).ToHashSet(StringComparer.Ordinal);
+        for (int index = items.Count - 1; index >= 0; index--)
+            if (!wantedIds.Contains(items[index].Id)) items.RemoveAt(index);
+        for (int index = 0; index < Cards.Count; index++)
+        {
+            var wanted = Cards[index];
+            int found = -1;
+            for (int current = index; current < items.Count; current++)
+                if (items[current].Id == wanted.Id) { found = current; break; }
+            if (found < 0) items.Insert(index, wanted);
+            else
+            {
+                if (found != index) items.Move(found, index);
+                items[index].Apply(wanted);
+            }
+        }
     }
 }
 

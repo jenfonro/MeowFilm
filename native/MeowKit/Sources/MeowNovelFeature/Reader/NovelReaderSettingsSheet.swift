@@ -1,16 +1,20 @@
 #if os(iOS)
 import UIKit
+import MeowUI
 
 @MainActor
 final class NovelReaderSettingsSheet: UIView {
     private var draft: NovelReadingSettings
-    private var pages: [NovelReaderPanel: (scroll: UIScrollView, rows: UIStackView)] = [:]
+    private var pages: [NovelReaderPanel: (container: UIView, rows: UIStackView)] = [:]
+    private var currentPanel: NovelReaderPanel = .settings
+    private lazy var hairline = addNovelReaderHairline(to: self)
     private var contentHeightConstraint: NSLayoutConstraint?
     private var refreshers: [() -> Void] = []
     var onChange: ((NovelReadingSettings) -> Void)?
     var onPanel: ((NovelReaderPanel) -> Void)?
     var onPhoto: (() -> Void)?
     var onColor: ((String, String, @escaping (String) -> Void) -> Void)?
+    var onRequestLayoutTransition: (() -> Void)?
     var onTab: ((NovelReaderPanel) -> Void)?
     private static let fonts: [(String, String)] = {
         let available = UIFont.familyNames.flatMap { UIFont.fontNames(forFamilyName: $0) }
@@ -32,30 +36,63 @@ final class NovelReaderSettingsSheet: UIView {
             return (title, name)
         }
     }()
-    init(settings: NovelReadingSettings, panel: NovelReaderPanel, surface: UIColor, ink: UIColor) {
+    init(settings: NovelReadingSettings, panel: NovelReaderPanel) {
         draft = settings
         super.init(frame: .zero)
         clipsToBounds = true
         layer.cornerRadius = 24
         layer.cornerCurve = .continuous
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-        layer.borderWidth = 0
         buildMain(); buildFont(); buildBackground(); buildSpacing(); buildMore()
         show(panel); refresh()
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-    func show(_ panel: NovelReaderPanel) {
-        for (key, entry) in pages { entry.scroll.isHidden = key != panel }
-        contentHeightConstraint?.isActive = false
-        if let entry = pages[panel] {
-            let constraint = safeAreaLayoutGuide.heightAnchor.constraint(equalTo: entry.rows.heightAnchor, constant: 34)
-            constraint.priority = .defaultHigh
-            constraint.isActive = true
-            contentHeightConstraint = constraint
-        } else {
-            contentHeightConstraint = nil
+    private func show(_ panel: NovelReaderPanel, animated: Bool = false) {
+        let main = pages[.settings]!.container
+        let target = pages[panel]!
+        let previous = currentPanel
+        let outgoing = pages[previous]!.container
+        let animate = animated && panel != previous && !UIAccessibility.isReduceMotionEnabled
+        let slide = CGAffineTransform(translationX: 0, y: max(bounds.height, 260))
+        if animate { onRequestLayoutTransition?() }
+        currentPanel = panel
+        for (key, page) in pages {
+            page.container.isHidden = key != .settings && key != panel && !(animate && panel == .settings && key == previous)
         }
-        accessibilityIdentifier = "novel.reader." + panel.rawValue; onTab?(panel)
+        main.isUserInteractionEnabled = panel == .settings && !animate
+        main.accessibilityElementsHidden = !main.isUserInteractionEnabled
+        let constraint = safeAreaLayoutGuide.heightAnchor.constraint(equalTo: target.rows.heightAnchor, constant: 34)
+        constraint.priority = .defaultHigh
+        contentHeightConstraint?.isActive = false
+        constraint.isActive = true
+        contentHeightConstraint = constraint
+        accessibilityIdentifier = "novel.reader." + panel.rawValue
+        onTab?(panel)
+        if panel != .settings { bringSubviewToFront(target.container) }
+        bringSubviewToFront(hairline)
+        guard animate else { return }
+        if panel != .settings {
+            target.container.transform = slide
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                target.container.transform = .identity
+                self.onRequestLayoutTransition?()
+            }
+        } else {
+            outgoing.isUserInteractionEnabled = false
+            outgoing.accessibilityElementsHidden = true
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+                outgoing.transform = slide
+                self.onRequestLayoutTransition?()
+            } completion: { [weak self] _ in
+                guard let self, currentPanel == .settings else { return }
+                outgoing.isHidden = true
+                outgoing.transform = .identity
+                outgoing.isUserInteractionEnabled = true
+                outgoing.accessibilityElementsHidden = false
+                main.isUserInteractionEnabled = true
+                main.accessibilityElementsHidden = false
+            }
+        }
     }
     func update(_ settings: NovelReadingSettings) { draft = settings; refresh() }
     private func change(_ edit: (inout NovelReadingSettings) -> Void) {
@@ -64,20 +101,30 @@ final class NovelReaderSettingsSheet: UIView {
     private func refresh() {
         let palette = NovelReaderPalette(settings: draft)
         backgroundColor = palette.popupColor; tintColor = palette.inkColor
+        hairline.backgroundColor = palette.hairlineColor
+        for page in pages.values { page.container.backgroundColor = palette.popupColor }
         refreshers.forEach { $0() }
     }
     private func page(_ panel: NovelReaderPanel, title: String? = nil) -> UIStackView {
-        let scroll = UIScrollView(); scroll.showsVerticalScrollIndicator = false; addSubview(scroll); scroll.translatesAutoresizingMaskIntoConstraints = false
+        let container = UIView()
+        addSubview(container)
+        container.pinEdges(to: self)
+        let scroll = UIScrollView(); scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        container.addSubview(scroll); scroll.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
-            scroll.topAnchor.constraint(equalTo: topAnchor, constant: 18),
-            scroll.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -16)
+            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
+            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
+            scroll.topAnchor.constraint(equalTo: container.topAnchor, constant: 18),
+            scroll.bottomAnchor.constraint(equalTo: container.safeAreaLayoutGuide.bottomAnchor, constant: -16)
         ])
         let rows = UIStackView(); rows.axis = .vertical; rows.spacing = 12; scroll.addSubview(rows); rows.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([rows.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor), rows.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor), rows.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor), rows.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor), rows.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)])
-        pages[panel] = (scroll, rows)
-        if let title { let header = UIStackView(arrangedSubviews: [button("‹") { [weak self] in self?.show(.settings) }, label(title), UIView()]); header.spacing = 8; rows.addArrangedSubview(header) }
+        pages[panel] = (container, rows)
+        if let title {
+            let header = horizontal([makeBackButton { [weak self] in self?.show(.settings, animated: true) }, label(title), UIView()])
+            rows.addArrangedSubview(header)
+        }
         return rows
     }
     private func label(_ text: String) -> UILabel {
@@ -85,12 +132,56 @@ final class NovelReaderSettingsSheet: UIView {
         refreshers.append { [weak self, weak item] in guard let self else { return }; item?.textColor = NovelReaderPalette(settings: draft).inkColor }
         return item
     }
-    private func button(_ title: String, action: @escaping () -> Void) -> UIButton {
+    private func button(_ title: String, circle: CGFloat? = nil, action: @escaping () -> Void) -> UIButton {
         let item = UIButton(type: .system); item.setTitle(title, for: .normal); item.titleLabel?.font = .systemFont(ofSize: 14)
-        item.layer.cornerRadius = 19; item.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+        if let circle {
+            item.layer.cornerRadius = circle / 2
+            item.widthAnchor.constraint(equalToConstant: circle).isActive = true
+            item.heightAnchor.constraint(equalToConstant: circle).isActive = true
+        } else {
+            item.layer.cornerRadius = 19
+            item.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+        }
         item.addAction(UIAction { _ in action() }, for: .touchUpInside)
         refreshers.append { [weak self, weak item] in guard let self else { return }; item?.backgroundColor = NovelReaderPalette(settings: draft).inkColor.withAlphaComponent(0.08) }
         return item
+    }
+    private func makeBackButton(_ action: @escaping () -> Void) -> UIButton {
+        let back = button("", circle: 36, action: action)
+        back.setImage(PageIcon.image(.back, size: 17), for: .normal)
+        back.accessibilityLabel = "返回"
+        return back
+    }
+    private func setChoiceTitle(_ title: String, on control: UIButton) {
+        var config = control.configuration ?? .plain()
+        config.attributedTitle = nil
+        config.title = title
+        control.configuration = config
+        control.invalidateIntrinsicContentSize()
+        control.setNeedsLayout()
+    }
+    private func choiceButton(_ title: String, _ action: @escaping () -> Void) -> UIButton {
+        let control = UIButton(type: .system)
+        control.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
+        control.layer.cornerRadius = 19
+        control.heightAnchor.constraint(greaterThanOrEqualToConstant: 38).isActive = true
+        control.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        refreshers.append { [weak self, weak control] in
+            guard let self else { return }
+            control?.backgroundColor = NovelReaderPalette(settings: draft).inkColor.withAlphaComponent(0.08)
+        }
+        var config = UIButton.Configuration.plain()
+        config.contentInsets = .init(top: 0, leading: 14, bottom: 0, trailing: 12)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+            var attributes = $0
+            attributes.font = .systemFont(ofSize: 14, weight: .regular)
+            return attributes
+        }
+        control.configuration = config
+        setChoiceTitle(title, on: control)
+        control.setContentHuggingPriority(.required, for: .horizontal)
+        control.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return control
     }
     private func row(_ rows: UIStackView, _ title: String, _ controls: UIView) {
         let name = label(title); name.widthAnchor.constraint(equalToConstant: 48).isActive = true
@@ -117,10 +208,9 @@ final class NovelReaderSettingsSheet: UIView {
         row(rows, "亮度", slider)
         let size = label(""); size.textAlignment = .center; size.widthAnchor.constraint(equalToConstant: 38).isActive = true
         refreshers.append { [weak self, weak size] in size?.text = self.map { String(Int($0.draft.fontSize)) } }
-        let decrease = button("A⁻") { [weak self] in self?.change { $0.fontSize = max(8, $0.fontSize - 1) } }
-        let increase = button("A⁺") { [weak self] in self?.change { $0.fontSize = min(48, $0.fontSize + 1) } }
-        for b in [decrease, increase] { b.widthAnchor.constraint(equalToConstant: 38).isActive = true }
-        row(rows, "字体", horizontal([decrease, size, increase, button("字体设置 ›") { [weak self] in self?.show(.font) }]))
+        let decrease = button("A⁻", circle: 38) { [weak self] in self?.change { $0.fontSize = max(8, $0.fontSize - 1) } }
+        let increase = button("A⁺", circle: 38) { [weak self] in self?.change { $0.fontSize = min(48, $0.fontSize + 1) } }
+        row(rows, "字体", horizontal([decrease, size, increase, button("字体设置 ›") { [weak self] in self?.show(.font, animated: true) }]))
         let colors = horizontal([])
         for (index, preset) in NovelReadingSettings.themes.enumerated() {
             let b = colorDot(preset.paper, name: preset.name) { [weak self] in self?.change { value in value.theme = index; value.foreground = ""; value.bodyColor = ""; value.background = ""; value.popupColor = "" } }
@@ -130,8 +220,8 @@ final class NovelReaderSettingsSheet: UIView {
         }
         row(rows, "颜色", scroller(colors))
         let empty = button("") { [weak self] in self?.change { $0.backgroundImage = nil } }; empty.accessibilityLabel = "空背景"
-        let photo = button("") { [weak self] in self?.show(.background) }; photo.accessibilityLabel = "背景图片"
-        let custom = button("+\n自定义") { [weak self] in self?.show(.background) }
+        let photo = button("") { [weak self] in self?.show(.background, animated: true) }; photo.accessibilityLabel = "背景图片"
+        let custom = button("+\n自定义") { [weak self] in self?.show(.background, animated: true) }
         custom.titleLabel?.numberOfLines = 2
         custom.titleLabel?.textAlignment = .center
         custom.titleLabel?.font = .systemFont(ofSize: 12)
@@ -160,7 +250,7 @@ final class NovelReaderSettingsSheet: UIView {
             segmented.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14), .foregroundColor: palette.isNight ? palette.popupColor : palette.inkColor], for: .selected)
         }
         row(rows, "翻页", segmented)
-        row(rows, "其他", horizontal([button("间距设置") { [weak self] in self?.show(.spacing) }, button("更多 ›") { [weak self] in self?.show(.more) }], equal: true))
+        row(rows, "其他", horizontal([button("间距设置") { [weak self] in self?.show(.spacing, animated: true) }, button("更多 ›") { [weak self] in self?.show(.more, animated: true) }], equal: true))
     }
     private func buildFont() {
         let rows = page(.font, title: "字体设置"), fonts = horizontal([])
@@ -209,26 +299,31 @@ final class NovelReaderSettingsSheet: UIView {
     private func buildMore() {
         let rows = page(.more, title: "更多设置")
         let conversionValues = ["none", "traditional", "simplified"], conversionTitles = ["原文", "繁体", "简体"]
-        let conversion = button("") { [weak self] in
+        let conversion = choiceButton("") { [weak self] in
             guard let self else { return }
             self.presentChoice(title: "简繁体设置", options: conversionTitles, selected: conversionValues.firstIndex(of: draft.conversion)!) { [weak self] index in
                 self?.change { $0.conversion = conversionValues[index] }
             }
         }
         let zoneTitles = ["三段式", "九宫格"]
-        let mode = button("") { [weak self] in
+        let mode = choiceButton("") { [weak self] in
             guard let self else { return }
             self.presentChoice(title: "点击区域模式", options: zoneTitles, selected: draft.clickAreaMode == .threeZone ? 0 : 1) { [weak self] index in
                 self?.change { $0.clickAreaMode = index == 0 ? .threeZone : .nineGrid }
             }
         }
-        let zones = button("") { [weak self] in self?.onPanel?(.click) }
-        refreshers.append { [weak self, weak conversion, weak mode, weak zones] in
-            guard let self else { return }; conversion?.setTitle("简繁体设置                       " + conversionTitles[conversionValues.firstIndex(of: draft.conversion)!] + " ›", for: .normal)
-            let title = draft.clickAreaMode == .threeZone ? zoneTitles[0] : zoneTitles[1]
-            mode?.setTitle("点击区域模式                       " + title + " ›", for: .normal); zones?.setTitle("点击区域设置                       " + title + " ›", for: .normal)
+        let zones = choiceButton("操作设置") { [weak self] in self?.onPanel?(.click) }
+        refreshers.append { [weak self, weak conversion, weak mode] in
+            guard let self else { return }
+            if let conversion {
+                setChoiceTitle(conversionTitles[conversionValues.firstIndex(of: draft.conversion)!] + " ›", on: conversion)
+            }
+            if let mode {
+                setChoiceTitle((draft.clickAreaMode == .threeZone ? zoneTitles[0] : zoneTitles[1]) + " ›", on: mode)
+            }
         }
-        for b in [conversion, mode, zones] { rows.addArrangedSubview(b) }
+        rows.addArrangedSubview(horizontal([label("简繁体设置"), UIView(), conversion]))
+        rows.addArrangedSubview(horizontal([label("点击区域模式"), UIView(), mode, zones]))
         integerStepper(rows, "动画时长", key: \.animateDurationMs, range: 0...500, step: 50)
     }
     private func colorDot(_ hex: String, name: String, action: @escaping () -> Void) -> UIButton {
@@ -240,17 +335,15 @@ final class NovelReaderSettingsSheet: UIView {
     private func stepper(_ rows: UIStackView, _ title: String, key: WritableKeyPath<NovelReadingSettings, Double>, range: ClosedRange<Double>, step: Double, decimal: Bool = false) {
         let value = label(""); value.textAlignment = .center; value.widthAnchor.constraint(equalToConstant: 44).isActive = true
         refreshers.append { [weak self, weak value] in guard let self else { return }; value?.text = String(format: decimal ? "%.1f" : "%.0f", draft[keyPath: key]) }
-        let minus = button("−") { [weak self] in self?.change { $0[keyPath: key] = max(range.lowerBound, $0[keyPath: key] - step) } }
-        let plus = button("+") { [weak self] in self?.change { $0[keyPath: key] = min(range.upperBound, $0[keyPath: key] + step) } }
-        for b in [minus, plus] { b.widthAnchor.constraint(equalToConstant: 38).isActive = true }
+        let minus = button("−", circle: 38) { [weak self] in self?.change { $0[keyPath: key] = max(range.lowerBound, $0[keyPath: key] - step) } }
+        let plus = button("+", circle: 38) { [weak self] in self?.change { $0[keyPath: key] = min(range.upperBound, $0[keyPath: key] + step) } }
         rows.addArrangedSubview(horizontal([label(title), UIView(), minus, value, plus]))
     }
     private func integerStepper(_ rows: UIStackView, _ title: String, key: WritableKeyPath<NovelReadingSettings, Int>, range: ClosedRange<Int>, step: Int) {
         let value = label(""); value.textAlignment = .center; value.widthAnchor.constraint(equalToConstant: 44).isActive = true
         refreshers.append { [weak self, weak value] in guard let self else { return }; value?.text = String(draft[keyPath: key]) }
-        let minus = button("−") { [weak self] in self?.change { $0[keyPath: key] = max(range.lowerBound, $0[keyPath: key] - step) } }
-        let plus = button("+") { [weak self] in self?.change { $0[keyPath: key] = min(range.upperBound, $0[keyPath: key] + step) } }
-        for b in [minus, plus] { b.widthAnchor.constraint(equalToConstant: 38).isActive = true }
+        let minus = button("−", circle: 38) { [weak self] in self?.change { $0[keyPath: key] = max(range.lowerBound, $0[keyPath: key] - step) } }
+        let plus = button("+", circle: 38) { [weak self] in self?.change { $0[keyPath: key] = min(range.upperBound, $0[keyPath: key] + step) } }
         rows.addArrangedSubview(horizontal([label(title), UIView(), minus, value, plus]))
     }
     private func presentChoice(title: String, options: [String], selected: Int, select: @escaping (Int) -> Void) {

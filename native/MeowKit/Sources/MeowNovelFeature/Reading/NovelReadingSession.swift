@@ -457,7 +457,7 @@ public final class NovelReadingSession: ObservableObject {
             anchor = resolved
             lastDisplayedAnchor = nil
             positionDirty = false
-            automatic = continuingAutomatic
+            automatic = continuingAutomatic ? automatic : false
             syncStreamAround(index: index, activeItem: item)
             ensureAdjacentPreloaded(for: index, direction: 1)
             return true
@@ -1250,7 +1250,8 @@ public final class NovelReadingSession: ObservableObject {
         if pending != nil, operationTarget == target { return }
         releaseWebOwner()
         operationTarget = target
-        pauseAutomatic(); suspended = false; prefetchAdmissionOpen = true; initialLoadFailed = false
+        if !resumeAutomatic { pauseAutomatic() }
+        suspended = false; prefetchAdmissionOpen = true; initialLoadFailed = false
         let taskID = UUID(); loading = true
         webOwner = taskID
         feature.web.setActive(true, owner: taskID, installationIDs: [targetBook.installationId])
@@ -1261,7 +1262,7 @@ public final class NovelReadingSession: ObservableObject {
                 running[taskID] = nil
                 if webOwner == taskID {
                     releaseWebOwner()
-                    operationTarget = nil; pending = nil; loading = false; activeLoadingSource = nil; automatic = resumeAutomatic && succeeded
+                    operationTarget = nil; pending = nil; loading = false; activeLoadingSource = nil; automatic = automatic && resumeAutomatic && succeeded
                     // Confirmation, ambiguity or a failed source operation may
                     // leave the old body retained while settings have changed.
                     if reprocessOnCompletion, appliedInput != processingInput { reprocess() }

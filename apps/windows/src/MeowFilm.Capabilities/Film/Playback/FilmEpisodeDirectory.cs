@@ -13,6 +13,7 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
     private JsonElement rows;
     private string currentPoster = "";
     private string currentOverview = "";
+    private IReadOnlyList<string> currentFallbackImageCandidates = [];
     private FilmEpisodeItem? selectedEpisode;
     private FilmCandidateItem? selectedCandidate;
 
@@ -24,16 +25,17 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
     public event EventHandler? DataReady;
     public event EventHandler? ActiveSelectionChanged;
 
-    internal bool Apply(string nextMode, JsonElement nextRows, string poster, string overview)
+    internal bool Apply(string nextMode, JsonElement nextRows, string poster, string overview, IReadOnlyList<string> fallbackImageCandidates)
     {
         string previousActive = selectedEpisode?.Identity ?? selectedCandidate?.Id ?? "";
         bool sameInputs = mode == nextMode && currentPoster == poster &&
-            currentOverview == overview && FilmJson.Equal(rows, nextRows);
+            currentOverview == overview && currentFallbackImageCandidates.SequenceEqual(fallbackImageCandidates, StringComparer.Ordinal) && FilmJson.Equal(rows, nextRows);
         if (sameInputs) return false;
 
         mode = nextMode;
         currentPoster = poster;
         currentOverview = overview;
+        currentFallbackImageCandidates = fallbackImageCandidates;
         rows = FilmJson.Copy(nextRows);
         bool structureChanged = false;
 
@@ -83,8 +85,19 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
                 var row = rowArray[index];
                 string identity = FilmJson.RequiredText(row, "id");
                 if (!previous.TryGetValue(identity, out var item) || !used.Add(item)) continue;
-                item.Apply(row, poster);
+                item.Apply(row, poster, fallbackImageCandidates);
                 next[index] = item;
+            }
+            for (int index = 0; index < rowArray.Length; index++)
+            {
+                if (next[index] is not null) continue;
+                var row = rowArray[index];
+                int? season = FilmJson.Integer(row, "season"), number = FilmJson.Integer(row, "episode");
+                var slot = episodes.FirstOrDefault(item => !used.Contains(item) && item.Season == season && item.Number == number && season is not null && number is not null);
+                if (slot is null) continue;
+                used.Add(slot);
+                slot.Rebind(FilmJson.RequiredText(row, "id"), row, poster, fallbackImageCandidates);
+                next[index] = slot;
             }
             var reusable = episodes.Where(item => !used.Contains(item)).ToArray();
             int reuse = 0;
@@ -96,13 +109,13 @@ public sealed class FilmEpisodeDirectory : INotifyPropertyChanged
                 if (reuse < reusable.Length)
                 {
                     var item = reusable[reuse++];
-                    item.Rebind(identity, row, poster);
+                    item.Rebind(identity, row, poster, fallbackImageCandidates);
                     next[index] = item;
                 }
                 else
                 {
                     var item = new FilmEpisodeItem(identity);
-                    item.Apply(row, poster);
+                    item.Apply(row, poster, fallbackImageCandidates);
                     next[index] = item;
                 }
             }
@@ -234,9 +247,9 @@ public sealed record FilmDirectTarget(string Json)
 public sealed class FilmEpisodeItem : INotifyPropertyChanged
 {
     private sealed record Display(int? Season, int? Number, string NumberLabel, string Title,
-        string FileName, string Overview, string Image, string Duration, string Path, string Quality,
+        string FileName, string Overview, string Image, IReadOnlyList<string> ImageCandidates, string Duration, string Path, string Quality,
         FilmDirectTarget Direct);
-    private Display display = new(null, null, "", "", "", "", "", "", "", "", FilmDirectTarget.Empty);
+    private Display display = new(null, null, "", "", "", "", "", [], "", "", "", FilmDirectTarget.Empty);
     private bool selected;
     private bool playing;
 
@@ -244,7 +257,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
     public string Identity { get; private set; }
     internal Guid SlotId { get; } = Guid.NewGuid();
 
-    internal void Rebind(string identity, JsonElement row, string fallbackPoster)
+    internal void Rebind(string identity, JsonElement row, string fallbackPoster, IReadOnlyList<string> fallbackImageCandidates)
     {
         if (Identity != identity)
         {
@@ -252,7 +265,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
             Changed(nameof(Identity));
             Changed(nameof(CanSelect));
         }
-        Apply(row, fallbackPoster);
+        Apply(row, fallbackPoster, fallbackImageCandidates);
     }
 
     internal void SetPlaying(bool value)
@@ -262,7 +275,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
         Changed(nameof(IsPlaying));
     }
 
-    internal void Apply(JsonElement row, string fallbackPoster)
+    internal void Apply(JsonElement row, string fallbackPoster, IReadOnlyList<string> fallbackImageCandidates)
     {
         int? season = FilmJson.Integer(row, "season");
         int? episode = FilmJson.Integer(row, "episode");
@@ -277,6 +290,10 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
         bool active = FilmJson.Bool(row, "active");
         var direct = FilmDirectTarget.Read(FilmJson.Member(row, "direct"));
 
+        var imageCandidates = new List<string>();
+        void AddImage(string address) { if (address.Length > 0 && !imageCandidates.Contains(address, StringComparer.Ordinal)) imageCandidates.Add(address); }
+        AddImage(still);
+        foreach (var address in fallbackImageCandidates) AddImage(address);
         var next = new Display(
             season,
             episode,
@@ -284,7 +301,8 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
             title.Length > 0 ? title : fileName,
             fileName,
             summary,
-            still.Length > 0 ? still : fallbackPoster,
+            imageCandidates.FirstOrDefault() ?? fallbackPoster,
+            imageCandidates,
             duration,
             path,
             quality,
@@ -301,6 +319,7 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
             if (old.FileName != next.FileName) Changed(nameof(OriginalName));
             if (old.Overview != next.Overview) { Changed(nameof(Overview)); Changed(nameof(HasOverview)); }
             if (old.Image != next.Image) Changed(nameof(Image));
+            if (!old.ImageCandidates.SequenceEqual(next.ImageCandidates, StringComparer.Ordinal)) Changed(nameof(ImageCandidates));
             if (old.Duration != next.Duration) { Changed(nameof(Duration)); Changed(nameof(HasDuration)); }
             if (old.Path != next.Path) Changed(nameof(Path));
             if (old.Quality != next.Quality) Changed(nameof(Quality));
@@ -329,6 +348,8 @@ public sealed class FilmEpisodeItem : INotifyPropertyChanged
     public string Overview => display.Overview;
     public bool HasOverview => display.Overview.Length > 0;
     public string Image => display.Image;
+    public string ArtworkIdentity => SlotId.ToString("N");
+    public IReadOnlyList<string> ImageCandidates => display.ImageCandidates;
     public string Duration => display.Duration;
     public bool HasDuration => display.Duration.Length > 0;
     public string Path => display.Path;

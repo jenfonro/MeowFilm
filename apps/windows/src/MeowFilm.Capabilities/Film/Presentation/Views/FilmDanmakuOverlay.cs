@@ -43,6 +43,7 @@ internal sealed class FilmDanmakuOverlay : UserControl
     private FilmDanmakuSettings? preferences;
     private double previous = -1;
     private int cursor;
+    private double safeTopInset, safeBottomInset;
     internal FilmDanmakuOverlay()
     {
         Content = surface;
@@ -98,17 +99,25 @@ internal sealed class FilmDanmakuOverlay : UserControl
         Render();
     }
     private void Frame(object? sender, object args) => Render();
+    internal void SetSafeInsets(double top, double bottom)
+    {
+        if (Math.Abs(safeTopInset - top) < 1 && Math.Abs(safeBottomInset - bottom) < 1) return;
+        safeTopInset = top; safeBottomInset = bottom; previous = -1; Refresh();
+    }
     private void Render()
     {
         if (session is null || preferences is not { } options || ActualWidth <= 0) return;
         double time = session.Position;
         if (time == previous) return;
         double font = 22 * options.FontScale / 100d, height = font * 1.55;
-        int count = (int)(ActualHeight * options.DisplayArea / (100 * height));
+        double top = Math.Clamp(safeTopInset, 0, Math.Max(0, ActualHeight - height));
+        double bottom = Math.Clamp(safeBottomInset, 0, Math.Max(0, ActualHeight - top - height));
+        double usableHeight = Math.Max(height, ActualHeight - top - bottom);
+        int count = Math.Max(1, (int)(usableHeight * options.DisplayArea / (100 * height)));
         if (previous < 0 || time < previous || time - previous > 1)
         {
             foreach (var lane in lanes) { lane.Comment = null; lane.Label.Visibility = Visibility.Collapsed; }
-            clip.Rect = new(0, 0, ActualWidth, height * count);
+            clip.Rect = new(0, top, ActualWidth, Math.Min(usableHeight, height * count));
             surface.Opacity = options.Opacity / 100d;
             int low = 0, high = items.Length;
             while (low < high)
@@ -154,7 +163,7 @@ internal sealed class FilmDanmakuOverlay : UserControl
                 lane.Label.Foreground = new SolidColorBrush(Color.FromArgb(255, (byte)(row.Color >> 16), (byte)(row.Color >> 8), (byte)row.Color));
                 lane.Label.Measure(new(double.PositiveInfinity, height));
                 lane.Width = lane.Label.DesiredSize.Width;
-                lane.Transform.Y = index * height;
+                lane.Transform.Y = top + index * height;
                 Position(lane, row);
                 break;
             }
