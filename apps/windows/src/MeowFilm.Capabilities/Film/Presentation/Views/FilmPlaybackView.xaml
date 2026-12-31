@@ -31,11 +31,11 @@
          <StackPanel x:Name="PlayerStatusStack" HorizontalAlignment="Stretch" VerticalAlignment="Center" MaxWidth="520" Margin="24,0">
           <StackPanel x:Name="PlayerStatusPanel" Visibility="{x:Bind Page.PlayerStatusVisible, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" IsHitTestVisible="False">
           <ProgressRing x:Name="StatusSpinner" Width="20" Height="20" HorizontalAlignment="Center" IsActive="True" Visibility="{x:Bind Page.PlayerBusy, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
-          <TextBlock x:Name="PlayerStatus" Text="{x:Bind Page.PlayerStatusText, Mode=OneWay}" Style="{StaticResource Film.PlayerStatus}" TextAlignment="Center" Margin="0,10,0,0" />
+          <TextBlock x:Name="PlayerStatus" Style="{StaticResource Film.PlayerStatus}" TextAlignment="Center" Margin="0,10,0,0" />
           </StackPanel>
          </StackPanel>
          <Ellipse x:Name="CenterBufferRing" Visibility="Collapsed" Width="62" Height="62" HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="#B3FFFFFF" StrokeThickness="3" StrokeDashArray="8,5" IsHitTestVisible="False"><Ellipse.RenderTransform><RotateTransform x:Name="CenterBufferRotation" CenterX="31" CenterY="31" /></Ellipse.RenderTransform></Ellipse>
-         <Button x:Name="CenterPlayButton" Visibility="Collapsed" Width="62" Height="62" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="31" MinWidth="62" MinHeight="62" Padding="0" Style="{StaticResource Film.PlayerButton}" Background="#7A141414" BorderBrush="#2EFFFFFF" BorderThickness="1" Click="PauseOrResume_Click" AutomationProperties.Name="继续播放"><desktop:DesktopIcon Kind="Play" Size="26" Foreground="White" /></Button>
+         <Button x:Name="CenterPlayButton" UseSystemFocusVisuals="False" Visibility="Collapsed" Width="62" Height="62" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="31" MinWidth="62" MinHeight="62" Padding="0" Style="{StaticResource Film.PlayerButton}" Background="#7A141414" BorderBrush="#2EFFFFFF" BorderThickness="1" Click="PauseOrResume_Click" AutomationProperties.Name="继续播放"><desktop:DesktopIcon Kind="Play" Size="26" Foreground="White" /></Button>
         <Grid x:Name="PlayerChrome" IsHitTestVisible="True">
          <Grid x:Name="TopControlBar" Canvas.ZIndex="2" VerticalAlignment="Top" MinHeight="56">
           <Border IsHitTestVisible="False">
@@ -157,18 +157,28 @@
           </Border.RenderTransform>
           <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
            <StackPanel Spacing="10">
-            <StackPanel x:Name="DanmakuDrawer" Visibility="Collapsed" Spacing="10" Background="#18FFFFFF" Padding="12" CornerRadius="12">
-             <Button Content="‹  弹幕设置" Click="DrawerBack_Click" Style="{StaticResource Film.PlayerTextButton}"/>
-             <ContentControl IsTabStop="False" x:Name="DrawerHost" HorizontalContentAlignment="Stretch"/>
+            <StackPanel x:Name="DanmakuDrawer" Visibility="Collapsed" Spacing="10">
+             <Button Content="‹  弹幕设置" FontWeight="Normal" Click="DrawerBack_Click" Style="{StaticResource Film.PlayerTextButton}"/>
+             <Grid Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="开启弹幕" FontWeight="Normal" VerticalAlignment="Center"/><CheckBox x:Name="DanmakuEnabled" Grid.Column="1" Style="{StaticResource MeowFilm.Switch}" Click="DanmakuEnabled_Click"/></Grid>
+             <StackPanel Spacing="10" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12"><Grid><TextBlock Text="显示区域" FontWeight="Normal"/><TextBlock x:Name="DanmakuAreaValue" HorizontalAlignment="Right"/></Grid><Grid x:Name="DanmakuAreaChoices" ColumnSpacing="4"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><Button Content="25%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="25" Click="DanmakuArea_Click"/><Button Grid.Column="1" Content="50%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="50" Click="DanmakuArea_Click"/><Button Grid.Column="2" Content="75%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="75" Click="DanmakuArea_Click"/><Button Grid.Column="3" Content="100%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="100" Click="DanmakuArea_Click"/></Grid></StackPanel>
+             <StackPanel Spacing="8" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12"><Grid><TextBlock Text="不透明度" FontWeight="Normal"/><TextBlock x:Name="DanmakuOpacityValue" HorizontalAlignment="Right"/></Grid><Slider x:Name="DanmakuOpacity" Minimum="10" Maximum="100" SmallChange="5" LargeChange="5" StepFrequency="5" SnapsTo="StepValues" ValueChanged="DanmakuOpacity_Changed" AutomationProperties.Name="不透明度"/></StackPanel>
+             <StackPanel Spacing="10" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12"><Grid><TextBlock Text="字号" FontWeight="Normal"/><TextBlock x:Name="DanmakuFontScaleValue" HorizontalAlignment="Right"/></Grid><Grid x:Name="DanmakuFontChoices" ColumnSpacing="4"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><Button Content="75%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="75" Click="DanmakuFontScale_Click"/><Button Grid.Column="1" Content="85%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="85" Click="DanmakuFontScale_Click"/><Button Grid.Column="2" Content="100%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="100" Click="DanmakuFontScale_Click"/><Button Grid.Column="3" Content="115%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="115" Click="DanmakuFontScale_Click"/><Button Grid.Column="4" Content="130%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="130" Click="DanmakuFontScale_Click"/></Grid></StackPanel>
+             <StackPanel Spacing="8" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12"><TextBlock Text="按弹幕类型屏蔽" FontWeight="Normal"/><Grid ColumnSpacing="4"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Button x:Name="BlockFixed" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" HorizontalAlignment="Stretch" MinWidth="0" Padding="0" Height="56" CornerRadius="10" Tag="fixed" Click="DanmakuBlock_Click" AutomationProperties.Name="固定"><StackPanel HorizontalAlignment="Center"><Grid Width="24" Height="24"><Path Data="M12,2 L12,15 M8,7 L16,7 M9,15 L15,15 M10,15 L9,22 M14,15 L15,22" Stroke="#FFA0A0A0" StrokeThickness="1.6"/><Line X1="4" Y1="4" X2="20" Y2="20" Stroke="White" StrokeThickness="2" Visibility="Collapsed"/></Grid><TextBlock Text="固定" FontWeight="Normal" FontSize="11" HorizontalAlignment="Center"/></StackPanel></Button>
+              <Button Grid.Column="1" x:Name="BlockScroll" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" HorizontalAlignment="Stretch" MinWidth="0" Padding="0" Height="56" CornerRadius="10" Tag="scroll" Click="DanmakuBlock_Click" AutomationProperties.Name="滚动"><StackPanel HorizontalAlignment="Center"><Grid Width="24" Height="24"><Path Data="M3,8 L19,8 M16,5 L19,8 L16,11 M21,16 L5,16 M8,13 L5,16 L8,19" Stroke="#FFA0A0A0" StrokeThickness="1.6"/><Line X1="4" Y1="4" X2="20" Y2="20" Stroke="White" StrokeThickness="2" Visibility="Collapsed"/></Grid><TextBlock Text="滚动" FontWeight="Normal" FontSize="11" HorizontalAlignment="Center"/></StackPanel></Button>
+              <Button Grid.Column="2" x:Name="BlockColor" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" HorizontalAlignment="Stretch" MinWidth="0" Padding="0" Height="56" CornerRadius="10" Tag="color" Click="DanmakuBlock_Click" AutomationProperties.Name="彩色"><StackPanel HorizontalAlignment="Center"><Grid Width="24" Height="24"><Path Data="M12,3 C6,3 3,7 3,12 C3,17 7,21 12,21 C14,21 15,19 14,17 C13,15 15,14 17,14 C20,14 21,12 20,9 C19,5 16,3 12,3 Z" Stroke="#FFA0A0A0" StrokeThickness="1.5"/><Line X1="4" Y1="4" X2="20" Y2="20" Stroke="White" StrokeThickness="2" Visibility="Collapsed"/></Grid><TextBlock Text="彩色" FontWeight="Normal" FontSize="11" HorizontalAlignment="Center"/></StackPanel></Button>
+              <Button Grid.Column="3" x:Name="BlockAdvanced" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" HorizontalAlignment="Stretch" MinWidth="0" Padding="0" Height="56" CornerRadius="10" Tag="advanced" Click="DanmakuBlock_Click" AutomationProperties.Name="高级"><StackPanel HorizontalAlignment="Center"><Grid Width="24" Height="24"><Path Data="M12,2 L14,9 L21,12 L14,14 L12,22 L9,14 L2,12 L9,9 Z" Stroke="#FFA0A0A0" StrokeThickness="1.5"/><Line X1="4" Y1="4" X2="20" Y2="20" Stroke="White" StrokeThickness="2" Visibility="Collapsed"/></Grid><TextBlock Text="高级" FontWeight="Normal" FontSize="11" HorizontalAlignment="Center"/></StackPanel></Button>
+              <Button Grid.Column="4" x:Name="BlockRepeatCount" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" HorizontalAlignment="Stretch" MinWidth="0" Padding="0" Height="56" CornerRadius="10" Tag="repeat" Click="DanmakuBlock_Click" AutomationProperties.Name="计数"><StackPanel HorizontalAlignment="Center"><Grid Width="24" Height="24"><Path Data="M8,4 L8,20 M16,4 L16,20 M4,9 L20,9 M4,15 L20,15" Stroke="#FFA0A0A0" StrokeThickness="1.5"/><Line X1="4" Y1="4" X2="20" Y2="20" Stroke="White" StrokeThickness="2" Visibility="Collapsed"/></Grid><TextBlock Text="计数" FontWeight="Normal" FontSize="11" HorizontalAlignment="Center"/></StackPanel></Button>
+             </Grid></StackPanel>
             </StackPanel>
             <StackPanel x:Name="PlayerCards" Spacing="10">
-             <StackPanel Spacing="10" Background="#18FFFFFF" Padding="12" CornerRadius="12">
+             <StackPanel Spacing="10" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12">
               <Grid>
                <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xEC4A;" FontSize="16"/><TextBlock Text="当前倍速" VerticalAlignment="Center"/></StackPanel>
                <Button HorizontalAlignment="Right" Content="设置默认倍速  ›" Click="DefaultRate_Click" Style="{StaticResource Film.PlayerTextButton}"/>
               </Grid>
               <ContentControl IsTabStop="False" x:Name="DefaultRatePicker" Visibility="Collapsed" HorizontalContentAlignment="Stretch"/>
-              <Grid x:Name="RateBox" Background="#42000000" CornerRadius="18" Padding="2" AutomationProperties.Name="播放倍速">
+              <Grid x:Name="RateBox" Background="#FF1A1A1A" CornerRadius="18" Padding="2" AutomationProperties.Name="播放倍速">
                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                <Button Grid.Column="0" Tag="0.75" Content="0.75x" MinWidth="0" FontSize="12" Padding="0" CornerRadius="16" Style="{StaticResource Film.PlayerOption}" Click="RateOption_Click"/>
                <Button Grid.Column="1" Tag="1" Content="1x" MinWidth="0" FontSize="12" Padding="0" CornerRadius="16" Style="{StaticResource Film.PlayerOption}" Click="RateOption_Click"/>
@@ -179,9 +189,9 @@
                <Button Grid.Column="6" Tag="3" Content="3x" MinWidth="0" FontSize="12" Padding="0" CornerRadius="16" Style="{StaticResource Film.PlayerOption}" Click="RateOption_Click"/>
               </Grid>
              </StackPanel>
-             <StackPanel Spacing="10" Background="#18FFFFFF" Padding="12" CornerRadius="12">
+             <StackPanel Spacing="10" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12">
               <TextBlock Text="画面比例"/>
-              <Grid x:Name="AspectBox" Background="#42000000" CornerRadius="18" Padding="2" AutomationProperties.Name="画面比例">
+              <Grid x:Name="AspectBox" Background="#FF1A1A1A" CornerRadius="18" Padding="2" AutomationProperties.Name="画面比例">
                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                <Button Content="默认" Tag="default" Style="{StaticResource Film.PlayerOption}" Click="AspectOption_Click"/>
                <Button Grid.Column="1" Content="16:9" Tag="16:9" Style="{StaticResource Film.PlayerOption}" Click="AspectOption_Click"/>
@@ -190,19 +200,19 @@
               <Grid><TextBlock Text="信息面板" VerticalAlignment="Center"/><CheckBox x:Name="ShowInfo" HorizontalAlignment="Right" Style="{StaticResource MeowFilm.Switch}" Click="Info_Click"/></Grid>
               <Button Content="弹幕设置  ›" Click="Drawer_Click" Style="{StaticResource Film.PlayerMenuOption}"/>
              </StackPanel>
-            <StackPanel x:Name="AudioTrackSection" Background="#18FFFFFF" Padding="12" CornerRadius="12" Visibility="{x:Bind Page.Session.HasAudioTracks, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+            <StackPanel x:Name="AudioTrackSection" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12" Visibility="{x:Bind Page.Session.HasAudioTracks, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
              <TextBlock Text="音轨" Style="{StaticResource Film.PlayerSettingsTitle}" Margin="2,0,0,6" />
              <ItemsControl x:Name="AudioTrackList" ItemTemplate="{StaticResource Film.TrackOption}" ItemsSource="{x:Bind Page.Session.AudioTracks, Mode=OneWay}" AutomationProperties.Name="音轨列表"></ItemsControl>
             </StackPanel>
-            <StackPanel x:Name="SubtitleTrackSection" Background="#18FFFFFF" Padding="12" CornerRadius="12" Visibility="{x:Bind Page.Session.HasSubtitleTracks, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+            <StackPanel x:Name="SubtitleTrackSection" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12" Visibility="{x:Bind Page.Session.HasSubtitleTracks, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
              <TextBlock Text="字幕" Style="{StaticResource Film.PlayerSettingsTitle}" Margin="2,0,0,6" />
              <ItemsControl x:Name="SubtitleTrackList" ItemTemplate="{StaticResource Film.TrackOption}" ItemsSource="{x:Bind Page.Session.SubtitleTracks, Mode=OneWay}" AutomationProperties.Name="字幕列表"></ItemsControl>
             </StackPanel>
-            <StackPanel x:Name="VideoTrackSection" Background="#18FFFFFF" Padding="12" CornerRadius="12" Visibility="{x:Bind Page.Session.HasMultipleVideoTracks, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+            <StackPanel x:Name="VideoTrackSection" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12" Visibility="{x:Bind Page.Session.HasMultipleVideoTracks, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
              <TextBlock Text="视频轨" Style="{StaticResource Film.PlayerSettingsTitle}" Margin="2,0,0,6" />
              <ItemsControl x:Name="VideoTrackList" ItemTemplate="{StaticResource Film.TrackOption}" ItemsSource="{x:Bind Page.Session.VideoTracks, Mode=OneWay}" AutomationProperties.Name="视频轨列表"></ItemsControl>
             </StackPanel>
-            <StackPanel x:Name="ChapterSection" Background="#18FFFFFF" Padding="12" CornerRadius="12" Visibility="{x:Bind Page.Session.HasChapters, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+            <StackPanel x:Name="ChapterSection" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12" Visibility="{x:Bind Page.Session.HasChapters, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
              <TextBlock Text="章节" Style="{StaticResource Film.PlayerSettingsTitle}" Margin="2,0,0,6" />
              <ContentControl IsEnabled="{x:Bind Page.Session.CanSeek, Mode=OneWay, FallbackValue=False}" HorizontalContentAlignment="Stretch" IsTabStop="False">
               <ItemsControl x:Name="ChapterList" FontSize="13" ItemsSource="{x:Bind Page.Session.Chapters, Mode=OneWay}" AutomationProperties.Name="章节列表">
@@ -268,7 +278,7 @@
        </LinearGradientBrush></Border.Background>
       </Border>
       <StackPanel x:Name="MetadataContent" Padding="20" VerticalAlignment="Bottom">
-       <TextBlock x:Name="FilmTitle" Text="{x:Bind Page.Title, Mode=OneWay}" FontSize="26" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1" />
+       <Grid x:Name="TitleLogoHost" VerticalAlignment="Bottom"><artwork:ArtworkImage x:Name="LogoImage" ResourceSlot="logo" HorizontalAlignment="Left" VerticalAlignment="Bottom" Visibility="Collapsed" IsHitTestVisible="False" Stretch="Uniform" ShowRetry="False" SmoothTransition="True" Opacity="0"/><TextBlock x:Name="FilmTitle" Text="{x:Bind Page.Title, Mode=OneWay}" FontSize="26" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.HeadingLevel="Level1" /></Grid>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,12,0,0" Spacing="12">
            <desktop:FavoriteButton x:Name="FavoriteButton" IsFavorited="{x:Bind Page.IsFavorite, Mode=OneWay, FallbackValue=False}" IsEnabled="{x:Bind Page.CanFavorite, Mode=OneWay, FallbackValue=False}" Width="44" Height="44" CornerRadius="22" IconSize="20" VerticalAlignment="Center" Click="Favorite_Changed" />
            <ToggleButton x:Name="ShortVideoButton" IsEnabled="{x:Bind Page.CanShortVideo, Mode=OneWay, FallbackValue=False}" Content="短视频" Style="{StaticResource Film.ShortVideo}" MinWidth="0" Height="36" Padding="12,0" CornerRadius="18" IsChecked="{x:Bind Page.ShortVideo, Mode=OneWay, FallbackValue=False}" Click="ShortVideo_Click" VerticalAlignment="Center" AutomationProperties.Name="短视频模式">
@@ -299,9 +309,9 @@
             </ResourceDictionary></ResourceDictionary.ThemeDictionaries></ResourceDictionary></ToggleButton.Resources>
            </ToggleButton>
           </StackPanel>
-       <TextBlock x:Name="SingleLineMetadata" Text="{x:Bind Page.SingleLineMetadata, Mode=OneWay}" Margin="0,8,0,0" FontSize="13" LineHeight="21" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Visibility="{x:Bind Page.HasSingleLineMetadata, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
-       <ScrollViewer x:Name="OverviewScroll" Style="{StaticResource MeowFilm.OverlayScrollViewer}" Margin="0,12,0,0" MaxHeight="220" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="{x:Bind Page.HasOverview, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
-        <RichTextBlock x:Name="OverviewRichText" FontSize="13" LineHeight="22" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" IsTextSelectionEnabled="False" />
+       <TextBlock x:Name="SingleLineMetadata" Height="21" LineHeight="21" FontWeight="Normal" Text="{x:Bind Page.SingleLineMetadata, Mode=OneWay}" Margin="0,8,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+       <ScrollViewer x:Name="OverviewScroll" Height="66" MinHeight="66" MaxHeight="66" VerticalScrollBarVisibility="Disabled" Style="{StaticResource MeowFilm.OverlayScrollViewer}" Margin="0,12,0,0" HorizontalScrollBarVisibility="Disabled">
+        <RichTextBlock x:Name="OverviewRichText" FontWeight="Normal" FontSize="13" LineHeight="22" LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap" IsTextSelectionEnabled="False" />
        </ScrollViewer>
       </StackPanel>
      </Grid>
@@ -399,10 +409,10 @@
       </StackPanel>
      </ScrollViewer>
     </StackPanel>
-    <Grid MinHeight="120" Visibility="{x:Bind Page.ShowListLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+    <Grid MinHeight="196" Visibility="{x:Bind Page.ShowListLoading, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
      <ProgressRing Width="24" Height="24" IsActive="True" HorizontalAlignment="Center" VerticalAlignment="Center" />
     </Grid>
-    <Grid MinHeight="120" Visibility="{x:Bind Page.ShowListMessage, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+    <Grid MinHeight="196" Visibility="{x:Bind Page.ShowListMessage, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
      <TextBlock Text="{x:Bind Page.ListMessage, Mode=OneWay}" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" AutomationProperties.LiveSetting="Polite" />
     </Grid>
     <ContentControl IsEnabled="{x:Bind Page.CanSelectDirectory, Mode=OneWay, FallbackValue=False}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False">

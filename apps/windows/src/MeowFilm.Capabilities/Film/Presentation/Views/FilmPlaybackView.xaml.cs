@@ -32,7 +32,21 @@ public partial class FilmPlaybackView : UserControl
     private CancellationTokenSource? blockConfirmLifetime;
     private DesktopWindow? playerWindow;
     private Action<DesktopWindow>? trustedWindowRegistrar;
-    private bool pip, selectingControl, projectingSources, controlsSynced;
+    private bool pip, selectingControl, projectingSources, controlsSynced, syncingDanmakuDrawer;
+    private readonly SolidColorBrush playerActive = DesktopVisual.Brush("#FF242424");
+    private readonly SolidColorBrush playerActiveBorder = DesktopVisual.Brush("#FF4A4A4A");
+    private readonly SolidColorBrush playerActiveForeground = DesktopVisual.Brush("#FFFFFFFF");
+    private readonly SolidColorBrush favoriteHeroBackground = DesktopVisual.Brush("#4D141414");
+    private readonly SolidColorBrush favoriteHeroBorder = DesktopVisual.Brush("#38FFFFFF");
+    private readonly SolidColorBrush overviewLinkDark = DesktopVisual.Brush("#FF60A5FA");
+    private readonly SolidColorBrush overviewLinkLight = DesktopVisual.Brush("#FF2563EB");
+    private readonly SolidColorBrush danmakuSelectedBackground = DesktopVisual.Brush("#FF2E2E2E");
+    private readonly SolidColorBrush danmakuNormalBackground = DesktopVisual.Brush("#FF1C1C1C");
+    private readonly SolidColorBrush danmakuSelectedBorder = DesktopVisual.Brush("#FF5A5A5A");
+    private readonly SolidColorBrush danmakuNoBorder = DesktopVisual.Brush("#00000000");
+    private readonly SolidColorBrush danmakuSelectedForeground = DesktopVisual.Brush("#FFFFFFFF");
+    private readonly SolidColorBrush danmakuNormalForeground = DesktopVisual.Brush("#FFA0A0A0");
+    private Brush OverviewLinkBrush => BackdropImage.HasImage || ActualTheme == ElementTheme.Dark ? overviewLinkDark : overviewLinkLight;
     private double shortVideoScrollOffset;
     private bool shortVideoLayoutActive;
     private int wheelDeltaAccumulator;
@@ -83,7 +97,81 @@ public partial class FilmPlaybackView : UserControl
     private readonly FilmDanmakuOverlay comments = new();
     private void UpdateDanmaku()
     {
-        DanmakuSlash.Visibility = boundPage?.Session.PlayerSettings.Current.Enabled == false ? Visibility.Visible : Visibility.Collapsed;
+        var settings = boundPage?.Session.PlayerSettings.Current;
+        DanmakuSlash.Visibility = settings?.Enabled == false ? Visibility.Visible : Visibility.Collapsed;
+        if (settings is null) return;
+        syncingDanmakuDrawer = true;
+        try
+        {
+            DanmakuEnabled.IsChecked = settings.Enabled;
+            DanmakuAreaValue.Text = $"{settings.DisplayArea}%";
+            DanmakuOpacity.Value = settings.Opacity;
+            DanmakuOpacityValue.Text = $"{settings.Opacity}%";
+            DanmakuFontScaleValue.Text = $"{settings.FontScale}%";
+            foreach (var button in DanmakuAreaChoices.Children.OfType<Button>()) SetDanmakuChoice(button, button.Tag is string area && int.Parse(area, CultureInfo.InvariantCulture) == settings.DisplayArea);
+            foreach (var button in DanmakuFontChoices.Children.OfType<Button>()) SetDanmakuChoice(button, button.Tag is string scale && int.Parse(scale, CultureInfo.InvariantCulture) == settings.FontScale);
+            SetDanmakuBlock(BlockFixed, settings.BlockFixed); SetDanmakuBlock(BlockScroll, settings.BlockScroll);
+            SetDanmakuBlock(BlockColor, settings.BlockColor); SetDanmakuBlock(BlockAdvanced, settings.BlockAdvanced);
+            SetDanmakuBlock(BlockRepeatCount, settings.BlockRepeatCount);
+        }
+        finally { syncingDanmakuDrawer = false; }
+    }
+    private void SetDanmakuChoice(Button button, bool selected)
+    {
+        button.Background = selected ? danmakuSelectedBackground : danmakuNormalBackground;
+        button.BorderBrush = selected ? danmakuSelectedBorder : danmakuNoBorder;
+        button.BorderThickness = new Thickness(selected ? 1 : 0);
+        button.Foreground = selected ? danmakuSelectedForeground : danmakuNormalForeground;
+        AutomationProperties.SetItemStatus(button, selected ? "已选中" : "");
+    }
+    private void SetDanmakuBlock(Button button, bool blocked)
+    {
+        button.Background = blocked ? danmakuSelectedBackground : danmakuNormalBackground;
+        button.BorderBrush = blocked ? danmakuSelectedBorder : danmakuNoBorder;
+        button.BorderThickness = new Thickness(blocked ? 1 : 0);
+        button.Foreground = blocked ? danmakuSelectedForeground : danmakuNormalForeground;
+        AutomationProperties.SetItemStatus(button, blocked ? "已屏蔽" : "未屏蔽");
+        if (button.Content is StackPanel stack && stack.Children.FirstOrDefault() is Grid icon)
+        {
+            foreach (var path in icon.Children.OfType<Microsoft.UI.Xaml.Shapes.Path>()) path.Stroke = blocked ? danmakuSelectedForeground : danmakuNormalForeground;
+            if (icon.Children.OfType<Microsoft.UI.Xaml.Shapes.Line>().FirstOrDefault() is { } slash)
+                slash.Visibility = blocked ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+    private async void DanmakuEnabled_Click(object sender, RoutedEventArgs args)
+    {
+        if (syncingDanmakuDrawer || boundPage is not { } page) return;
+        await ExecuteAsync(page, () => page.Session.PlayerSettings.SetAsync(s => s with { Enabled = DanmakuEnabled.IsChecked == true }));
+    }
+    private async void DanmakuArea_Click(object sender, RoutedEventArgs args)
+    {
+        if (syncingDanmakuDrawer || boundPage is not { } page || sender is not Button { Tag: string value }) return;
+        int area = int.Parse(value, CultureInfo.InvariantCulture);
+        await ExecuteAsync(page, () => page.Session.PlayerSettings.SetAsync(s => s with { DisplayArea = area }));
+    }
+    private async void DanmakuFontScale_Click(object sender, RoutedEventArgs args)
+    {
+        if (syncingDanmakuDrawer || boundPage is not { } page || sender is not Button { Tag: string value }) return;
+        int scale = int.Parse(value, CultureInfo.InvariantCulture);
+        await ExecuteAsync(page, () => page.Session.PlayerSettings.SetAsync(s => s with { FontScale = scale }));
+    }
+    private async void DanmakuBlock_Click(object sender, RoutedEventArgs args)
+    {
+        if (syncingDanmakuDrawer || boundPage is not { } page || sender is not Button { Tag: string value }) return;
+        await ExecuteAsync(page, () => page.Session.PlayerSettings.SetAsync(s => value switch
+        {
+            "fixed" => s with { BlockFixed = !s.BlockFixed }, "scroll" => s with { BlockScroll = !s.BlockScroll },
+            "color" => s with { BlockColor = !s.BlockColor }, "advanced" => s with { BlockAdvanced = !s.BlockAdvanced },
+            "repeat" => s with { BlockRepeatCount = !s.BlockRepeatCount }, _ => s
+        }));
+    }
+    private async void DanmakuOpacity_Changed(object sender, RangeBaseValueChangedEventArgs args)
+    {
+        DanmakuOpacityValue.Text = $"{(int)Math.Round(args.NewValue / 5) * 5}%";
+        if (syncingDanmakuDrawer || boundPage is not { } page) return;
+        int opacity = Math.Clamp((int)Math.Round(args.NewValue / 5) * 5, 10, 100);
+        if (opacity == page.Session.PlayerSettings.Current.Opacity) return;
+        await ExecuteAsync(page, () => page.Session.PlayerSettings.SetAsync(s => s with { Opacity = opacity }));
     }
     private async void Danmaku_Click(object sender, RoutedEventArgs args)
     {
@@ -118,6 +206,8 @@ public partial class FilmPlaybackView : UserControl
         {
             var nextPage = DataContext as FilmPlaybackPage;
             if (ReferenceEquals(boundPage, nextPage)) return;
+            LogoImage.Width = 1; LogoImage.Height = 1; LogoImage.Opacity = 0; LogoImage.Address = "";
+            LogoImage.DisplayIdentity = nextPage is { } identityPage ? $"{identityPage.TargetId}:logo" : "";
             RememberPagePosition();
             MediaInfoPanel.Visibility = Visibility.Collapsed;
             CancelPlayerInput();
@@ -137,7 +227,6 @@ public partial class FilmPlaybackView : UserControl
             {
                 var store = nextPage.Session.PlayerSettings;
                 store.Changed += UpdateDanmaku;
-                DrawerHost.Content = new FilmPlayerPreferencesView(store);
                 DefaultRatePicker.Content = new FilmPlayerPreferencesView(store, rateOnly: true);
                 UpdateDanmaku();
             }
@@ -199,9 +288,11 @@ public partial class FilmPlaybackView : UserControl
             if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page)
                 page.PageOffset = PageScroll.VerticalOffset;
         };
-        BackdropImage.RegisterPropertyChangedCallback(ArtworkImage.HasImageProperty, (_, _) => UpdateMetadataPresentation());
-        BackdropImage.RegisterPropertyChangedCallback(ArtworkImage.AspectRatioProperty, (_, _) => UpdateMetadataPresentation());
-        ActualThemeChanged += (_, _) => { overviewLayout = null; UpdateMetadataPresentation(); UpdateCornerMask(); };
+        BackdropImage.RegisterPropertyChangedCallback(ArtworkImage.HasImageProperty, (_, _) => { UpdateMetadataPresentation(); UpdateLogoPresentation(); });
+        BackdropImage.RegisterPropertyChangedCallback(ArtworkImage.AspectRatioProperty, (_, _) => { UpdateMetadataPresentation(); UpdateLogoPresentation(); });
+        LogoImage.RegisterPropertyChangedCallback(ArtworkImage.HasImageProperty, (_, _) => UpdateLogoPresentation());
+        LogoImage.RegisterPropertyChangedCallback(ArtworkImage.AspectRatioProperty, (_, _) => UpdateLogoPresentation());
+        ActualThemeChanged += (_, _) => { overviewLayout = null; UpdateMetadataPresentation(); UpdateMetadataLayout(); UpdateCornerMask(); };
         InitializePlayerControls();
     }
 
@@ -274,7 +365,41 @@ public partial class FilmPlaybackView : UserControl
         return brush;
     }
 
-    private void MetadataPanel_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateMetadataLayout();
+    private void MetadataPanel_SizeChanged(object sender, SizeChangedEventArgs e) { UpdateMetadataLayout(); UpdateLogoPresentation(); }
+    private void UpdateLogoPresentation()
+    {
+        LogoImage.DisplayIdentity = boundPage is { } p ? $"{p.TargetId}:logo" : "";
+        string? address = boundPage?.Work?.Logo;
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            LogoImage.Address = ""; LogoImage.Visibility = Visibility.Collapsed; LogoImage.Opacity = 0;
+            FilmTitle.Visibility = Visibility.Visible;
+            return;
+        }
+        LogoImage.Address = address;
+        LogoImage.Visibility = Visibility.Visible;
+        bool ready = LogoImage.HasImage && LogoImage.AspectRatio > 0;
+        if (!ready)
+        {
+            LogoImage.Width = 1; LogoImage.Height = 1; LogoImage.Opacity = 0;
+            FilmTitle.Visibility = Visibility.Visible;
+            return;
+        }
+        double maxWidth = Math.Clamp(MetadataPanel.ActualWidth - 40, 120, 320);
+        double ratio = LogoImage.AspectRatio;
+        double maxHeight = ratio < 1.5 ? 88d : 72d;
+        double height = Math.Min(maxHeight, maxWidth / ratio);
+        LogoImage.Width = Math.Max(1, height * ratio); LogoImage.Height = height;
+        LogoImage.Opacity = 1; FilmTitle.Visibility = Visibility.Collapsed;
+    }
+    private void UpdateDanmakuSafeInsets()
+    {
+        double top = shortVideoMode ? (ShortVideoTop.ActualHeight > 0 ? ShortVideoTop.ActualHeight : 64) + 6
+            : IsFullscreenActive ? 60 : 16;
+        double bottom = shortVideoMode ? (ShortVideoBottom.ActualHeight > 0 ? ShortVideoBottom.ActualHeight : 86) + 8
+            : (ControlBar.ActualHeight > 0 ? ControlBar.ActualHeight : 82) + 8;
+        comments.SetSafeInsets(top, bottom);
+    }
 
     private void UpdateMetadataPresentation()
     {
@@ -289,13 +414,15 @@ public partial class FilmPlaybackView : UserControl
                 MetadataScrim.Background = targetScrim;
         }
         MetadataContent.RequestedTheme = hasImage ? ElementTheme.Dark : ElementTheme.Default;
-        MetadataContent.VerticalAlignment = hasImage ? VerticalAlignment.Bottom : VerticalAlignment.Top;
-        if (hasImage) FavoriteButton.Foreground = metadataTitle;
-        else FavoriteButton.ClearValue(Control.ForegroundProperty);
+        MetadataContent.VerticalAlignment = VerticalAlignment.Bottom;
+        if (overviewParagraph is not null) foreach (var link in overviewParagraph.Inlines.OfType<Hyperlink>()) link.Foreground = OverviewLinkBrush;
+        if (hasImage) { FavoriteButton.Foreground = metadataTitle; FavoriteButton.Background = favoriteHeroBackground; FavoriteButton.BorderBrush = favoriteHeroBorder; FavoriteButton.BorderThickness = new Thickness(1); }
+        else { FavoriteButton.ClearValue(Control.ForegroundProperty); FavoriteButton.ClearValue(Control.BackgroundProperty); FavoriteButton.ClearValue(Control.BorderBrushProperty); FavoriteButton.BorderThickness = new Thickness(0); }
         var text = hasImage ? metadataTitle : (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Text");
         var muted = hasImage ? metadataMuted : (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Muted");
         FilmTitle.Foreground = text;
         SingleLineMetadata.Foreground = OverviewRichText.Foreground = muted;
+        UpdateLogoPresentation();
         UpdateMetadataLayout();
     }
 
@@ -312,7 +439,10 @@ public partial class FilmPlaybackView : UserControl
         }
         double titleSize = titleNaturalWidth > width ? Math.Clamp(26 * width / titleNaturalWidth, 16, 26) : 26;
         if (FilmTitle.FontSize != titleSize) FilmTitle.FontSize = titleSize;
-        OverviewScroll.MaxHeight = Math.Max(66, MetadataPanel.ActualHeight - 180);
+        OverviewScroll.Height = page.OverviewExpanded ? double.NaN : 66;
+        OverviewScroll.MinHeight = 66;
+        OverviewScroll.MaxHeight = page.OverviewExpanded ? Math.Max(66, MetadataPanel.ActualHeight - 180) : 66;
+        OverviewScroll.VerticalScrollBarVisibility = page.OverviewExpanded ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
         var key = (page.Overview, width, page.OverviewExpanded);
         if (overviewLayout == key) return;
         overviewLayout = key;
@@ -341,7 +471,7 @@ public partial class FilmPlaybackView : UserControl
             content = content[..(low == boundaries.Length ? content.Length : boundaries[low])] + "… ";
             suffix = "更多";
         }
-        if (overviewPresentation is { } previous && previous.Text == content && previous.Label == suffix) return;
+        if (overviewPresentation is { } previous && previous.Text == content && previous.Label == suffix) { if (overviewParagraph is not null) foreach (var link in overviewParagraph.Inlines.OfType<Hyperlink>()) { link.Foreground = OverviewLinkBrush; link.FontWeight = Microsoft.UI.Text.FontWeights.Normal; } return; }
         overviewPresentation = (content, suffix);
         if (overviewParagraph is null)
         {
@@ -366,7 +496,8 @@ public partial class FilmPlaybackView : UserControl
             }
             else
             {
-                var next = new Hyperlink { UnderlineStyle = UnderlineStyle.None, Foreground = (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Accent") };
+                var next = new Hyperlink { UnderlineStyle = UnderlineStyle.None, Foreground = OverviewLinkBrush, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
+                next.Foreground = OverviewLinkBrush; next.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
                 next.Inlines.Add(new Run { Text = suffix });
                 next.Click += (_, _) => boundPage?.ToggleOverview();
                 overviewParagraph.Inlines.Add(next);
@@ -383,7 +514,7 @@ public partial class FilmPlaybackView : UserControl
             var link = new Hyperlink
             {
                 UnderlineStyle = UnderlineStyle.None,
-                Foreground = (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Accent")
+                Foreground = OverviewLinkBrush, FontWeight = Microsoft.UI.Text.FontWeights.Normal
             };
             link.Inlines.Add(new Run { Text = label });
             link.Click += (_, _) => boundPage?.ToggleOverview();
@@ -473,6 +604,9 @@ public partial class FilmPlaybackView : UserControl
             case nameof(FilmPlaybackSession.SkipIntroVisible):
             case nameof(FilmPlaybackSession.SkipOutroVisible):
                 UpdatePlayerProgress();
+                break;
+            case nameof(FilmPlaybackSession.ExecutionError):
+                UpdatePlayerState();
                 break;
             case nameof(FilmPlaybackSession.DesiredPlaying):
                 UpdatePlayerState();
@@ -655,7 +789,7 @@ public partial class FilmPlaybackView : UserControl
             {
                 bool selected = button.Tag is string value && double.Parse(value, CultureInfo.InvariantCulture) == rate;
                 SetPlayerButtonActive(button, selected);
-                if (selected) button.Background = (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Accent");
+                if (selected) { button.Background = DesktopVisual.Brush("#FF2E2E2E"); button.Foreground = DesktopVisual.Brush("#FFFFFFFF"); }
                 AutomationProperties.SetItemStatus(button, selected ? "已选中" : "");
             }
             foreach (var button in AspectBox.Children.OfType<Button>())
@@ -663,7 +797,7 @@ public partial class FilmPlaybackView : UserControl
                 string? value = button.Tag as string;
                 bool selected = string.Equals(value, boundPage?.Session.PlaybackAspect ?? "default", StringComparison.Ordinal);
                 SetPlayerButtonActive(button, selected);
-                if (selected) button.Background = (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Accent");
+                if (selected) { button.Background = DesktopVisual.Brush("#FF2E2E2E"); button.Foreground = DesktopVisual.Brush("#FFFFFFFF"); }
                 AutomationProperties.SetItemStatus(button, selected ? "已选中" : "");
             }
             ShortVideoRateButton.Content = rate.ToString("0.##", CultureInfo.InvariantCulture) + "×";
@@ -680,7 +814,7 @@ public partial class FilmPlaybackView : UserControl
             if (FilmPlaybackError.Code(error) == "STALE_SESSION" &&
                 (!ReferenceEquals(boundPage, page) || !page.HasExecution)) return;
             if (ReferenceEquals(boundPage, page) && !FilmPlaybackError.IsCancelled(error))
-                NoticeOutlet.Post(this, FilmPlaybackError.Message(error, failure));
+                NoticeOutlet.Post(this, FilmPlaybackError.Code(error) == "MEDIA_URL_EXPIRED" ? "影片地址失效" : FilmPlaybackError.Message(error, failure));
         }
     }
 
@@ -1017,7 +1151,7 @@ public partial class FilmPlaybackView : UserControl
             if (dialog is not null && ReferenceEquals(playerWindow, dialog)) { playerWindow = null; pip = false; }
             if (!IsLoaded && boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.Session.PropertyChanged -= SessionChanged; }
             if (IsLoaded && boundPage is not null) AttachMainInput();
-            UpdatePlayerWindowState(); UpdateMetadataPresentation(); UpdateMedia(); ShowPlayerControls();
+            UpdatePlayerWindowState(); UpdatePlayerState(); UpdateMetadataPresentation(); UpdateMedia(); ShowPlayerControls();
         }
         try
         {
@@ -1156,9 +1290,6 @@ public partial class FilmPlaybackView : UserControl
     private readonly SolidColorBrush playerIconBorder = DesktopVisual.Brush("#20FFFFFF");
     private readonly SolidColorBrush playerMenuBorder = DesktopVisual.Brush("#1AFFFFFF");
     private readonly SolidColorBrush playerForeground = DesktopVisual.Brush("#EBFFFFFF");
-    private readonly SolidColorBrush playerActive = DesktopVisual.Brush("#4D2563EB");
-    private readonly SolidColorBrush playerActiveBorder = DesktopVisual.Brush("#CC2563EB");
-    private readonly SolidColorBrush playerActiveForeground = DesktopVisual.Brush("#FF93C5FD");
 
     private bool playerInputInitialized, wasPlaying, wasBusy, wasBuffering;
     private readonly DispatcherTimer pictureClickTimer = new() { Interval = TimeSpan.FromMilliseconds(220) };
@@ -1207,7 +1338,7 @@ public partial class FilmPlaybackView : UserControl
     }
     private void Overlay_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        UpdateControlLayout();
+        UpdateControlLayout(); UpdateDanmakuSafeInsets();
     }
     private bool CanHidePlayerControls() => boundPage is { Session.IsPlaying: true, PlayerBusy: false, PlayerBuffering: false } &&
         !controlsHovered && !HasPlayerMenu && seekingPage is null && !KeyboardFocusInControls();
@@ -1610,7 +1741,7 @@ public partial class FilmPlaybackView : UserControl
                 PipFrameIcon.Fill = PipInnerIcon.Fill = PipButton.Foreground;
         UpdateTopControlBar();
         UpdateCornerMask();
-        UpdateControlLayout();
+        UpdateControlLayout(); UpdateDanmakuSafeInsets();
     }
     private void UpdateTopControlBar()
     {
@@ -1643,7 +1774,7 @@ public partial class FilmPlaybackView : UserControl
         UpdatePlayerProgress();
         if (MediaInfoPanel.Visibility == Visibility.Visible) UpdateMediaInfo(page);
         PlayerStatusPanel.Visibility = PlayerStatusShade.Visibility = page.PlayerStatusVisible ? Visibility.Visible : Visibility.Collapsed;
-        PlayerStatus.Text = page.PlayerStatusText;
+        PlayerStatus.Text = page.Session.ExecutionError == "MEDIA_URL_EXPIRED" ? "影片地址失效" : page.PlayerStatusText;
         StatusSpinner.IsActive = page.PlayerBusy;
         projectedPan = page.PlayerPanVisible; projectedQuality = page.PlayerQualityVisible;
         projectedActions = page.ShowPlayerSwitchActions;
@@ -1683,7 +1814,7 @@ public partial class FilmPlaybackView : UserControl
         }
         UpdateMetadataPresentation();
         AutomationProperties.SetName(FavoriteButton, (page.IsFavorite ? "取消收藏 " : "收藏 ") + page.Title);
-        UpdateControlLayout();
+        UpdateControlLayout(); UpdateDanmakuSafeInsets();
     }
     private void InitializePlayerControls()
     {
@@ -1769,7 +1900,7 @@ public partial class FilmPlaybackView : UserControl
         if (IsFullscreenActive) { playerWindow?.Close(); return; }
         await ActAsync("shortvideo", new { enabled = false });
     }
-    private void ShortVideoBottom_SizeChanged(object sender, SizeChangedEventArgs e) => PositionPlayerMenus();
+    private void ShortVideoBottom_SizeChanged(object sender, SizeChangedEventArgs e) { PositionPlayerMenus(); UpdateDanmakuSafeInsets(); }
     private void ShortVideoRate_Click(object sender, RoutedEventArgs e)
     {
         if (boundPage is not { } page || sender is not Button button) return;
@@ -1864,5 +1995,6 @@ public partial class FilmPlaybackView : UserControl
                 DispatcherQueue.TryEnqueue(() => { if (ExtraMenuPanel.Visibility == Visibility.Visible) PositionPlayerMenus(); });
         }
         finally { sizingControls = false; }
+        UpdateDanmakuSafeInsets();
     }
 }
