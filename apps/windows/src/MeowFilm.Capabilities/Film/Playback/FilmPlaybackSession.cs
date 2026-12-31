@@ -50,6 +50,9 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private RuntimeConnection? connection;
     private Transport? rpc;
     private FilmPlaybackSnapshot? snapshot;
+    private readonly record struct FilmDetailCacheKey(string TargetId, string SiteEntryKey, int? Season, int? Episode);
+    private readonly Dictionary<FilmDetailCacheKey, (FilmPlaybackSnapshot Snapshot, DateTimeOffset StoredAt)> presentationCache = [];
+    private readonly LinkedList<FilmDetailCacheKey> presentationCacheOrder = [];
     private string? activeAttachmentId;
     private FilmPlaybackPage? page;
     private sealed record SessionRequest(FilmPlaybackPage Page, JsonElement Parameters);
@@ -91,6 +94,56 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private string? aspect;
     private int progressQueued;
     private bool resumePlaybackAfterRuntime;
+
+    private static FilmDetailCacheKey PresentationKey(FilmEntry entry)
+    {
+        var site = entry.SiteEntry;
+        string siteEntryKey = site is null ? "" : string.Join("|", site.SourceKey, site.InstallationId ?? "", site.SiteKey ?? "", site.DetailId.GetRawText());
+        return new(entry.TargetId, siteEntryKey, entry.Season, entry.Episode);
+    }
+
+    internal FilmPlaybackSnapshot? TryGetCachedPresentation(FilmEntry entry)
+    {
+        FilmDetailCacheKey key = PresentationKey(entry);
+        if (!presentationCache.TryGetValue(key, out var cached)) return null;
+        if (DateTimeOffset.UtcNow - cached.StoredAt >= TimeSpan.FromMinutes(30))
+        {
+            presentationCache.Remove(key);
+            presentationCacheOrder.Remove(key);
+            return null;
+        }
+        presentationCacheOrder.Remove(key);
+        presentationCacheOrder.AddLast(key);
+        return cached.Snapshot;
+    }
+
+    internal void RememberPresentation(FilmEntry entry, FilmPlaybackSnapshot value)
+    {
+        FilmDetailCacheKey key = PresentationKey(entry);
+        presentationCache.Remove(key);
+        presentationCacheOrder.Remove(key);
+        presentationCache[key] = (value, DateTimeOffset.UtcNow);
+        presentationCacheOrder.AddLast(key);
+        while (presentationCache.Count > 24)
+        {
+            FilmDetailCacheKey oldest = presentationCacheOrder.First!.Value;
+            presentationCacheOrder.RemoveFirst();
+            presentationCache.Remove(oldest);
+        }
+    }
+
+    internal void InvalidatePresentationCache(FilmEntry? entry = null)
+    {
+        if (entry is null)
+        {
+            presentationCache.Clear();
+            presentationCacheOrder.Clear();
+            return;
+        }
+        FilmDetailCacheKey key = PresentationKey(entry);
+        presentationCache.Remove(key);
+        presentationCacheOrder.Remove(key);
+    }
 
     internal FilmPlaybackSession(FilmPlayback media, FilmSourceService sources,
         Func<CancellationToken, Task<RuntimeConnection>> capture, OwnerDispatcher dispatcher, FilmLibrary library, FilmPlaybackSettings business,
@@ -460,6 +513,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
 
     internal Task PrepareRuntimeRecoveryAsync()
     {
+        InvalidatePresentationCache();
         if (pending is { } pendingInput)
             resumePlaybackAfterRuntime = !pendingInput.RuntimeIndependent;
         else if (current is { RuntimeIndependent: false })
@@ -755,6 +809,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private async Task DisposeCoreAsync()
     {
         closed = true;
+        InvalidatePresentationCache();
         library.Changed -= FavoritesChanged;
         library.HistoryInvalidated -= HistoryInvalidated;
         media.StateChanged -= OnNativeVolumeCheck;
@@ -1841,6 +1896,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         if (page is null)
         {
             page = new FilmPlaybackPage(item with { Entry = entry }, entry, this, library, dispatcher, business);
+            page.SeedCachedPresentation(TryGetCachedPresentation(entry));
             playbackPages.Add(page.NavigationIdentity, page);
         }
         else
@@ -1881,6 +1937,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         entry = entry.Own();
         entry.Validate();
         var selected = new FilmPlaybackPage(item with { Entry = entry }, entry, this, library, dispatcher, business);
+        selected.SeedCachedPresentation(TryGetCachedPresentation(entry));
         playbackPages.Add(selected.NavigationIdentity, selected);
         SelectPage(selected);
         await OpenPageSessionAsync(selected, token);
@@ -1946,7 +2003,11 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
 
     private void HistoryInvalidated(object? sender, EventArgs args)
     {
-        if (!closed) favoriteDirty = true;
+        if (dispatcher.IsClosing) return;
+        _ = dispatcher.EnqueueAsync(new Action(() =>
+        {
+            if (!closed) favoriteDirty = true;
+        }));
     }
 
     public async Task ExecuteMediaShortcutAsync(MediaShortcutAction action)

@@ -300,16 +300,16 @@ public sealed record NovelClickZones(string Top = "previous", string Middle = "m
 public sealed record NovelAppearance
 {
     public string Mode { get; init; } = "scroll";
-    public double FontSize { get; init; } = 22;
+    public double FontSize { get; init; } = 19;
     public string FontFamily { get; init; } = "Microsoft YaHei UI";
     public int FontWeight { get; init; } = 400;
     public bool AutoSwitchSource { get; init; } = true;
     public int SearchConcurrency { get; init; } = 64;
     public double AnimateMs { get; init; } = 300;
     public double Brightness { get; init; } = 1.0;
-    public double LineHeight { get; init; } = 1.9;
-    public double ParagraphSpacing { get; init; } = 12;
-    public double Margin { get; init; } = 20;
+    public double LineHeight { get; init; } = 1.75;
+    public double ParagraphSpacing { get; init; } = 14;
+    public double Margin { get; init; } = 16;
     public double TopMargin { get; init; } = 0;
     public double BottomMargin { get; init; } = 0;
     public double ContentWidth { get; init; } = 540;

@@ -2,7 +2,10 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { parseShare as parseBridgeShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { PanError, requireValue } from '../errors.js';
 import { decodeUTF8, object, parseJSON, text } from '../values.js';
-import { VIDEO_FILE_PATTERN as videoName, active, httpAddress, fileSize, videoMetadata } from './shared.js';
+import {
+  VIDEO_FILE_PATTERN as videoName, active, httpAddress, fileSize, videoMetadata,
+  decodeBodyTextSafe, classifyHttpFallback,
+} from './shared.js';
 
 const outlinkBase = 'https://share-kd-njs.yun.139.com/yun-share/richlifeApp/devapp/IOutLink/';
 const refreshURL = 'https://aas.caiyun.feixin.10086.cn:443/tellin/authTokenRefresh.do';
@@ -13,6 +16,17 @@ const accountDevice = '||9|12.27.0|chrome|143.0.0.0|pda50460feabd10141fb59a3ba78
 const pageSize = 200;
 const refreshPeriod = 12 * 60 * 60 * 1000;
 const shareID = /^[A-Za-z0-9_-]+$/;
+const shareExpiredCodes = new Set(['9186', '9187', '9189', '9190', '9527']);
+const shareNotFoundCodes = new Set(['9184', '9185']);
+const authCodes = new Set(['401', '9100', '9101']);
+const challengeMessagePattern = /captcha|安全验证|滑块|人机|验证码/i;
+const rateLimitMessagePattern = /频繁|限流|too\s*many|rate\s*limit/i;
+const authMessagePattern = /token|未登录|登录(?:态)?已?(?:过期|失效)|unauthoriz|认证失败|鉴权失败/i;
+const sharePasswordInvalidPattern = /提取码错误|密码错误|提取码不正确|密码不正确|提取码无效/i;
+const sharePasswordRequiredPattern = /需要提取码|请输入提取码|请输入密码|提取码/i;
+const permissionDeniedPattern = /无权限|没有权限|禁止访问|无权访问/i;
+const shareExpiredPattern = /已失效|已过期|已取消|取消分享|分享过期|分享失效|违规/i;
+const shareNotFoundPattern = /不存在|已删除/i;
 
 function parseShare(share) {
   requireValue(object(share) && typeof share.url === 'string');
@@ -46,37 +60,56 @@ function encrypt(plain) {
   return JSON.stringify(Buffer.concat([iv, cipher.update(plain, 'utf8'), cipher.final()]).toString('base64'));
 }
 
-function parseResponse(body, encrypted) {
+function parseResponseSafe(body, encrypted) {
+  let raw = decodeBodyTextSafe(body).replace(/^\uFEFF/, '').trim();
+  if (!raw) return null;
   try {
-    let raw = decodeUTF8(body).trim();
     if (encrypted && !raw.startsWith('{')) {
       const encoded = raw.startsWith('"') ? parseJSON(raw) : raw;
-      requireValue(typeof encoded === 'string', 'UPSTREAM_FORMAT');
+      if (typeof encoded !== 'string') return null;
       const bytes = base64Bytes(encoded, 'UPSTREAM_FORMAT');
-      requireValue(bytes.length >= 32 && bytes.length % 16 === 0, 'UPSTREAM_FORMAT');
+      if (bytes.length < 32 || bytes.length % 16 !== 0) return null;
       const decipher = createDecipheriv('aes-128-cbc', outlinkKey, bytes.subarray(0, 16));
       raw = decodeUTF8(Buffer.concat([decipher.update(bytes.subarray(16)), decipher.final()]));
     }
     const value = parseJSON(raw);
-    requireValue(object(value), 'UPSTREAM_FORMAT');
-    return value;
-  } catch { throw new PanError('UPSTREAM_FORMAT'); }
-}
-
-function assertHTTP(status) {
-  if (status === 401 || status === 403) throw new PanError('AUTH_REQUIRED');
-  requireValue(status >= 200 && status < 300, 'UPSTREAM_HTTP');
+    return object(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 function resultCode(value) {
   return text(value.code ?? value.resultCode ?? value.result_code).trim();
 }
 
-function assertResult(value, password) {
+function yidongMessage(value) {
+  return [value.desc, value.message, value.msg, value.resultDesc, value.errorMsg].map(text).filter(Boolean).join(' ');
+}
+
+function classifyYidongError(value, { hasPassword = false, hasCredentials = false, isShareRequest = false } = {}) {
+  const code = resultCode(value);
+  const msg = yidongMessage(value);
+  if (code === '9188') return hasPassword ? 'SHARE_PASSWORD_INVALID' : 'SHARE_PASSWORD_REQUIRED';
+  if (shareExpiredCodes.has(code)) return 'SHARE_EXPIRED';
+  if (shareNotFoundCodes.has(code)) return 'SHARE_NOT_FOUND';
+  if (authCodes.has(code)) return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
+  if (challengeMessagePattern.test(msg)) return 'CHALLENGE_REQUIRED';
+  if (rateLimitMessagePattern.test(msg)) return 'RATE_LIMITED';
+  if (authMessagePattern.test(msg)) return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
+  if (sharePasswordInvalidPattern.test(msg)) return 'SHARE_PASSWORD_INVALID';
+  if (sharePasswordRequiredPattern.test(msg)) return hasPassword ? 'SHARE_PASSWORD_INVALID' : 'SHARE_PASSWORD_REQUIRED';
+  if (permissionDeniedPattern.test(msg)) return 'PERMISSION_DENIED';
+  if (shareExpiredPattern.test(msg)) return 'SHARE_EXPIRED';
+  if (shareNotFoundPattern.test(msg)) return isShareRequest ? 'SHARE_NOT_FOUND' : 'NOT_FOUND';
+  return null;
+}
+
+function assertResult(value, { hasPassword = false, hasCredentials = false, isShareRequest = false } = {}) {
   const code = resultCode(value);
   if (!code || ['0', '200', 'success'].includes(code.toLowerCase())) return;
-  if (code === '9188') throw new PanError(password ? 'AUTH_FAILED' : 'AUTH_REQUIRED');
-  throw new PanError('UPSTREAM_ERROR');
+  const mapped = classifyYidongError(value, { hasPassword, hasCredentials, isShareRequest });
+  throw new PanError(mapped ?? 'UPSTREAM_ERROR');
 }
 
 function anonymousHeaders(id) {
@@ -106,8 +139,9 @@ function signedHeaders(auth, plain, now) {
   };
 }
 
-async function post(ctx, endpoint, payload, { encrypted = false, auth, id } = {}) {
+async function post(ctx, endpoint, payload, { encrypted = false, auth, id, hasPassword = false, isShareRequest = true } = {}) {
   const plain = JSON.stringify(payload);
+  const hasCredentials = Boolean(auth);
   const headers = auth ? signedHeaders(auth, plain, ctx.now()) : id ? anonymousHeaders(id) : {
     'User-Agent': userAgent, Accept: 'application/json, text/plain, */*',
     'Content-Type': 'application/json', 'Accept-Encoding': 'identity',
@@ -116,8 +150,18 @@ async function post(ctx, endpoint, payload, { encrypted = false, auth, id } = {}
     url: outlinkBase + endpoint, method: 'POST', headers, body: encrypted ? encrypt(plain) : plain,
     signal: ctx.signal,
   });
-  assertHTTP(response.status);
-  return parseResponse(response.body, encrypted);
+  const value = parseResponseSafe(response.body, encrypted);
+  const httpOk = response.status >= 200 && response.status < 300;
+  if (value) {
+    if (!httpOk) {
+      const mapped = classifyYidongError(value, { hasPassword, hasCredentials, isShareRequest });
+      throw new PanError(mapped ?? classifyHttpFallback(response.status, { isShareRequest, hasCredentials }));
+    }
+    return value;
+  }
+  const httpCode = classifyHttpFallback(response.status, { isShareRequest, hasCredentials });
+  if (httpCode) throw new PanError(httpCode);
+  throw new PanError('UPSTREAM_FORMAT');
 }
 
 function listArray(data, key) {
@@ -152,8 +196,8 @@ async function* directoryPages(ctx, share, parentId) {
         bNum: page, pCaID: parentId, eNum: pageSize,
       },
       commonAccountInfo: { account: '', accountType: 1 },
-    }, { encrypted: true, id: share.id });
-    assertResult(value, share.password);
+    }, { encrypted: true, id: share.id, hasPassword: Boolean(share.password), isShareRequest: true });
+    assertResult(value, { hasPassword: Boolean(share.password), hasCredentials: false, isShareRequest: true });
     const data = value.data;
     requireValue(object(data) && (Object.hasOwn(data, 'caLst') || Object.hasOwn(data, 'coLst')), 'UPSTREAM_FORMAT');
     const ca = listArray(data, 'caLst'), co = listArray(data, 'coLst');
@@ -250,8 +294,8 @@ async function play({ id }, ctx) {
       const value = await post(ctx, 'getContentInfoFromOutLink', {
       getContentInfoFromOutLinkReq: { contentId: file.coID, linkID: file.shareId, account: '' },
       commonAccountInfo: { account: '', accountType: 1 },
-      });
-      assertResult(value, file.password);
+      }, { hasPassword: Boolean(file.password), isShareRequest: true });
+      assertResult(value, { hasPassword: Boolean(file.password), hasCredentials: false, isShareRequest: true });
       const info = value.data?.contentInfo;
       requireValue(object(info), 'UPSTREAM_FORMAT');
       return httpAddress(text(info.presentURL).trim() || text(info.presentUrl).trim(), undefined).href;
@@ -272,7 +316,7 @@ async function play({ id }, ctx) {
       dlFromOutLinkReq: { contentId: file.contentId, linkID: file.shareId, account: auth.account },
     }),
     commonAccountInfo: { account: auth.account, accountType: 1 },
-  }, { encrypted: true, auth });
+  }, { encrypted: true, auth, hasPassword: Boolean(file.password), isShareRequest: true });
   let value = await request(Boolean(file.coID));
   let url = downloadURL(value);
   if (!url && resultCode(value) === '9530' && file.coID && file.contentId) {
@@ -280,10 +324,12 @@ async function play({ id }, ctx) {
     url = downloadURL(value);
   }
   if (!url) {
-    assertResult(value, file.password);
+    assertResult(value, { hasPassword: Boolean(file.password), hasCredentials: true, isShareRequest: true });
     throw new PanError('UPSTREAM_FORMAT');
   }
-  if (resultCode(value) !== '9530') assertResult(value, file.password);
+  if (resultCode(value) !== '9530') {
+    assertResult(value, { hasPassword: Boolean(file.password), hasCredentials: true, isShareRequest: true });
+  }
   return { parse: 0, url: streamUrl && streamUrl !== url ? ['原画', url, '流式', streamUrl] : url,
     header: {}, headers: {} };
 }
@@ -305,6 +351,8 @@ function refreshToken(body) {
   const desc = unescapeXML(/<desc\s*>([\s\S]*?)<\/desc>/.exec(xml)?.[1]?.trim() ?? '').trim();
   requireValue(/^-?\d+$/.test(code), 'UPSTREAM_FORMAT');
   if (code !== '0') {
+    if (challengeMessagePattern.test(desc)) throw new PanError('CHALLENGE_REQUIRED');
+    if (rateLimitMessagePattern.test(desc)) throw new PanError('RATE_LIMITED');
     const authFailure = code === '1' ||
       /登录|认证|授权|鉴权|token|authorization|unauthoriz|expired|失效|过期|无效/i.test(desc);
     throw new PanError(authFailure ? 'AUTH_FAILED' : 'UPSTREAM_ERROR');
@@ -323,8 +371,8 @@ async function refresh(_, ctx) {
     body: `<root><token>${escapeXML(auth.token)}</token><account>${escapeXML(auth.account)}</account><clienttype>656</clienttype></root>`,
   });
   active(ctx);
-  requireValue(response.status >= 200 && response.status < 300,
-    response.status === 401 ? 'AUTH_REQUIRED' : 'UPSTREAM_HTTP');
+  const httpCode = classifyHttpFallback(response.status, { isShareRequest: false, hasCredentials: true });
+  if (httpCode) throw new PanError(httpCode);
   const token = refreshToken(response.body);
   await ctx.updateCredentials({
     authorization: Buffer.from(`${auth.prefix}:${auth.account}:${token}`).toString('base64'), refreshedAt: ctx.now(),

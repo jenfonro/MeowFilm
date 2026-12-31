@@ -53,6 +53,24 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
         error: null,
       });
     }
+    const displayIdentity = session.entry.displayIdentity;
+    if (displayIdentity?.kind === 'metadata' &&
+        !session.metadata.sources.some(row => row.id === displayIdentity.sourceId)) {
+      const provider = displayIdentity.provider;
+      const label = provider === 'tmdb' ? 'TMDB' : '豆瓣';
+      const failed = displayIdentity.state === 'failed';
+      const anchor = {
+        id: displayIdentity.sourceId,
+        kind: provider,
+        label,
+        triggerLabel: label,
+        subtitle: session.identity.fallbackTitle,
+        state: failed ? 'error' : 'loading',
+        error: failed ? (displayIdentity.error ?? null) : null,
+      };
+      if (provider === 'tmdb') options.unshift(anchor);
+      else options.push(anchor);
+    }
 
     if (browsing.hasSmartList(session)) {
       options.push({

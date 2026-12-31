@@ -21,6 +21,11 @@ enum SearchHistoryRepository {
         return try load(db)
     }
 
+    static func remove(_ keyword: String, _ db: SQLiteConnection) throws -> [SearchHistoryEntry] {
+        try db.execute("DELETE FROM ios_search_history WHERE query_text = ?", [.text(keyword)])
+        return try load(db)
+    }
+
     static func clear(_ db: SQLiteConnection) throws {
         try db.execute("DELETE FROM ios_search_history")
     }

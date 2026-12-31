@@ -47,11 +47,13 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     let dateLabel = UILabel()
     let summary = UILabel()
     var summaryContainer: UIView?
-    var dateContainer: UIView?
+    var summaryCollapsedHeightConstraint: NSLayoutConstraint!
+    var summaryMinHeightConstraint: NSLayoutConstraint!
     let play = UIButton(type: .system)
     let shortVideoButton = UIButton(type: .system)
     var shortVideoTrailingConstraint: NSLayoutConstraint!
-    let favorite = UIButton(type: .custom)
+    let favorite = FilmDetailHeaderActionButton(frame: .zero)
+    var favoriteInHeader = false
     var togglingFavorite = false
     let seasonButton = UIButton(type: .system)
     let seasonLeadingHost = UIView()
@@ -67,13 +69,26 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     var seasonRowContainer: UIView?
     let episodeRangeBar = FilmEpisodeRangeBarView(accessibilityPrefix: "film.detail.episode-range",
                                                          horizontalInset: 0, managesVisibility: false)
-    let episodeLoadingSlot = UIView()
     let episodeLoadingIndicator = UIActivityIndicatorView(style: .medium)
-    var episodeLoadingHeight: NSLayoutConstraint!
+    let episodeContentSlot = UIView()
     var noSources: Bool { model?.presentation?.noSources == true || model?.snapshot?.noSources == true }
     var sourcesPending: Bool { model?.presentation?.sourcesPending == true || model?.snapshot?.sourcesPending == true }
     var terminalNoSources: Bool { noSources && !sourcesPending }
     var displayedSnapshot: FilmPlaybackSnapshot?
+    var cachedPresentation: FilmPlaybackSnapshot?
+    private(set) var seededFromCache = false
+    var resolvedHeroURL: URL?
+    var pendingCachedPlayShortVideo: Bool?
+    var effectivePresentation: FilmPlaybackSnapshot? {
+        guard let live = model?.presentation else { return cachedPresentation }
+        if cachedPresentation != nil && (live.entryResolution == "loading" || (live.directory.loading && live.directory.items.isEmpty)) {
+            return cachedPresentation
+        }
+        return live
+    }
+    var effectiveActiveDisplayItem: FilmDirectoryItem? {
+        effectivePresentation?.directory.items.first(where: \.active) ?? effectivePresentation?.directory.items.first
+    }
     var playbackActivationRequested = false
     private var playbackRenderScheduled = false
     let presentationOwner = UUID()
@@ -87,7 +102,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     var lastActiveEpisodeScroll: ActiveEpisodeScroll?
     var animateEpisodeScroll = false
     var pendingActiveEpisodeScroll: ActiveEpisodeScroll?
-    private(set) lazy var episodeCollection = FilmEpisodeCollectionView(images: images, theme: theme)
+    private(set) lazy var episodeCollection = FilmEpisodeCollectionView(images: images, theme: theme, focalCache: model?.media.episodeFocalCache)
     private(set) lazy var castRail = FilmCastRailView(images: images, theme: theme)
     private(set) lazy var similarRail = FilmRelatedRailView(images: images, theme: theme)
     var castHeadingContainer: UIView?
@@ -97,14 +112,23 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     var episodeDirectory: EpisodeDirectoryKey?
     var episodeOffsets: [EpisodeDirectoryKey: CGPoint] = [:]
     var sectionTitles: [UILabel] = []
-    var logoHeight: NSLayoutConstraint!
-    var titleContainer = UIView()
-    var logoContainer = UIView()
+    var logoWidthConstraint: NSLayoutConstraint!
+    var logoHeightConstraint: NSLayoutConstraint!
+    let titleOverlayHost = UIView()
+    var titleOverlayTopGuard: NSLayoutConstraint!
+    var logoNaturalSize: CGSize?
+    var lastLogoLayoutSize: CGSize = .zero
+    var headerFactsContainer = UIView()
+    var headerFactsHeightConstraint: NSLayoutConstraint!
 
     lazy var back = PageHeaderButton(image: PageIcon.image(.back, size: 20),
         accessibilityLabel: "返回") { [weak self] in
             (self?.navigationController as? PageNavigationController)?.requestBack()
         }
+    let moreBackdrop = UIView()
+    let moreBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    var moreBackdropOverHero: Bool?
+    var moreBackdropDark: Bool?
     lazy var more: PageHeaderButton = {
         let button = PageHeaderButton(image: PageIcon.image(.more, size: 18), accessibilityLabel: "更多")
         button.isEnabled = false
@@ -156,8 +180,12 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         pageHeader.setLeading(back)
         more.accessibilityIdentifier = "film.detail.more"
         more.isHidden = model == nil
+        configureMoreBackdrop()
         more.setPageMenu { [weak self] in self?.buildMoreMenu() }
-        pageHeader.setTrailing([more])
+        favorite.accessibilityIdentifier = "film.detail.favorite"
+        favorite.addAction(UIAction { [weak self] _ in self?.toggleFavorite() }, for: .touchUpInside)
+        pageHeader.setTrailing([favorite, more])
+        favoriteInHeader = true
         heroMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
         heroMask.locations = [0, 0.55, 1]
         heroClip.clipsToBounds = true
@@ -170,8 +198,11 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             guard let self else { return }
             self.heroUnavailable = false
             self.retryableHeroURL = nil
+            self.resolvedHeroURL = self.currentHeroURL
+            self.model?.media.detailPresentationCache.updateResolvedHeroURL(self.currentHeroURL, for: self.originalDetail.item)
             self.updateHeroPortraitState(for: image)
             self.view.setNeedsLayout()
+            if !self.episodeCollection.currentItems.isEmpty { self.renderEpisodes() }
             self.updateHero()
         }
         poster.onFailure = { [weak self] url in
@@ -221,6 +252,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             observeDistinct(model.$opening.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
             observeDistinct(model.$presentationStatus.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
             observeDistinct(model.$errorState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
+            seedCachedPresentationIfAvailable()
             renderPlayback()
         }
         renderFavorite()
@@ -243,6 +275,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     }
 
     public override func pageDidBecomeHidden() {
+        pendingCachedPlayShortVideo = nil
         model?.setPresentationVisible(false, owner: presentationOwner)
         playbackActivationRequested = false
     }
@@ -269,16 +302,47 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         activatePlaybackIfVisible()
     }
 
+    func configureMoreBackdrop() {
+        moreBackdrop.translatesAutoresizingMaskIntoConstraints = false
+        moreBackdrop.layer.cornerRadius = 18
+        moreBackdrop.clipsToBounds = true
+        moreBackdrop.isUserInteractionEnabled = false
+        more.insertSubview(moreBackdrop, at: 0)
+        moreBlur.translatesAutoresizingMaskIntoConstraints = false
+        moreBackdrop.addSubview(moreBlur)
+        NSLayoutConstraint.activate([
+            moreBackdrop.centerXAnchor.constraint(equalTo: more.centerXAnchor),
+            moreBackdrop.centerYAnchor.constraint(equalTo: more.centerYAnchor),
+            moreBackdrop.widthAnchor.constraint(equalToConstant: 36),
+            moreBackdrop.heightAnchor.constraint(equalToConstant: 36),
+            moreBlur.leadingAnchor.constraint(equalTo: moreBackdrop.leadingAnchor),
+            moreBlur.trailingAnchor.constraint(equalTo: moreBackdrop.trailingAnchor),
+            moreBlur.topAnchor.constraint(equalTo: moreBackdrop.topAnchor),
+            moreBlur.bottomAnchor.constraint(equalTo: moreBackdrop.bottomAnchor),
+        ])
+        updateMoreBackdrop(overHero: false)
+    }
+
+    func updateMoreBackdrop(overHero: Bool) {
+        let dark = overHero || theme.dark
+        guard moreBackdropOverHero != overHero || moreBackdropDark != dark else { return }
+        moreBackdropOverHero = overHero
+        moreBackdropDark = dark
+        moreBlur.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+        moreBackdrop.backgroundColor = overHero ? UIColor.black.withAlphaComponent(0.28)
+            : (dark ? UIColor.white.withAlphaComponent(0.10) : UIColor.black.withAlphaComponent(0.06))
+        moreBackdrop.layer.borderWidth = 0.5
+        moreBackdrop.layer.borderColor = (overHero ? UIColor.white.withAlphaComponent(0.22)
+            : (dark ? UIColor.white.withAlphaComponent(0.14) : UIColor.black.withAlphaComponent(0.08))).cgColor
+    }
+
     func configureTitle() {
         titleLabel.text = detail.title
-        titleLabel.font = .systemFont(ofSize: 32)
+        titleLabel.font = .systemFont(ofSize: 32, weight: .regular)
         titleLabel.numberOfLines = 2
         titleLabel.textAlignment = .center
         titleLabel.accessibilityIdentifier = "film.detail.title"
         titleLabel.accessibilityTraits = .header
-        titleContainer = inset(titleLabel, horizontal: 24)
-        content.addArrangedSubview(titleContainer)
-        content.setCustomSpacing(16, after: content.arrangedSubviews.last!)
         logo.decodeMaxPixelSize = 960
         logo.contentMode = .scaleAspectFit
         logo.accessibilityIdentifier = "film.detail.logo"
@@ -288,27 +352,62 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         logo.layer.shadowColor = UIColor.black.cgColor
         logo.layer.shadowRadius = 6
         logo.layer.shadowOffset = CGSize(width: 0, height: 2)
-        logoHeight = logo.heightAnchor.constraint(equalToConstant: 72)
-        logoHeight.isActive = true
-        logoContainer = inset(logo, horizontal: 56)
-        logoContainer.clipsToBounds = false
-        logoContainer.isHidden = true
-        content.insertArrangedSubview(logoContainer, at: 1)
-        content.setCustomSpacing(14, after: logoContainer)
-        logo.onImage = { [weak self] _, _ in self?.setLogoVisible(true) }
-        metadata.font = .systemFont(ofSize: 15)
-        metadata.numberOfLines = 2
+        logo.onImage = { [weak self] image, _ in
+            guard let self else { return }
+            self.logoNaturalSize = image.size
+            self.updateLogoLayout()
+            self.setLogoVisible(true)
+        }
+        titleOverlayHost.translatesAutoresizingMaskIntoConstraints = false
+        heroSpace.addSubview(titleOverlayHost)
+        titleOverlayHost.isUserInteractionEnabled = false
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        titleOverlayHost.addSubview(titleLabel)
+        titleOverlayHost.addSubview(logo)
+        titleOverlayTopGuard = titleOverlayHost.topAnchor.constraint(greaterThanOrEqualTo: heroSpace.topAnchor, constant: 80)
+        logoWidthConstraint = logo.widthAnchor.constraint(equalToConstant: 180)
+        logoHeightConstraint = logo.heightAnchor.constraint(equalToConstant: 90)
+        NSLayoutConstraint.activate([
+            titleOverlayHost.leadingAnchor.constraint(equalTo: heroSpace.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            titleOverlayHost.trailingAnchor.constraint(equalTo: heroSpace.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            titleOverlayHost.bottomAnchor.constraint(equalTo: heroSpace.bottomAnchor, constant: -8),
+            titleOverlayTopGuard,
+            titleLabel.centerXAnchor.constraint(equalTo: titleOverlayHost.centerXAnchor),
+            titleLabel.bottomAnchor.constraint(equalTo: titleOverlayHost.bottomAnchor),
+            titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleOverlayHost.leadingAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: titleOverlayHost.trailingAnchor),
+            logo.centerXAnchor.constraint(equalTo: titleOverlayHost.centerXAnchor),
+            logo.bottomAnchor.constraint(equalTo: titleOverlayHost.bottomAnchor),
+            logo.topAnchor.constraint(greaterThanOrEqualTo: titleOverlayHost.topAnchor),
+            logoWidthConstraint, logoHeightConstraint,
+        ])
+        logo.isHidden = true
+
+        metadata.font = .systemFont(ofSize: 15, weight: .regular)
+        metadata.numberOfLines = 1
+        metadata.lineBreakMode = .byTruncatingTail
         metadata.textAlignment = .center
-        content.addArrangedSubview(inset(metadata, horizontal: 24))
-        renderMetadata()
-        content.setCustomSpacing(10, after: content.arrangedSubviews.last!)
-        dateLabel.font = .systemFont(ofSize: 14)
+        dateLabel.font = .systemFont(ofSize: 14, weight: .regular)
+        dateLabel.numberOfLines = 1
+        dateLabel.lineBreakMode = .byTruncatingTail
         dateLabel.textAlignment = .center
-        let date = inset(dateLabel, horizontal: 24)
-        dateContainer = date
-        date.isHidden = dateLabel.isHidden
-        content.addArrangedSubview(date)
-        content.setCustomSpacing(24, after: date)
+        let factsStack = UIStackView(arrangedSubviews: [metadata, dateLabel])
+        factsStack.axis = .vertical
+        factsStack.spacing = 4
+        factsStack.translatesAutoresizingMaskIntoConstraints = false
+        headerFactsContainer.addSubview(factsStack)
+        NSLayoutConstraint.activate([
+            factsStack.leadingAnchor.constraint(equalTo: headerFactsContainer.leadingAnchor, constant: 24),
+            factsStack.trailingAnchor.constraint(equalTo: headerFactsContainer.trailingAnchor, constant: -24),
+            factsStack.topAnchor.constraint(equalTo: headerFactsContainer.topAnchor),
+            factsStack.bottomAnchor.constraint(equalTo: headerFactsContainer.bottomAnchor),
+        ])
+        headerFactsHeightConstraint = headerFactsContainer.heightAnchor.constraint(equalToConstant: ceil(metadata.font.lineHeight) + 4 + ceil(dateLabel.font.lineHeight))
+        headerFactsHeightConstraint.isActive = true
+        content.setCustomSpacing(10, after: heroSpace)
+        content.addArrangedSubview(headerFactsContainer)
+        renderMetadata()
     }
 
     func configureActions() {
@@ -335,9 +434,14 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         shortVideoButton.accessibilityLabel = "短视频"
         shortVideoButton.isEnabled = false
         shortVideoButton.addAction(UIAction { [weak self] _ in
-            guard let self, let model, model.canStartPlayback else { return }
-            model.enterShortVideoAndPlay()
-            onPresentPlayback?()
+            guard let self, let model else { return }
+            if model.canStartPlayback {
+                model.enterShortVideoAndPlay()
+                onPresentPlayback?()
+            } else if cachedPresentation != nil {
+                pendingCachedPlayShortVideo = true
+                activatePlaybackIfVisible()
+            }
         }, for: .touchUpInside)
         let playContainer = UIView()
         play.translatesAutoresizingMaskIntoConstraints = false
@@ -363,33 +467,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         shortVideoTrailingConstraint.isActive = true
         content.addArrangedSubview(playContainer)
         content.setCustomSpacing(14, after: playContainer)
-
-        favorite.accessibilityIdentifier = "film.detail.favorite"
-        favorite.backgroundColor = .clear
-        favorite.imageView?.contentMode = .scaleAspectFit
-        favorite.addAction(UIAction { [weak self] _ in
-            guard let self, !self.togglingFavorite else { return }
-            self.togglingFavorite = true
-            let library = self.library, item = self.detail.item
-            Task { [weak self] in
-                defer { self?.togglingFavorite = false }
-                do { try await library.toggle(item) }
-                catch { self?.enqueueError(error.localizedDescription) }
-                self?.renderFavorite()
-            }
-        }, for: .touchUpInside)
-        let favoriteContainer = UIView()
-        favoriteContainer.addSubview(favorite)
-        favorite.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            favorite.centerXAnchor.constraint(equalTo: favoriteContainer.centerXAnchor),
-            favorite.topAnchor.constraint(equalTo: favoriteContainer.topAnchor),
-            favorite.bottomAnchor.constraint(equalTo: favoriteContainer.bottomAnchor),
-            favorite.widthAnchor.constraint(equalToConstant: 44),
-            favorite.heightAnchor.constraint(equalToConstant: 44),
-        ])
-        content.addArrangedSubview(favoriteContainer)
-        content.setCustomSpacing(16, after: favoriteContainer)
+        content.setCustomSpacing(12, after: headerFactsContainer)
 
         summary.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14))
         summary.numberOfLines = summaryExpanded ? 0 : 3
@@ -397,9 +475,21 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         summary.accessibilityIdentifier = "film.detail.summary"
         summary.isUserInteractionEnabled = true
         summary.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(summaryTapped)))
-        let container = inset(summary)
-        container.isHidden = detail.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let container = UIView()
+        summary.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(summary)
+        NSLayoutConstraint.activate([
+            summary.topAnchor.constraint(equalTo: container.topAnchor),
+            summary.leadingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            summary.trailingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            summary.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor),
+        ])
         summaryContainer = container
+        summaryCollapsedHeightConstraint = container.heightAnchor.constraint(equalToConstant: ceil(summary.font.lineHeight * 3))
+        summaryCollapsedHeightConstraint.priority = .defaultLow
+        summaryCollapsedHeightConstraint.isActive = true
+        summaryMinHeightConstraint = container.heightAnchor.constraint(greaterThanOrEqualToConstant: ceil(summary.font.lineHeight * 3))
+        summaryMinHeightConstraint.isActive = true
         content.addArrangedSubview(container)
         content.setCustomSpacing(20, after: container)
     }
@@ -465,6 +555,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         episodeMore.accessibilityIdentifier = "film.detail.episodes-more"
         episodeMore.addAction(UIAction { [weak self] _ in self?.showEpisodeList() }, for: .touchUpInside)
         let rowContainer = UIView()
+        rowContainer.isHidden = model == nil
+        rowContainer.heightAnchor.constraint(equalToConstant: 44).isActive = true
         seasonRow.translatesAutoresizingMaskIntoConstraints = false
         rowContainer.addSubview(seasonRow)
         NSLayoutConstraint.activate([
@@ -473,27 +565,29 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             seasonRow.topAnchor.constraint(equalTo: rowContainer.topAnchor),
             seasonRow.bottomAnchor.constraint(equalTo: rowContainer.bottomAnchor),
         ])
-        rowContainer.isHidden = true
         seasonRowContainer = rowContainer
         content.addArrangedSubview(rowContainer)
         content.setCustomSpacing(6, after: rowContainer)
 
         episodeLoadingIndicator.hidesWhenStopped = true
+        episodeLoadingIndicator.isHidden = true
         episodeLoadingIndicator.translatesAutoresizingMaskIntoConstraints = false
-        episodeLoadingSlot.addSubview(episodeLoadingIndicator)
-        NSLayoutConstraint.activate([
-            episodeLoadingIndicator.centerXAnchor.constraint(equalTo: episodeLoadingSlot.centerXAnchor),
-            episodeLoadingIndicator.centerYAnchor.constraint(equalTo: episodeLoadingSlot.centerYAnchor),
-        ])
-        episodeLoadingHeight = episodeLoadingSlot.heightAnchor.constraint(equalToConstant: 0)
-        episodeLoadingHeight.isActive = true
-        episodeLoadingSlot.isHidden = true
-        content.addArrangedSubview(episodeLoadingSlot)
-        content.setCustomSpacing(6, after: episodeLoadingSlot)
-
         episodeCollection.isHidden = true
-        content.addArrangedSubview(episodeCollection)
-        content.setCustomSpacing(26, after: episodeCollection)
+        episodeCollection.translatesAutoresizingMaskIntoConstraints = false
+        episodeContentSlot.addSubview(episodeCollection)
+        episodeContentSlot.addSubview(episodeLoadingIndicator)
+        NSLayoutConstraint.activate([
+            episodeCollection.leadingAnchor.constraint(equalTo: episodeContentSlot.leadingAnchor),
+            episodeCollection.trailingAnchor.constraint(equalTo: episodeContentSlot.trailingAnchor),
+            episodeCollection.topAnchor.constraint(equalTo: episodeContentSlot.topAnchor),
+            episodeCollection.bottomAnchor.constraint(equalTo: episodeContentSlot.bottomAnchor),
+            episodeLoadingIndicator.centerXAnchor.constraint(equalTo: episodeContentSlot.centerXAnchor),
+            episodeLoadingIndicator.centerYAnchor.constraint(equalTo: episodeContentSlot.centerYAnchor),
+            episodeContentSlot.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
+        ])
+        episodeContentSlot.isHidden = model == nil
+        content.addArrangedSubview(episodeContentSlot)
+        content.setCustomSpacing(26, after: episodeContentSlot)
 
         castHeadingContainer = addHeading("演职人员")
         content.addArrangedSubview(castRail)
@@ -517,23 +611,20 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     func renderMetadata() {
         titleLabel.text = detail.title; pageTitle = detail.title
         renderHeaderFacts()
-        let summaryText = detail.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         summaryMeasuredWidth = 0
         updateSummaryText()
-        summaryContainer?.isHidden = summaryText.isEmpty
         loadHeroCandidates()
         logo.load(detail.logoURL, displayIdentity: logoDisplayIdentity)
-        if detail.logoURL == nil { setLogoVisible(false) }
+        if detail.logoURL == nil { logoNaturalSize = nil; setLogoVisible(false) }
     }
 
     func renderHeaderFacts() {
-        let snapshot = model?.presentation
+        let snapshot = effectivePresentation
         let source = snapshot?.sourceMenu.options.first { $0.id == snapshot?.sourceMenu.selectedID }
-        let item = model?.activeDisplayItem
+        let item = effectiveActiveDisplayItem
         var facts: [String] = []
-        if let source, source.kind != "tmdb", source.kind != "douban" {
-            if source.kind == "smart", let item, !item.sourceLabel.isEmpty { facts.append(item.sourceLabel) }
-            else { facts.append(source.triggerLabel) }
+        if let source, source.kind != "tmdb", source.kind != "douban", source.kind != "smart" {
+            facts.append(source.triggerLabel)
         }
         if snapshot?.directory.seasons.isEmpty == false, let season = snapshot?.directory.selectedSeason {
             facts.append("第 \(season) 季")
@@ -550,19 +641,43 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             if !title.isEmpty { facts.append(title) }
         }
         metadata.text = facts.joined(separator: " · ")
-        metadata.superview?.isHidden = facts.isEmpty
         let date = item?.airDate.split(separator: "-").compactMap { Int($0) } ?? []
         dateLabel.text = source?.kind == "tmdb" && date.count == 3 ? "\(date[0])年\(date[1])月\(date[2])日" : nil
-        dateLabel.isHidden = dateLabel.text == nil
-        dateContainer?.isHidden = dateLabel.isHidden
     }
 
     func setLogoVisible(_ visible: Bool) {
-        guard logoContainer.isHidden == visible else { return }
-        titleContainer.isHidden = visible
-        logoContainer.isHidden = !visible
+        logo.isHidden = !visible
+        titleLabel.isHidden = visible
         updateHeroMaskLocations()
         view.setNeedsLayout()
+    }
+
+    func updateLogoLayout() {
+        guard let size = logoNaturalSize, size.width > 0, size.height > 0 else { return }
+        let maxWidth = max(120, min(view.bounds.width - 72, 300))
+        let guardHeight = view.safeAreaInsets.top + PageLayoutMetrics.navigation + 12
+        let maxHeight = max(84, heroSpaceHeight.constant - guardHeight - 12)
+        let ratio = size.width / size.height
+        let capWidth: CGFloat
+        let capHeight: CGFloat
+        if ratio >= 2.2 { capWidth = maxWidth; capHeight = min(maxHeight, 96) }
+        else if ratio >= 1.2 { capWidth = min(maxWidth, 250); capHeight = min(maxHeight, 128) }
+        else if ratio >= 0.8 { capWidth = min(maxWidth, 180); capHeight = min(maxHeight, 156) }
+        else { capWidth = min(maxWidth, 160); capHeight = min(maxHeight, min(196, heroPosterHeight * 0.48)) }
+        var fitted = fitLogoSize(imageSize: size, maxWidth: capWidth, maxHeight: capHeight)
+        if fitted.height < 52 && 52 * ratio <= capWidth {
+            let minimumHeight = min(capHeight, 52)
+            fitted = CGSize(width: minimumHeight * ratio, height: minimumHeight)
+        }
+        logoWidthConstraint.constant = fitted.width
+        logoHeightConstraint.constant = fitted.height
+        lastLogoLayoutSize = CGSize(width: view.bounds.width, height: heroSpaceHeight.constant)
+    }
+
+    var summaryLinkColor: UIColor {
+        theme.dark
+            ? UIColor(red: 96/255, green: 165/255, blue: 250/255, alpha: 1)
+            : UIColor(red: 37/255, green: 99/255, blue: 235/255, alpha: 1)
     }
 
     func updateSummaryText() {
@@ -576,9 +691,12 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         }
         let font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14))
         let ink = UIColor(theme.ink)
+        let linkColor = summaryLinkColor
         if summaryExpanded {
             summary.numberOfLines = 0
-            summary.attributedText = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: ink])
+            let composed = NSMutableAttributedString(string: text + " ", attributes: [.font: font, .foregroundColor: ink])
+            composed.append(NSAttributedString(string: "收起", attributes: [.font: font, .foregroundColor: linkColor]))
+            summary.attributedText = composed
             summaryShowsMore = true
             return
         }
@@ -602,7 +720,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         )
         composed.append(NSAttributedString(
             string: "更多",
-            attributes: [.font: font, .foregroundColor: UIColor(theme.accent)]
+            attributes: [.font: font, .foregroundColor: linkColor]
         ))
         summary.attributedText = composed
         summaryShowsMore = true
@@ -668,12 +786,24 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
 
 
 
+    func toggleFavorite() {
+        guard !togglingFavorite else { return }
+        togglingFavorite = true
+        let library = self.library, item = detail.item
+        Task { [weak self] in
+            defer { self?.togglingFavorite = false }
+            do { try await library.toggle(item) }
+            catch { self?.enqueueError(error.localizedDescription) }
+            self?.renderFavorite()
+        }
+    }
+
     func renderFavorite() {
         let saved = library.contains(detail.item)
         let image = PageIcon.image(.heart, filled: saved, size: 20)
         favorite.setImage(image, for: .normal)
-        favorite.tintColor = UIColor(saved ? theme.accent : theme.muted)
-        favorite.backgroundColor = .clear
+        favorite.setFavorited(saved)
+        favorite.applyTheme(theme)
         favorite.accessibilityLabel = saved ? "已收藏" : "收藏"
         favorite.accessibilityTraits = saved ? [.button, .selected] : .button
     }
@@ -702,6 +832,9 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         castRail.applyTheme(theme)
         similarRail.applyTheme(theme)
         renderFavorite()
+        favorite.applyTheme(theme)
+        more.tintColor = usesLightChrome ? .white : UIColor(theme.ink)
+        updateMoreBackdrop(overHero: usesLightChrome)
         updateSummaryText()
         updateHero()
     }
@@ -718,16 +851,26 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         let posterHeight = min(340, width * 0.59) + view.safeAreaInsets.top + 150
         heroPosterHeight = posterHeight
         let minSpace = view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
-        let targetSpace: CGFloat
-        if heroIsPortrait {
-            targetSpace = posterHeight + 4
-        } else if !logoContainer.isHidden {
-            targetSpace = posterHeight - 76
-        } else {
-            targetSpace = posterHeight - 16
-        }
-        let spaceHeight = max(minSpace, targetSpace)
+        let spaceHeight = max(minSpace, posterHeight)
         if heroSpaceHeight.constant != spaceHeight { heroSpaceHeight.constant = spaceHeight }
+        let guardHeight = view.safeAreaInsets.top + PageLayoutMetrics.navigation + 12
+        if titleOverlayTopGuard.constant != guardHeight { titleOverlayTopGuard.constant = guardHeight }
+        let logoSize = CGSize(width: view.bounds.width, height: heroSpaceHeight.constant)
+        if logoNaturalSize != nil && logoSize != lastLogoLayoutSize { updateLogoLayout() }
+        let metadataFont = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .regular))
+        let dateFont = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 14, weight: .regular))
+        let summaryFont = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14, weight: .regular))
+        let typographyChanged = metadata.font.pointSize != metadataFont.pointSize || dateLabel.font.pointSize != dateFont.pointSize || summary.font.pointSize != summaryFont.pointSize
+        if metadata.font.pointSize != metadataFont.pointSize { metadata.font = metadataFont }
+        if dateLabel.font.pointSize != dateFont.pointSize { dateLabel.font = dateFont }
+        if summary.font.pointSize != summaryFont.pointSize { summary.font = summaryFont }
+        headerFactsHeightConstraint.constant = ceil(metadata.font.lineHeight) + 4 + ceil(dateLabel.font.lineHeight)
+        if typographyChanged {
+            let collapsedHeight = ceil(summary.font.lineHeight * 3)
+            summaryCollapsedHeightConstraint.constant = collapsedHeight
+            summaryMinHeightConstraint.constant = collapsedHeight
+            updateSummaryText()
+        }
         updateScrollInsets()
         heroScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width,
                                  height: view.safeAreaInsets.top + PageLayoutMetrics.navigation + 24)
@@ -811,12 +954,19 @@ extension FilmDetailViewController {
         navigationController?.pushViewController(page, animated: animated)
     }
 
+    var episodePosterFallbackCandidates: [URL] {
+        ([resolvedHeroURL, detail.backdropURL, detail.item.largePosterURL, detail.item.posterURL].compactMap { $0 }
+            + detail.item.posterFallbackURLs).reduce(into: [URL]()) { if !$0.contains($1) { $0.append($1) } }
+    }
+
     func showEpisodeList(animated: Bool = true) {
         guard let model else { return }
         let page = FilmEpisodeListViewController(
             model: model,
             images: images,
-            themeProvider: themeProvider
+            themeProvider: themeProvider,
+            resolvedPosterURL: resolvedHeroURL,
+            posterFallbackCandidates: episodePosterFallbackCandidates
         )
         page.onPresentPlayback = onPresentPlayback
         navigationController?.pushViewController(page, animated: animated)
@@ -829,10 +979,11 @@ extension FilmDetailViewController {
 
     var isDirectoryLoading: Bool {
         guard let model, model.activeDirectoryErrorMessage == nil else { return false }
-        guard let snapshot = model.snapshot else { return true }
+        guard let snapshot = effectivePresentation else { return true }
         if snapshot.noSources && snapshot.sourcesPending { return true }
         guard !terminalNoSources else { return false }
-        return snapshot.entryResolution == "loading" || (snapshot.directory.loading && snapshot.directory.items.isEmpty)
+        if !snapshot.directory.items.isEmpty || cachedPresentation != nil { return false }
+        return snapshot.entryResolution == "loading" || snapshot.directory.loading
     }
 
     func scheduleRenderPlayback() {
@@ -846,10 +997,21 @@ extension FilmDetailViewController {
         }
     }
 
+    func seedCachedPresentationIfAvailable() {
+        guard let model, let entry = model.media.detailPresentationCache.lookup(for: originalDetail.item) else { return }
+        cachedPresentation = entry.snapshot
+        resolvedHeroURL = entry.resolvedHeroURL
+        seededFromCache = true
+        detail = FilmPlaybackPresentation.detail(entry.snapshot, original: originalDetail)
+        renderMetadata()
+        renderRelated()
+    }
+
     func renderPlayback() {
         guard isViewLoaded, let model else { return }
         DebugUIMetrics.shared.increment("film.detail.renderPlayback")
-        let snapshot = model.presentation
+        let liveSnapshot = model.presentation
+        let snapshot = effectivePresentation
         let canStart = model.canStartPlayback
         let pendingSources = snapshot?.sourcesPending == true || model.snapshot?.sourcesPending == true
         let noVideo = (model.directoryHasNoVideoSource || noSources) && !pendingSources
@@ -858,17 +1020,33 @@ extension FilmDetailViewController {
         if loading { playTitle = "加载中" }
         else if noVideo { playTitle = "暂无可用视频源" }
         else if let history = snapshot?.player.history, !history.ended,
-                let item = model.activeDisplayItem, history.matches(item) {
+                let item = effectiveActiveDisplayItem, history.matches(item) {
             let seconds = Int(history.position)
             playTitle = String(format: "继续 %02d:%02d", seconds / 60, seconds % 60)
         } else { playTitle = "播放" }
-        play.isEnabled = !loading && !noVideo && canStart
+        play.isEnabled = !loading && !noVideo && (canStart || cachedPresentation != nil)
         shortVideoButton.isEnabled = play.isEnabled
         shortVideoTrailingConstraint.isActive = true
         play.configuration?.showsActivityIndicator = loading
         play.configuration?.title = playTitle
         play.accessibilityLabel = playTitle
         presentPlaybackError()
+        if (model.actionError != nil || model.observationError != nil || terminalNoSources) {
+            cachedPresentation = nil
+            pendingCachedPlayShortVideo = nil
+            model.media.detailPresentationCache.invalidate(for: originalDetail.item)
+        }
+        if let liveSnapshot, liveSnapshot.entryResolution != "loading", !liveSnapshot.directory.loading,
+           liveSnapshot.directory.error == nil, !liveSnapshot.noSources,
+           (!liveSnapshot.directory.items.isEmpty || !liveSnapshot.work.summary.isEmpty) {
+            model.media.detailPresentationCache.store(snapshot: liveSnapshot, for: originalDetail.item, resolvedHeroURL: resolvedHeroURL)
+            cachedPresentation = nil
+        }
+        if model.canStartPlayback, let pending = pendingCachedPlayShortVideo {
+            pendingCachedPlayShortVideo = nil
+            if pending { model.enterShortVideoAndPlay() } else { model.playSelection() }
+            onPresentPlayback?()
+        }
 
         if let snapshot {
             let isFirstSnapshot = displayedSnapshot == nil
@@ -888,6 +1066,7 @@ extension FilmDetailViewController {
             if isFirstSnapshot && !loadedHero {
                 loadHeroCandidates()
             }
+            renderHeaderFacts()
             if metadataChanged, let image = poster.image {
                 updateHeroPortraitState(for: image)
                 view.setNeedsLayout()

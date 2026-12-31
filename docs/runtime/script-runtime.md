@@ -107,7 +107,7 @@ lx.on(lx.EVENT_NAMES.request, async (payload, context) => {
 
 ## 网络与 Cat 持久资源
 
-LX 网络适配器形状保持 `network({url,options,signal,scope,validateURL})`。validateURL 检查 HTTP(S) 和重定向语法，接受调用输入的 URL userinfo，不按域名、origin 或私网限制访问；显式 Authorization／Cookie／Host／Origin 跨 origin 重定向仍保留。`followRedirect:false` 禁止自动跳转，true 仍服从既有次数边界；`retry` 兼容字段不触发宿主自动重试或重放 POST。脚本显式 crypto/zlib、既有字符集/JSON/HTTP 解压语义保留，没有附加正文加工层。
+LX 网络适配器形状保持 `network({url,options,signal,scope,validateURL})`。validateURL 检查 HTTP(S) 和重定向语法，接受调用输入的 URL userinfo，不按域名、origin 或私网限制访问。脚本域 HTTP（涵盖 LX 网络适配器、Cat `fetch` 与 Cat 媒体代理）在重定向或转发时仅于方法重置为 GET 时剥离请求体实体头（`content-length`、`content-type`、`content-encoding`、`content-language`、`content-location`、`transfer-encoding`），并在目标主机变化时移除旧默认 `Host`，完整保留脚本显式传入的跨源 `Authorization`、`Cookie`、`Origin` 与 `Referer`。`followRedirect:false` 禁止自动跳转，true 仍服从既有次数边界；`retry` 兼容字段不触发宿主自动重试或重放 POST。脚本显式 crypto/zlib、既有字符集/JSON/HTTP 解压语义保留，没有附加正文加工层。
 
 该完整响应适配器按 `Content-Encoding` 流式解码 gzip／deflate／br（含叠加编码），
 只收集最终解码字节，不另行缓存完整压缩响应。它仍返回完整 Buffer，不是媒体流接口；
@@ -117,7 +117,7 @@ decoder 与收集器实际关闭；HEAD／无正文状态不对缺失正文解�
 
 管理入口的网络源码通过专用 `createSourceDownload` 下载，沿用各模块的 URL、状态、重定向和期限规则；传输与解压后的源码均不设人为字节上限，取消等待连接与解压流真实关闭。普通 guest 网络适配器不恢复响应字节配额，不截断完整业务内容。
 
-Cat 的 HTTP(S)、DNS、net/TLS 不按公网、私网或链路本地地址过滤；已登记 listener 别名映射本实例实际端点，HTTP 自调用的内部 scope 只用于取消与归属，不是访问凭据，未登记回环目标直接访问。listener 和 aggregate 全接口监听，无 access token、管理 Cookie 或 Host／Origin 来源门禁；调用输入的显式头不按 origin 删除。socketPath/fd 与私有卷规则继续属于文件/IPC 边界。完整服务、页面、provider 拦截和目录规则见 [CatNode 契约](cat-script-runtime.md)。
+Cat 的 HTTP(S)、DNS、net/TLS 不按公网、私网或链路本地地址过滤；已登记 listener 别名映射本实例实际端点，HTTP 自调用的内部 scope 只用于取消与归属，不是访问凭据，未登记回环目标直接访问。出站 HTTPS、TLS 与 HTTP/2 透传脚本显式传入的客户端 TLS 选项（包括 `rejectUnauthorized`、`checkServerIdentity`、`servername`、`ca`/`cert`/`key`/`pfx`/`passphrase`、`ciphers`、`minVersion`/`maxVersion`、`ALPNProtocols`、`session`、`family`、`secureOptions`、`secureProtocol`、`ecdhCurve`、`sigalgs`、`dhparam`、`secureContext`、`honorCipherOrder`），并在未显式指定 `rejectUnauthorized` 时尊重当前脚本沙箱的 `NODE_TLS_REJECT_UNAUTHORIZED=0`；已登记本地 HTTPS/TLS listener 允许自签名证书，客户端侧 `tls` 能力不开放服务端监听。listener 和 aggregate 全接口监听，无 access token、管理 Cookie 或 Host／Origin 来源门禁；调用输入的显式头不按 origin 删除，普通请求体与响应体不设内存配额派生的字节上限。socketPath/fd 与私有卷规则继续属于文件/IPC 边界。完整服务、页面、provider 拦截和目录规则见 [CatNode 契约](cat-script-runtime.md)。
 
 Cat 真实 Buffer/流/密钥对象按 Node 语义工作，资源按请求或实例生命周期跟踪。停用、更新、端口变化及进程重启保留私有卷；卸载或设置移除在真实停止后删除该卷与无引用源码，删除失败明确记录，不扫描未知目录或残卷。
 

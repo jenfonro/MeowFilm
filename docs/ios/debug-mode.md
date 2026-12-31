@@ -60,6 +60,18 @@ iOS 端解析规则：
 
 iOS `POST /debug/v1/ui/action` 通过 `capabilities.actions` 声明自定义弹出菜单动作：`menu.open`、`menu.action`、`menu.reorder` 与 `menu.close`。`menu.open` 可用 `source: "primary.leading"`，或用 `id`／`accessibilityId` 定位触发控件；菜单状态由 `ui/state.activeMenu` 暴露。`nav/back` 在执行页面返回前先关闭活动菜单。
 
+搜索结果页的全栏位（音乐综合／单曲／歌单、影视、小说）支持以下 `ui/action` 动作：
+
+| 动作 | 参数与回执 |
+| --- | --- |
+| `search.history.open` | 聚焦搜索框并打开历史层，返回 `open`、`count`、`items`；无历史或无法打开时返回 `409 INVALID_STATE`。 |
+| `search.history.close` | 收起历史层及键盘，不改变当前结果；`closed` 表示原先是否展开。 |
+| `search.history.select` | 以 `query`／`value`／`text` 或零基 `index`／`itemIndex` 指定条目，选择后提交搜索，返回 `selected`。 |
+| `search.history.remove` | 按与 `select` 相同的参数删除一条，返回 `removed`、剩余 `count` 与 `open`。 |
+| `search.history.clear` | 清空历史，返回 `cleared`、剩余 `count` 与 `open`。 |
+
+`ui/content.extra` 的 `searchHistoryOpen`、`searchHistoryCount`、`searchHistoryItems` 分别表示浮层是否展开、历史总数和按最近使用时间倒序排列的完整关键词列表。删除最后一项或清空时收起浮层，不改变当前结果。
+
 ### iOS 特有 `nav/open` 映射与 `501 UNSUPPORTED_ON_PLATFORM`
 
 | 目标 / 端点 | iOS 行为 | 说明 |

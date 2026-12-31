@@ -57,6 +57,7 @@
        <Grid.Clip>
         <RectangleGeometry x:Name="PaperViewportClip"/>
        </Grid.Clip>
+       <Image x:Name="PaperBackdropImage" Stretch="UniformToFill" IsHitTestVisible="False" Visibility="Collapsed"/>
        <ContentControl x:Name="ReaderSurfaceHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
         <ContentControl.RenderTransform>
          <TranslateTransform x:Name="ReaderSurfaceHostTransform"/>
@@ -79,6 +80,41 @@
          </LinearGradientBrush>
         </Border.Background>
        </Border>
+       <Border x:Name="TopFadeOverlay" Height="52" VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed">
+        <Image x:Name="TopFadeImage" Stretch="Fill"/>
+       </Border>
+       <Border x:Name="BottomFadeOverlay" Height="60" VerticalAlignment="Bottom" IsHitTestVisible="False" Visibility="Collapsed">
+        <Image x:Name="BottomFadeImage" Stretch="Fill"/>
+       </Border>
+       <Grid x:Name="ReaderTopStatusBar" Height="28" Background="Transparent" VerticalAlignment="Top" Visibility="Collapsed">
+        <Button x:Name="ReaderChapterBackButton" Style="{StaticResource MeowFilm.QuietButton}"
+                Padding="12,0" HorizontalContentAlignment="Left" HorizontalAlignment="Stretch"
+                FontSize="12" FontWeight="Normal" MinHeight="0" Height="28" Background="Transparent" BorderThickness="0"
+                Click="Back_Click" AutomationProperties.Name="返回">
+         <Grid ColumnSpacing="4">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <desktop:DesktopIcon Kind="ChevronLeft" Size="12" VerticalAlignment="Center"/>
+          <TextBlock x:Name="ReaderChapterTitle" Grid.Column="1" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+         </Grid>
+        </Button>
+       </Grid>
+       <Grid x:Name="ReaderBottomStatusBar" Height="28" Padding="12,0" Background="Transparent" VerticalAlignment="Bottom" Visibility="Collapsed">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <TextBlock x:Name="ReaderProgressText" FontSize="12" Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+        <Button x:Name="AutoReadStatusEntryButton" Grid.Column="1" Style="{StaticResource MeowFilm.QuietButton}"
+                FontSize="12" FontWeight="Normal" Height="28" MinHeight="0" Padding="8,0"
+                Background="Transparent" BorderThickness="0" Visibility="Collapsed"
+                Click="AutoReadStatusEntry_Click" AutomationProperties.Name="设置自动阅读">
+         <StackPanel Orientation="Horizontal" Spacing="4">
+          <TextBlock Text="设置自动阅读" VerticalAlignment="Center"/>
+          <desktop:DesktopIcon Kind="ChevronDown" Size="10" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+           <desktop:DesktopIcon.RenderTransform><RotateTransform Angle="180"/></desktop:DesktopIcon.RenderTransform>
+          </desktop:DesktopIcon>
+         </StackPanel>
+        </Button>
+        <TextBlock x:Name="ReaderTimeText" Grid.Column="2" FontSize="12" Typography.NumeralAlignment="Tabular"
+                   HorizontalAlignment="Right" VerticalAlignment="Center"/>
+       </Grid>
       </Grid>
      </Border>
      <Border x:Name="BrightnessMask" Background="Black" IsHitTestVisible="False"/>
@@ -94,14 +130,15 @@
      </Grid>
     </Grid>
 
-    <Grid x:Name="ReaderControls" Visibility="Collapsed" Width="540" HorizontalAlignment="Center" VerticalAlignment="Stretch">
-     <Grid x:Name="Topbar" Height="60" Margin="16,4,16,0" HorizontalAlignment="Stretch" VerticalAlignment="Top">
-      <Button x:Name="BackButton" Style="{StaticResource ReaderCircle}"
+    <Grid x:Name="ReaderControls" Canvas.ZIndex="20" Visibility="Collapsed" Width="540" HorizontalAlignment="Center" VerticalAlignment="Stretch">
+     <Border x:Name="Topbar" UseLayoutRounding="True" Height="60" VerticalAlignment="Top">
+      <Grid>
+      <Button x:Name="BackButton" Style="{StaticResource ReaderCircle}" Margin="16,0,0,0"
               HorizontalAlignment="Left" VerticalAlignment="Center"
               Click="Back_Click" AutomationProperties.Name="返回">
        <desktop:DesktopIcon Kind="ChevronLeft" Size="17"/>
       </Button>
-      <StackPanel x:Name="TopRightActions" Orientation="Horizontal" Spacing="10"
+      <StackPanel x:Name="TopRightActions" Orientation="Horizontal" Spacing="10" Margin="0,0,16,0"
                   HorizontalAlignment="Right" VerticalAlignment="Center">
        <Button x:Name="ShelfAction" Style="{StaticResource ReaderPill}"
                Click="ToggleShelf_Click" AutomationProperties.Name="加入书架"/>
@@ -114,7 +151,9 @@
         <desktop:DesktopIcon Kind="More" Size="18"/>
        </Button>
       </StackPanel>
-     </Grid>
+       <Border x:Name="TopbarHairline" Height="1" VerticalAlignment="Bottom" IsHitTestVisible="False"/>
+      </Grid>
+     </Border>
 
      <Border x:Name="LeftSideToolHost" HorizontalAlignment="Left" VerticalAlignment="Bottom"
              Margin="14,0,0,140" CornerRadius="18">
@@ -140,11 +179,11 @@
       </Border>
      </StackPanel>
 
-     <Border x:Name="BottomBar" CornerRadius="24" BorderThickness="1" Margin="12,0,12,16" Padding="24,12,24,14"
-             HorizontalAlignment="Stretch" VerticalAlignment="Bottom"
-             >
-      <StackPanel Spacing="8">
-       <Grid ColumnSpacing="16">
+     <Border x:Name="BottomBar" UseLayoutRounding="True"
+             HorizontalAlignment="Stretch" VerticalAlignment="Bottom" SizeChanged="BottomBar_SizeChanged">
+      <Grid>
+       <StackPanel Margin="24,8" Spacing="8">
+       <Grid x:Name="ProgressRow" ColumnSpacing="16">
         <Grid.ColumnDefinitions>
          <ColumnDefinition Width="Auto"/>
          <ColumnDefinition Width="*"/>
@@ -167,7 +206,7 @@
                 Style="{StaticResource MeowFilm.QuietButton}" Padding="8,4" UseSystemFocusVisuals="False"
                 Click="NextChapter_Click" AutomationProperties.Name="下一章"/>
        </Grid>
-       <Grid Margin="0,4,0,0">
+       <Grid>
         <Grid.ColumnDefinitions>
          <ColumnDefinition Width="*"/>
          <ColumnDefinition x:Name="AutoToolColumn" Width="*"/>
@@ -195,28 +234,16 @@
          </StackPanel>
         </Button>
        </Grid>
-      </StackPanel>
+       </StackPanel>
+       <Border x:Name="BottomBarHairline" Height="1" VerticalAlignment="Top" IsHitTestVisible="False"/>
+      </Grid>
      </Border>
     </Grid>
 
-    <Border x:Name="AutoReadFloatPill" Visibility="Collapsed"
-            Height="42" MinWidth="142" CornerRadius="21" BorderThickness="1"
-            HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,18">
-     <Button x:Name="AutoReadFloatButton" Style="{StaticResource MeowFilm.QuietButton}"
-             Height="42" MinHeight="42" CornerRadius="21"
-             Padding="18,0" BorderThickness="0" Background="Transparent" FontWeight="Normal" UseSystemFocusVisuals="False"
-             Click="AutoReadFloat_Click" AutomationProperties.Name="设置自动阅读">
-      <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-       <TextBlock x:Name="AutoReadFloatText" Text="设置自动阅读" FontSize="13" FontWeight="Normal" VerticalAlignment="Center"/>
-       <desktop:DesktopIcon x:Name="AutoReadFloatChevron" Kind="ChevronDown" Size="10" VerticalAlignment="Center"/>
-      </StackPanel>
-     </Button>
-    </Border>
-
-    <Border x:Name="AutoReadPanel" Visibility="Collapsed"
-            Width="516" CornerRadius="24" BorderThickness="1" Padding="22,18,22,16"
-            HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="12,0,12,16">
-     <StackPanel Spacing="16">
+    <Border x:Name="AutoReadPanel" UseLayoutRounding="True" Visibility="Collapsed"
+            Width="540" HorizontalAlignment="Center" VerticalAlignment="Bottom">
+     <Grid>
+      <StackPanel Margin="22,10,22,6" Spacing="8">
       <Border x:Name="AutoModeTrack" Height="38" CornerRadius="19" Padding="3">
        <Grid>
         <Grid.ColumnDefinitions>
@@ -248,10 +275,12 @@
               Content="退出自动阅读" Height="40" MinHeight="40" UseSystemFocusVisuals="False"
               CornerRadius="14" BorderThickness="0" FontSize="14" FontWeight="Normal"
               HorizontalAlignment="Stretch" Click="ExitAuto_Click" AutomationProperties.Name="退出自动阅读"/>
-     </StackPanel>
+      </StackPanel>
+      <Border x:Name="AutoReadHairline" Height="1" VerticalAlignment="Top" IsHitTestVisible="False"/>
+     </Grid>
     </Border>
 
-    <Grid x:Name="ReaderSheetLayer" Visibility="Collapsed" Background="Transparent" KeyDown="ReaderSheetLayer_KeyDown">
+    <Grid x:Name="ReaderSheetLayer" Canvas.ZIndex="30" Visibility="Collapsed" Background="Transparent" KeyDown="ReaderSheetLayer_KeyDown">
      <Border x:Name="ReaderSheetDismissHit" Background="Transparent" PointerPressed="ReaderSheetDismiss_PointerPressed"/>
      <ContentPresenter x:Name="ReaderSheetPresenter"
                        HorizontalAlignment="Center"

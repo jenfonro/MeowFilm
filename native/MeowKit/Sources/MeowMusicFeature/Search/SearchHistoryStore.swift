@@ -9,6 +9,9 @@ public struct SearchHistoryEntry: Codable, Equatable, Sendable, Identifiable {
     // Match exact keyword identity; do not fold case or Unicode spelling.
     public var id: String { Data(text.utf8).base64EncodedString() }
     public init(text: String) { self.text = text }
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text.utf8.elementsEqual(rhs.text.utf8)
+    }
 }
 
 /// Device-local keyword history, not music platform/account preferences.
@@ -49,6 +52,21 @@ public struct SearchHistoryEntry: Codable, Equatable, Sendable, Identifiable {
             }
             if !closed { entries = result; persistenceError = nil }
         } catch { if !closed { persistenceError = "搜索历史保存失败" } }
+    }
+    public func remove(_ keyword: String) async {
+        guard !closed, !keyword.isEmpty else { return }
+        do {
+            let result: [SearchHistoryEntry]
+            if let database {
+                result = try await database.transaction { db in
+                    try SearchHistoryRepository.remove(keyword, db)
+                }
+            } else {
+                let id = SearchHistoryEntry(text: keyword).id
+                result = entries.filter { $0.id != id }
+            }
+            if !closed { entries = result; persistenceError = nil }
+        } catch { if !closed { persistenceError = "搜索历史删除失败" } }
     }
     public func clear() async {
         guard !closed else { return }

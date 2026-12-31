@@ -3,96 +3,106 @@ import UIKit
 
 @MainActor
 final class NovelReaderAutoReadOverlayView: UIView {
-    let capsule = UIButton(type: .system), panel = UIView(), mode = UISegmentedControl(items: ["左右翻页", "上下滚屏"]), speed = UISlider(), exit = UIButton(type: .system)
+    let panel = UIView()
+    private let mode = UISegmentedControl(items: ["左右翻页", "上下滚屏"])
+    private let speed = UISlider(), exit = UIButton(type: .system)
     private let slowLabel = UILabel(), fastLabel = UILabel()
+    private lazy var hairline = addNovelReaderHairline(to: panel)
     private var panelVisible = false
-    var onExpand: (() -> Void)?; var onExit: (() -> Void)?
-    var onMode: ((NovelAutoReadMode) -> Void)?; var onSpeed: ((Double) -> Void)?
+    var onExit: (() -> Void)?
+    var onMode: ((NovelAutoReadMode) -> Void)?
+    var onSpeed: ((Double) -> Void)?
+
     override init(frame: CGRect) {
-        super.init(frame: frame); backgroundColor = .clear; isUserInteractionEnabled = true
-        capsule.setTitle("设置自动阅读 ︿", for: .normal); capsule.titleLabel?.font = .systemFont(ofSize: 14); capsule.backgroundColor = .secondarySystemBackground; capsule.layer.cornerRadius = 18; capsule.layer.borderWidth = 0.5; capsule.layer.shadowColor = UIColor.black.cgColor; capsule.layer.shadowOpacity = 0.12; capsule.layer.shadowRadius = 8; capsule.layer.shadowOffset = CGSize(width: 0, height: 3); capsule.addAction(UIAction { [weak self] _ in self?.onExpand?() }, for: .touchUpInside); addSubview(capsule)
-        panel.backgroundColor = UIColor.secondarySystemBackground; panel.layer.cornerRadius = 24; panel.isHidden = true; addSubview(panel)
-        mode.selectedSegmentIndex = 0; mode.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14)], for: .normal)
-        mode.addAction(UIAction { [weak self] _ in guard let self else { return }; onMode?(mode.selectedSegmentIndex == 0 ? .paged : .scroll) }, for: .valueChanged)
-        panel.addSubview(mode); speed.minimumValue = 1; speed.maximumValue = 10
-        speed.addAction(UIAction { [weak self] _ in guard let self else { return }; onSpeed?(Double(speed.value)) }, for: [.valueChanged, .touchUpInside, .touchUpOutside, .touchCancel])
-        panel.addSubview(speed); exit.setTitle("退出自动阅读", for: .normal); exit.titleLabel?.font = .systemFont(ofSize: 14); exit.addAction(UIAction { [weak self] _ in self?.onExit?() }, for: .touchUpInside); panel.addSubview(exit)
-        for (label, text, leading) in [(slowLabel, "慢", true), (fastLabel, "快", false)] {
-            label.text = text; label.font = .systemFont(ofSize: 12); panel.addSubview(label); label.translatesAutoresizingMaskIntoConstraints = false
-            label.centerYAnchor.constraint(equalTo: speed.centerYAnchor).isActive = true
-            if leading { label.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 16).isActive = true }
-            else { label.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -16).isActive = true }
+        super.init(frame: frame)
+        panel.layer.cornerRadius = 24
+        panel.layer.cornerCurve = .continuous
+        panel.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        panel.clipsToBounds = true
+        panel.isHidden = true
+        addSubview(panel)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        mode.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            onMode?(mode.selectedSegmentIndex == 0 ? .paged : .scroll)
+        }, for: .valueChanged)
+        speed.minimumValue = 1; speed.maximumValue = 10
+        speed.accessibilityLabel = "自动阅读速度"
+        speed.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            onSpeed?(Double(speed.value))
+        }, for: .valueChanged)
+        slowLabel.text = "慢"; fastLabel.text = "快"
+        for label in [slowLabel, fastLabel] {
+            label.font = .systemFont(ofSize: 12, weight: .regular)
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        capsule.translatesAutoresizingMaskIntoConstraints = false; panel.translatesAutoresizingMaskIntoConstraints = false; mode.translatesAutoresizingMaskIntoConstraints = false; speed.translatesAutoresizingMaskIntoConstraints = false; exit.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([capsule.centerXAnchor.constraint(equalTo: centerXAnchor), capsule.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -16), capsule.heightAnchor.constraint(equalToConstant: 36), capsule.widthAnchor.constraint(equalToConstant: 156), panel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), panel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12), panel.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -8), panel.heightAnchor.constraint(equalToConstant: 180), mode.topAnchor.constraint(equalTo: panel.topAnchor, constant: 20), mode.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22), mode.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -22), speed.topAnchor.constraint(equalTo: mode.bottomAnchor, constant: 20), speed.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 48), speed.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -48), exit.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22), exit.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -22), exit.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -16), exit.heightAnchor.constraint(equalToConstant: 42)])
+        exit.setTitle("退出自动阅读", for: .normal)
+        exit.titleLabel?.font = .systemFont(ofSize: 15, weight: .regular)
+        exit.addAction(UIAction { [weak self] _ in self?.onExit?() }, for: .touchUpInside)
+        let speedRow = UIStackView(arrangedSubviews: [slowLabel, speed, fastLabel])
+        speedRow.alignment = .center
+        speedRow.spacing = 12
+        let rows = UIStackView(arrangedSubviews: [mode, speedRow, exit])
+        rows.axis = .vertical
+        rows.spacing = 16
+        panel.addSubview(rows)
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: leadingAnchor), panel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            panel.bottomAnchor.constraint(equalTo: bottomAnchor),
+            rows.leadingAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.leadingAnchor, constant: 22),
+            rows.trailingAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.trailingAnchor, constant: -22),
+            rows.topAnchor.constraint(equalTo: panel.topAnchor, constant: 16),
+            rows.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            exit.heightAnchor.constraint(equalToConstant: 42)
+        ])
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
     func showPanel(_ visible: Bool, animated: Bool = false) {
-        let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled
-        if visible == panelVisible {
-            if !shouldAnimate {
-                panel.layer.removeAllAnimations()
-                panel.transform = .identity
-                panel.isHidden = !visible
-                capsule.isHidden = visible
-            }
+        guard visible != panelVisible else { return }
+        panelVisible = visible
+        panel.isUserInteractionEnabled = visible
+        guard animated, !UIAccessibility.isReduceMotionEnabled else {
+            panel.layer.removeAllAnimations()
+            panel.transform = .identity
+            panel.isHidden = !visible
             return
         }
-        panelVisible = visible
-        panel.layer.removeAllAnimations()
+        let slide = CGAffineTransform(translationX: 0, y: max(panel.bounds.height, 220))
         if visible {
-            capsule.isHidden = true
+            if panel.isHidden { panel.transform = slide }
             panel.isHidden = false
-            if shouldAnimate {
-                panel.transform = CGAffineTransform(translationX: 0, y: 210)
-                UIView.animate(
-                    withDuration: 0.24,
-                    delay: 0,
-                    options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
-                ) {
-                    self.panel.transform = .identity
-                }
-            } else {
-                panel.transform = .identity
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                self.panel.transform = .identity
             }
         } else {
-            capsule.isHidden = false
-            if shouldAnimate, !panel.isHidden {
-                UIView.animate(
-                    withDuration: 0.20,
-                    delay: 0,
-                    options: [.curveEaseIn, .beginFromCurrentState]
-                ) {
-                    self.panel.transform = CGAffineTransform(translationX: 0, y: 210)
-                } completion: { [weak self] _ in
-                    guard let self, !self.panelVisible else { return }
-                    self.panel.isHidden = true
-                    self.panel.transform = .identity
-                }
-            } else {
+            UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+                self.panel.transform = slide
+            } completion: { [weak self] _ in
+                guard let self, !panelVisible else { return }
                 panel.isHidden = true
                 panel.transform = .identity
             }
         }
     }
-    func update(settings: NovelReadingSettings, surface: UIColor, ink: UIColor) {
-        let isNight = settings.theme == 6
+    func update(settings: NovelReadingSettings, palette: NovelReaderPalette) {
+        let ink = palette.inkColor, surface = palette.popupColor
         let secondaryInk = ink.withAlphaComponent(0.72)
         mode.selectedSegmentIndex = settings.autoReadMode == .paged ? 0 : 1
-        mode.overrideUserInterfaceStyle = isNight ? .dark : .light
-        mode.selectedSegmentTintColor = isNight ? ink : .white
+        mode.overrideUserInterfaceStyle = palette.isNight ? .dark : .light
+        mode.selectedSegmentTintColor = palette.isNight ? ink : .white
         mode.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14), .foregroundColor: secondaryInk], for: .normal)
-        mode.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14), .foregroundColor: isNight ? surface : ink], for: .selected)
+        mode.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14), .foregroundColor: palette.isNight ? surface : ink], for: .selected)
         if !speed.isTracking { speed.value = Float(settings.automaticSpeed) }
         slowLabel.textColor = secondaryInk
         fastLabel.textColor = secondaryInk
         speed.minimumTrackTintColor = ink
         speed.maximumTrackTintColor = ink.withAlphaComponent(0.20)
-        capsule.setTitleColor(ink, for: .normal)
         exit.setTitleColor(ink, for: .normal)
         panel.backgroundColor = surface
-        capsule.backgroundColor = surface
-        capsule.layer.borderColor = ink.withAlphaComponent(0.12).cgColor
+        hairline.backgroundColor = palette.hairlineColor
         tintColor = ink
     }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {

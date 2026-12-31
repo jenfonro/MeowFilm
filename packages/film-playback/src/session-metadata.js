@@ -128,6 +128,10 @@ export function createSessionMetadata({ runtime }) {
     if (provider === 'douban') session.metadata.doubanSlot = { kind, id: String(metadataIdValue) };
     const preferred = session.metadata.sources.find(item => item.provider === 'tmdb') ?? session.metadata.sources[0];
     session.metadata.playbackSourceId = preferred?.id ?? null;
+    if (session.entry.displayIdentity?.kind === 'metadata' && session.entry.displayIdentity.sourceId === row.id) {
+      session.entry.displayIdentity.state = 'ready';
+      session.entry.displayIdentity.error = null;
+    }
     return row;
   }
 
@@ -243,7 +247,7 @@ export function createSessionMetadata({ runtime }) {
     return display;
   }
 
-  async function discoverAssociations(session, selectMetadataDirectory) {
+  async function discoverAssociations(session) {
     const primary = session.metadata.sources[0];
     if (!primary) return;
     const token = {};
@@ -260,7 +264,6 @@ export function createSessionMetadata({ runtime }) {
       for (const item of rows) {
         installMetadataRow(session, item.provider, item.kind, item.metadataId, item.metadata, item.seasons);
       }
-      await selectMetadataDirectory(session);
       if (admitted()) runtime.publish(session);
     } catch (error) {
       if (admitted()) recordMetadataError(session, error, primary);
