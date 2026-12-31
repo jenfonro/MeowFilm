@@ -8,7 +8,7 @@ final class NovelClickAreaEditorView: UIView {
     var onClose: (() -> Void)?
     init(settings: NovelReadingSettings, surface: UIColor, ink: UIColor) {
         draft = settings; super.init(frame: .zero); backgroundColor = UIColor.black.withAlphaComponent(0.6)
-        let title = UILabel(); title.text = "点击区域设置"; title.textColor = .white; title.font = .systemFont(ofSize: 17)
+        let title = UILabel(); title.text = "操作设置"; title.textColor = .white; title.font = .systemFont(ofSize: 17)
         let close = UIButton(type: .system); close.setTitle("×", for: .normal); close.titleLabel?.font = .systemFont(ofSize: 28); close.tintColor = .white
         close.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
         let header = UIStackView(arrangedSubviews: [title, close]); header.backgroundColor = UIColor(white: 0.15, alpha: 0.8); header.layer.cornerRadius = 8

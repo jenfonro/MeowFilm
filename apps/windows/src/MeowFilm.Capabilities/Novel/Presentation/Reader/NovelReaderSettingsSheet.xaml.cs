@@ -1,3 +1,9 @@
+using System.Numerics;
+using Microsoft.UI.Composition;
+using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Windows.Foundation;
 using System.Globalization;
 using System.IO;
 using MeowFilm.Desktop;
@@ -22,6 +28,8 @@ public sealed partial class NovelReaderSettingsSheet : UserControl, IDesktopEsca
     private string panel = "main";
     private string pickerTitle = "";
     private bool subscribed, updating;
+    private CompositionScopedBatch? subPanelTransition;
+    private Control? subPanelTrigger;
     private NovelAppearance Value => module.Library.ReadingAppearance;
     internal string ActiveSubPanelName => panel == "main" ? "settings" : $"settings:{panel}";
 
@@ -31,15 +39,22 @@ public sealed partial class NovelReaderSettingsSheet : UserControl, IDesktopEsca
         updating = true;
         try { InitializeComponent(); }
         finally { updating = false; }
+        ElementCompositionPreview.SetIsTranslationEnabled(SubPanelOverlay, true);
         Loaded += Loaded_; Unloaded += Unloaded_; Present();
     }
     internal void SelectSubPanel(string value)
     {
         if (value is not ("main" or "font" or "background" or "spacing" or "more")) throw new ArgumentException("Unknown reader settings panel.", nameof(value));
-        panel = value; Present();
+        SetSubPanel(value, animate: false);
     }
     private void Loaded_(object s, RoutedEventArgs e) { if (subscribed) return; subscribed = true; module.Library.Changed += Changed_; Present(); }
-    private void Unloaded_(object s, RoutedEventArgs e) { if (!subscribed) return; subscribed = false; module.Library.Changed -= Changed_; }
+    private void Unloaded_(object s, RoutedEventArgs e)
+    {
+        if (!subscribed) return;
+        subscribed = false;
+        module.Library.Changed -= Changed_;
+        StopSubPanelTransition();
+    }
     private void Changed_(object? s, EventArgs e) { if (e is NovelLibraryChangeEventArgs { Appearance: false }) return; if (DispatcherQueue.HasThreadAccess) Present(); else _ = DispatcherQueue.TryEnqueue(Present); }
     private void Save(Func<NovelAppearance, NovelAppearance> update, bool debounce = false)
     {
@@ -61,7 +76,8 @@ public sealed partial class NovelReaderSettingsSheet : UserControl, IDesktopEsca
             var cellColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.ButtonFace) : NovelTextStyle.PanelCellColor(a);
             var selectedColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.Highlight) : NovelTextStyle.PanelSelectedCellColor(a);
             var selectedForeground = highContrast ? SystemAppearance.GetElementColor(UIElementType.HighlightText) : NovelTextStyle.PanelForeground(a);
-            RootCard.Background = B(panelColor); RootCard.BorderBrush = B(panelBorder);
+            RootCard.Background = SubPanelOverlay.Background = B(panelColor);
+            SheetHairline.Background = B(highContrast ? fgColor : NovelTextStyle.HairlineColor(a));
             var fg = B(fgColor); var muted = B(mutedColor); var cell = B(cellColor); var border = B(panelBorder);
             ((SolidColorBrush)Resources["ReaderForeground"]).Color = fgColor;
             ((SolidColorBrush)Resources["ReaderMuted"]).Color = mutedColor;
@@ -83,15 +99,11 @@ public sealed partial class NovelReaderSettingsSheet : UserControl, IDesktopEsca
             Brightness.Resources["SliderThumbBackground"] = thumbBrush;
             Brightness.Resources["SliderThumbBackgroundPointerOver"] = thumbBrush;
             Brightness.Resources["SliderThumbBackgroundPressed"] = thumbBrush;
-            foreach (var e in new FrameworkElement[] { MainPanel, FontPanel, BackgroundPanel, SpacingPanel, MorePanel, PickerPanel }) e.Visibility = Visibility.Collapsed;
-            var active = panel switch { "font" => FontPanel, "background" => BackgroundPanel, "spacing" => SpacingPanel, "more" => MorePanel, "picker" => PickerPanel, _ => MainPanel }; active.Visibility = Visibility.Visible;
-            SubHeader.Visibility = panel == "main" ? Visibility.Collapsed : Visibility.Visible;
-            TitleText.Text = panel switch { "font" => "字体设置", "background" => "背景设置", "spacing" => "间距设置", "more" => "更多设置", "picker" => pickerTitle, _ => "阅读设置" };
             MainFontSize.Text = a.FontSize.ToString("0.#", CultureInfo.InvariantCulture); Brightness.Value = Math.Clamp(Math.Round(a.Brightness * 100), 30, 100);
             FontSizeValue.Text = a.FontSize.ToString("0.#", CultureInfo.InvariantCulture); FontWeightValue.Text = a.FontWeight.ToString(CultureInfo.InvariantCulture);
             LineHeightValue.Text = a.LineHeight.ToString("0.#", CultureInfo.InvariantCulture); ParagraphSpacingValue.Text = a.ParagraphSpacing.ToString("0.#", CultureInfo.InvariantCulture);
             MarginValue.Text = a.Margin.ToString("0.#", CultureInfo.InvariantCulture); TopMarginValue.Text = a.TopMargin.ToString("0.#", CultureInfo.InvariantCulture); BottomMarginValue.Text = a.BottomMargin.ToString("0.#", CultureInfo.InvariantCulture); ContentWidthValue.Text = a.ContentWidth.ToString("0.#", CultureInfo.InvariantCulture); AnimateMsValue.Text = a.AnimateMs.ToString("0.#", CultureInfo.InvariantCulture);
-            ConversionLabel.Text = a.Conversion switch { "simplified" => "简体", "traditional" => "繁体", _ => "原文" }; ClickModeLabel.Text = a.ClickAreaMode == "nine-grid" ? "九宫格" : "三段式"; ClickEditorLabel.Text = ClickModeLabel.Text;
+            ConversionLabel.Text = a.Conversion switch { "simplified" => "简体", "traditional" => "繁体", _ => "原文" }; ClickModeLabel.Text = a.ClickAreaMode == "nine-grid" ? "九宫格" : "三段式";
             BlankBackground.Background = B(NovelTextStyle.BodyColor(a)); BlankBackground.BorderBrush = B(a.BackgroundImage is null ? NovelTextStyle.PanelMutedForeground(a) : panelBorder);
             for (int i=0;i<NovelAppearance.Themes.Length;i++) { var t=NovelAppearance.Themes[i]; ((Button)FindName($"Theme{i}")!).Background=B(NovelTextStyle.Color(t.Paper)); ThemeCheck(i, a.Theme == i); }
             var activePillColor = highContrast ? selectedColor : NovelTextStyle.IsDark(a) ? Windows.UI.Color.FromArgb(255, 0x3A, 0x3E, 0x45) : Windows.UI.Color.FromArgb(255, 0xFF, 0xFA, 0xEE);
@@ -128,8 +140,116 @@ public sealed partial class NovelReaderSettingsSheet : UserControl, IDesktopEsca
     }
     private void ThemeCheck(int i, bool selected) => ((DesktopIcon)FindName($"ThemeCheck{i}")!).Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
     private void Mode(int i, string mode) => ((Button)FindName($"Mode{i}")!).Background = B(NovelTextStyle.PanelSelectedCellColor(Value));
-    private void Panel_Click(object s, RoutedEventArgs e) { panel = (string)((FrameworkElement)s).Tag; Present(); }
-    private void Back_Click(object s, RoutedEventArgs e) { panel = panel == "picker" ? "more" : "main"; Present(); }
+    private void Panel_Click(object s, RoutedEventArgs e)
+    {
+        subPanelTrigger = (Control)s;
+        SetSubPanel((string)subPanelTrigger.Tag);
+    }
+
+    private void Back_Click(object s, RoutedEventArgs e) => TryHandleEscape();
+
+    private void SheetContent_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        SheetContentClip.Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height);
+
+    private void SetSubPanel(string next, bool animate = true)
+    {
+        if (next == panel) return;
+        bool entering = panel == "main", leaving = next == "main";
+        StopSubPanelTransition();
+        bool slide = animate && (entering || leaving) && IsLoaded && SystemAppearance.AnimationsEnabled;
+        panel = next;
+        if (!leaving)
+        {
+            SetSubPanelContent();
+            MainScroll.IsEnabled = false;
+            MainPanel.IsHitTestVisible = false;
+            AutomationProperties.SetAccessibilityView(MainPanel, AccessibilityView.Raw);
+            SubPanelOverlay.Visibility = Visibility.Visible;
+            SubPanelOverlay.IsHitTestVisible = true;
+            BackButton.IsEnabled = true;
+            if (entering) BackButton.Focus(FocusState.Programmatic);
+            if (slide)
+            {
+                SubPanelOverlay.Opacity = 0;
+                SubPanelOverlay.LayoutUpdated += BeginSubPanelEntry;
+            }
+            else MainScroll.Visibility = Visibility.Collapsed;
+        }
+        else if (slide)
+        {
+            MainScroll.Visibility = Visibility.Visible;
+            BackButton.IsEnabled = false;
+            SubPanelOverlay.IsHitTestVisible = false;
+            AnimateSubPanel(leaving: true);
+        }
+        else RestoreMainPanel();
+    }
+
+    private void SetSubPanelContent()
+    {
+        FontPanel.Visibility = panel == "font" ? Visibility.Visible : Visibility.Collapsed;
+        BackgroundPanel.Visibility = panel == "background" ? Visibility.Visible : Visibility.Collapsed;
+        SpacingPanel.Visibility = panel == "spacing" ? Visibility.Visible : Visibility.Collapsed;
+        MorePanel.Visibility = panel == "more" ? Visibility.Visible : Visibility.Collapsed;
+        PickerPanel.Visibility = panel == "picker" ? Visibility.Visible : Visibility.Collapsed;
+        TitleText.Text = panel switch
+        {
+            "font" => "字体设置", "background" => "背景设置", "spacing" => "间距设置",
+            "more" => "更多设置", "picker" => pickerTitle, _ => "阅读设置"
+        };
+        SubPanelScroll.ChangeView(null, 0, null, true);
+    }
+
+    private void BeginSubPanelEntry(object? sender, object e)
+    {
+        SubPanelOverlay.LayoutUpdated -= BeginSubPanelEntry;
+        AnimateSubPanel(leaving: false);
+        SubPanelOverlay.Opacity = 1;
+    }
+
+    private void AnimateSubPanel(bool leaving)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(SubPanelOverlay);
+        var compositor = visual.Compositor;
+        var distance = new Vector3(0, (float)SubPanelOverlay.ActualHeight, 0);
+        var animation = compositor.CreateVector3KeyFrameAnimation();
+        animation.Duration = TimeSpan.FromMilliseconds(220);
+        animation.InsertKeyFrame(0, leaving ? Vector3.Zero : distance);
+        animation.InsertKeyFrame(1, leaving ? distance : Vector3.Zero,
+            compositor.CreateCubicBezierEasingFunction(new(.2f, 0), new(0, 1)));
+        var batch = subPanelTransition = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!ReferenceEquals(subPanelTransition, batch)) return;
+            if (leaving) RestoreMainPanel();
+            else MainScroll.Visibility = Visibility.Collapsed;
+            StopSubPanelTransition();
+        });
+        visual.StartAnimation("Translation", animation);
+        batch.End();
+    }
+
+    private void StopSubPanelTransition()
+    {
+        SubPanelOverlay.LayoutUpdated -= BeginSubPanelEntry;
+        subPanelTransition?.Dispose();
+        subPanelTransition = null;
+        var visual = ElementCompositionPreview.GetElementVisual(SubPanelOverlay);
+        visual.StopAnimation("Translation");
+        visual.Properties.InsertVector3("Translation", Vector3.Zero);
+        SubPanelOverlay.Opacity = 1;
+    }
+
+    private void RestoreMainPanel()
+    {
+        SubPanelOverlay.Visibility = Visibility.Collapsed;
+        MainScroll.Visibility = Visibility.Visible;
+        MainScroll.IsEnabled = true;
+        MainPanel.IsHitTestVisible = true;
+        AutomationProperties.SetAccessibilityView(MainPanel, AccessibilityView.Content);
+        subPanelTrigger?.Focus(FocusState.Programmatic);
+        subPanelTrigger = null;
+    }
     private void Brightness_ValueChanged(object s, RangeBaseValueChangedEventArgs e) { if (!updating && IsLoaded) Save(a => a with { Brightness = Math.Clamp(e.NewValue / 100, .3, 1) }, true); }
     private void Mode_Click(object s, RoutedEventArgs e) => Save(a => a with { Mode = (string)((FrameworkElement)s).Tag });
     private void Font_Click(object s, RoutedEventArgs e) { var i = int.Parse((string)((FrameworkElement)s).Tag); Save(a => a with { FontFamily = new[]{"Microsoft YaHei UI","SimHei","KaiTi","SimSun","FangSong"}[i] }); }
@@ -174,19 +294,18 @@ public sealed partial class NovelReaderSettingsSheet : UserControl, IDesktopEsca
                 b.Tag = (choices[i].Key, apply);
             }
         }
-        panel = "picker";
-        Present();
+        SetSubPanel("picker");
         if (choices.Length > 0) Choice0.Focus(FocusState.Programmatic);
     }
     private TextBlock ChoiceLabel(int i)=>(TextBlock)FindName($"ChoiceLabel{i}")!; private DesktopIcon ChoiceCheck(int i)=>(DesktopIcon)FindName($"ChoiceCheck{i}")!;
-    private void Choice_Click(object s,RoutedEventArgs e){var t=((FrameworkElement)s).Tag; if(t is ValueTuple<string,Action<string>> x){panel="more";Present();x.Item2(x.Item1);}}
+    private void Choice_Click(object s,RoutedEventArgs e){var t=((FrameworkElement)s).Tag; if(t is ValueTuple<string,Action<string>> x){SetSubPanel("more");x.Item2(x.Item1);}}
     private void ColorFlyout_Closed(object s, object e) { }
     private void BackgroundColor_Changed(Microsoft.UI.Xaml.Controls.ColorPicker s, ColorChangedEventArgs e) { if (updating) return; if(s.Tag is not string key)return; Save(a=>key switch{"Stage"=>a with{StageColor=$"#{e.NewColor.R:X2}{e.NewColor.G:X2}{e.NewColor.B:X2}"},"Paper"=>a with{Background=$"#{e.NewColor.R:X2}{e.NewColor.G:X2}{e.NewColor.B:X2}"},"Popup"=>a with{PopupColor=$"#{e.NewColor.R:X2}{e.NewColor.G:X2}{e.NewColor.B:X2}"},_=>a},true); }
     private async void Upload_Click(object s,RoutedEventArgs e){try{var path=await NovelPresentation.OpenFileAsync(this,".png",".jpg",".jpeg",".webp");if(path is null)return;const long max=16*1024*1024;if(new FileInfo(path).Length>max)throw new InvalidDataException("IMAGE_TOO_LARGE");await using var stream=File.OpenRead(path);using var ms=new MemoryStream();await stream.CopyToAsync(ms);var pixels=SafeImageDecoder.Decode(ms.ToArray(),2048,2048);using var bitmap=new SKBitmap(pixels.Width,pixels.Height,SKColorType.Bgra8888,SKAlphaType.Premul);System.Runtime.InteropServices.Marshal.Copy(pixels.Pixels,0,bitmap.GetPixels(),pixels.Pixels.Length);using var image=SKImage.FromBitmap(bitmap);using var output=image.Encode(SKEncodedImageFormat.Jpeg,90);Save(a=>a with{BackgroundImage=output.ToArray()});}catch(Exception ex){NoticeOutlet.Post(this,ex is InvalidDataException?ex.Message:"图片上传失败，请重试");}}
     public bool TryHandleEscape()
     {
-        if (panel == "picker") { panel = "more"; Present(); return true; }
-        if (panel != "main") { panel = "main"; Present(); return true; }
+        if (panel == "picker") { SetSubPanel("more"); BackButton.Focus(FocusState.Programmatic); return true; }
+        if (panel != "main") { SetSubPanel("main"); return true; }
         return false;
     }
 }

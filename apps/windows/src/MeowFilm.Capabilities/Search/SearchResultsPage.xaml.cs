@@ -16,6 +16,10 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     private readonly SearchResultsPage page;
     public SearchResultsPage Page => page;
 
+    private int novelColumns = 1;
+    private readonly HashSet<GridViewItem> animatedNovelContainers = [];
+    private Dictionary<string, int> lastNovelIndexById = new(StringComparer.Ordinal);
+    private bool novelReorderPending;
     private int filmColumns = 1;
     private bool filmLoadingMore, novelLoadingMore, suppressFilmSentinel, suppressNovelSentinel;
     private static readonly Vector2 FilmReorderEasingControlPoint1 = new(0.2f, 0f);
@@ -45,12 +49,17 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             page.PropertyChanged += PageChanged;
             AttachFilmCards();
             FilmItems.BeforeMeasureWidth = ApplyFilmCardMetrics;
+            page.NovelCards.CollectionChanged += NovelCards_CollectionChanged;
+            SnapshotNovelIndices();
             if (page.Novel is not null) PublishNovel();
         };
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
             page.PropertyChanged -= PageChanged;
+            page.NovelCards.CollectionChanged -= NovelCards_CollectionChanged;
+            ClearNovelAnimations();
+            lastNovelIndexById.Clear();
             if (observedFilmCards is not null) observedFilmCards.CollectionChanged -= FilmCards_CollectionChanged;
             observedFilmCards = null;
             FilmItems.LayoutUpdated -= OnFilmReorderLayoutUpdated;
@@ -114,6 +123,12 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         double height = CatalogCard.MeasureHeight(Math.Max(0, pitch - gap), true, scale, NovelBooks.UseLayoutRounding) + gap;
         double outerPadding = Math.Max(40d, Math.Floor((availableWidth - columns * pitch + gap) / 2d));
         NovelBooks.Padding = new Thickness(outerPadding, 0, outerPadding, 16);
+        if (novelColumns != columns || panel.ItemWidth != pitch || panel.ItemHeight != height)
+        {
+            novelColumns = columns;
+            ClearNovelAnimations();
+            SnapshotNovelIndices();
+        }
         if (panel.ItemWidth != pitch) panel.ItemWidth = pitch;
         if (panel.ItemHeight != height) panel.ItemHeight = height;
     }
@@ -259,6 +274,89 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
             ResetAnimatedFilmContainer(container);
     }
 
+    private void SnapshotNovelIndices()
+    {
+        var next = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int index = 0; index < page.NovelCards.Count; index++)
+            next[page.NovelCards[index].DisplayKey] = index;
+        lastNovelIndexById = next;
+    }
+
+    private void ClearNovelAnimations()
+    {
+        NovelBooks.LayoutUpdated -= OnNovelReorderLayoutUpdated;
+        novelReorderPending = false;
+        foreach (var container in animatedNovelContainers)
+            ResetNovelTranslation(container);
+        animatedNovelContainers.Clear();
+    }
+
+    private void ResetAnimatedNovelContainer(GridViewItem container)
+    {
+        if (animatedNovelContainers.Remove(container)) ResetNovelTranslation(container);
+    }
+
+    private static void ResetNovelTranslation(GridViewItem container)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(container);
+        visual.StopAnimation("Translation");
+        visual.Properties.InsertVector3("Translation", Vector3.Zero);
+    }
+
+    private void NovelCards_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
+    {
+        if (!IsLoaded || NovelBody.Visibility != Visibility.Visible || !DesktopVisual.CanAnimate(NovelBooks) ||
+            lastNovelIndexById.Count == 0 || novelColumns <= 0 ||
+            NovelBooks.ItemsPanelRoot is not ItemsWrapGrid { ItemWidth: > 0, ItemHeight: > 0 })
+        {
+            SnapshotNovelIndices();
+            return;
+        }
+        if (novelReorderPending) return;
+        novelReorderPending = true;
+        NovelBooks.LayoutUpdated += OnNovelReorderLayoutUpdated;
+    }
+
+    private void OnNovelReorderLayoutUpdated(object? sender, object e)
+    {
+        NovelBooks.LayoutUpdated -= OnNovelReorderLayoutUpdated;
+        novelReorderPending = false;
+        if (NovelBooks.ItemsPanelRoot is ItemsWrapGrid panel && novelColumns > 0 && NovelScroll is { } scroll)
+        {
+            var cards = page.NovelCards;
+            var previous = lastNovelIndexById;
+            int firstVisible = Math.Max(0, (int)Math.Floor(scroll.VerticalOffset / panel.ItemHeight) * novelColumns);
+            int lastVisible = Math.Min(cards.Count - 1, (int)Math.Ceiling((scroll.VerticalOffset + scroll.ViewportHeight) / panel.ItemHeight) * novelColumns - 1);
+            for (int index = firstVisible; index <= lastVisible; index++)
+            {
+                string id = cards[index].DisplayKey;
+                if (!previous.TryGetValue(id, out int oldIndex) || oldIndex == index) continue;
+                if (NovelBooks.ContainerFromIndex(index) is not GridViewItem container) continue;
+                float dx = (oldIndex % novelColumns - index % novelColumns) * (float)panel.ItemWidth;
+                float dy = (oldIndex / novelColumns - index / novelColumns) * (float)panel.ItemHeight;
+                if (Math.Abs(dx) < .5 && Math.Abs(dy) < .5) continue;
+                ElementCompositionPreview.SetIsTranslationEnabled(container, true);
+                var visual = ElementCompositionPreview.GetElementVisual(container);
+                visual.StopAnimation("Translation");
+                visual.Properties.InsertVector3("Translation", Vector3.Zero);
+                var animation = visual.Compositor.CreateVector3KeyFrameAnimation();
+                animation.Duration = TimeSpan.FromMilliseconds(260);
+                var easing = visual.Compositor.CreateCubicBezierEasingFunction(FilmReorderEasingControlPoint1, FilmReorderEasingControlPoint2);
+                animation.InsertKeyFrame(0f, new Vector3(dx, dy, 0f));
+                animation.InsertKeyFrame(1f, Vector3.Zero, easing);
+                visual.StartAnimation("Translation", animation);
+                animatedNovelContainers.Add(container);
+            }
+        }
+        SnapshotNovelIndices();
+    }
+
+    private void NovelBooks_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.InRecycleQueue && args.ItemContainer is GridViewItem container)
+            ResetAnimatedNovelContainer(container);
+    }
+
     internal void Present()
     {
         bool film = page.SelectedTab == "film";
@@ -270,6 +368,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         MusicHost.Visibility = film || novel ? Visibility.Collapsed : Visibility.Visible;
         FilmBody.Visibility = film ? Visibility.Visible : Visibility.Collapsed;
         FilmTools.Visibility = film || novel ? Visibility.Visible : Visibility.Collapsed;
+        if (!novel && NovelBody.Visibility == Visibility.Visible) ClearNovelAnimations();
         NovelBody.Visibility = novel ? Visibility.Visible : Visibility.Collapsed;
         if (page.Novel is { } module)
         {

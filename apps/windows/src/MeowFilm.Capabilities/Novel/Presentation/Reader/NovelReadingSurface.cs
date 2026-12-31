@@ -23,8 +23,8 @@ namespace MeowFilm.Capabilities;
 /// <summary>Native paragraph/UTF-16 layout supporting multi-chapter continuous scroll and cross-chapter/intro paging.</summary>
 public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisposable
 {
-    private const double BaseHorizontalGutter = 28, BaseTopPadding = 44, BaseBottomPadding = 30,
-        ChapterTitleTopSpacing = 12, ChapterTitleBottomSpacing = 26,
+    private const double BaseHorizontalGutter = 20, BaseTopPadding = 44, BaseBottomPadding = 42,
+        ChapterTitleTopSpacing = 12, ChapterTitleBottomSpacing = 22,
         ScrollPreloadBottomThreshold = 240, AutoScrollPreloadBottomThreshold = 480,
         TopPullTriggerDistance = 88, TopPullMaxDistance = 140, TopPullDamping = 0.65,
         StreamFooterHeight = 52;
@@ -162,6 +162,10 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
     internal bool IsAutoScrolling { get; set; }
 
     public event EventHandler? PositionChanged;
+    internal event Action? BackgroundChanged;
+    internal CanvasBitmap? PaperBackgroundBitmap => backgroundImage;
+    internal Microsoft.UI.Xaml.Media.ImageSource? PaperBackgroundSource { get; private set; }
+
     public event EventHandler? LayoutCompleted;
     public event EventHandler? ControlsRequested;
     public event EventHandler? TransientMotionInteracted;
@@ -201,7 +205,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             if (IsLoaded) return;
             StopRendering(); frameClock.Stop();
             DetachRoot(); ReleaseAllImages();
-            backgroundRequest?.Cancel(); backgroundRequest = null; backgroundImage?.Dispose(); backgroundImage = null;
+            backgroundRequest?.Cancel(); backgroundRequest = null; ClearBackground();
         };
         contrastObservation = DesktopTheme.Observe(this, () => { if (!disposed && !resourcesPaused) Reflow(); });
         SystemAppearance.Changed += HighContrastChanged;
@@ -313,8 +317,9 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         bool streamChanged = displayedStreamSignature != streamSignature;
         bool chapterChanged = sourceChanged || displayedIntroStage != value.IntroStage || displayedChapterUrl != chapterUrl;
         bool contentChanged = chapterChanged || (!value.IntroStage && !ReferenceEquals(displayedBlocks, value.Blocks));
-        bool appearanceChanged = appearance != normalized;
+        bool appearanceChanged = HasLayoutOrVisualDifference(appearance, normalized);
 
+        if (!appearanceChanged) appearance = normalized;
         session = value;
 
         if (suppressSelfSessionPresent && !sourceChanged && !appearanceChanged)
@@ -405,6 +410,15 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             ScrollOffsetChanged?.Invoke(offset, IntroSegmentHeight);
         }
     }
+
+    private static bool HasLayoutOrVisualDifference(NovelAppearance a, NovelAppearance b) =>
+        a.Mode != b.Mode || a.FontSize != b.FontSize || a.FontFamily != b.FontFamily ||
+        a.FontWeight != b.FontWeight || a.LineHeight != b.LineHeight ||
+        a.ParagraphSpacing != b.ParagraphSpacing || a.Margin != b.Margin ||
+        a.TopMargin != b.TopMargin || a.BottomMargin != b.BottomMargin ||
+        a.ContentWidth != b.ContentWidth || a.Theme != b.Theme || a.Background != b.Background ||
+        a.Foreground != b.Foreground || !ReferenceEquals(a.BackgroundImage, b.BackgroundImage) ||
+        a.AnimateMs != b.AnimateMs || a.Conversion != b.Conversion;
 
     internal void PrepareIntroNextPreview(NovelBookSession value, NovelAppearance settings)
     {
@@ -982,8 +996,8 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             LineSpacingBaseline = (float)(size * (appearance.LineHeight - 1) / 2 + size * .8)
         };
 
-        using var titleFormat = CreateFormat(appearance.FontFamily, Math.Max(24, appearance.FontSize + 6));
-        titleFormat.HorizontalAlignment = CanvasHorizontalAlignment.Center;
+        using var titleFormat = CreateFormat(appearance.FontFamily, Math.Max(22, appearance.FontSize + 5));
+        titleFormat.HorizontalAlignment = CanvasHorizontalAlignment.Left;
         using var bodyFormat = CreateFormat(appearance.FontFamily, appearance.FontSize);
 
         var streamItems = BuildStreamItemsForLayout();
@@ -1318,11 +1332,14 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
 
     private void DrawPage(CanvasDrawingSession context)
     {
-        var bounds = new Rect(0, 0, ActualWidth, drawHeight);
-        context.FillRectangle(bounds, background);
-        if (backgroundImage is not null && !highContrast) context.DrawImage(backgroundImage, bounds);
-        double x = (ActualWidth - textWidth) / 2;
         bool scroll = appearance.Mode == "scroll";
+        if (!scroll)
+        {
+            var bounds = new Rect(0, 0, ActualWidth, drawHeight);
+            context.FillRectangle(bounds, background);
+            if (backgroundImage is not null && !highContrast) context.DrawImage(backgroundImage, bounds);
+        }
+        double x = (ActualWidth - textWidth) / 2;
         double topClip = scroll ? 0 : PadTop;
         double bottomClip = scroll ? 0 : PadBottom;
         double start = drawOffset + topClip;
@@ -1536,12 +1553,21 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         batch.End();
     }
 
+    private void ClearBackground()
+    {
+        if (backgroundImage is null) return;
+        backgroundImage.Dispose();
+        backgroundImage = null;
+        PaperBackgroundSource = null;
+        BackgroundChanged?.Invoke();
+    }
+
     private void LoadBackground()
     {
         if (!ReferenceEquals(backgroundBytes, appearance.BackgroundImage))
         {
             backgroundBytes = appearance.BackgroundImage;
-            backgroundRequest?.Cancel(); backgroundRequest = null; backgroundImage?.Dispose(); backgroundImage = null;
+            backgroundRequest?.Cancel(); backgroundRequest = null; ClearBackground();
         }
         if (backgroundImage is not null || backgroundRequest is not null) return;
         if (appearance.BackgroundImage is null || !DesktopVisual.IsVisible(this) || resourcesPaused || disposed) return;
@@ -1555,7 +1581,13 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                 await sources.VisualAsync(async ct =>
                 {
                     var bitmap = await Task.Run(() => ReaderImagePixels.Decode(bytes, 0), ct); ct.ThrowIfCancellationRequested();
-                    if (ReferenceEquals(owner, backgroundRequest)) { backgroundImage?.Dispose(); backgroundImage = bitmap.CreateBitmap(device); InvalidateVisual(); }
+                    if (ReferenceEquals(owner, backgroundRequest))
+                    {
+                        backgroundImage = bitmap.CreateBitmap(device);
+                        PaperBackgroundSource = bitmap.CreateSource();
+                        BackgroundChanged?.Invoke();
+                        if (appearance.Mode != "scroll") InvalidateVisual();
+                    }
                 }, owner.Token);
             }
             catch (OperationCanceledException) { }
@@ -1687,7 +1719,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
 
     public async Task DrainImagesAsync()
     {
-        resourcesPaused = true; ClearFrame(); backgroundRequest?.Cancel(); backgroundRequest = null; backgroundImage?.Dispose(); backgroundImage = null; ReleaseAllImages();
+        resourcesPaused = true; ClearFrame(); backgroundRequest?.Cancel(); backgroundRequest = null; ClearBackground(); ReleaseAllImages();
         await Task.WhenAll(releasing.Concat(backgrounds).ToArray());
     }
 
@@ -2204,6 +2236,6 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         SystemAppearance.Changed -= HighContrastChanged;
         contrastObservation.Dispose();
         backgroundRequest?.Cancel(); ReleaseAllImages();
-        foreach (var layout in layouts) layout.Dispose(); layouts.Clear(); rows.Clear(); segments.Clear(); chapterPages.Clear(); backgroundImage?.Dispose(); backgroundImage = null;
+        foreach (var layout in layouts) layout.Dispose(); layouts.Clear(); rows.Clear(); segments.Clear(); chapterPages.Clear(); ClearBackground();
     }
 }

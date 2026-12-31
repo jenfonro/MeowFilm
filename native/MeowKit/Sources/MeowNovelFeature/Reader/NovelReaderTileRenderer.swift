@@ -19,10 +19,12 @@ final class NovelReaderTileRenderer {
     private var tiles: [TileSlot] = []
     private var rasterizedTiles: [Int: CGImage] = [:]
     private var rasterSource: NovelReaderRasterPayload?
+    private var renderedInk: CGColor?
     private var tileWindow: (first: Int, size: CGSize)?
 
     func invalidate() {
         rasterSource = nil
+        renderedInk = nil
         rasterizedTiles.removeAll()
         tileWindow = nil
         for slot in tiles.indices {
@@ -33,6 +35,9 @@ final class NovelReaderTileRenderer {
     }
 
     func update(in scroll: UIScrollView, sections: [NovelReaderScrollSection], offsetY: CGFloat, ink: UIColor) {
+        let currentInk = ink.cgColor
+        if let renderedInk, renderedInk != currentInk { invalidate() }
+        renderedInk = currentInk
         guard !sections.isEmpty else {
             invalidate()
             return

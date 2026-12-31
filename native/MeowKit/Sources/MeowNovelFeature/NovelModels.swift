@@ -343,13 +343,13 @@ public enum NovelClickZoneAction: String, Codable, CaseIterable, Sendable {
 
 public struct NovelReadingSettings: Codable, Equatable, Sendable {
     public var mode: NovelReadingMode = .slide
-    public var fontSize: Double = 18
+    public var fontSize: Double = 20
     public var fontWeight: Int = 400
     public var brightness: Int = 100
     public var bodyColor: String = ""
     public var popupColor: String = ""
-    public var topMargin: Double = 12
-    public var bottomMargin: Double = 12
+    public var topMargin: Double = 8
+    public var bottomMargin: Double = 8
     public var animateDurationMs: Int = 220
     public var autoReadMode: NovelAutoReadMode = .scroll
     public var clickAreaMode: NovelClickAreaMode = .threeZone
@@ -357,9 +357,9 @@ public struct NovelReadingSettings: Codable, Equatable, Sendable {
     public var nineGridActions: [NovelClickZoneAction] = [.prev, .prev, .next, .prev, .menu, .next, .prev, .next, .next]
     public var fontName: String = ""
     /// Line-height multiplier shared with the Windows reader.
-    public var lineSpacing: Double = 1.8
-    public var paragraphSpacing: Double = 16
-    public var margin: Double = 22
+    public var lineSpacing: Double = 1.75
+    public var paragraphSpacing: Double = 14
+    public var margin: Double = 20
     public var contentWidth: Double = 680
     public var conversion: String = "none"
     public var theme: Int = 0

@@ -11,6 +11,8 @@ final class NovelReaderChromeOverlayView: UIView {
     let catalog = UIButton(type: .system), automatic = UIButton(type: .system), settings = UIButton(type: .system)
     let bottomBar = UIView()
     let topBar = UIView()
+    private lazy var topHairline = addNovelReaderHairline(to: topBar, atTop: false)
+    private lazy var bottomHairline = addNovelReaderHairline(to: bottomBar)
     private let header = UIStackView()
     private let chapterRow = UIStackView()
     private let tabsRow = UIStackView()
@@ -168,7 +170,10 @@ final class NovelReaderChromeOverlayView: UIView {
         }
         return nil
     }
-    func update(intro inIntro: Bool, retained: Bool, nightMode: Bool, hasBottomSheet: Bool, showIntroBack: Bool, surface: UIColor, ink: UIColor) {
+    func update(intro inIntro: Bool, retained: Bool, hasBottomSheet: Bool, showIntroBack: Bool, palette: NovelReaderPalette) {
+        let nightMode = palette.isNight, surface = palette.popupColor, ink = palette.inkColor
+        topHairline.backgroundColor = palette.hairlineColor
+        bottomHairline.backgroundColor = palette.hairlineColor
         isCollapsedForBottomSheet = hasBottomSheet
         chapterRow.isHidden = hasBottomSheet || inIntro
         sides.isHidden = !isPresented || hasBottomSheet
@@ -196,15 +201,15 @@ final class NovelReaderChromeOverlayView: UIView {
         shelf.backgroundColor = .clear
         source.configuration?.baseForegroundColor = ink
         source.backgroundColor = .clear
-        let sideBorder = ink.withAlphaComponent(0.15).cgColor
+        let sideBorder = palette.sideButtonBorder.cgColor
         let sideShadow: Float = nightMode ? 0.28 : 0.08
         for button in [intro, chapterTop, chapterBottom, refresh, night] {
-            button.backgroundColor = surface
+            button.backgroundColor = palette.sideButtonBackground
             button.layer.borderColor = sideBorder
             button.layer.shadowOpacity = sideShadow
         }
         introBackButton.tintColor = ink
-        introBackButton.backgroundColor = surface
+        introBackButton.backgroundColor = palette.sideButtonBackground
         introBackButton.layer.borderColor = sideBorder
         introBackButton.layer.shadowOpacity = sideShadow
         for button in [catalog, automatic, settings] { button.configuration?.baseForegroundColor = ink }
