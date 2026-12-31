@@ -57,7 +57,7 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 
 | `owner_revisions.owner` | 关系 | App 中的写入所有权 |
 | --- | --- | --- |
-| `app.cache` | `app_cache_settings` | 原生通用「缓存控制 / 缓存管理」写入图片与影视视频容量上限（`image_cache_limit_mb` 默认 `0` 且 `0` 为不限制；`film_video_cache_limit_mb` 默认 `1024` 且 `0` 为关闭视频硬盘缓存），带 `owner_revisions('app.cache')` CAS |
+| `app.cache` | `app_cache_settings` | 原生通用「缓存控制 / 缓存管理」写入图片与影视视频容量上限（`image_cache_limit_mb` 默认 `0` 且 `0` 为不限制；`film_video_cache_limit_mb` 默认 `1024` 且 `0` 为关闭视频硬盘缓存；`film_video_memory_buffer_mb` 为可空整数 `32..4096`，`NULL` 表示平台默认（Windows `512 MB`、iOS `256 MB`），硬盘缓存关闭时生效且导出省略 `NULL`），带 `owner_revisions('app.cache')` CAS |
 | `cat.sources` | `cat_settings`、`cat_providers`、`cat_mappings`、`cat_mapping_aliases`、`cat_scripts` | App 由原生写入来源意图；Node 直读并与 `cat_installations` 安装事实合并，安装事实归 `cat.native` |
 | `pan.accounts` | `pan_accounts` | 原生手动保存／清空；Node 扫码及刷新凭据按账号与行 revision CAS 回写 |
 | `tmdb` | `tmdb_settings` | 原生写入，Node 直读 |

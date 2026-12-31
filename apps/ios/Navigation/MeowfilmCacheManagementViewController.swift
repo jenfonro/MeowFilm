@@ -34,6 +34,11 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
             self?.render()
         }
         observeDistinct(
+            assembly.cachePreferences.$filmVideoMemoryBufferMb.dropFirst().eraseToAnyPublisher(),
+            immediateOnMain: false,
+            whenVisible: true
+        ) { [weak self] _ in self?.render() }
+        observeDistinct(
             assembly.cachePreferences.$filmVideoCacheStoredBytes.dropFirst().eraseToAnyPublisher(),
             immediateOnMain: false,
             whenVisible: true
@@ -82,10 +87,17 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
         let videoOptions = AppCachePreferencesStore.filmVideoPresetMegabytes.map { mb in
             PageMenuItem(title: AppCachePreferencesStore.filmVideoDisplayTitle(for: mb), id: "filmVideoLimit.\(mb)", isSelected: mb == videoLimit) { [weak self] in self?.saveFilmVideoCacheLimitMb(mb) }
         }
+        let memoryMb = assembly.cachePreferences.filmVideoMemoryBufferMb
+        let memoryOptions = AppCachePreferencesStore.filmVideoMemoryBufferPresetMegabytes + (AppCachePreferencesStore.filmVideoMemoryBufferPresetMegabytes.contains(memoryMb) ? [] : [memoryMb])
+        var videoRows = [
+            SettingsListRow(id: "settings.cache.filmVideoLimit", title: "视频缓存上限", accessory: .menu(title: AppCachePreferencesStore.filmVideoDisplayTitle(for: videoLimit), menu: PageMenu(items: videoOptions), enabled: !busy), enabled: !busy),
+        ]
+        if videoLimit == 0 {
+            videoRows.append(SettingsListRow(id: "settings.cache.filmVideoMemoryBuffer", title: "内存缓冲大小", accessory: .menu(title: "\(memoryMb) MB", menu: PageMenu(items: memoryOptions.map { mb in PageMenuItem(title: "\(mb) MB", id: "filmVideoMemory.\(mb)", isSelected: mb == memoryMb) { [weak self] in self?.saveFilmVideoMemoryBufferMb(mb) } }), enabled: !busy), enabled: !busy))
+        }
         let videoBytes = assembly.cachePreferences.filmVideoCacheStoredBytes
         var sections: [SettingsListSection] = [
-            SettingsListSection(id: "film.cache.video", title: "视频缓存", rows: [
-                SettingsListRow(id: "settings.cache.filmVideoLimit", title: "视频缓存上限", accessory: .menu(title: AppCachePreferencesStore.filmVideoDisplayTitle(for: videoLimit), menu: PageMenu(items: videoOptions), enabled: !busy), enabled: !busy),
+            SettingsListSection(id: "film.cache.video", title: "视频缓存", rows: videoRows + [
                 SettingsListRow(id: "settings.cache.clearFilmVideo", title: "清空视频缓存", detail: ByteCountFormatter.string(fromByteCount: videoBytes, countStyle: .file), enabled: !busy && assembly.resources != nil, action: { [weak self] in self?.confirmClearFilmVideoCache() })
             ]),
             SettingsListSection(
@@ -145,6 +157,16 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
         let assembly = self.assembly
         runPageTask(key: "cache", onFinally: { [weak self] in self?.render() }) { [weak self] in
             try await assembly.cachePreferences.saveFilmVideoCacheLimitMb(mb)
+            self?.render()
+        }
+        render()
+    }
+
+    private func saveFilmVideoMemoryBufferMb(_ mb: Int) {
+        guard !hasActivePageTask(key: "cache") else { return }
+        let assembly = self.assembly
+        runPageTask(key: "cache", onFinally: { [weak self] in self?.render() }) { [weak self] in
+            try await assembly.cachePreferences.saveFilmVideoMemoryBufferMb(mb)
             self?.render()
         }
         render()
@@ -233,8 +255,8 @@ extension MeowfilmCacheManagementViewController: DebugSettingsListConfigurable {
         let sections = currentSections.enumerated().map { index, section in
             let items = section.rows.prefix(maxItems).enumerated().map { rowIndex, row in
                 DebugContentItem(index: rowIndex, id: row.id,
-                    kind: ["settings.cache.imageLimit", "settings.cache.filmVideoLimit"].contains(row.id) ? "setting" : "action", title: row.title,
-                    subtitle: row.id == "settings.cache.imageLimit" ? AppCachePreferencesStore.displayTitle(for: assembly.cachePreferences.imageCacheLimitMb) : row.id == "settings.cache.filmVideoLimit" ? AppCachePreferencesStore.filmVideoDisplayTitle(for: assembly.cachePreferences.filmVideoCacheLimitMb) : nil,
+                    kind: ["settings.cache.imageLimit", "settings.cache.filmVideoLimit"].contains(row.id) ? "setting" : row.id == "settings.cache.filmVideoMemoryBuffer" ? "menu" : "action", title: row.title,
+                    subtitle: row.id == "settings.cache.imageLimit" ? AppCachePreferencesStore.displayTitle(for: assembly.cachePreferences.imageCacheLimitMb) : row.id == "settings.cache.filmVideoLimit" ? AppCachePreferencesStore.filmVideoDisplayTitle(for: assembly.cachePreferences.filmVideoCacheLimitMb) : row.id == "settings.cache.filmVideoMemoryBuffer" ? "\(assembly.cachePreferences.filmVideoMemoryBufferMb) MB" : nil,
                     actions: ["open"])
             }
             return DebugContentSection(index: index, id: section.id, title: section.title ?? "", kind: "settings",
@@ -249,7 +271,9 @@ extension MeowfilmCacheManagementViewController: DebugSettingsListConfigurable {
                 "domain": .string("general"),
                 "section": .string("cache"),
                 "imageCacheLimitMb": .int(assembly.cachePreferences.imageCacheLimitMb),
-                "filmVideoCacheLimitMb": .int(assembly.cachePreferences.filmVideoCacheLimitMb)
+                "filmVideoCacheLimitMb": .int(assembly.cachePreferences.filmVideoCacheLimitMb),
+                "filmVideoMemoryBufferMb": .int(assembly.cachePreferences.filmVideoMemoryBufferMb),
+                "filmVideoMemoryBufferVisible": .bool(assembly.cachePreferences.filmVideoCacheLimitMb == 0)
             ])
         )
     }

@@ -21,6 +21,7 @@ open class KSOptions {
     public var preferredForwardBufferDuration = KSOptions.preferredForwardBufferDuration
     /// 最大缓存视频时间
     public var maxBufferDuration = KSOptions.maxBufferDuration
+    public var maxBufferBytes: Int64 = 0
     /// 是否开启秒开
     public var isSecondOpen = KSOptions.isSecondOpen
     /// 开启精确seek
@@ -182,10 +183,11 @@ open class KSOptions {
     }
 
     open func adaptable(state: VideoAdaptationState?) -> (Int64, Int64)? {
-        guard let state, let last = state.bitRateStates.last, CACurrentMediaTime() - last.time > maxBufferDuration / 2, let index = state.bitRates.firstIndex(of: last.bitRate) else {
+        let adaptWindow = maxBufferDuration > 0 && maxBufferDuration.isFinite ? maxBufferDuration : KSOptions.maxBufferDuration
+        guard let state, let last = state.bitRateStates.last, CACurrentMediaTime() - last.time > adaptWindow / 2, let index = state.bitRates.firstIndex(of: last.bitRate) else {
             return nil
         }
-        let isUp = state.loadedCount > Int(Double(state.fps) * maxBufferDuration / 2)
+        let isUp = state.loadedCount > Int(Double(state.fps) * adaptWindow / 2)
         if isUp != state.isPlayable {
             return nil
         }
@@ -221,11 +223,7 @@ open class KSOptions {
 
     open func audioFrameMaxCount(fps: Float, channelCount: Int) -> UInt8 {
         let count = (Int(fps) * channelCount) >> 2
-        if count >= UInt8.max {
-            return UInt8.max
-        } else {
-            return UInt8(count)
-        }
+        return UInt8(min(Int(UInt8.max), max(32, count)))
     }
 
     /// customize dar

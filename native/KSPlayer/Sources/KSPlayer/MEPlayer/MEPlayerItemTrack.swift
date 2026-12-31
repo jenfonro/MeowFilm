@@ -60,6 +60,7 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
         didSet { if isEndOfFile { endOfInput() } }
     }
     var packetCount: Int { 0 }
+    var packetBytes: Int64 { 0 }
     let description: String
     weak var delegate: CodecCapacityDelegate?
     let mediaType: AVFoundation.AVMediaType
@@ -308,6 +309,7 @@ final class AsyncPlayerItemTrack<Frame: MEFrame>: SyncPlayerItemTrack<Frame> {
     // 无缝播放使用的PacketQueue
     private var loopPacketQueue: CircularBuffer<Packet>?
     var packetQueue = CircularBuffer<Packet>()
+    override var packetBytes: Int64 { packetQueue.totalBytes + (loopPacketQueue?.totalBytes ?? 0) }
     override var packetCount: Int { packetQueue.count }
     override var bufferedEndTime: TimeInterval? {
         let frameEnd = outputRenderQueue.peekLast()?.seconds

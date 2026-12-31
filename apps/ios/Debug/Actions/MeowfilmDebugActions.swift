@@ -316,6 +316,12 @@ extension MeowfilmDebugHost {
                     }
                     try await assembly.cachePreferences.saveImageCacheLimitMb(mb)
                     return .object(["key": .string(key), "value": .int(mb), "saved": .bool(true)])
+                case "filmVideoMemoryBufferMb":
+                    guard let mb = val.intValue, (AppCachePreferencesStore.minimumFilmVideoMemoryBufferMb...AppCachePreferencesStore.maximumFilmVideoMemoryBufferMb).contains(mb) else {
+                        throw DebugAPIError.invalidArgument("filmVideoMemoryBufferMb must be an integer in 32...4096")
+                    }
+                    try await assembly.cachePreferences.saveFilmVideoMemoryBufferMb(mb)
+                    return .object(["key": .string(key), "value": .int(mb), "saved": .bool(true)])
                 case "filmVideoCacheLimitMb":
                     guard let mb = val.intValue, (0...AppCachePreferencesStore.maximumLimitMegabytes).contains(mb) else {
                         throw DebugAPIError.invalidArgument("filmVideoCacheLimitMb must be an integer in 0...\(AppCachePreferencesStore.maximumLimitMegabytes)")
