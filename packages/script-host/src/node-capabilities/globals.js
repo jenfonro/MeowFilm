@@ -70,7 +70,15 @@ export function installGlobals(NodeCapabilities) {
       const createServer = (...args) => { requireValue(native === net, 'UNSUPPORTED_DEPENDENCY'); return this.services.probe(...args); };
       const Server = function(...args) { return createServer(...args); };
       Object.defineProperty(Server, Symbol.hasInstance, { value: value => this.services.probes.has(value) || value?.owner === this.services });
-      return { connect, createConnection: connect, isIP: net.isIP, isIPv4: net.isIPv4, isIPv6: net.isIPv6, ...(native === net ? { Server, createServer } : {}), ...(native === tls ? { rootCertificates: tls.rootCertificates, DEFAULT_MIN_VERSION: 'TLSv1.2' } : {}) };
+      return { connect, createConnection: connect, isIP: net.isIP, isIPv4: net.isIPv4, isIPv6: net.isIPv6, ...(native === net ? { Server, createServer } : {}), ...(native === tls ? {
+        rootCertificates: tls.rootCertificates,
+        createSecureContext: tls.createSecureContext,
+        checkServerIdentity: tls.checkServerIdentity,
+        DEFAULT_CIPHERS: tls.DEFAULT_CIPHERS,
+        DEFAULT_MIN_VERSION: tls.DEFAULT_MIN_VERSION,
+        DEFAULT_MAX_VERSION: tls.DEFAULT_MAX_VERSION,
+        getCiphers: tls.getCiphers,
+      } : {}) };
     } },
   });
 }

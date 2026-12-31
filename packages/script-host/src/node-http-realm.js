@@ -5,14 +5,16 @@ import { fault, requireValue } from './errors.js';
 import { loadCatWebValues } from './native-loader.js';
 import {
   CONTENT_ENCODING_METHODS,
-  MAX_DECOMPRESSED_BYTES,
   REDIRECT_STATUSES,
   parseContentEncodings,
   redirectShouldResetToGet,
-  stripRedirectHeaders,
 } from './http-transport.js';
 
 const { Headers, FormData } = loadCatWebValues();
+const REDIRECT_ENTITY_HEADERS = new Set([
+  'content-length', 'content-type', 'content-encoding',
+  'content-language', 'content-location', 'transfer-encoding',
+]);
 
 function knownBodyLength(rawBody) {
   if (rawBody == null) return null;
@@ -80,10 +82,13 @@ export function createFetch(node) {
         const resetToGet = redirectShouldResetToGet(incoming.statusCode, request.method);
         const method = resetToGet ? 'GET' : request.method;
         const redirectedHeaders = new Headers(request.headers);
-        stripRedirectHeaders(redirectedHeaders, target, next, {
-          resetToGet,
-          stripCrossOriginCookie: true,
-        });
+        const hostHeader = redirectedHeaders.get('host');
+        if (hostHeader && hostHeader.trim().toLowerCase() === target.host.toLowerCase()) {
+          redirectedHeaders.delete('host');
+        }
+        if (resetToGet) {
+          for (const name of REDIRECT_ENTITY_HEADERS) redirectedHeaders.delete(name);
+        }
         const redirected = new node.web.Request(next, { method, headers: redirectedHeaders,
           signal: request.signal, redirect: request.redirect,
           ...(method !== 'GET' && method !== 'HEAD' && replay?.body
@@ -98,9 +103,9 @@ export function createFetch(node) {
       const empty = request.method === 'HEAD' || [204, 205, 304].includes(incoming.statusCode);
       const encodings = parseContentEncodings(
         incoming.headers['content-encoding'], request.method, incoming.statusCode, { strict: false },
-      );
+      ).filter(encoding => encoding !== 'identity');
       const decoders = encodings.map(encoding =>
-        node.builtins.zlib[CONTENT_ENCODING_METHODS[encoding]]({ maxOutputLength: MAX_DECOMPRESSED_BYTES }));
+        node.builtins.zlib[CONTENT_ENCODING_METHODS[encoding]]());
       const decompressed = decoders.length > 0;
       if (decompressed) {
         body = decoders[decoders.length - 1];

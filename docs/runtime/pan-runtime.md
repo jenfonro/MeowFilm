@@ -44,7 +44,7 @@ await runtime.close();
 账号按 SQLite provider 关系读取，不预检其他账号或当前动作未使用的凭据。provider 只能取得自己声明的字段，并在实际读取该字段时检查类型及头值约束；例如天翼使用健康 Cookie 列分享时，不预检未用的密码。持久凭据中的未知字段不参与 configured/fields，也不会成为 HTTP 头或取得认证权限。选定账号的 revision 必须有效，不能给坏记录补造身份。
 
 
-可投影账号状态中的 `status` 为 `signedIn/expired/signedOut`。无凭据为 `signedOut`；已有凭据且本进程未收到明确账号认证失败时为 `signedIn`，不是永久有效性保证。`refresh` 成功后为 `signedIn`，明确账号认证失败后为 `expired`；`list`／`play` 命中账号级 `AUTH_REQUIRED`／`AUTH_FAILED` 同样把该账号标为 `expired` 并广播状态变更事件。网络、超时、上游格式等错误不改变此前状态，也不删除凭据。刷新只证明实际使用的凭据路径；未用字段仍损坏时，刷新可以成功，但 account 仍返回上述显式单项错误，不把坏材料投影成健康配置。此观察状态不另建持久库，配置读取本身不执行在线验证；原生离线配置投影与显式验证见[设置页](#设置页)。分享密码错误不作为账号失效依据。
+可投影账号状态中的 `status` 为 `signedIn/expired/signedOut`。无凭据为 `signedOut`；已有凭据且本进程未收到明确账号认证失败时为 `signedIn`，不是永久有效性保证。`refresh` 成功后为 `signedIn`，仅针对已选账号的明确账号级认证失败（`AUTH_REQUIRED`／`AUTH_FAILED`）才将该账号标为 `expired` 并广播状态变更事件；`list`／`play` 命中已选账号的账号级 `AUTH_REQUIRED`／`AUTH_FAILED` 同样触发该标记。分享级错误（如分享过期、不存在、缺少提取码或提取码错误）、权限不足、安全验证、频控、网络、超时与上游格式／未知错误绝不改变账号健康状态，也不删除凭据。刷新只证明实际使用的凭据路径；未用字段仍损坏时，刷新可以成功，但 account 仍返回上述显式单项错误，不把坏材料投影成健康配置。此观察状态不另建持久库，配置读取本身不执行在线验证；原生离线配置投影与显式验证见[设置页](#设置页)。
 
 五个 provider 均支持 `refresh`。Cookie-only 账号使用只读账号接口检测，不列分享、不转存；支持密码或 token 的账号按其协议刷新。天翼只有 Cookie 时也可检测；用户名与密码仍用于普通登录，不绕过验证码。本地保存凭据不等于验证成功；保存凭据或登录完成后，由账号所有者在退出写锁或登录流程后立即发起一次在线验证，不阻塞本地提交。只有真实在线回执才报告已验证；认证失败标记失效，离线或瞬时错误保留凭据，后续实际使用时再复核。
 
@@ -52,8 +52,8 @@ await runtime.close();
 
 - 百度：`/api/loginStatus` 返回 `errno:0` 但 `login_info.bdstoken` 为空或 `loginstate` 为 `0` 时按 `AUTH_REQUIRED` 处理；响应 `Set-Cookie` 合并写回，`BDCLND` 分享校验 Cookie 不入持久凭据。
 - 夸克／UC：扫码登录合并多域 Cookie（夸克 `pan.quark.cn`＋`drive.quark.cn`＋`drive-pc.quark.cn` 并轮询官方 account 端点；UC `drive.uc.cn`＋`api.open.uc.cn`＋`pc-api.uc.cn`），并以 `clouddrive/file/sort` 校验真实网盘访问权限；`refresh` 在账号信息校验后补发轻量 `file/sort`（`_size=1`）并合并写回轮换的 `Set-Cookie`（含 `__puus`）。
-- 天翼：`api()` 合并写回 `Set-Cookie`；同时存在 Cookie 与账密时 `refresh` 优先 `confirmCookie()`（`/web/main` 允许尾斜杠），仅在 Cookie 缺失或返回 `AUTH_REQUIRED` 时才执行 RSA 账密重登；分享提取码缺失／错误按普通业务错误（`INVALID_REQUEST`／`UPSTREAM_FORMAT`）返回，绝不误判账号失效。
-- 移动：刷新接口 XML 的 `<return>`／`<desc>` 认证失效归类为 `AUTH_FAILED`；`play()` 的 12 小时例行刷新遇到非认证类网络错误时沿用现存 `authorization` 继续取址，不中断取址。
+- 天翼：`api()` 合并写回 `Set-Cookie`；同时存在 Cookie 与账密时 `refresh` 优先 `confirmCookie()`（`/web/main` 允许尾斜杠），仅在 Cookie 缺失或返回 `AUTH_REQUIRED` 时才执行 RSA 账密重登；分享提取码缺失／错误分别返回 `SHARE_PASSWORD_REQUIRED`／`SHARE_PASSWORD_INVALID`，绝不误判账号失效。
+- 移动：刷新接口 XML 的 `<return>`／`<desc>` 认证失效归类为 `AUTH_FAILED`；`play()` 的 12 小时例行刷新遇到非认证类网络错误时沿用现存 `authorization` 继续取址，不中断取址；分享提取码缺失／错误分别归类为 `SHARE_PASSWORD_REQUIRED`／`SHARE_PASSWORD_INVALID`，绝不映射为 `AUTH_FAILED` 或污染账号健康态。
 
 运行器 standalone owner 和 App 模式均通过共享 SQLite `pan_accounts` 保存账号，provider 行与 owner revision 的事务、明文凭据和 CAS 边界遵循[共享存储契约](../common/settings-storage.md#owner-与并发写入)。App 原生 UI 提交账号配置，Node 仅按受信能力执行扫码、刷新及当前账号的凭据回写。
 
@@ -135,7 +135,34 @@ await client.call('pan.login.poll', { sessionId }, { timeout: 45000 });
 
 ## 错误边界
 
-业务错误：`INVALID_REQUEST/UNSUPPORTED_OPERATION/NOT_CONFIGURED/AUTH_REQUIRED/AUTH_FAILED/CHALLENGE_REQUIRED/NOT_FOUND/UPSTREAM_HTTP/UPSTREAM_FORMAT/UPSTREAM_ERROR/NETWORK_ERROR/TIMEOUT/CANCELLED/CLOSED/STALE_ACCOUNT/STORAGE_ERROR/CORRUPT_STORAGE/LOGIN_EXPIRED/PAN_FAILURE`。调用方应按 code 处理，不解析供应方文案。不支持的模式、provider 操作及失效引用在网络副作用前拒绝。
+### 响应体优先与 HTTP 分级原则
+
+所有网盘 provider 处理上游 HTTP 响应时遵循**先安全解析响应体业务码，再按 HTTP 状态码分级**原则：无论 HTTP 状态为 2xx、4xx 还是 5xx，均先安全读取并尝试解析响应体业务码／状态语义；仅当响应体不包含更具体的业务错误时，才按 HTTP 状态码执行公共回退分级（`429` → `RATE_LIMITED`；`401` 按是否已携带凭据分别映射为 `AUTH_FAILED` 或 `AUTH_REQUIRED`；分享接口无业务体 `404` → `SHARE_NOT_FOUND`；其余非 2xx → `UPSTREAM_HTTP`）。
+
+### 分享与上游闭集错误码
+
+| 错误码 | 语义 | 标记账号失效 | 不回退共享账号（`NON_FALLBACK_ERRORS`） |
+| --- | --- | --- | --- |
+| `SHARE_EXPIRED` | 分享已取消、已过期、已失效或违规屏蔽 | 否 | 是 |
+| `SHARE_NOT_FOUND` | 分享链接不存在或文件已删除 | 否 | 是 |
+| `SHARE_PASSWORD_REQUIRED` | 分享需要提取码但未提供 | 否 | 是 |
+| `SHARE_PASSWORD_INVALID` | 分享提取码错误 | 否 | 是 |
+| `PERMISSION_DENIED` | 无权访问该分享或资源（如审核中、无权限）或配置写权限拒绝 | 否 | 是 |
+| `CHALLENGE_REQUIRED` | 需要完成账号安全验证或人机校验 | 否 | 是 |
+| `AUTH_REQUIRED` | 未登录或缺少该网盘账号凭据 | 仅已选账号命中时 | 否（允许回退共享账号） |
+| `AUTH_FAILED` | 网盘账号凭据已失效或认证被拒绝 | 是（针对已选账号） | 否（允许回退共享账号） |
+| `RATE_LIMITED` | 上游频控或请求过于频繁（HTTP 429 或限流业务码） | 否 | 是 |
+| `NETWORK_ERROR` | 底层网络连接失败或中断 | 否 | 否 |
+| `TIMEOUT` | 请求超时 | 否 | 否 |
+| `UPSTREAM_HTTP` | 无更具体业务码的上游非 2xx HTTP 异常 | 否 | 否 |
+| `UPSTREAM_ERROR` | 上游未知业务异常 | 否 | 否 |
+
+除上表外，运行期控制、输入、存储与登录会话使用封闭错误码：`INVALID_REQUEST`、`UNSUPPORTED_OPERATION`、`NOT_CONFIGURED`、`NOT_FOUND`、`UPSTREAM_FORMAT`、`CANCELLED`、`CLOSED`、`STALE_ACCOUNT`、`STORAGE_ERROR`、`CORRUPT_STORAGE`、`LOGIN_EXPIRED`、`PAN_FAILURE`。调用方应按 `code` 处理，不解析供应方文案。不支持的模式、provider 操作及失效引用在网络副作用前拒绝。
+
+### 共享账号回退与账号过期隔离规则
+
+- **`NON_FALLBACK_ERRORS` 不回退边界**：分享级错误（`SHARE_EXPIRED`、`SHARE_NOT_FOUND`、`SHARE_PASSWORD_REQUIRED`、`SHARE_PASSWORD_INVALID`）、权限与风控限制（`PERMISSION_DENIED`、`CHALLENGE_REQUIRED`、`RATE_LIMITED`、`NOT_FOUND`）以及请求／生命周期／存储错误（`CANCELLED`、`CLOSED`、`INVALID_REQUEST`、`STORAGE_ERROR`、`CORRUPT_STORAGE`）均不切换共享账号重试，直接返回准确错误码。
+- **账号过期隔离边界**：仅针对已选账号的 `AUTH_FAILED`／`AUTH_REQUIRED` 才触发该账号失效标记（`status: "expired"`）；分享提取码缺失／错误、分享过期／不存在、权限不足、安全验证、频控及一般网络或上游错误绝不标记账号失效，避免分享级故障污染用户账号健康态。
 
 
 ## 验证与分页边界

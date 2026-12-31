@@ -1,9 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { posix } from 'node:path';
-import { requireValue } from '../errors.js';
+import { PanError, requireValue } from '../errors.js';
 import { CookieJar, mergeCookie } from '@meowfilm/runtime-bridge/cookies';
-import { VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as address, joinPath, fileSize, requestJSON, followRedirects, videoMetadata } from './shared.js';
-import { jsonObject, parseJSON, text } from '../values.js';
+import {
+  VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as address,
+  joinPath, fileSize, requestJSON, followRedirects, videoMetadata,
+  parseJsonBodySafe, classifyHttpFallback,
+} from './shared.js';
+import { jsonObject, object, parseJSON, text } from '../values.js';
 
 const pan = 'https://pan.baidu.com';
 const passport = 'https://passport.baidu.com';
@@ -12,6 +16,19 @@ const qrUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTM
 const netdiskUA = 'netdisk;12.11.9;V2238A;android-android;12;JSbridge4.4.0;jointBridge;1.1.0;';
 const playUA = 'com.android.chrome/131.0.6778.200 (Linux;Android 10) AndroidXMedia3/1.5.1';
 const pageSize = 10000;
+const shareExpiredErrnos = new Set(['115', '117', '118', '145', '-7']);
+const shareNotFoundErrnos = new Set(['-3', '2']);
+const permissionDeniedErrnos = new Set(['31024', '111']);
+const challengeErrnos = new Set(['-62', '132', '133']);
+const rateLimitErrnos = new Set(['31034', '9019', '9013', '31326']);
+const authMessagePattern = /未登录|登录(?:态)?已?(?:过期|失效)|(?:not|need)\s*login|unauthoriz/i;
+const challengeMessagePattern = /验证码|安全验证|captcha|滑块|人机/i;
+const rateLimitMessagePattern = /频繁|限流|too\s*many|rate\s*limit/i;
+const permissionDeniedPattern = /无权限|没有权限|禁止访问|无权访问/i;
+const shareExpiredPattern = /取消|过期|失效|违规|和谐/i;
+const shareNotFoundPattern = /不存在|已删除/i;
+const sharePasswordInvalidPattern = /提取码错误|密码错误|提取码不正确|密码不正确|提取码无效/i;
+const sharePasswordRequiredPattern = /需要提取码|请输入提取码|提取码不能为空|缺少提取码/i;
 
 function id(value) {
   const result = text(value).trim();
@@ -58,25 +75,73 @@ function authorization(ctx) {
   return { cookie: cookie.trim() };
 }
 
-function success(value, allowed = []) {
-  const code = text(value.errno);
-  requireValue(code !== '', 'UPSTREAM_FORMAT');
-  requireValue(code !== '-6', 'AUTH_REQUIRED');
-  requireValue(code === '0' || allowed.includes(code), 'UPSTREAM_ERROR');
-  return value;
+function baiduMessage(value) {
+  return [value.show_msg, value.errmsg, value.msg, value.message].map(text).filter(Boolean).join(' ');
 }
 
-function loginStatusToken(login) {
+function classifyBaiduError(value, {
+  isShareRequest = false,
+  isVerifyRequest = false,
+  hasPassword = false,
+  hasCredentials = false,
+} = {}) {
+  const code = text(value.errno).trim();
+  const msg = baiduMessage(value);
+  if (code === '-6') return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
+  if (isVerifyRequest && (code === '-12' || code === '-9')) {
+    return hasPassword ? 'SHARE_PASSWORD_INVALID' : 'SHARE_PASSWORD_REQUIRED';
+  }
+  if (code === '-12') return hasPassword ? 'SHARE_PASSWORD_INVALID' : 'SHARE_PASSWORD_REQUIRED';
+  if (code === '-9') {
+    if (shareExpiredPattern.test(msg)) return 'SHARE_EXPIRED';
+    if (sharePasswordInvalidPattern.test(msg)) return 'SHARE_PASSWORD_INVALID';
+    if (sharePasswordRequiredPattern.test(msg)) return 'SHARE_PASSWORD_REQUIRED';
+    if (isShareRequest) return hasPassword ? 'SHARE_EXPIRED' : 'SHARE_PASSWORD_REQUIRED';
+  }
+  if (code === '105') {
+    if (shareNotFoundPattern.test(msg) && !shareExpiredPattern.test(msg)) return 'SHARE_NOT_FOUND';
+    return 'SHARE_EXPIRED';
+  }
+  if (shareExpiredErrnos.has(code)) return 'SHARE_EXPIRED';
+  if (shareNotFoundErrnos.has(code)) return isShareRequest ? 'SHARE_NOT_FOUND' : 'NOT_FOUND';
+  if (permissionDeniedErrnos.has(code)) return 'PERMISSION_DENIED';
+  if (challengeErrnos.has(code)) return 'CHALLENGE_REQUIRED';
+  if (rateLimitErrnos.has(code)) return 'RATE_LIMITED';
+  if (authMessagePattern.test(msg)) return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
+  if (challengeMessagePattern.test(msg)) return 'CHALLENGE_REQUIRED';
+  if (rateLimitMessagePattern.test(msg)) return 'RATE_LIMITED';
+  if (sharePasswordInvalidPattern.test(msg)) return 'SHARE_PASSWORD_INVALID';
+  if (sharePasswordRequiredPattern.test(msg)) return 'SHARE_PASSWORD_REQUIRED';
+  if (permissionDeniedPattern.test(msg)) return 'PERMISSION_DENIED';
+  if (shareExpiredPattern.test(msg)) return 'SHARE_EXPIRED';
+  if (shareNotFoundPattern.test(msg)) return isShareRequest ? 'SHARE_NOT_FOUND' : 'NOT_FOUND';
+  return null;
+}
+
+function success(value, allowed = [], options = {}) {
+  const code = text(value.errno).trim();
+  requireValue(code !== '', 'UPSTREAM_FORMAT');
+  if (code === '0' || allowed.includes(code)) return value;
+  const mapped = classifyBaiduError(value, options);
+  throw new PanError(mapped ?? 'UPSTREAM_ERROR');
+}
+
+function loginStatusToken(login, hasCredentials = true) {
   const info = record(login.login_info);
   const state = info.loginstate ?? login.loginstate;
-  requireValue(!(state === 0 || state === '0'), 'AUTH_REQUIRED');
+  const authCode = hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
+  requireValue(!(state === 0 || state === '0'), authCode);
   const token = typeof info.bdstoken === 'string' ? info.bdstoken.trim() : '';
-  requireValue(token, 'AUTH_REQUIRED');
+  requireValue(token, authCode);
   return token;
 }
 
-async function api(ctx, auth, path, query = {}, { allowed = [], optionalErrno = false, validate, ...options } = {}) {
+async function api(ctx, auth, path, query = {}, {
+  allowed = [], optionalErrno = false, validate,
+  isShareRequest = false, isVerifyRequest = false, hasPassword = false, ...options
+} = {}) {
   active(ctx);
+  const hasCredentials = Boolean(auth?.cookie);
   const url = new URL(path, pan);
   url.search = new URLSearchParams(query).toString();
   const response = await requestJSON(ctx, url.href, {
@@ -87,12 +152,23 @@ async function api(ctx, auth, path, query = {}, { allowed = [], optionalErrno = 
       ...options.headers,
     },
   });
-  requireValue(response.status >= 200 && response.status < 300,
-    response.status === 401 ? 'AUTH_REQUIRED' : 'UPSTREAM_HTTP');
-  const value = record(response.value);
-  requireValue(text(value.errno) !== '-6', 'AUTH_REQUIRED');
-  if (validate) validate(value);
-  else if (!optionalErrno || value.errno !== undefined) success(value, allowed);
+  const httpOk = response.status >= 200 && response.status < 300;
+  const value = response.json;
+  const errorContext = { isShareRequest, isVerifyRequest, hasPassword, hasCredentials };
+  if (object(value)) {
+    if (!httpOk) {
+      const mapped = classifyBaiduError(value, errorContext);
+      throw new PanError(mapped ?? classifyHttpFallback(response.status, { isShareRequest, hasCredentials }));
+    }
+    if (text(value.errno).trim() === '-6') {
+      throw new PanError(hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED');
+    }
+    if (validate) validate(value);
+    else if (!optionalErrno || value.errno !== undefined) success(value, allowed, errorContext);
+  } else {
+    const httpCode = classifyHttpFallback(response.status, { isShareRequest, hasCredentials });
+    throw new PanError(httpCode ?? 'UPSTREAM_FORMAT');
+  }
   const cookies = response.headers['set-cookie'] || [];
   if (cookies.length) {
     auth.cookie = mergeCookie(auth.cookie, cookies);
@@ -112,6 +188,7 @@ async function verify(ctx, auth, surl, password) {
   if (!pwd) return;
   await api(ctx, auth, '/share/verify', { surl, t: String(ctx.now()) }, {
     method: 'POST', form: { pwd }, headers: { 'User-Agent': qrUA },
+    isShareRequest: true, isVerifyRequest: true, hasPassword: true,
   });
 }
 
@@ -171,7 +248,7 @@ function transferredFile(entries, source, directory) {
     ? item.from === source.path : text(item.from_fs_id) === source.fileId);
   requireValue(matches.length === 1, 'UPSTREAM_FORMAT');
   const item = matches[0];
-  if (item.errno !== undefined) success(item);
+  if (item.errno !== undefined) success(item, [], { isShareRequest: true, hasCredentials: true });
   const fileId = id(item.to_fs_id);
   const path = item.to;
   requireValue(typeof path === 'string' && !path.includes('\0') &&
@@ -201,7 +278,7 @@ async function transferFile(file, ctx) {
   const value = await api(ctx, auth, '/share/transfer', {
     shareid: file.shareId, from: file.uk, ondup: 'newcopy',
   }, {
-    method: 'POST', form: {
+    method: 'POST', isShareRequest: true, hasPassword: Boolean(file.password.trim()), form: {
       fsidlist: typeof fsid === 'bigint' ? `[${fsid}]` : JSON.stringify([fsid]), path: directory,
     },
   });
@@ -263,12 +340,20 @@ export const baidu = {
       headers: { 'User-Agent': webUA, Referer: `${pan}/`, Accept: 'application/json, text/plain, */*', Cookie: auth.cookie },
     });
     active(ctx);
-    requireValue(response.status >= 200 && response.status < 300,
-      response.status === 401 ? 'AUTH_REQUIRED' : 'UPSTREAM_HTTP');
-    const value = record(parseJSON(response.body));
-    requireValue(text(value.errno) !== '-6', 'AUTH_REQUIRED');
-    if (value.errno !== undefined) success(value);
-    loginStatusToken(value);
+    const httpOk = response.status >= 200 && response.status < 300;
+    const value = parseJsonBodySafe(response);
+    if (object(value)) {
+      if (!httpOk) {
+        const mapped = classifyBaiduError(value, { isShareRequest: false, hasCredentials: true });
+        throw new PanError(mapped ?? classifyHttpFallback(response.status, { isShareRequest: false, hasCredentials: true }));
+      }
+      if (text(value.errno).trim() === '-6') throw new PanError('AUTH_FAILED');
+      if (value.errno !== undefined) success(value, [], { isShareRequest: false, hasCredentials: true });
+      loginStatusToken(value, true);
+    } else {
+      const httpCode = classifyHttpFallback(response.status, { isShareRequest: false, hasCredentials: true });
+      throw new PanError(httpCode ?? 'UPSTREAM_FORMAT');
+    }
     const permanent = persistentSetCookies(response.headers['set-cookie']);
     if (permanent.length) {
       await ctx.updateCredentials(current => {
@@ -327,7 +412,7 @@ export const baidu = {
             }), ...(item.size === undefined ? {} : { size: fileSize(item.size) }),
           });
         }
-      }, { headers: { 'User-Agent': qrUA } });
+      }, { headers: { 'User-Agent': qrUA }, isShareRequest: true, hasPassword: Boolean(parsed.password.trim()) });
     }
     return { share: parsed, files };
   },
@@ -349,7 +434,7 @@ export const baidu = {
       headers: { 'User-Agent': netdiskUA, 'Content-Type': 'application/x-www-form-urlencoded' },
       validate: data => {
         const link = text(data.info?.dlink).trim();
-        if (!link && data.errno !== undefined) success(data);
+        if (!link && data.errno !== undefined) success(data, [], { isShareRequest: false, hasCredentials: true });
         requireValue(link, 'UPSTREAM_FORMAT');
       },
     });

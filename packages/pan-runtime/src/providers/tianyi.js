@@ -1,14 +1,29 @@
 import { constants, publicEncrypt } from 'node:crypto';
-import { PanError, requireValue } from '../errors.js';
+import { PanError, isAccountAuthError, requireValue } from '../errors.js';
 import { CookieJar, mergeCookie } from '@meowfilm/runtime-bridge/cookies';
-import { VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as url, joinPath, fileSize, followRedirects, videoMetadata } from './shared.js';
-import { parseJSON, text } from '../values.js';
+import {
+  VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as url,
+  joinPath, fileSize, followRedirects, videoMetadata,
+  decodeBodyTextSafe, parseJsonBodySafe, classifyHttpFallback,
+} from './shared.js';
+import { object, parseJSON, text } from '../values.js';
 
 const cloud = 'https://cloud.189.cn';
 const authOrigin = 'https://open.e.189.cn';
 const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36';
 const pageSize = 200;
 const authFailureCodes = new Set(['-2', '-10101', '-10102', '-10103', '-10104', '10002', '10003']);
+const sessionExpiredPattern = /invalidsessionkey|usersessionbo is null|session expired|session失效|会话失效|未登录|登录(?:态)?已?(?:过期|失效)/i;
+const challengePattern = /captcha|验证码|validatecode|challenge|安全验证/i;
+const rateLimitPattern = /toomanyrequests|频繁|限流|too\s*many|rate\s*limit/i;
+const shareExpiredCodePattern = /^(?:ShareExpired|ShareCancel|ShareAuditNotPass)$/i;
+const shareExpiredMsgPattern = /shareexpired|sharecancel|shareauditnotpass|已取消|已过期|已失效|分享取消|分享过期|审核未通过|违规/i;
+const shareNotFoundCodePattern = /^(?:ShareNotFound|FileNotFound)$/i;
+const shareNotFoundMsgPattern = /sharenotfound|filenotfound|不存在|已删除/i;
+const permissionDeniedCodePattern = /^(?:ShareAuditWaiting|ShareNoPermission)$/i;
+const permissionDeniedMsgPattern = /shareauditwaiting|sharenopermission|审核中|无权限|没有权限|禁止访问|无权访问/i;
+const sharePasswordInvalidPattern = /invalidaccesscode|(?:提取码|访问码|密码)(?:错误|不正确|无效)/i;
+const sharePasswordRequiredPattern = /needaccesscode|需要(?:提取码|访问码)|请输入(?:提取码|访问码)/i;
 
 
 function identity(value) {
@@ -50,7 +65,7 @@ async function confirmCookie(ctx) {
     });
     const terminal = url(response.url);
     if (terminal.origin === authOrigin && terminal.pathname === '/api/logbox/separate/web/index.html') {
-      throw new PanError('AUTH_REQUIRED');
+      throw new PanError('AUTH_FAILED');
     }
     requireValue(terminal.origin === cloud && /^\/web\/main\/?$/.test(terminal.pathname), 'UPSTREAM_FORMAT');
     const cookie = jar.header(`${cloud}/`);
@@ -85,7 +100,36 @@ async function ensureCookie(ctx) {
   return ctx.credentials.cookie;
 }
 
-async function api(ctx, path, query, { mode, referer = `${cloud}/` } = {}) {
+function classifyTianyiError({ status, errorCode, message, isShareRequest = false, hasPassword = false, hasCredentials = false }) {
+  if (status === 401 || /^InvalidSessionKey$/i.test(errorCode) || sessionExpiredPattern.test(message)) {
+    return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
+  }
+  if (challengePattern.test(message)) return 'CHALLENGE_REQUIRED';
+  if (status === 429 || /^TooManyRequests$/i.test(errorCode) || rateLimitPattern.test(message)) {
+    return 'RATE_LIMITED';
+  }
+  if (/^InvalidAccessCode$/i.test(errorCode) || sharePasswordInvalidPattern.test(message)) {
+    return 'SHARE_PASSWORD_INVALID';
+  }
+  if (/^NeedAccessCode$/i.test(errorCode) || sharePasswordRequiredPattern.test(message)) {
+    return 'SHARE_PASSWORD_REQUIRED';
+  }
+  if (/accesscode|访问码|提取码/i.test(message)) {
+    return hasPassword ? 'SHARE_PASSWORD_INVALID' : 'SHARE_PASSWORD_REQUIRED';
+  }
+  if (shareExpiredCodePattern.test(errorCode) || shareExpiredMsgPattern.test(message)) {
+    return 'SHARE_EXPIRED';
+  }
+  if (shareNotFoundCodePattern.test(errorCode) || shareNotFoundMsgPattern.test(message)) {
+    return isShareRequest ? 'SHARE_NOT_FOUND' : 'NOT_FOUND';
+  }
+  if (permissionDeniedCodePattern.test(errorCode) || permissionDeniedMsgPattern.test(message)) {
+    return 'PERMISSION_DENIED';
+  }
+  return null;
+}
+
+async function api(ctx, path, query, { mode, referer = `${cloud}/`, isShareRequest = true, hasPassword = false } = {}) {
   const target = new URL(path, cloud);
   target.search = new URLSearchParams(query).toString();
   const sendApiRequest = async cookie => {
@@ -96,43 +140,39 @@ async function api(ctx, path, query, { mode, referer = `${cloud}/` } = {}) {
     });
     active(ctx);
     const httpOK = response.status >= 200 && response.status < 300;
-    let value, parseError;
-    try { value = record(parseJSON(response.body)); }
-    catch (error) {
-      if (httpOK && mode !== 'streaming') throw error;
-      parseError = error;
-    }
-    const code = value?.res_code ?? (mode ? value?.resCode : undefined);
-    const success = text(code).trim() === '0';
-    const failed = !httpOK || parseError || !success;
-    const message = failed
-      ? (!httpOK || parseError || mode === 'streaming' ? response.body.toString('utf8')
-        : [code, value.res_message, ...(mode ? [value.resMessage] : [])].map(text).join(' '))
-      : '';
-    return { response, value, parseError, httpOK, code, success, failed, message };
+    const rawText = decodeBodyTextSafe(response);
+    const parsed = parseJsonBodySafe(rawText);
+    const value = object(parsed) ? parsed : null;
+    const code = value ? (value.res_code ?? (mode ? value.resCode : undefined)) : undefined;
+    const errorCode = value ? text(value.errorCode ?? code).trim() : '';
+    const success = httpOK && value !== null && text(code).trim() === '0';
+    const failed = !success;
+    const messageParts = value
+      ? [value.errorCode, value.res_code, mode ? value.resCode : undefined, value.errorMsg, value.res_message, mode ? value.resMessage : undefined, value.msg]
+        .map(text).filter(Boolean)
+      : [];
+    const message = failed ? (messageParts.length ? messageParts.join(' ') : rawText) : '';
+    return { response, value, rawText, httpOK, code, errorCode, success, failed, message };
   };
   const usedCookie = await ensureCookie(ctx);
   let result = await sendApiRequest(usedCookie);
-  if (result.failed && (result.response.status === 401 || /invalidsessionkey|usersessionbo is null|session expired|session失效|会话失效/i.test(result.message)) && canLogin(ctx.credentials)) {
+  if (result.failed && (result.response.status === 401 || /^InvalidSessionKey$/i.test(result.errorCode) || sessionExpiredPattern.test(result.message)) && canLogin(ctx.credentials)) {
     const cookie = ctx.credentials.cookie !== usedCookie ? ctx.credentials.cookie : (await ctx.refresh(), ctx.credentials.cookie);
     result = await sendApiRequest(cookie);
   }
   {
-    const { response, value, parseError, httpOK, code, success, failed, message } = result;
-    if (failed && (response.status === 401 || /invalidsessionkey|usersessionbo is null|session expired|session失效|会话失效/i.test(message))) {
-      throw new PanError('AUTH_REQUIRED');
-    }
-    if (failed && /captcha|验证码|validatecode|challenge/i.test(message)) {
-      throw new PanError('CHALLENGE_REQUIRED');
-    }
-    if (mode && (!httpOK || parseError) && /filetoolarge|file too large/i.test(message)) {
-      return { tooLarge: true };
-    }
-    requireValue(httpOK, 'UPSTREAM_HTTP');
-    if (parseError) throw parseError;
-    requireValue(code !== undefined, 'UPSTREAM_FORMAT');
-    if (!success) {
-      if (/accesscode|访问码|提取码|密码/i.test(message)) throw new PanError('INVALID_REQUEST');
+    const { response, value, rawText, httpOK, code, errorCode, success, failed, message } = result;
+    if (failed) {
+      if (mode && (!httpOK || !value) && /filetoolarge|file too large/i.test(rawText)) {
+        return { tooLarge: true };
+      }
+      const mapped = classifyTianyiError({
+        status: response.status, errorCode, message, isShareRequest, hasPassword, hasCredentials: true,
+      });
+      if (mapped) throw new PanError(mapped);
+      const httpCode = classifyHttpFallback(response.status, { isShareRequest, hasCredentials: true });
+      if (httpCode) throw new PanError(httpCode);
+      if (!value || code === undefined) throw new PanError('UPSTREAM_FORMAT');
       throw new PanError('UPSTREAM_ERROR');
     }
     const cookies = response.headers['set-cookie'] || [];
@@ -153,8 +193,13 @@ function loginRequest(ctx, jar, value, options = {}) {
     jar,
     persistentHeaders: { 'User-Agent': ua, 'Accept-Encoding': 'identity' },
     headers: options.headers ?? {},
-    validateStatus: response => requireValue(response.status >= 200 && response.status < 300,
-      options.authentication && response.status === 401 ? 'AUTH_REQUIRED' : 'UPSTREAM_HTTP'),
+    validateStatus: response => {
+      const httpCode = classifyHttpFallback(response.status, {
+        isShareRequest: false,
+        hasCredentials: Boolean(options.authentication),
+      });
+      if (httpCode) throw new PanError(httpCode);
+    },
   });
 }
 
@@ -165,6 +210,7 @@ function loginJSON(response, { authentication = false } = {}) {
   if (!resultOK(code)) {
     const message = text(value.msg);
     if (/captcha|验证码|validatecode|challenge|短信|otp/i.test(message)) throw new PanError('CHALLENGE_REQUIRED');
+    if (rateLimitPattern.test(message)) throw new PanError('RATE_LIMITED');
     if (authentication && !/繁忙|维护|系统异常|系统错误|稍后再试|busy|maintenance|temporarily/i.test(message) &&
         (authFailureCodes.has(code) ||
           /密码|用户名|账号|帐号|不存在|冻结|禁用|锁定|登录失败|认证失败|password|username|account|credential|invalid|incorrect|locked|frozen/i.test(message))) {
@@ -219,7 +265,7 @@ export const tianyi = {
       try {
         return await confirmCookie(ctx);
       } catch (error) {
-        if (error?.code !== 'AUTH_REQUIRED' || !canLogin(ctx.credentials)) throw error;
+        if (!isAccountAuthError(error?.code) || !canLogin(ctx.credentials)) throw error;
       }
     } else if (!canLogin(ctx.credentials)) {
       throw new PanError('NOT_CONFIGURED');
@@ -273,16 +319,16 @@ export const tianyi = {
     if (accessCode) {
       const checked = await api(ctx, '/api/open/share/checkAccessCode.action', {
         key: 'noCache', shareCode: parsed.id, accessCode,
-      }, { referer: `${cloud}/web/share?code=${parsed.id}` });
+      }, { referer: `${cloud}/web/share?code=${parsed.id}`, isShareRequest: true, hasPassword: true });
       shareId = identity(checked.value.shareId);
     }
     const { value: info } = await api(ctx, '/api/open/share/getShareInfoByCodeV2.action', {
       key: 'noCache', shareCode: parsed.id, ...(accessCode ? { accessCode } : {}),
-    }, { referer: parsed.url });
-    if (flag(info.needAccessCode) && !accessCode) throw new PanError('INVALID_REQUEST');
+    }, { referer: parsed.url, isShareRequest: true, hasPassword: Boolean(accessCode) });
+    if (flag(info.needAccessCode) && !accessCode) throw new PanError('SHARE_PASSWORD_REQUIRED');
     if (!shareId) {
       shareId = text(info.shareId).trim();
-      requireValue(shareId, accessCode ? 'UPSTREAM_FORMAT' : 'INVALID_REQUEST');
+      requireValue(shareId, accessCode ? 'UPSTREAM_FORMAT' : 'SHARE_PASSWORD_REQUIRED');
     }
     const rootId = text(info.fileId).trim() || '0';
     const rootName = info.fileName;
@@ -312,7 +358,7 @@ export const tianyi = {
       isFolder: 'true', iconOption: '5', shareMode: text(info.shareMode).trim() || '3',
       pageNum: '1', pageSize: String(pageSize), orderBy: 'lastOpTime', descending: 'true',
       ...(accessCode ? { accessCode } : {}),
-    });
+    }, { isShareRequest: true, hasPassword: Boolean(accessCode) });
     const firstAO = record(first.value.fileListAO);
     const firstPlain = firstAO.fileList;
     const firstFolders = firstAO.folderList;
@@ -347,7 +393,7 @@ export const tianyi = {
           isFolder: 'true', iconOption: '5', shareMode: text(info.shareMode).trim() || '3',
           pageNum: String(page), pageSize: String(pageSize), orderBy: 'lastOpTime', descending: 'true',
           ...(accessCode ? { accessCode } : {}),
-        });
+        }, { isShareRequest: true, hasPassword: Boolean(accessCode) });
         const list = record(value.fileListAO);
         const plain = list.fileList;
         const folders = list.folderList;
@@ -401,7 +447,7 @@ export const tianyi = {
     for (const dt of ['1', '3']) {
       const { value, tooLarge } = await api(ctx, '/api/portal/getNewVlcVideoPlayUrl.action', {
         shareId, fileId, dt, type: '4', ...(accessCode ? { accessCode } : {}),
-      }, { mode: 'streaming' });
+      }, { mode: 'streaming', isShareRequest: true, hasPassword: Boolean(accessCode) });
       if (tooLarge) continue;
       const link = text(value.fileDownloadUrl).trim() || text(value.normal?.url).trim();
       requireValue(typeof link === 'string' && link.length > 0, 'UPSTREAM_FORMAT');

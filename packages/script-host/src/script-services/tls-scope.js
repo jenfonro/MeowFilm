@@ -4,7 +4,8 @@ import { randomBytes } from 'node:crypto';
 import { afterCloseDispatch } from '../resource-close.js';
 export const tlsOptionNames = Object.freeze(['servername', 'rejectUnauthorized', 'ca', 'cert', 'key', 'pfx',
   'passphrase', 'ciphers', 'minVersion', 'maxVersion', 'ALPNProtocols', 'session',
-  'checkServerIdentity', 'family']);
+  'checkServerIdentity', 'family', 'secureOptions', 'secureProtocol', 'ecdhCurve',
+  'sigalgs', 'dhparam', 'secureContext', 'honorCipherOrder']);
 export const ownerScope = Symbol('script-request-scope');
 export const scopeCleanup = Symbol('script-service-scope-cleanup');
 export const agentOwner = Symbol('script-agent-owner');
@@ -18,9 +19,9 @@ export function tlsOptions(services, options = {}, { client = false, local = fal
     if (local) {
       selected.rejectUnauthorized = false;
       delete selected.checkServerIdentity;
-    } else {
-      selected.rejectUnauthorized = true;
-      delete selected.checkServerIdentity;
+    } else if (selected.rejectUnauthorized === undefined) {
+      const rejectEnv = services?.session?.node?.process?.env?.NODE_TLS_REJECT_UNAUTHORIZED;
+      if (rejectEnv === '0' || rejectEnv === 0) selected.rejectUnauthorized = false;
     }
   }
   return selected;
