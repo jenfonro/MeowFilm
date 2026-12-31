@@ -80,7 +80,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 影视可编辑配置由原生 owner 保存；七块 owner 身份、离线读写和按块通知遵循[设置存储共同契约](../common/settings-storage.md)，具体存储归属与保护见[本地存储](storage.md#数据模型与-owner)。规则执行、搜索调度／聚合、智能播放、业务数据缓存及历史／人工匹配／屏蔽仍由 Node film owner 管理，不因配置迁移转移业务 owner。规则默认值单源来自 `packages/film-rules/defaults.json`，构建时复制为 App 根资源；原生离线保存仅保留非空 `pattern` 行及原始字段，运行器统一解析正则／文本并执行。猫源按归一化网络地址或本地文件内容哈希自动匹配安装，命中时清除该安装删除墓碑并保留视频源开关和排序；来源／站点目录只读运行器事实。规则与通用脚本使用同一 `MeowScriptHost.framework` 内的 QuickJS-NG 0.18.0 核心，各自独立 Runtime／Context，不链接客户端规则引擎。共用约束见[影视播放契约](../runtime/film-playback.md)，视频内核构建输入见[发布](release.md)。
 
-全局搜索的音乐／影视关系由 `MeowfilmSearchComposition` 装配。`MeowUI` 仅提供目标选择和附加结果内容契约；音乐搜索分页容器按契约承载内容，不导入影视、不承载影视取数或整合策略。影视搜索、真实详情导航与关闭 ownership 见[影视搜索](film-search.md)。
+全局搜索的音乐／影视关系由 `MeowfilmSearchComposition` 装配。`MeowUI` 仅提供目标选择和附加结果内容契约；音乐搜索分页容器按契约承载内容，不导入影视、不承载影视取数或整合策略。影视搜索、真实详情导航与关闭 ownership 见[影视搜索](film-search.md)。搜索结果页复用 `MeowUI` 的 `SearchHistoryOverlayView` 与 `SearchHistoryStore`，在音乐、影视与小说栏位就地展示、选择、单删与清空搜索历史。
 
 原生源码检查（`scripts/ios/check-source-scope.py`）仅覆盖 `apps/ios` 和 `native/MeowKit`，不遍历 Windows 专属源码；Node 依赖锁与包边界检查由 `npm run verify` 执行。
 

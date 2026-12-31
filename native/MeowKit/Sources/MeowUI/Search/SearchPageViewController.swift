@@ -43,6 +43,7 @@ public struct SearchResultCategory {
 @MainActor
 open class SearchPageViewController: PageViewController {
     private let input = SearchInputView()
+    private let searchFieldTapDelegate = SearchFieldTapDelegate()
     public var searchField: UITextField { input.field }
     public var query: String {
         get { searchField.text ?? "" }
@@ -76,6 +77,12 @@ open class SearchPageViewController: PageViewController {
         registerInteractiveBackExclusion(searchField)
         searchField.addTarget(self, action: #selector(updateSubmission), for: .editingChanged)
         searchField.addTarget(self, action: #selector(submitQuery), for: .editingDidEndOnExit)
+        searchField.addTarget(self, action: #selector(handleEditingDidBegin), for: .editingDidBegin)
+        searchField.addTarget(self, action: #selector(handleEditingDidEnd), for: .editingDidEnd)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleSearchFieldTap))
+        tap.cancelsTouchesInView = false
+        tap.delegate = searchFieldTapDelegate
+        searchField.addGestureRecognizer(tap)
         input.submit.addTarget(self, action: #selector(submitQuery), for: .touchUpInside)
         pageHeader.setTitleView(input)
         updateSubmission()
@@ -87,6 +94,24 @@ open class SearchPageViewController: PageViewController {
             focusedInitially = true
             searchField.becomeFirstResponder()
         }
+    }
+
+    open override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        searchField.resignFirstResponder()
+        searchPresentationWillDisappear()
+    }
+
+    open func searchFieldDidBeginEditing() {}
+    open func searchFieldDidEndEditing() {}
+    open func searchFieldDidTapWhileEditing() {}
+    open func searchTargetMenuWillOpen() {}
+    open func searchPresentationWillDisappear() {}
+
+    @objc private func handleEditingDidBegin() { searchFieldDidBeginEditing() }
+    @objc private func handleEditingDidEnd() { searchFieldDidEndEditing() }
+    @objc private func handleSearchFieldTap() {
+        if searchField.isFirstResponder { searchFieldDidTapWhileEditing() }
     }
 
     open override func applyTheme() {
@@ -128,7 +153,11 @@ open class SearchPageViewController: PageViewController {
             PageMenuItem(title: option.title, isSelected: option.id == selected.id) { [weak self] in
                 self?.searchTargetID = option.id
             }
-        }), options: { PagePopupMenu.PresentationOptions(minWidth: 96, maxWidth: 180, preferredAnchorEdge: .below, style: .centeredPill, matchAnchorWidth: true, alignToAnchorLeading: true) })
+        }), options: { [weak self] in
+            PagePopupMenu.PresentationOptions(minWidth: 96, maxWidth: 180, preferredAnchorEdge: .below,
+                style: .centeredPill, matchAnchorWidth: true, alignToAnchorLeading: true,
+                onWillOpen: { [weak self] in self?.searchTargetMenuWillOpen() })
+        })
     }
 
     @objc private func submitQuery() {
@@ -148,6 +177,14 @@ open class SearchPageViewController: PageViewController {
 
     @objc private func updateSubmission() {
         input.submit.isEnabled = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+@MainActor
+private final class SearchFieldTapDelegate: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 }
 
