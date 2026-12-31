@@ -18,6 +18,12 @@ public class CircularBuffer<Item: ObjectQueueItem> {
     private let expanding: Bool
     private let sorted: Bool
     private var destroyed = false
+    private var _totalBytes: Int64 = 0
+    public var totalBytes: Int64 {
+        condition.lock()
+        defer { condition.unlock() }
+        return _totalBytes
+    }
     private var flushGeneration: UInt64 = 0
     @inline(__always)
     private var _count: Int { Int(tailIndex &- headIndex) }
@@ -57,6 +63,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
             assertionFailure("value is not nil of headIndex: \(headIndex),tailIndex: \(tailIndex), bufferCount: \(_buffer.count), mask: \(mask)")
         }
         _buffer[Int(tailIndex & mask)] = value
+        _totalBytes += Int64(max(0, value.size))
         if sorted {
             // 不用sort进行排序，这个比较高效
             var index = tailIndex
@@ -106,6 +113,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
         } else {
             headIndex &+= 1
             _buffer[index] = nil
+            _totalBytes -= Int64(max(0, item.size))
             condition.broadcast()
             return item
         }
@@ -134,7 +142,11 @@ public class CircularBuffer<Item: ObjectQueueItem> {
                     // subtitles the 255-slot queue fills within 10-15 minutes and
                     // the app traps on KSPlayer_MEPlayerItem_read.
                     while headIndex <= i {
-                        _buffer[Int(headIndex & mask)] = nil
+                        let slot = Int(headIndex & mask)
+                        if let removed = _buffer[slot] {
+                            _totalBytes -= Int64(max(0, removed.size))
+                            _buffer[slot] = nil
+                        }
                         headIndex &+= 1
                     }
                 }
@@ -188,6 +200,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
             let index = Int(headIndex & mask)
             guard let item = _buffer[index], shouldDrop(item) else { break }
             _buffer[index] = nil
+            _totalBytes -= Int64(max(0, item.size))
             headIndex &+= 1
             dropped = true
         }
@@ -212,7 +225,11 @@ public class CircularBuffer<Item: ObjectQueueItem> {
         }
         guard let anchorIndex else { return false }
         while headIndex < anchorIndex {
-            _buffer[Int(headIndex & mask)] = nil
+            let slot = Int(headIndex & mask)
+            if let removed = _buffer[slot] {
+                _totalBytes -= Int64(max(0, removed.size))
+                _buffer[slot] = nil
+            }
             headIndex &+= 1
         }
         condition.broadcast()
@@ -225,6 +242,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
         flushGeneration &+= 1
         headIndex = 0
         tailIndex = 0
+        _totalBytes = 0
         _buffer.removeAll(keepingCapacity: !destroyed)
         _buffer.append(contentsOf: ContiguousArray<Item?>(repeating: nil, count: destroyed ? 1 : maxCount))
         condition.broadcast()
@@ -242,6 +260,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
         destroyed = true
         headIndex = 0
         tailIndex = 0
+        _totalBytes = 0
         _buffer.removeAll()
         condition.broadcast()
     }

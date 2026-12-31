@@ -228,13 +228,17 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         if includeMusicAccounts {
             musicSection["accounts"] = try await resources.music.accountTransfers.exportTransferJSON()
         }
+        var general: [String: Any] = ["imageCacheLimitMb": assembly.cachePreferences.imageCacheLimitMb,
+            "filmVideoCacheLimitMb": assembly.cachePreferences.filmVideoCacheLimitMb,
+            "musicAppearance": appearance.appearance,
+            "musicCatalogSource": try await resources.music.preferences.homeSourceSelection().selected.rawValue,
+            "playbackVolumes": assembly.volumeStore.exportedVolumes()]
+        if assembly.cachePreferences.explicitFilmVideoMemoryBufferMb != nil {
+            general["filmVideoMemoryBufferMb"] = assembly.cachePreferences.filmVideoMemoryBufferMb
+        }
         return [
             "format": "meowfilm.settings", "version": 1,
-            "general": ["imageCacheLimitMb": assembly.cachePreferences.imageCacheLimitMb,
-                "filmVideoCacheLimitMb": assembly.cachePreferences.filmVideoCacheLimitMb,
-                "musicAppearance": appearance.appearance,
-                "musicCatalogSource": try await resources.music.preferences.homeSourceSelection().selected.rawValue,
-                "playbackVolumes": assembly.volumeStore.exportedVolumes()],
+            "general": general,
             "ios": ["musicAppearanceExtras": appearance.extras, "musicSearchPlaylists": search.searchPlaylists,
                 "filmPlayer": assembly.playerPreferences.exportTransferFields(),
                 "novelExtras": try await resources.novelLibrary.exportIOSNovelExtras()],

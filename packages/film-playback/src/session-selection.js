@@ -1237,11 +1237,41 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           (input.mode === 'direct' || input.direct || input.itemId ? 'direct' : 'play');
         requireValue(input.mode === undefined || ['direct', 'smart'].includes(input.mode), 'INVALID_REQUEST');
         requireValue(input.action === undefined || ['play', 'prepare', 'switch', 'retry', 'pan', 'quality', 'next', 'previous',
-          'reset_skip', 'direct', 'route.identity'].includes(input.action), 'INVALID_REQUEST');
+          'reset_skip', 'direct', 'route.identity', 'refresh_upstream'].includes(input.action), 'INVALID_REQUEST');
         if (action === 'route.identity') {
           requireValue(text(input.routeKey) && text(input.entityId), 'INVALID_REQUEST');
           await data.updatePlayRouteIdentity(input.routeKey, input.entityId, input.probeMeta);
           return { sessionId: session.identity.id, routeKey: input.routeKey, entityId: input.entityId };
+        }
+        if (action === 'refresh_upstream') {
+          requireValue(text(input.candidateId), 'INVALID_REQUEST');
+          const current = session.playback.current;
+          if (current?.candidate?.id !== input.candidateId || !runtime.currentSource(session, current.candidate.source)) {
+            throw fail('STALE_SESSION');
+          }
+          const canSchedule = () => !runtime.isClosed() && !session.playback.released && !signal?.aborted &&
+            session.playback.current?.occurrenceId === current.occurrenceId;
+          await data.invalidatePlayRoute(current.candidate, current.routeKey);
+          await data.invalidateResolvedAddress(current.candidate, { signal, canSchedule });
+          const descriptor = await data.resolve(current.candidate, { signal, canSchedule, refresh: true });
+          if (!canSchedule()) throw fail('STALE_SESSION');
+          const addresses = (Array.isArray(descriptor.url) ? descriptor.url : [descriptor.url])
+            .map(item => typeof item === 'string' ? item : item?.url)
+            .filter(Boolean);
+          const hasDirectAddress = addresses.some(address => {
+            try {
+              const host = new URL(address).hostname.toLowerCase();
+              return !['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'].includes(host);
+            } catch { return false; }
+          });
+          if (descriptor.drm != null || !hasDirectAddress) throw fail('MEDIA_UNAVAILABLE');
+          await data.savePlayRoute(current.candidate, descriptor, {
+            format: descriptor.format, ownerId: null, entityId: current.entityId, probeMeta: current.probeMeta,
+          });
+          return {
+            sessionId: session.identity.id, candidateId: current.candidate.id, routeKey: descriptor.routeKey,
+            play: playReceipt(descriptor),
+          };
         }
         let resultMode = action === 'direct' ? 'direct' : 'smart';
         let resolutionToken, promotedEntry = null;

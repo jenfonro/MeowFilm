@@ -39,6 +39,8 @@ public class KSMEPlayer: NSObject {
     }
 
     public private(set) var playableTime = TimeInterval(0)
+    public var onPlayableTimeChanged: ((TimeInterval) -> Void)?
+    private var lastPublishedPlayableTime: TimeInterval?
     public weak var delegate: MediaPlayerDelegate?
     /// The product PiP owner rebinds when the native output replaces its layer.
     public var onDisplayLayerChanged: ((AVSampleBufferDisplayLayer) -> Void)?
@@ -220,11 +222,28 @@ extension KSMEPlayer: MEPlayerDelegate {
         }
     }
 
+    public var bufferedPacketBytes: Int64 { playerItem.bufferedPacketBytes }
+
+    public func updateBufferLimits(maxDuration: TimeInterval, maxBytes: Int64) {
+        playerItem.updateBufferLimits(maxDuration: maxDuration, maxBytes: maxBytes)
+    }
+
+    @MainActor
+    public func restorePausedFrameIfNeeded() {
+        (videoOutput as? MetalPlayView)?.restorePausedFrameIfNeeded()
+    }
+
     func sourceDidChange(loadingState: LoadingState) {
         guard !isShutdown, !hasFailed else { return }
         playableTime = duration > 0
             ? min(duration, max(currentPlaybackTime, playerItem.bufferedEndTime))
             : currentPlaybackTime
+        let reachedDuration = duration > 0 && playableTime >= duration && lastPublishedPlayableTime.map { $0 < duration } != false
+        if (lastPublishedPlayableTime.map { abs(playableTime - $0) >= 0.25 } ?? true) || reachedDuration {
+            lastPublishedPlayableTime = playableTime
+            let nextPlayableTime = playableTime
+            runOnMainThread { [weak self] in self?.onPlayableTimeChanged?(nextPlayableTime) }
+        }
         if loadState == .playable {
             if !loadingState.isEndOfFile, loadingState.frameCount == 0, loadingState.packetCount == 0, options.preferredForwardBufferDuration != 0 {
                 loadState = .loading
@@ -442,8 +461,8 @@ extension KSMEPlayer: MediaPlayerProtocol {
     /// Renders the destination frame after a paused-state seek without
     /// starting audio or resuming playback.
     @MainActor
-    public func presentCurrentFrameIfPaused() async {
-        await videoOutput?.waitAndRenderSeekFrame(timeout: .milliseconds(800))
+    public func presentCurrentFrameIfPaused(timeout: Duration = .seconds(5)) async {
+        await videoOutput?.waitAndRenderSeekFrame(timeout: timeout)
     }
 
     /// Prepares only picture. It neither starts the playback clock nor audio.

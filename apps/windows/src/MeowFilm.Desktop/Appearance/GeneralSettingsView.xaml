@@ -75,6 +75,17 @@
         <ComboBoxItem Content="关闭" Tag="0"/><ComboBoxItem Content="256 MB" Tag="256"/><ComboBoxItem Content="512 MB" Tag="512"/>
         <ComboBoxItem Content="1 GB" Tag="1024"/><ComboBoxItem Content="2 GB" Tag="2048"/><ComboBoxItem Content="4 GB" Tag="4096"/><ComboBoxItem Content="8 GB" Tag="8192"/>
        </ComboBox>
+       <StackPanel x:Name="FilmVideoMemoryBufferPanel" Visibility="Collapsed" Margin="0,12,0,0">
+        <TextBlock Text="内存缓冲大小" Margin="0,0,0,6"/>
+        <ComboBox x:Name="FilmVideoMemoryBufferSelection" Width="190" HorizontalAlignment="Left"
+                  Style="{StaticResource MeowFilm.SettingsComboBox}" UseSystemFocusVisuals="True"
+                  IsEnabled="{x:Bind cachePreferences.CanEdit,Mode=OneWay,FallbackValue=False}"
+                  SelectionChanged="FilmVideoMemoryBuffer_Changed" AutomationProperties.Name="内存缓冲大小">
+         <ComboBoxItem Content="64 MB" Tag="64"/><ComboBoxItem Content="128 MB" Tag="128"/>
+         <ComboBoxItem Content="256 MB" Tag="256"/><ComboBoxItem Content="512 MB" Tag="512"/>
+         <ComboBoxItem Content="1 GB" Tag="1024"/><ComboBoxItem Content="2 GB" Tag="2048"/>
+        </ComboBox>
+       </StackPanel>
        <Button x:Name="ClearFilmVideoCacheButton" Content="清空视频缓存" HorizontalAlignment="Left" Margin="0,8,0,0"
                IsEnabled="{x:Bind cachePreferences.CanEdit,Mode=OneWay,FallbackValue=False}"
                Click="ClearFilmVideoCache_Click" AutomationProperties.Name="清空视频缓存"/>

@@ -154,6 +154,7 @@ extension FilmPlaybackError {
         case .resourceReleaseFailed: .init(code: "MEDIA_RELEASE_FAILED")
         case .pictureInPictureUnavailable: .init(code: "PICTURE_IN_PICTURE_UNAVAILABLE")
         case .pictureInPictureFailed: .init(code: "PICTURE_IN_PICTURE_FAILED")
+        case .urlExpired: .init(code: "MEDIA_URL_EXPIRED", detail: "影片地址失效")
         }
         }
         if let error = error as? FilmSearchError {
