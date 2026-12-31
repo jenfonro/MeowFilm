@@ -14,20 +14,36 @@ public sealed class MusicCatalogSectionView : UserControl
     private Shelf? shelf;
     internal MusicCatalogSection? BoundSection => section;
     internal Shelf? ShelfControl => shelf;
+    internal Button AppendButton => append;
     private ItemsRepeater? grid;
     private Grid? loadingBody;
+    private double lastMeasuredWidth;
     private MusicCatalogCardLayout currentCardLayout;
     private string presentation = "";
     private readonly CatalogSectionView sectionView = new();
-    private readonly Button append = new() { Content = new FontIcon { Glyph = "\uE710" } };
+    private readonly Button append = new()
+    {
+        Width = 32,
+        Height = 32,
+        MinWidth = 32,
+        MinHeight = 32,
+        Margin = new Thickness(0),
+        Padding = new Thickness(0),
+        CornerRadius = new CornerRadius(16),
+        Content = new DesktopIcon { Kind = DesktopIconKind.Add, Size = 16 }
+    };
+    private readonly Grid appendHost;
     public MusicCatalogSectionView()
     {
         Content = sectionView;
+        if (DesktopVisual.TryAppStyle("MeowFilm.GhostButton") is { } ghostStyle) append.Style = ghostStyle;
+        appendHost = new Grid { MinHeight = 34, VerticalAlignment = VerticalAlignment.Center, Children = { append } };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(append, "添加到播放列表");
         ToolTipService.SetToolTip(append, "添加到播放列表");
         append.Click += async (_, _) =>
         {
-            if (display?.Context is not { AppendSongs: { } add } context) return;
+            if (display?.Context is not { AppendSongs: { } add } context || section is not { Items.Count: > 0 }) return;
+            context.AnimateQueueAdd?.Invoke(append);
             try { await add(); }
             catch (Exception error) { context.ReportError(error); }
         };
@@ -38,7 +54,42 @@ public sealed class MusicCatalogSectionView : UserControl
         Unloaded += (_, _) => { if (!IsLoaded) Detach(); };
     }
     private void Detach()
-    { if (display is not null) display.PropertyChanged -= Changed; if (section is not null) section.PropertyChanged -= Changed; }
+    {
+        if (display is not null) display.PropertyChanged -= Changed;
+        if (section is not null) section.PropertyChanged -= Changed;
+        if (grid is not null) grid.MinHeight = 0;
+    }
+    protected override Windows.Foundation.Size MeasureOverride(Windows.Foundation.Size availableSize)
+    {
+        double width = double.IsFinite(availableSize.Width) && availableSize.Width > 0 ? availableSize.Width : ActualWidth;
+        if (width > 0) lastMeasuredWidth = width;
+        if (section?.Id == "search-songs") SyncSearchSongsReservedHeight(width);
+        return base.MeasureOverride(availableSize);
+    }
+    private static double SearchSongsReservedHeight(double availableWidth)
+    {
+        int cols = availableWidth > 0 && availableWidth < 820 ? 1 : 2;
+        return cols == 1 ? 362 : 214;
+    }
+    private double CurrentWidth() => ActualWidth > 0 ? ActualWidth : lastMeasuredWidth;
+    private void SyncSearchSongsReservedHeight(double availableWidth)
+    {
+        if (section?.Id != "search-songs")
+        {
+            if (grid is not null) grid.MinHeight = 0;
+            return;
+        }
+        double reserved = SearchSongsReservedHeight(availableWidth);
+        if (section.IsLoading && section.Items.Count == 0)
+        {
+            if (loadingBody is not null) loadingBody.Height = reserved;
+            if (grid is not null) grid.MinHeight = 0;
+        }
+        else if (grid is not null)
+        {
+            grid.MinHeight = section.IsLoading ? reserved : 0;
+        }
+    }
     private void Observe()
     {
         Detach(); display = DataContext as MusicCatalogSectionDisplay; section = display?.Section;
@@ -53,7 +104,15 @@ public sealed class MusicCatalogSectionView : UserControl
         if (display is null || section is null) return;
         section.SyncTabSelection();
         sectionView.Title = section.Title;
-        sectionView.Trailing = section.Id == "search-songs" && display.Context?.AppendSongs is not null ? append : null;
+        bool showAppendHost = section.Id == "search-songs" && display.Context?.AppendSongs is not null;
+        sectionView.Trailing = showAppendHost ? appendHost : null;
+        if (showAppendHost)
+        {
+            bool hasSongs = section.Items.Count > 0;
+            append.IsEnabled = hasSongs;
+            append.Opacity = hasSongs ? 1 : 0;
+            append.IsHitTestVisible = hasSongs;
+        }
         sectionView.CanOpenTitle = section.Action?.CanOpen == true;
         bool showMore = display.Context?.More is not null && section.ShowMore;
         sectionView.ActionText = showMore ? "查看更多" : "";
@@ -158,11 +217,17 @@ public sealed class MusicCatalogSectionView : UserControl
             if (section.IsLoading && section.Items.Count == 0)
             {
                 sectionView.ShowAction = false;
-                sectionView.Body = EnsureLoadingBody(section.Id == "search-playlists" ? 180 : 68);
+                grid.MinHeight = 0;
+                double loadingHeight = section.Id == "search-songs"
+                    ? SearchSongsReservedHeight(CurrentWidth())
+                    : section.Id == "search-playlists" ? 180 : 68;
+                sectionView.Body = EnsureLoadingBody(loadingHeight);
             }
-            else if (!ReferenceEquals(sectionView.Body, grid))
+            else
             {
-                sectionView.Body = grid;
+                if (!ReferenceEquals(sectionView.Body, grid))
+                    sectionView.Body = grid;
+                SyncSearchSongsReservedHeight(CurrentWidth());
             }
         }
     }

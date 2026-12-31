@@ -219,10 +219,11 @@ public sealed class MusicCatalogCardView : UserControl
         menu?.Hide();
         var next = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
         bool Current() => IsLoaded && ReferenceEquals(Card, card) && ReferenceEquals(context, current);
+        Func<Task> append = () => { current.AnimateQueueAdd?.Invoke(host); return current.Append(card); };
         if (card.Song is { } song) MusicContentMenus.PopulateSongMenu(next, current.Library, song,
-            () => current.Open(card), () => current.Append(card), Current, similar: () => current.Library.PlaySimilarSongsAsync(song), album: () => current.Library.OpenSongAlbumAsync(song));
+            () => current.Open(card), append, Current, similar: () => current.Library.PlaySimilarSongsAsync(song), album: () => current.Library.OpenSongAlbumAsync(song));
         else MusicContentMenus.PopulatePlaylistMenu(next, current.Library, card,
-            () => current.Open(card), () => current.Play(card), () => current.Append(card), Current);
+            () => current.Open(card), () => current.Play(card), append, Current);
         MusicContentMenus.ApplyStyles(host, next);
         next.Closed += (_, _) => { if (ReferenceEquals(menu, next)) menu = null; };
         menu = next;

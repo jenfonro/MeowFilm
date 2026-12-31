@@ -236,8 +236,9 @@ final class MusicCollectionEditorViewController: MusicPageViewController, UITabl
     }
     func enqueueSelected() {
         let songs = selectedTracks
-        guard !songs.isEmpty else { return }
+        guard !songs.isEmpty, canAct else { return }
         perform(operation: "下一首播放", kind: .queue) { [owner] in try await owner.queue.insertNext(songs) }
+        origin?.router?.animateAddToQueue(from: actions.enqueue)
     }
     func chooseCollection() {
         let songs = selectedTracks

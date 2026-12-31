@@ -18,11 +18,18 @@ public static class DesktopVisual
     public static readonly DependencyProperty DisableContainerTransitionsProperty = DependencyProperty.RegisterAttached(
         "DisableContainerTransitions", typeof(bool), typeof(DesktopVisual),
         new PropertyMetadata(false, OnDisableContainerTransitionsChanged));
+    public static readonly DependencyProperty OverlayCanvasProperty = DependencyProperty.RegisterAttached(
+        "OverlayCanvas", typeof(Canvas), typeof(DesktopVisual), new PropertyMetadata(null));
     private static readonly ConditionalWeakTable<UIElement, VisNode> VisNodes = new();
     private static readonly ConditionalWeakTable<XamlRoot, RootWatch> RootWatches = new();
     public static bool Animate => SystemAppearance.AnimationsEnabled && !SystemAppearance.IsHighContrast;
     public static bool CanAnimate(DependencyObject view) =>
         Animate && !DesktopTheme.GetIsHighContrast(view);
+
+    public static void SetOverlayCanvas(FrameworkElement root, Canvas? overlay) =>
+        root.SetValue(OverlayCanvasProperty, overlay);
+    public static Canvas? FindOverlayCanvas(FrameworkElement owner) =>
+        owner.XamlRoot?.Content is FrameworkElement root ? root.GetValue(OverlayCanvasProperty) as Canvas : null;
 
     public static bool GetDisableContainerTransitions(DependencyObject element) =>
         (bool)element.GetValue(DisableContainerTransitionsProperty);
@@ -78,6 +85,18 @@ public static class DesktopVisual
         for (DependencyObject? node = element; node is not null; node = VisualTreeHelper.GetParent(node))
             if (node is UIElement { Visibility: Visibility.Collapsed }) return false;
         return element.XamlRoot?.IsHostVisible == true;
+    }
+
+    public static bool IsPresentationVisible(DependencyObject element)
+    {
+        bool seenVisible = false;
+        for (DependencyObject? node = element; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node.ReadLocalValue(DesktopPresentation.IsVisibleProperty) == DependencyProperty.UnsetValue) continue;
+            if (!DesktopPresentation.GetIsVisible(node)) return false;
+            seenVisible = true;
+        }
+        return seenVisible;
     }
     public static IDisposable ObserveVisibility(FrameworkElement element, Action<bool> changed) =>
         new VisibilityObservation(element, changed);

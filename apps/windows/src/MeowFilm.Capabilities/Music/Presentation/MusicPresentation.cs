@@ -12,15 +12,17 @@ internal sealed class MusicPresentation(MusicCapability module)
     private MusicPlayerView? player;
     private MusicPlayerDetailView? detail;
     private MusicQueueView? queue;
+    private MusicQueueFlyAnimator? queueFly;
     private Microsoft.UI.Xaml.Controls.ContentControl? playerHost;
     private DesktopNavigationGroupAction? createPlaylist;
+    internal MusicQueueFlyAnimator QueueFly => queueFly ??= new(() => player);
     internal DesktopNavigationGroupAction CreatePlaylistAction => createPlaylist ??= new("创建歌单", () => Page.OpenCreatePlaylistDialog(), () => module.CanEdit);
     internal MusicView Page => page ??= CreatePage();
     private MusicView CreatePage()
     {
         var view = new MusicView(module.Library, module.Home, module.Explore,
             module.Detail, module.Discovery, module.Application.Catalog, module.OptionalReads, module.Search,
-            module.Playback, module.Queue, module.Preferences, CreatePlaylistAction, () => { });
+            module.Playback, module.Queue, module.Preferences, CreatePlaylistAction, () => { }, QueueFly.AnimateFrom);
         void Refresh() => module.SetContentVisible(view.IsLoaded && view.Visibility == Visibility.Visible && DesktopPresentation.GetIsVisible(view));
         view.RegisterPropertyChangedCallback(DesktopPresentation.IsVisibleProperty, (_, _) => Refresh());
         view.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => Refresh());
@@ -68,4 +70,5 @@ internal sealed class MusicPresentation(MusicCapability module)
     internal Task DeactivateSettingsAsync() => settings?.SetActiveAsync(false) ?? Task.CompletedTask;
     internal void PrepareDetail() { if (!Detail.IsHostingPlayer) playerHost = Player.Parent as Microsoft.UI.Xaml.Controls.ContentControl; Detail.OpenSurface(); }
     internal void DeactivateDetail() => detail?.Deactivate();
+    internal void Dispose() => queueFly?.Dispose();
 }

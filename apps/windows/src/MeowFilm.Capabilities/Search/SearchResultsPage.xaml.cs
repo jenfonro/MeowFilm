@@ -26,6 +26,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
     private bool filmReorderPending;
     internal ScrollViewer? FilmScroll => FilmItems.ScrollHost;
     internal ScrollViewer? NovelScroll => NovelBooks.ScrollHost;
+    internal MusicSearchResultsView? MusicResultsView => MusicHost.Content as MusicSearchResultsView;
 
     internal SearchResultsView(SearchResultsPage page)
     {
@@ -265,7 +266,7 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         if (film || novel) page.Music.Search.Deactivate();
         else page.Music.Search.Activate();
         if (!film && !novel && MusicHost.Content is null)
-            MusicHost.Content = new MusicSearchResultsView(page.Music.Search, page.Music.Library, page.Music.Playback);
+            MusicHost.Content = new MusicSearchResultsView(page.Music.Search, page.Music.Library, page.Music.Playback, page.Music.AnimateQueueAdd);
         MusicHost.Visibility = film || novel ? Visibility.Collapsed : Visibility.Visible;
         FilmBody.Visibility = film ? Visibility.Visible : Visibility.Collapsed;
         FilmTools.Visibility = film || novel ? Visibility.Visible : Visibility.Collapsed;

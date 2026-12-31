@@ -34,6 +34,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     private var filmNavigation: Task<Void, Never>?
     private var pendingFilmPlayerPresentation: Task<Void, Never>?
     private(set) weak var filmPlayer: FilmPlayerViewController?
+    private let queueFlyAnimator = MusicQueueFlyAnimator()
     private var shuttingDown = false
 
     init(window: UIWindow, assembly: MeowfilmAssembly,
@@ -56,6 +57,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
 
     func detach() {
         prepareForShutdown()
+        queueFlyAnimator.cancelAll()
         observations.removeAll()
         primaryPlaybackPresentation?.invalidate()
         root.removeNoticeBanner()
@@ -539,6 +541,11 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
         }
         if root.presentedViewController != nil { root.dismiss(animated: true, completion: select) }
         else { select() }
+    }
+
+    func animateAddToQueue(from sourceView: UIView) {
+        guard let surface else { return }
+        queueFlyAnimator.animate(from: sourceView, in: window, surface: surface)
     }
 
     func showFilm(_ item: FilmItem, kind: FilmPlaybackKind?, animated: Bool = true) {
