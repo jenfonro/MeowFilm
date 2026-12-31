@@ -6,6 +6,65 @@ import MeowStorage
 import MeowUI
 
 @MainActor
+private final class MaintenanceHeaderView: UIView, PageThemeable {
+    static let titleText = "检测到数据库损坏"
+    static let subtitleText = "是否进行修复"
+
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+
+        iconView.contentMode = .scaleAspectFit
+        iconView.isAccessibilityElement = false
+        iconView.accessibilityElementsHidden = true
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabel.text = Self.titleText
+        titleLabel.font = .systemFont(ofSize: 20, weight: .regular)
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 0
+
+        subtitleLabel.text = Self.subtitleText
+        subtitleLabel.font = .systemFont(ofSize: 15, weight: .regular)
+        subtitleLabel.textAlignment = .center
+        subtitleLabel.numberOfLines = 0
+
+        let stack = UIStackView(arrangedSubviews: [iconView, titleLabel, subtitleLabel])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 8
+        stack.setCustomSpacing(16, after: iconView)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        let trailing = stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24)
+        trailing.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 48),
+            iconView.heightAnchor.constraint(equalToConstant: 48),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 28),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
+            trailing
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ theme: PageTheme) {
+        let config = UIImage.SymbolConfiguration(pointSize: 48, weight: .regular)
+            .applying(UIImage.SymbolConfiguration(paletteColors: [.white, UIColor(theme.settings.danger)]))
+        iconView.image = UIImage(systemName: "info.circle.fill", withConfiguration: config)
+        titleLabel.textColor = UIColor(theme.settings.ink)
+        subtitleLabel.textColor = UIColor(theme.settings.muted)
+    }
+}
+
+@MainActor
 final class MeowfilmMaintenanceViewController: SettingsListViewController, DebugPageInspectable, DebugPageActionable {
     private enum Stage: String {
         case idle, previewing, applying, resetting, error
@@ -24,8 +83,8 @@ final class MeowfilmMaintenanceViewController: SettingsListViewController, Debug
 
         var title: String {
             switch self {
-            case .preview: return "主动修复数据"
-            case .confirm: return "确认启用"
+            case .preview: return "开始修复"
+            case .confirm: return "确认修复"
             case .cancel: return "取消修复"
             case .retry: return "重试启动"
             case .reset: return "清空全部数据"
@@ -34,12 +93,25 @@ final class MeowfilmMaintenanceViewController: SettingsListViewController, Debug
         }
     }
 
-    static let debugActions = Action.allCases.map(\.rawValue) + ["dialog.action"]
+    static let debugActions: [String] = [
+        Action.preview.rawValue,
+        Action.confirm.rawValue,
+        Action.cancel.rawValue,
+        "maintenance.category.toggle",
+        Action.retry.rawValue,
+        Action.reset.rawValue,
+        "dialog.action",
+        Action.quit.rawValue
+    ]
+
     let diagnosis: StorageStartupDiagnosis
     private let launch: MeowfilmLaunchController
     private let service = SQLiteStorageRepairService()
-    private var operation: Task<Void, Error>?
+    private let headerView = MaintenanceHeaderView()
+    private var lastHeaderWidth: CGFloat = 0
+    private var operation: Task<Bool, Error>?
     private var preview: SQLiteStorageRepairPreview?
+    private var expandedCategories: Set<SQLiteStorageRepairCategory> = []
     private var stage: Stage = .idle
     private var lastError: String?
 
@@ -53,17 +125,37 @@ final class MeowfilmMaintenanceViewController: SettingsListViewController, Debug
     override func viewDidLoad() {
         super.viewDidLoad()
         table.accessibilityIdentifier = "app.maintenance"
+        headerView.applyTheme(theme)
+        table.tableHeaderView = headerView
+        updateHeaderLayoutIfNeeded()
         render()
     }
 
-    private var faults: [SettingsListRow] {
-        func row(_ id: String, _ title: String, _ code: String?, _ detail: String?) -> SettingsListRow {
-            SettingsListRow(id: id, title: title + "：" + (code ?? "正常"), detail: detail, detailDestructive: code != nil)
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateHeaderLayoutIfNeeded()
+    }
+
+    override func applyTheme() {
+        super.applyTheme()
+        headerView.applyTheme(theme)
+    }
+
+    private func updateHeaderLayoutIfNeeded() {
+        let width = table.bounds.width
+        guard width > 0, width != lastHeaderWidth else { return }
+        lastHeaderWidth = width
+        let target = CGSize(width: width, height: UIView.layoutFittingCompressedSize.height)
+        let size = headerView.systemLayoutSizeFitting(
+            target,
+            withHorizontalFittingPriority: .required,
+            verticalFittingPriority: .fittingSizeLevel
+        )
+        let height = ceil(size.height)
+        if headerView.frame.size.width != width || abs(headerView.frame.size.height - height) > 0.5 {
+            headerView.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            table.tableHeaderView = headerView
         }
-        return [
-            row("data", "永久库", diagnosis.dataErrorCode, diagnosis.dataErrorDetail),
-            row("cache", "缓存库", diagnosis.cacheErrorCode, diagnosis.cacheErrorDetail)
-        ]
     }
 
     private var availableActions: [Action] {
@@ -74,55 +166,82 @@ final class MeowfilmMaintenanceViewController: SettingsListViewController, Debug
     }
 
     private func render() {
-        var sections = [SettingsListSection(id: "faults", rows: faults)]
+        var sections: [SettingsListSection] = []
         if let preview {
-            let dataTitle: String
-            switch preview.dataAction {
-            case "keep_healthy": dataTitle = "保留原库"
-            case "restore_schema_known": dataTitle = "恢复可识别数据"
-            case "fresh_empty": dataTitle = "新建空库"
-            default: dataTitle = preview.dataAction
-            }
-            sections.append(SettingsListSection(id: "preview", title: "修复预览", rows: [
-                SettingsListRow(id: "dataAction", title: "永久库：" + dataTitle, detail: preview.archiveHint),
-                SettingsListRow(id: "cacheAction", title: "缓存库：全部丢弃重建")
-            ]))
-            func summary(_ id: String, _ title: String, _ entries: [SQLiteStorageRepairEntry]) -> SettingsListSection {
-                let rows = entries.enumerated().map { index, entry in
-                    SettingsListRow(id: "\(id).\(index)", title: "\(entry.domain) · \(entry.table)",
-                                    detail: "\(entry.reason) · \(entry.rows) 行")
+            var rows: [SettingsListRow] = []
+            for group in preview.categories {
+                let expanded = expandedCategories.contains(group.category)
+                rows.append(SettingsListRow(
+                    id: "category.\(group.category.rawValue)",
+                    title: group.category.displayTitle,
+                    accessory: .value("\(group.count) 项 · \(expanded ? "收起" : "展开")", disclosure: false),
+                    enabled: !stage.busy,
+                    action: { [weak self] in self?.toggleCategory(group.category) }
+                ))
+                if expanded {
+                    for item in group.items {
+                        rows.append(SettingsListRow(
+                            id: "item.\(item.id)",
+                            title: item.target,
+                            detail: item.formattedDetail
+                        ))
+                    }
                 }
-                return SettingsListSection(id: id, title: "\(title)（\(entries.count) 项）",
-                    rows: rows.isEmpty ? [SettingsListRow(id: id + ".empty", title: "无")] : rows)
             }
-            sections.append(summary("restored", "恢复", preview.restored))
-            sections.append(summary("skipped", "跳过", preview.skipped))
-            sections.append(summary("undetermined", "无法判定", preview.undetermined))
+            sections.append(SettingsListSection(
+                id: "unrecognized",
+                title: "无法识别的数据（\(preview.unrecognizedCount) 项）",
+                rows: rows
+            ))
         }
-        let rows = availableActions.map { action in
-            SettingsListRow(id: action.rawValue, title: action.title,
-                destructive: action == .reset, enabled: !stage.busy,
-                action: { [weak self, id = preview?.repairID] in self?.select(action, repairID: id) })
+
+        let actionRows = availableActions.map { action in
+            let enabled = !stage.busy && (action != .confirm || stage == .previewReady)
+            return SettingsListRow(
+                id: action.rawValue,
+                title: action.title,
+                destructive: action == .reset,
+                enabled: enabled,
+                action: { [weak self, id = preview?.repairID] in self?.select(action, repairID: id) }
+            )
         }
-        sections.append(SettingsListSection(id: "actions", title: busyTitle, rows: rows))
+        sections.append(SettingsListSection(id: "actions", title: busyTitle, rows: actionRows))
         applySections(sections)
     }
 
     private var busyTitle: String? {
         switch stage {
-        case .previewing: return "正在生成预览"
-        case .applying: return "正在处理修复"
+        case .previewing: return "正在扫描数据"
+        case .applying: return "正在修复数据"
         case .resetting: return "正在清空数据"
         default: return nil
         }
     }
 
+    private func toggleCategory(_ category: SQLiteStorageRepairCategory) {
+        guard stage == .previewReady, !stage.busy, operation == nil,
+              preview?.categories.contains(where: { $0.category == category }) == true else {
+            return
+        }
+        if expandedCategories.contains(category) {
+            expandedCategories.remove(category)
+        } else {
+            expandedCategories.insert(category)
+        }
+        render()
+    }
+
     private func select(_ action: Action, repairID: UUID?) {
         if action == .reset {
-            presentPageConfirmation(title: "清空全部数据？", message: "将永久删除本机数据、缓存与设置。",
-                confirmTitle: "清空", destructive: true, onConfirm: { [weak self] in
+            presentPageConfirmation(
+                title: "清空全部数据？",
+                message: "将永久删除本机数据、缓存与设置。",
+                confirmTitle: "清空",
+                destructive: true,
+                onConfirm: { [weak self] in
                     self?.run(.reset, repairID: nil)
-                })
+                }
+            )
         } else {
             run(action, repairID: repairID)
         }
@@ -130,7 +249,7 @@ final class MeowfilmMaintenanceViewController: SettingsListViewController, Debug
 
     private func run(_ action: Action, repairID: UUID?) {
         Task {
-            do { try await perform(action, repairID: repairID) }
+            do { _ = try await perform(action, repairID: repairID) }
             catch let error as DebugAPIError { showError(error.message) }
             catch { showError(lastError ?? error.localizedDescription) }
         }
@@ -141,10 +260,17 @@ final class MeowfilmMaintenanceViewController: SettingsListViewController, Debug
         presentPageAlert(title: "维护失败", message: message, actions: [PageAlertAction(title: "确定", style: .default)])
     }
 
-    private func perform(_ action: Action, repairID: UUID?) async throws {
+    /// Returns `true` when `.preview` encountered zero unrecognized items and auto-committed.
+    @discardableResult
+    private func perform(_ action: Action, repairID: UUID?) async throws -> Bool {
         guard launch.phase == .isolated(diagnosis), operation == nil, !stage.busy,
               availableActions.contains(action) else {
             throw DebugAPIError.invalidState("Maintenance operation unavailable")
+        }
+        if action == .preview {
+            guard stage == .idle || stage == .error, preview == nil else {
+                throw DebugAPIError.invalidState("Repair preview can only start from idle or error state")
+            }
         }
         if action == .confirm {
             guard stage == .previewReady, let repairID, preview?.repairID == repairID else {
@@ -159,24 +285,56 @@ final class MeowfilmMaintenanceViewController: SettingsListViewController, Debug
         case .confirm, .cancel, .quit: stage = .applying
         }
         render()
-        let task = Task {
+        let task = Task<Bool, Error> {
             defer { self.operation = nil }
             do {
+                var autoCommitted = false
                 switch action {
                 case .preview:
-                    preview = try await Task.detached(priority: .userInitiated) { [service, diagnosis] in
+                    let prepared = try await Task.detached(priority: .userInitiated) { [service, diagnosis] in
                         try service.preparePreview(dataRoot: diagnosis.dataRoot, diagnosis: diagnosis)
                     }.value
-                    stage = .previewReady
+                    if prepared.unrecognizedCount == 0 {
+                        stage = .applying
+                        render()
+                        do {
+                            _ = try await Task.detached(priority: .userInitiated) { [service, diagnosis] in
+                                try await service.commitPreparedRepair(
+                                    dataRoot: diagnosis.dataRoot,
+                                    diagnosis: diagnosis,
+                                    preview: prepared
+                                )
+                            }.value
+                        } catch {
+                            try? await Task.detached { [service, diagnosis] in
+                                try service.cancelPreview(dataRoot: diagnosis.dataRoot, repairID: prepared.repairID)
+                            }.value
+                            throw error
+                        }
+                        self.preview = nil
+                        self.expandedCategories.removeAll()
+                        autoCommitted = true
+                        launch.start()
+                    } else {
+                        self.preview = prepared
+                        self.expandedCategories.removeAll()
+                        stage = .previewReady
+                    }
                 case .confirm:
                     guard let preview else { throw DebugAPIError.invalidState("Missing repair preview") }
                     _ = try await Task.detached(priority: .userInitiated) { [service, diagnosis] in
-                        try await service.commitPreparedRepair(dataRoot: diagnosis.dataRoot, diagnosis: diagnosis, preview: preview)
+                        try await service.commitPreparedRepair(
+                            dataRoot: diagnosis.dataRoot,
+                            diagnosis: diagnosis,
+                            preview: preview
+                        )
                     }.value
                     self.preview = nil
+                    self.expandedCategories.removeAll()
                     launch.start()
                 case .cancel:
                     try await discardPreview()
+                    self.expandedCategories.removeAll()
                     stage = .idle
                 case .retry:
                     launch.start()
@@ -184,14 +342,17 @@ final class MeowfilmMaintenanceViewController: SettingsListViewController, Debug
                     try await launch.requestReset()
                 case .quit:
                     try await discardPreview()
+                    self.expandedCategories.removeAll()
                     (UIApplication.shared.delegate as? MeowfilmAppDelegate)?.debugHost?.shutdown()
                     Darwin.exit(0)
                 }
                 if launch.phase.isIsolated { render() }
+                return autoCommitted
             } catch {
                 stage = .error
                 lastError = (error as? SQLiteStorageError)?.code ?? error.localizedDescription
-                if action == .confirm {
+                if action == .confirm || action == .preview {
+                    self.expandedCategories.removeAll()
                     do { try await discardPreview() }
                     catch { lastError = [lastError, error.localizedDescription].compactMap { $0 }.joined(separator: " · ") }
                 }
@@ -200,7 +361,7 @@ final class MeowfilmMaintenanceViewController: SettingsListViewController, Debug
             }
         }
         operation = task
-        try await task.value
+        return try await task.value
     }
 
     private func discardPreview() async throws {
@@ -213,52 +374,165 @@ final class MeowfilmMaintenanceViewController: SettingsListViewController, Debug
 
     func cancelActivePreviewIfNeeded() async throws {
         _ = await operation?.result
-        if preview != nil { try await perform(.cancel, repairID: nil) }
+        if preview != nil {
+            try await discardPreview()
+            expandedCategories.removeAll()
+            stage = .idle
+            if launch.phase.isIsolated { render() }
+        }
     }
 
+    // MARK: - Debug Inspection & Actions
+
     var debugPageStatus: DebugPageStatus {
-        let errors = faults.map(\.title) + [lastError].compactMap { $0 }
-        return DebugPageStatus(target: "app.maintenance", moduleId: "maintenance", route: "maintenance",
-            title: "数据库维护", isBusy: stage.busy, statusText: busyTitle,
-            isError: true, errorText: errors.joined(separator: " · "))
+        DebugPageStatus(
+            target: "app.maintenance",
+            moduleId: "maintenance",
+            route: "maintenance",
+            title: "数据库维护",
+            isBusy: stage.busy,
+            statusText: busyTitle,
+            isError: true,
+            errorText: lastError
+        )
     }
 
     private func previewJSON(_ preview: SQLiteStorageRepairPreview) -> DebugJSONValue {
-        func entries(_ values: [SQLiteStorageRepairEntry]) -> DebugJSONValue {
-            .array(values.map { entry in
-                .object(["domain": .string(entry.domain), "table": .string(entry.table),
-                         "reason": .string(entry.reason), "rows": .int(entry.rows)])
-            })
+        let categories: [DebugJSONValue] = preview.categories.map { group in
+            let expanded = expandedCategories.contains(group.category)
+            let items: [DebugJSONValue] = group.items.map { item in
+                .object([
+                    "id": .string(item.id),
+                    "kind": .string(item.kind.rawValue),
+                    "scope": .string(item.scope),
+                    "target": .string(item.target),
+                    "affectedCount": .optional(item.affectedCount)
+                ])
+            }
+            return .object([
+                "category": .string(group.category.rawValue),
+                "title": .string(group.category.displayTitle),
+                "count": .int(group.count),
+                "expanded": .bool(expanded),
+                "items": .array(items)
+            ])
         }
         return .object([
-            "repairId": .string(preview.repairID.uuidString), "dataAction": .string(preview.dataAction),
-            "cacheAction": .string(preview.cacheAction), "archiveHint": .optional(preview.archiveHint),
-            "restored": entries(preview.restored), "skipped": entries(preview.skipped),
-            "undetermined": entries(preview.undetermined)
+            "repairId": .string(preview.repairID.uuidString),
+            "dataAction": .string(preview.dataAction),
+            "cacheAction": .string(preview.cacheAction),
+            "archiveHint": .optional(preview.archiveHint),
+            "unrecognizedCount": .int(preview.unrecognizedCount),
+            "categories": .array(categories)
         ])
     }
 
     func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let sections = currentSections.enumerated().map { index, section in
             let items = section.rows.prefix(maxItems).enumerated().map { offset, row in
-                DebugContentItem(index: offset, id: row.id, kind: row.action == nil ? "detail" : "action",
-                    title: row.title, subtitle: row.detail, actions: row.action != nil && row.enabled ? [row.id] : [])
+                let isCategory = row.id.hasPrefix("category.")
+                let kind = isCategory ? "category" : (row.action == nil ? "detail" : "action")
+                let actions: [String]
+                if row.action != nil && row.enabled {
+                    actions = isCategory ? ["maintenance.category.toggle"] : [row.id]
+                } else {
+                    actions = []
+                }
+                let subtitle: String?
+                if let detail = row.detail {
+                    subtitle = detail
+                } else if case .value(let text, _) = row.accessory {
+                    subtitle = text
+                } else {
+                    subtitle = nil
+                }
+                return DebugContentItem(
+                    index: offset,
+                    id: row.id,
+                    kind: kind,
+                    title: row.title,
+                    subtitle: subtitle,
+                    actions: actions
+                )
             }
-            return DebugContentSection(index: index, id: section.id, title: section.title ?? "",
-                kind: "list", layout: "list", hasMore: items.count < section.rows.count,
-                itemCount: section.rows.count, items: items)
+            return DebugContentSection(
+                index: index,
+                id: section.id,
+                title: section.title ?? "",
+                kind: "list",
+                layout: "list",
+                hasMore: items.count < section.rows.count,
+                itemCount: section.rows.count,
+                items: items
+            )
         }
-        return DebugContentSnapshot(target: "app.maintenance", kind: "detail", loading: stage.busy,
-            error: debugPageStatus.errorText, sections: sections, detail: .object([
-                "mode": .string("isolated"), "stage": .string(stage.rawValue),
-                "dataError": .optional(diagnosis.dataErrorCode), "cacheError": .optional(diagnosis.cacheErrorCode),
-                "dataDetail": .optional(diagnosis.dataErrorDetail), "cacheDetail": .optional(diagnosis.cacheErrorDetail),
-                "lastError": .optional(lastError), "preview": preview.map(previewJSON) ?? .null
-            ]))
+        let orderedExpanded = SQLiteStorageRepairCategory.allCases
+            .filter { expandedCategories.contains($0) }
+            .map { DebugJSONValue.string($0.rawValue) }
+        return DebugContentSnapshot(
+            target: "app.maintenance",
+            kind: "detail",
+            loading: stage.busy,
+            error: lastError,
+            sections: sections,
+            detail: .object([
+                "mode": .string("isolated"),
+                "stage": .string(stage.rawValue),
+                "header": .object([
+                    "title": .string(MaintenanceHeaderView.titleText),
+                    "subtitle": .string(MaintenanceHeaderView.subtitleText)
+                ]),
+                "dataError": .optional(diagnosis.dataErrorCode),
+                "cacheError": .optional(diagnosis.cacheErrorCode),
+                "lastError": .optional(lastError),
+                "expandedCategories": .array(orderedExpanded),
+                "preview": preview.map(previewJSON) ?? .null
+            ])
+        )
     }
 
     func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
-        guard let action = Action(rawValue: request.action), action != .quit, presentedViewController == nil else {
+        guard presentedViewController == nil else {
+            throw DebugAPIError.invalidState("Maintenance action unavailable while a dialog is presented")
+        }
+
+        if request.action == "maintenance.category.toggle" {
+            guard launch.phase == .isolated(diagnosis),
+                  stage == .previewReady,
+                  operation == nil,
+                  let preview else {
+                throw DebugAPIError.invalidState("Repair preview is not ready")
+            }
+            guard let rawCategory = request.params["category"]?.stringValue,
+                  let category = SQLiteStorageRepairCategory(rawValue: rawCategory) else {
+                throw DebugAPIError.invalidArgument("maintenance.category.toggle requires valid 'category' (music|film|novel|common|unknown)")
+            }
+            guard let group = preview.categories.first(where: { $0.category == category }) else {
+                throw DebugAPIError.notFound("Category '\(category.rawValue)' has no unrecognized items in current preview")
+            }
+            let targetExpanded: Bool
+            if let explicit = request.params["expanded"] {
+                guard let boolValue = explicit.boolValue else {
+                    throw DebugAPIError.invalidArgument("'expanded' must be a boolean")
+                }
+                targetExpanded = boolValue
+            } else {
+                targetExpanded = !expandedCategories.contains(category)
+            }
+            if targetExpanded {
+                expandedCategories.insert(category)
+            } else {
+                expandedCategories.remove(category)
+            }
+            render()
+            return .object([
+                "category": .string(category.rawValue),
+                "expanded": .bool(targetExpanded),
+                "itemCount": .int(group.count)
+            ])
+        }
+
+        guard let action = Action(rawValue: request.action), action != .quit else {
             throw DebugAPIError.invalidState("Maintenance action unavailable")
         }
         if action == .reset {
@@ -267,8 +541,20 @@ final class MeowfilmMaintenanceViewController: SettingsListViewController, Debug
             }
         }
         let id = request.params["repairId"]?.stringValue.flatMap { UUID(uuidString: $0) }
-        try await perform(action, repairID: id)
-        return .object(["executed": .bool(true), "preview": preview.map(previewJSON) ?? .null])
+        let autoCommitted = try await perform(action, repairID: id)
+        if action == .preview {
+            return .object([
+                "executed": .bool(true),
+                "autoCommitted": .bool(autoCommitted),
+                "stage": .string(autoCommitted ? "restarting" : stage.rawValue),
+                "preview": autoCommitted ? .null : (preview.map(previewJSON) ?? .null)
+            ])
+        }
+        return .object([
+            "executed": .bool(true),
+            "stage": .string(launch.phase.isIsolated ? stage.rawValue : "restarting"),
+            "preview": preview.map(previewJSON) ?? .null
+        ])
     }
 }
 #endif

@@ -110,7 +110,17 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 设置转移导入采用 omit-preserve 语义：输入中省略的 owner、字段或集合保持目标现值；仅对导入载荷明确提供的值执行 CAS 提交。空集合只有在载荷明确声明为空时才清空，不把缺失字段解释为删除。
 
 ### 启动门禁与主动修复
-双库（永久库与缓存库）任一打开、身份或 schema 校验失败时，应用进入隔离维护外壳，不装配业务模块或运行器。缓存库按“丢弃并重建”处理；永久库按当前内置 Schema 通过单事务导入抢救可识别数据，保留有效业务状态并归档原件，未决出箱（`sync_outbox_events`）与破坏性同步授权按修复契约清理。音乐同步的单槽 `confirmation_*`、两通道 `overwrite_*_digest` 和按平台保存的 `approved_confirmation_token` 均清空，修复不能重授已审阅的写权限。
+双库（永久库与缓存库）任一打开、身份或 schema 校验失败时，应用进入隔离维护外壳，不装配业务模块或运行器。维护页初始界面不展示按角色拆分的底层诊断行，仅呈现统一损坏提示与维护操作（开始修复、清空全部数据、重试启动、退出应用）。
+
+主动修复在数据根临时目录 `tmp/storage-repair/<repairId>/` 隔离执行双库候选构建、资源对账与未知路径扫描，预览阶段不修改线上文件：
+- **永久库（`meowfilm-data.sqlite3`）**：健康时保留原库（`keep_healthy`）；异常且可读时按现行 Schema 经单事务拓扑导入抢救可识别表与列（`restore_schema_known`），不可读时新建空库（`fresh_empty`）。提交替换前归档原件及伴随文件至 `storage-v1/repair-archive/`。内部瞬态安全边界表（含未决出箱 `sync_outbox_events` 与平台同步围栏／待决／反馈出箱）静默丢弃不计入用户可感知丢失项；音乐同步的单槽 `confirmation_*`、两通道 `overwrite_*_digest` 和按平台保存的 `approved_confirmation_token` 均清空，修复不能重授已审阅的写权限。
+- **缓存库（`meowfilm-cache.sqlite3`）**：不再固定整库与全部资源目录丢弃，按三态处理：
+  - 健康时完整保留缓存库与全部已知缓存资源目录（`keep_healthy`），仅清理已知布局外的未知目录与未知杂文件；
+  - 异常但可读时按现行 cache Schema 在暂存区重建并保留可识别缓存表与列（`restore_schema_known`），提交前将旧缓存库暂存备份以支持安装失败回滚；
+  - 物理损坏或不可读时新建空缓存库（`fresh_empty`），并在提交时精准清空非空的 `resources-v1/{artwork, music-audio, film-video}`。
+- **资源索引安全边界**：缓存库按现行 Schema 重建时，对 `resources-v1/artwork`（`cached_images`）、`resources-v1/music-audio`（平台音频缓存索引表）与 `resources-v1/film-video`（`film_video_cache_entities` / `film_video_cache_blocks` / `film_video_route_entities`）逐组对账：单组索引表因缺失必填列或读取中断失索引时仅清空对应资源子目录（并清理联动父表／路由表），保留其余索引完好的子目录；索引表成功导入时在候选库剪枝非法或磁盘缺失的悬空索引行（重算影视视频缓存 `stored_bytes` 并清理无块实体），提交时按候选库引用差集精准清理孤儿文件与内部瞬态文件。
+- **已知布局白名单与未知路径清理**：`<dataRoot>` 顶层仅 `storage-v1`、`resources-v1`、`tmp`、`music`、`cat` 为已知目录；`storage-v1/` 下 `repair-archive` 目录与双库主体及伴随文件（Windows 另含 4 个 `<role>-{initialize,maintenance}.lock` 锁文件）为已知布局；`resources-v1/` 下仅 `artwork`、`music-audio`、`film-video` 为已知子目录；`music/sources`、`cat/sources`、`cat/volumes` 为已知脚本与私有卷目录，永不扫描 `repair-archive`、`tmp`、`music/sources`、`cat/sources`、`cat/volumes` 内部。其余未知目录、未知文件及不遵循自有命名格式的杂项按不跟随符号链接原则识别并在确认修复时清理（符号链接仅移除链接本身）。
+- **无法识别数据分类汇总与免二次确认**：修复预览不再展示可正常恢复的明细，仅将所有无法识别、损坏跳过或将被清理的数据库对象与未知路径按结构特征归类为五个大类（音乐、影视、小说、通用、未知），界面仅展示非零分类汇总与条数并支持点击展开／收起明细。若扫描产出 0 条无法识别项，则免二次确认直接完成提交修复并自动重新启动进入主界面；仅当存在 ≥ 1 条无法识别项时才停在修复预览页等待用户「确认修复」或「取消修复」。
 
 ## 设置导入回执与小说规则约束
 

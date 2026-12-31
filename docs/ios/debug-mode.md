@@ -97,6 +97,6 @@ Debug 宿主在 `start()` 成功后注册 `UIApplication.didReceiveMemoryWarning
 
 ### 隔离维护
 
-隔离页加载并挂载到可见窗口后，`health` 才报告 `windowReady: true`，同时返回 `isolated: true`、`runtimeConnected: false` 与按角色区分的 `storageFault`。仅可导航至 `app.maintenance`。状态与内容来自实际维护页及其确认弹窗，包含当前阶段、故障、操作错误与分项预览；不通过业务协调器查询故障库。
+隔离页加载并挂载到可见窗口后，`health` 才报告 `windowReady: true`，同时返回 `isolated: true`、`runtimeConnected: false` 与按角色区分的 `storageFault`。仅可导航至 `app.maintenance`。状态与内容来自实际维护页及其确认弹窗，`ui/content` 的 `detail` 包含 `mode`、`stage`、`header`、`dataError`、`cacheError`、`lastError`、`expandedCategories` 与五大类无法识别汇总 `preview`（不含旧恢复明细），`sections` 仅反映当前可见分组与已展开明细；不通过业务协调器查询故障库。
 
-维护页允许 `maintenance.repair.preview`、`maintenance.repair.confirm`、`maintenance.repair.cancel`、`maintenance.retry`、`maintenance.reset_all`、`dialog.action` 与 `app.quit`。只有 `preview_ready` 且 `repairId` 匹配当前预览才可启用。直接清空必须传入 `confirm: "RESET_ALL_USER_DATA"`。退出先清理未确认预览。普通导航、其他业务动作、存储查询、播放与小说命令返回 `409 INVALID_STATE`；运行器调用与 Node 专属诊断返回 `503 RUNTIME_UNAVAILABLE`。
+维护页允许 `maintenance.repair.preview`、`maintenance.repair.confirm`、`maintenance.repair.cancel`、`maintenance.category.toggle`、`maintenance.retry`、`maintenance.reset_all`、`dialog.action` 与 `app.quit`。`maintenance.repair.preview` 在 0 条无法识别项时自动提交修复并触发重启，返回 `autoCommitted: true`；存在 ≥ 1 条时停在 `preview_ready`，可通过 `maintenance.category.toggle` 展开或收起非零分类。只有 `preview_ready` 且 `repairId` 匹配当前预览才可执行 `maintenance.repair.confirm`。直接清空必须传入 `confirm: "RESET_ALL_USER_DATA"`。退出先清理未确认预览。普通导航、其他业务动作、存储查询、播放与小说命令返回 `409 INVALID_STATE`；运行器调用与 Node 专属诊断返回 `503 RUNTIME_UNAVAILABLE`。

@@ -100,7 +100,7 @@ App 原生能力装配与 `RuntimeHttpProtocol.Modules` 独立校验：原生能
 
 ## 单实例唤醒 / 降级状态机 / 设置传输与云同步 装配边界
 
-每个数据根只装配一个 `NodeRuntime` 与一个 Shell 实例；`Local\` 唤醒管道以数据根隔离，重复启动只唤醒同根实例。永久库或缓存库启动校验失败时，业务装配与 NodeRuntime 均不启动，AppHost 显示隔离维护外壳；主动修复（跳过 `sync_outbox_events`）、清空、重试和退出由该外壳管理。设置页的本地导入与网络 URL 导入均经过同一 typed owner 和统一通知，不在页面复制设置格式解析；`AppSettingsTransfer.ExportAsync`／`ExportToFileAsync` 支持 `includeMusicAccounts` 过滤（选不包含时移除 `music.accounts`）。
+每个数据根只装配一个 `NodeRuntime` 与一个 Shell 实例；`Local\` 唤醒管道以数据根隔离，重复启动只唤醒同根实例。永久库或缓存库启动校验失败时，业务装配与 NodeRuntime 均不启动，AppHost 显示隔离维护外壳；开始修复（双库按现行 Schema 暂存重建、跳过内部瞬态安全边界表、按资源索引安全边界对账并清理已知布局白名单外未知路径，0 条无法识别项免二次确认自动提交修复并进入主界面，否则按音乐／影视／小说／通用／未知五大类汇总供展开核对与确认修复）、清空全部数据、重试启动和退出应用由该外壳管理。设置页的本地导入与网络 URL 导入均经过同一 typed owner 和统一通知，不在页面复制设置格式解析；`AppSettingsTransfer.ExportAsync`／`ExportToFileAsync` 支持 `includeMusicAccounts` 过滤（选不包含时移除 `music.accounts`）。
 
 多后端云同步遵循单向依赖分层：`MeowFilm.Core/Runtime/SyncRuntimeClient.cs` 封装 25 个 `/v1/sync/*` RPC 与强类型 DTO，`MeowFilm.Platform/Storage/Sync/SyncOutboxHelper.cs` 提供业务事务内 `sync_outbox_events`／`sync_tombstones` 脏指针与回灌抑制守卫，`MeowFilm.Desktop/Sync/` 仅声明中性 `IDesktopSyncService` 与云同步视图／弹窗，`apps/windows/app/SyncCoordinator.cs` 在 `Program.cs` 装配并同时实现 `IDesktopSyncService` 与 `IMusicSharedVipLeaseProvider`，串行执行单飞出箱投影推送、远端应用分发（完成后调用 `sync.pull.ack`）、共享 VIP Cookie 池与跨端音乐队列续播。
 
