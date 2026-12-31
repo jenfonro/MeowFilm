@@ -248,13 +248,18 @@ public final class MusicSourceSessionController: ObservableObject {
                     }
                 } catch {
                     try check()
-                    let seeking = prepared?.hasAttemptedSeek == true || (error as? NativePlaybackError) == .seekFailed || (error as? NativePlaybackError) == .seekTimedOut
+                    let failure = MusicServiceError.sanitized(error)
+                    let contentOrDecodeFailure = MusicSourceFailureClassifier.isContentFailure(failure) || Self.isCorruptMediaError(error)
+                    let seekOnlyFailure = (error as? NativePlaybackError) == .seekFailed || (error as? NativePlaybackError) == .seekTimedOut
+                    let seeking = !recovering && !contentOrDecodeFailure && (prepared?.hasAttemptedSeek == true || seekOnlyFailure)
                     prepared?.cancel()
                     prepared = nil
+                    if selected.isCachedAudio && Self.isCorruptMediaError(error) {
+                        await services.playbackSession.evictCachedSource(attemptID: selected.attemptId)
+                    }
                     await services.playbackSession.discardSource(attemptID: selected.attemptId)
                     candidate = nil
                     if seeking { throw error }
-                    let failure = MusicServiceError.sanitized(error)
                     guard MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) || error is NativePlaybackError || error is PlaybackNetworkError else { throw error }
                     if value == nil {
                         value = try await currentSession()
@@ -348,6 +353,7 @@ public final class MusicSourceSessionController: ObservableObject {
         var failureError: Error = MusicServiceError.sourceUnavailable
         let key = previous.resolvedSelection.installationId + previous.resolvedSelection.sourceKey + previous.resolvedSelection.quality
         let mayRenew = !previous.isCachedAudio && previous.resolvedSelection.installationId.hasPrefix("official:") && renewed.insert(key).inserted
+        let isCorruptCached = previous.isCachedAudio && fact.isCorruptMedia
         isResolving = true
         recovery = Task { [weak self] in
             guard let self else { return }
@@ -357,6 +363,9 @@ public final class MusicSourceSessionController: ObservableObject {
             }
             do {
                 guard self.accounts?.snapshots == own, self.queue.current?.id == occurrence else { throw MusicServiceError.staleResult }
+                if isCorruptCached {
+                    await self.services.playbackSession.evictCachedSource(attemptID: previous.attemptId)
+                }
                 if mayRenew {
                     do {
                         let renewed = try await self.services.playbackSession.recoverPlayback(attemptID: previous.attemptId)
@@ -417,15 +426,31 @@ public final class MusicSourceSessionController: ObservableObject {
     }
 
 
-    private func validatePrepared(_ candidate: MusicPlaybackCandidate, prepared: PlaybackPreparedReplacement) throws {
-        let song = queue.tracksByID[queue.current?.songID ?? ""]
-        let baseline = song?.baselineDuration ?? song?.durationSeconds
-        if let baseline, baseline > 0, let decoded = prepared.duration, decoded > 0,
-           abs(decoded - baseline) > 10 {
-            prepared.cancel()
-            throw MusicServiceError.invalidMediaCandidate
+    static func isCorruptMediaError(_ error: Error) -> Bool {
+        if error is CancellationError || error is PlaybackNetworkError { return false }
+        if let native = error as? NativePlaybackError {
+            switch native {
+            case .preparationFailed, .playbackFailed:
+                return true
+            case .outputFailed, .audioSessionUnavailable, .audioSessionDeactivationFailed,
+                 .mediaServicesReset, .resourceReleaseFailed, .seekFailed, .seekTimedOut:
+                return false
+            }
         }
-        if !candidate.isCachedAudio, let expiresAt = candidate.expiresAt,
+        return false
+    }
+
+    private func validatePrepared(_ candidate: MusicPlaybackCandidate, prepared: PlaybackPreparedReplacement) throws {
+        if !candidate.isCachedAudio {
+            let song = queue.tracksByID[queue.current?.songID ?? ""]
+            let baseline = song?.baselineDuration ?? song?.durationSeconds
+            if let baseline, baseline > 0, let decoded = prepared.duration, decoded > 0,
+               abs(decoded - baseline) > 10 {
+                prepared.cancel()
+                throw MusicServiceError.invalidMediaCandidate
+            }
+        }
+        if !candidate.isCachedAudio && candidate.byteSource == nil, let expiresAt = candidate.expiresAt,
            expiresAt <= Date().timeIntervalSince1970 * 1000 {
             prepared.cancel()
             throw MusicServiceError.invalidMediaCandidate

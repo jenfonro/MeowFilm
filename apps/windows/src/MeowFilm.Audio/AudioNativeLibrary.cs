@@ -22,9 +22,6 @@ internal static unsafe class AudioNativeLibrary
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate IntPtr IdentityFunction();
 
-    [DllImport("ucrtbase", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int vsnprintf(byte* buffer, nuint size, byte* format, byte* args);
-
     static AudioNativeLibrary()
     {
         NativeLibrary.SetDllImportResolver(typeof(AudioNativeLibrary).Assembly, (name, _, _) =>
@@ -103,20 +100,28 @@ internal static unsafe class AudioNativeLibrary
     private static void HandleNativeLog(void* avcl, int level, string fmt, byte* vl)
     {
         if (!DebugLog.IsEnabled || level > ffmpeg.AV_LOG_WARNING || string.IsNullOrEmpty(fmt)) return;
-        byte* buf = stackalloc byte[512];
-        byte[] fmtBytes = System.Text.Encoding.UTF8.GetBytes(fmt + "\0");
-        fixed (byte* pFmt = fmtBytes)
+        try
         {
-            int len = vsnprintf(buf, 512, pFmt, vl);
-            buf[511] = 0;
+            const int BufferSize = 1024;
+            byte* buf = stackalloc byte[BufferSize];
+            buf[0] = 0;
+            int printPrefix = 1;
+            ffmpeg.av_log_format_line(avcl, level, fmt, vl, buf, BufferSize, &printPrefix);
+            buf[BufferSize - 1] = 0;
+            int len = 0;
+            while (len < BufferSize && buf[len] != 0) len++;
             if (len <= 0) return;
-            string raw = Marshal.PtrToStringUTF8((IntPtr)buf, Math.Min(len, 511))?.Trim() ?? "";
+            string raw = Marshal.PtrToStringUTF8((IntPtr)buf, len)?.Trim() ?? "";
             if (raw.Length == 0) return;
             string sanitized = Regex.Replace(raw, @"https?://\S+", "[url]");
             if (level <= ffmpeg.AV_LOG_ERROR)
                 DebugLog.Error(DebugCategories.MusicPlayback, "ffmpeg-audio", "native.log", new { level, message = sanitized });
             else
                 DebugLog.Warn(DebugCategories.MusicPlayback, "ffmpeg-audio", "native.log", new { level, message = sanitized });
+        }
+        catch
+        {
+            // Never let managed exceptions cross the native FFmpeg log callback boundary.
         }
     }
 

@@ -19,6 +19,8 @@ struct NativeMusicAudioCacheHTTPResponse: Sendable {
 struct NativeMusicAudioCacheHTTPContentInfo: Sendable {
     let start: Int64
     let total: Int64?
+    let segmentEnd: Int64?
+    let isPartial: Bool
     let rangeRejected: Bool
     let mime: String
 }
@@ -156,7 +158,7 @@ enum NativeMusicAudioCacheHTTPPolicy {
                 total = nil
             }
             let rejected = acceptRanges == "none" || (requestedStart ?? 0) > 0
-            return .init(start: 0, total: total, rangeRejected: rejected, mime: mime)
+            return .init(start: 0, total: total, segmentEnd: total, isPartial: false, rangeRejected: rejected, mime: mime)
         }
         guard let range = headers["content-range"], range.lowercased().hasPrefix("bytes ") else {
             throw NativeMusicAudioCacheFailure.miss
@@ -175,7 +177,7 @@ enum NativeMusicAudioCacheHTTPPolicy {
         if let requestedStart, first != requestedStart {
             throw NativeMusicAudioCacheFailure.miss
         }
-        return .init(start: first, total: total, rangeRejected: false, mime: mime)
+        return .init(start: first, total: total, segmentEnd: last + 1, isPartial: true, rangeRejected: false, mime: mime)
     }
 
     private static func positiveLength(_ raw: String) -> Int64? {
@@ -189,13 +191,24 @@ struct URLSessionNativeMusicAudioCacheTransport: Sendable {
     func transfer(_ request: NativeMusicAudioCacheHTTPRequest,
                   into sink: NativeMusicAudioCacheSink) async throws {
         sink.installRequest(request)
-        try await run(request, into: sink)
+        try await run(request, into: sink, auxiliary: false)
+        while let gap = sink.nextSequentialGap() {
+            try Task.checkCancellation()
+            try sink.checkReceivingAuthorization()
+            let continuation = NativeMusicAudioCacheHTTPRequest(
+                url: request.url,
+                headers: request.headers,
+                rangeStart: gap.start,
+                rangeEnd: nil
+            )
+            try await run(continuation, into: sink, auxiliary: false)
+        }
         try sink.finishBodyIfComplete()
     }
 
-    func run(_ request: NativeMusicAudioCacheHTTPRequest, into sink: NativeMusicAudioCacheSink) async throws {
+    func run(_ request: NativeMusicAudioCacheHTTPRequest, into sink: NativeMusicAudioCacheSink, auxiliary: Bool = true) async throws {
         let prepared = try NativeMusicAudioCacheHTTPPolicy.request(request)
-        let operation = NativeMusicAudioCacheHTTPTransfer(request: request, sink: sink)
+        let operation = NativeMusicAudioCacheHTTPTransfer(request: request, sink: sink, auxiliary: auxiliary)
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
             try sink.checkReceivingAuthorization()
@@ -208,6 +221,7 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
     private let lock = NSLock()
     private let request: NativeMusicAudioCacheHTTPRequest
     private let sink: NativeMusicAudioCacheSink
+    private let auxiliary: Bool
     private var session: URLSession?
     private var continuation: CheckedContinuation<Void, Error>?
     private var finished = false
@@ -218,19 +232,23 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
     private var startOffset: Int64 = 0
     private var writeCursor: Int64 = 0
     private var stopAt: Int64?
+    private var expectedSegmentEnd: Int64?
+    private var isPartialResponse = false
 
-    private func applyPlacement(_ placement: (start: Int64, stopAt: Int64?)) -> Bool {
+    private func applyPlacement(_ placement: (start: Int64, stopAt: Int64?, segmentEnd: Int64?, isPartial: Bool)) -> Bool {
         lock.lock()
         startOffset = placement.start
         writeCursor = placement.start
         stopAt = placement.stopAt
+        expectedSegmentEnd = placement.segmentEnd
+        isPartialResponse = placement.isPartial
         let alreadyFinished = finished
         lock.unlock()
         return alreadyFinished
     }
 
-    init(request: NativeMusicAudioCacheHTTPRequest, sink: NativeMusicAudioCacheSink) {
-        self.request = request; self.sink = sink
+    init(request: NativeMusicAudioCacheHTTPRequest, sink: NativeMusicAudioCacheSink, auxiliary: Bool = false) {
+        self.request = request; self.sink = sink; self.auxiliary = auxiliary
     }
 
     func run(_ request: URLRequest) async throws {
@@ -322,7 +340,7 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         let reachedLimit = limit.map { writeCursor >= $0 } ?? false
         lock.unlock()
         do {
-            let segmentDone = try sink.writeSegment(slice, at: cursor, auxiliary: request.rangeStart != nil)
+            let segmentDone = try sink.writeSegment(slice, at: cursor, auxiliary: auxiliary)
             if segmentDone || reachedLimit {
                 finish(nil)
             }
@@ -336,13 +354,25 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         let alreadyFinished = finished
         let start = startOffset
         let finalCursor = writeCursor
+        let partial = isPartialResponse
+        let expectedEnd = expectedSegmentEnd
+        let limit = stopAt
         lock.unlock()
         if alreadyFinished { return }
         guard error == nil else { finish(error); return }
         do {
-            if request.rangeStart == nil {
+            if auxiliary {
+                if finalCursor <= start { throw NativeMusicAudioCacheFailure.miss }
+            } else if partial {
+                guard finalCursor > start else { throw NativeMusicAudioCacheFailure.miss }
+                if let expectedEnd {
+                    let targetEnd = limit.map { min(expectedEnd, $0) } ?? expectedEnd
+                    guard finalCursor == targetEnd else { throw NativeMusicAudioCacheFailure.miss }
+                }
+                try sink.finishSegment(start: start, writtenEnd: finalCursor, wasFullRange: false)
+            } else {
                 try sink.finishSegment(start: start, writtenEnd: finalCursor, wasFullRange: true)
-            } else if finalCursor <= start { throw NativeMusicAudioCacheFailure.miss }
+            }
             finish(nil)
         } catch {
             finish(error)

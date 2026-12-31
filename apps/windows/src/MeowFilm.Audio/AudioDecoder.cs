@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using FFmpeg.AutoGen;
+using MeowFilm.Core.Debug;
 using MeowFilm.Core.Media;
 
 namespace MeowFilm.Audio;
@@ -41,9 +42,10 @@ internal unsafe sealed class AudioDecoder : IDisposable
     private AVRational _streamTimeBase;
     private AVSampleFormat _inputFormat;
     private int _streamIndex, _inputSampleRate;
-    private long _startTimestamp, _dropBefore, _convertedPosition;
+    private long _startTimestamp, _dropBefore, _convertedPosition, _decodedSourceFrames;
     private bool _positionKnown, _requireTimestamp, _drainSent, _decoderEnded, _resamplerEnded, _filterClosed, _ended;
-    private bool _convertedReady;
+    private bool _convertedReady, _hasValidFrame;
+    private double _lastDecodedEndSeconds = double.NaN;
     private AVFrame* _activeFrame;
     private int _activeFrameOffset, _activeFrameCount, _disposed;
     private string? _error;
@@ -260,26 +262,6 @@ internal unsafe sealed class AudioDecoder : IDisposable
         finally { _input.OperationToken = default; }
     }
 
-    internal long DecodeRawFramesToEof(CancellationToken token)
-    {
-        _input.OperationToken = token;
-        try
-        {
-            CheckAvailable();
-            long totalFrames = 0;
-            while (DecodeFrame())
-            {
-                if (totalFrames == 0) RefreshStreamInfoFromCodec();
-                totalFrames += _decoded->nb_samples;
-                ffmpeg.av_frame_unref(_decoded);
-            }
-            CheckAvailable();
-            return totalFrames;
-        }
-        catch (PlaybackException error) { RecordError(error.Code); throw; }
-        finally { _input.OperationToken = default; }
-    }
-
     private bool FillActiveFrame()
     {
         if (_graph == null)
@@ -459,12 +441,31 @@ internal unsafe sealed class AudioDecoder : IDisposable
             if (result >= 0)
             {
                 if ((_decoded->flags & ffmpeg.AV_FRAME_FLAG_CORRUPT) != 0 || _decoded->decode_error_flags != 0)
+                {
+                    ffmpeg.av_frame_unref(_decoded);
+                    if (TryTolerateTailEof("corrupt_frame"))
+                    {
+                        if (EnterTailEofDrain()) continue;
+                        return false;
+                    }
                     throw new PlaybackException(PlaybackError.ReadFailed);
+                }
+                RecordValidFrame(_decoded);
                 return true;
             }
             if (result == ffmpeg.AVERROR_EOF) { _decoderEnded = true; return false; }
+            if (result == ffmpeg.AVERROR_INVALIDDATA)
+            {
+                ffmpeg.av_frame_unref(_decoded);
+                if (TryTolerateTailEof("receive_invaliddata"))
+                {
+                    if (EnterTailEofDrain()) continue;
+                    return false;
+                }
+            }
             if (result != ffmpeg.AVERROR(ffmpeg.EAGAIN)) Check(result);
             if (_drainSent) throw new PlaybackException(PlaybackError.ReadFailed);
+            bool tailTolerated = false;
             do
             {
                 ffmpeg.av_packet_unref(_packet);
@@ -477,15 +478,148 @@ internal unsafe sealed class AudioDecoder : IDisposable
                     _drainSent = true;
                     break;
                 }
+                if (result == ffmpeg.AVERROR_INVALIDDATA)
+                {
+                    ffmpeg.av_packet_unref(_packet);
+                    if (TryTolerateTailEof("read_invaliddata"))
+                    {
+                        tailTolerated = true;
+                        break;
+                    }
+                }
                 Check(result);
             } while (_packet->stream_index != _streamIndex);
+            if (tailTolerated)
+            {
+                if (EnterTailEofDrain()) continue;
+                return false;
+            }
             if (_drainSent) continue;
+            int sendResult;
             try
             {
-                Check(ffmpeg.avcodec_send_packet(_codec, _packet));
+                sendResult = ffmpeg.avcodec_send_packet(_codec, _packet);
             }
             finally { ffmpeg.av_packet_unref(_packet); }
+            if (sendResult == ffmpeg.AVERROR_INVALIDDATA && TryTolerateTailEof("send_invaliddata"))
+            {
+                if (EnterTailEofDrain()) continue;
+                return false;
+            }
+            Check(sendResult);
         }
+    }
+
+    private void RecordValidFrame(AVFrame* frame)
+    {
+        if (frame->nb_samples <= 0 || frame->sample_rate <= 0) return;
+        long ts = frame->best_effort_timestamp != ffmpeg.AV_NOPTS_VALUE
+            ? frame->best_effort_timestamp
+            : frame->pts;
+        double end;
+        if (ts != ffmpeg.AV_NOPTS_VALUE)
+        {
+            end = (double)(ts - _startTimestamp) * _streamTimeBase.num / _streamTimeBase.den +
+                (double)frame->nb_samples / frame->sample_rate;
+        }
+        else
+        {
+            int rate = StreamInfo.SampleRate > 0 ? StreamInfo.SampleRate : frame->sample_rate;
+            end = rate > 0 ? (double)(_decodedSourceFrames + frame->nb_samples) / rate : double.NaN;
+        }
+        if (_decodedSourceFrames <= long.MaxValue - frame->nb_samples)
+            _decodedSourceFrames += frame->nb_samples;
+        _hasValidFrame = true;
+        if (double.IsFinite(end))
+            _lastDecodedEndSeconds = end;
+    }
+
+    private bool HasNoIoOrCancelError() =>
+        Volatile.Read(ref _disposed) == 0 &&
+        !_input.Interrupted &&
+        !_input.Revoked.IsCancellationRequested &&
+        _input.LastErrorCode is null &&
+        Volatile.Read(ref _error) is null &&
+        _avio != null &&
+        (_avio->error == 0 || _avio->error == ffmpeg.AVERROR_EOF);
+
+    private bool TryTolerateTailEof(string reason)
+    {
+        if (!HasNoIoOrCancelError()) return false;
+        if (!_hasValidFrame) return false;
+
+        long total = ffmpeg.avio_size(_avio);
+        long pos = ffmpeg.avio_seek(_avio, 0, 1);
+
+        if (double.IsFinite(DurationSeconds) && DurationSeconds > 0)
+        {
+            double tol = DurationSeconds <= 10.0
+                ? Math.Min(1.0, DurationSeconds * 0.10)
+                : Math.Min(3.0, Math.Max(2.0, DurationSeconds * 0.02));
+            if (!double.IsFinite(_lastDecodedEndSeconds) || _lastDecodedEndSeconds < DurationSeconds - tol)
+                return false;
+        }
+        else
+        {
+            if (total <= 0 || pos < 0) return false;
+            long maxRemaining = Math.Max(65536L, total / 100);
+            if (total - pos > maxRemaining) return false;
+        }
+
+        const int MaxTailPackets = 16;
+        const long MaxTailBytes = 262144;
+        if (total > 0 && (pos < 0 || total - pos > MaxTailBytes)) return false;
+
+        long tailBytes = 0;
+        for (int i = 0; i < MaxTailPackets; i++)
+        {
+            if (!HasNoIoOrCancelError()) return false;
+            ffmpeg.av_packet_unref(_packet);
+            int rc = ffmpeg.av_read_frame(_format, _packet);
+            if (!HasNoIoOrCancelError())
+            {
+                ffmpeg.av_packet_unref(_packet);
+                return false;
+            }
+            if (rc == ffmpeg.AVERROR_EOF)
+            {
+                ffmpeg.av_packet_unref(_packet);
+                if (DebugLog.IsEnabled)
+                    DebugLog.Info(DebugCategories.MusicPlayback, "audiokernel", "decoder.tail_eof_tolerated",
+                        new
+                        {
+                            reason,
+                            codec = StreamInfo.Codec,
+                            lastDecodedEndSeconds = double.IsFinite(_lastDecodedEndSeconds) ? Math.Round(_lastDecodedEndSeconds, 3) : (double?)null,
+                            durationSeconds = Math.Round(DurationSeconds, 3),
+                            tailPackets = i,
+                            tailBytes
+                        });
+                return true;
+            }
+            if (rc < 0)
+            {
+                ffmpeg.av_packet_unref(_packet);
+                if (rc == ffmpeg.AVERROR_INVALIDDATA) continue;
+                return false;
+            }
+            if (_packet->size > 0) tailBytes += _packet->size;
+            ffmpeg.av_packet_unref(_packet);
+            if (tailBytes > MaxTailBytes) return false;
+        }
+        return false;
+    }
+
+    private bool EnterTailEofDrain()
+    {
+        if (!_drainSent)
+        {
+            _drainSent = true;
+            if (ffmpeg.avcodec_send_packet(_codec, null) >= 0)
+                return true;
+        }
+        _decoderEnded = true;
+        return false;
     }
 
     private int ConvertFrame(AVFrame* frame, bool submit = true)
@@ -647,35 +781,14 @@ internal unsafe sealed class AudioDecoder : IDisposable
             _dropBefore = sample;
             _positionKnown = false;
             _requireTimestamp = sample > 0;
+            _hasValidFrame = false;
+            _lastDecodedEndSeconds = double.NaN;
+            _decodedSourceFrames = 0;
             _drainSent = _decoderEnded = _resamplerEnded = _filterClosed = _ended = false;
             EnsureFilter();
             double actual = PrimeAfterSeek(seconds);
             CheckAvailable();
             return actual;
-        }
-        catch (PlaybackException error) { RecordError(error.Code); throw; }
-        finally { _input.OperationToken = default; }
-    }
-
-    internal void SeekRawForProbe(double seconds, CancellationToken token)
-    {
-        if (!double.IsFinite(seconds) || seconds < 0)
-            throw new PlaybackException(PlaybackError.InvalidSeek);
-        if (!_input.CanSeek) throw new PlaybackException(PlaybackError.NotSeekable);
-        _input.OperationToken = token;
-        try
-        {
-            CheckAvailable();
-            long sample = (long)Math.Ceiling(seconds * SampleRate);
-            long timestamp = checked(_startTimestamp + ffmpeg.av_rescale_q(sample, SampleTimeBase, _streamTimeBase));
-            _avio->error = 0;
-            _avio->eof_reached = 0;
-            Check(ffmpeg.av_seek_frame(_format, _streamIndex, timestamp, ffmpeg.AVSEEK_FLAG_BACKWARD),
-                PlaybackError.NotSeekable);
-            ffmpeg.avcodec_flush_buffers(_codec);
-            ffmpeg.av_packet_unref(_packet);
-            ffmpeg.av_frame_unref(_decoded);
-            _drainSent = _decoderEnded = false;
         }
         catch (PlaybackException error) { RecordError(error.Code); throw; }
         finally { _input.OperationToken = default; }

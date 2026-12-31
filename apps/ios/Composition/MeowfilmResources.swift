@@ -1,5 +1,4 @@
 import Foundation
-import MeowAudio
 import MeowContracts
 import MeowDebug
 import MeowStorage
@@ -91,7 +90,7 @@ struct MeowfilmResources: Sendable {
         self.filmVideoLoopbackProxy = FilmVideoLoopbackProxy(cache: filmVideoDiskCache)
         musicPresentationCache = MusicNativePresentationCache(database: cacheDatabase)
         musicAudioCache = NativeMusicAudioFileCache(database: cacheDatabase,
-            rootURL: resources.appendingPathComponent("music-audio", isDirectory: true), validator: AudioFileValidator())
+            rootURL: resources.appendingPathComponent("music-audio", isDirectory: true))
         let scriptSession = RuntimeSession(launcher: MeowfilmScriptRuntime.launcher(
             dataRoot: root,
             debugHandshake: debugHandshake
