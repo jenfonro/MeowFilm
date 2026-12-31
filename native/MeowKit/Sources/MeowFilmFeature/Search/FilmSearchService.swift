@@ -61,14 +61,41 @@ public final class FilmSearchService {
             DebugRuntime.log(.search, sub: "service", event: "sources.changed", level: .debug,
                              data: .object(["releasedCount": .int(stale.count)]))
         }
-        for session in stale { release(session) }
+        for session in stale { session.configurationChanged(signature: sig) }
+    }
+
+    // ECMAScript whitespace (not U+0085) and Unicode 15.0 Cf, as in normalizeWorkKey.
+    private nonisolated static let queryWhitespace = CharacterSet(
+        charactersIn: "\u{9}\u{a}\u{b}\u{c}\u{d} \u{a0}\u{1680}" +
+            "\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}" +
+            "\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}"
+    )
+
+    private nonisolated static func isQueryFormat(_ value: UInt32) -> Bool {
+        switch value {
+        case 0xad, 0x600...0x605, 0x61c, 0x6dd, 0x70f, 0x890...0x891, 0x8e2, 0x180e,
+             0x200b...0x200f, 0x202a...0x202e, 0x2060...0x2064, 0x2066...0x206f, 0xfeff,
+             0xfff9...0xfffb, 0x110bd, 0x110cd, 0x13430...0x1343f, 0x1bca0...0x1bca3,
+             0x1d173...0x1d17a, 0xe0001, 0xe0020...0xe007f: return true
+        default: return false
+        }
+    }
+
+    nonisolated static func queryKey(_ query: String) -> String {
+        let normalized = query.precomposedStringWithCompatibilityMapping.lowercased()
+        let separators = CharacterSet(charactersIn: #".-_,，:：;；!！?？·•/\|《》「」『』【】()（）[]{}"#)
+        let key = normalized.unicodeScalars.filter {
+            !isQueryFormat($0.value) && !queryWhitespace.contains($0) && !separators.contains($0)
+        }
+        return key.isEmpty ? normalized : String(String.UnicodeScalarView(key))
     }
 
     public func session(for keyword: String, reusing retained: FilmSearchSession? = nil) throws -> FilmSearchSession {
         guard !closed else { throw FilmSearchError.closed }
-        let query = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        let previous = [retained, current].compactMap { $0 }.first { candidate in
-            candidate.belongs(to: self) && candidate.snapshot.query.utf8.elementsEqual(query.utf8)
+        let query = keyword.trimmingCharacters(in: Self.queryWhitespace)
+        let key = Self.queryKey(query)
+        let previous = ([retained, current].compactMap { $0 } + sessions.compactMap(\.value)).first { candidate in
+            candidate.belongs(to: self) && (candidate.snapshot.queryKey == key || candidate.snapshot.query == query)
         }
         let reusable = previous.flatMap { candidate in
             !candidate.invalidated && (currentSourceSignature.map { !candidate.hasDifferentSources($0) } ?? true) ? candidate : nil
@@ -76,11 +103,11 @@ public final class FilmSearchService {
         let session = reusable ?? FilmSearchSession(query: query, service: self, presentation: previous?.snapshot)
         sessions.removeAll { $0.value == nil }
         if reusable == nil { sessions.append(WeakSession(session)) }
+        else { session.display(query) }
         if current !== session {
             current?.cancel()
             current = session
         }
-        session.startIfNeeded()
         return session
     }
 
@@ -99,8 +126,7 @@ public final class FilmSearchService {
             DebugRuntime.log(.search, sub: "service", event: "metadata.changed", level: .debug,
                              data: .object(["releasedCount": .int(active.count)]))
         }
-        for session in active { release(session) }
-        current = nil
+        for session in active { session.configurationChanged(signature: currentSourceSignature) }
     }
 
     func release(_ session: FilmSearchSession) {

@@ -50,12 +50,14 @@ public final class MusicSystemMetadataCoordinator {
     }
 
     private func refresh() {
-        guard !closed, let entry = queue.current, let track = metadata.track,
+        guard !closed, let entry = queue.current else { revoke(); return }
+        guard let track = metadata.track, track.songID == entry.songID,
+              metadata.occurrenceID == entry.id,
               let attempt = playback.nativeAttempt, playback.transport.isCurrent(attempt),
               MusicSystemMetadataBinding(entry: entry, attempt: attempt,
                 activeAttemptID: playback.activeNativeAttemptID, activeResourceID: playback.activeResourceID,
                 activeOccurrenceID: playback.activeOccurrenceID, snapshot: playback.transport.snapshot) != nil else {
-            revoke()
+            if playback.isClosed { revoke() }
             return
         }
         let value = Self.metadata(track: track, lines: metadata.lyricLines, position: playback.clock.position,

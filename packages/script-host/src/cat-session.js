@@ -73,6 +73,9 @@ export class CatSession {
     this.onEndpointsChanged = onEndpointsChanged;
     this.capabilities = Object.create(null);
     this.services = new ScriptServices(this);
+    this.adapterAgents = { 'http:': new http.Agent({ keepAlive: true, maxFreeSockets: 8 }),
+      'https:': new https.Agent({ keepAlive: true, maxFreeSockets: 8 }) };
+    for (const agent of Object.values(this.adapterAgents)) this.services.agents.add(agent);
     this.node = new NodeCapabilities(this, this.services, dataRoot);
     this.interceptor = new PanInterceptor();
     this.nativeRequests = new Set();
@@ -435,7 +438,7 @@ export class CatSession {
       try {
         request = (target.protocol === 'https:' ? https : http).request(target, {
           ...(target.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
-          agent: false, method,
+          agent: this.adapterAgents[target.protocol], method,
           headers: { 'x-meow-request-scope': token.id,
             ...(raw ? { 'content-type': 'application/json', 'content-length': raw.length } : {}) },
         }, responded);
@@ -458,8 +461,10 @@ export class CatSession {
       value = await scope.race(this.trackAdapter(task));
     } catch (error) { failure = error; }
     const failed = error => { failure ??= safeError(error, 'SERVICE_ERROR'); };
-    try { response?.destroy(); } catch (error) { failed(error); }
-    try { request?.destroy(); } catch (error) { failed(error); }
+    if (!response?.complete) {
+      try { response?.destroy(); } catch (error) { failed(error); }
+      try { request?.destroy(); } catch (error) { failed(error); }
+    }
     if (requestGuard) {
       try { if (request?.closed) requestGuard.closed?.(); } catch (error) { failed(error); }
       if (requestGuard.failure) failed(requestGuard.failure);

@@ -142,9 +142,9 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool HasEpisodeNavigation => HasSeasons || HasEpisodeRanges;
     public bool HasSeasonsAndRanges => HasSeasons && HasEpisodeRanges;
     public bool HasImageEpisodes => DirectoryMode is "episodes" or "files" && Episodes.Count > 0;
-    public bool ShowEpisodeCards => !ShowListStatus && HasImageEpisodes && IsHorizontalLayout;
-    public bool ShowEpisodeList => !ShowListStatus && HasImageEpisodes && IsListLayout;
-    public bool ShowMovieCandidates => !ShowListStatus && DirectoryMode == "movies" && Candidates.Count > 0;
+    public bool ShowEpisodeCards => HasImageEpisodes && IsHorizontalLayout;
+    public bool ShowEpisodeList => HasImageEpisodes && IsListLayout;
+    public bool ShowMovieCandidates => DirectoryMode == "movies" && Candidates.Count > 0;
 
     internal JsonElement DirectoryRawItems => snapshot?.Directory.RawItems ?? default;
     internal string ActiveItemId =>
@@ -163,18 +163,15 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool PreviewEpisodes => snapshot?.Directory.PreviewEpisodes == true;
     public bool CanTogglePreview => HasExecution && snapshot?.Directory.CanTogglePreview == true;
 
-    public bool CanLoadMoreEpisodes => HasExecution && !episodesMoreBusy &&
+    public bool CanLoadMoreEpisodes => SourceId == "smart" && HasExecution && !episodesMoreBusy &&
         snapshot?.Directory.CanLoadMore == true && !snapshot.Directory.LoadingMore;
 
     public bool ListLoading => snapshot is null || snapshot.Directory.Loading;
-    public string ListError => snapshot?.Directory.Error is { Length: > 0 } err && err != "NO_VIDEO_SOURCES"
+    public string ListError => ShowListStatus && snapshot?.Directory.Error is { Length: > 0 } err && err != "NO_VIDEO_SOURCES"
         ? FilmPlaybackError.Message(err, "加载失败")
         : "";
-    public bool ShowListStatus => !NoSources && (ListError.Length > 0 ||
-        (ListLoading && snapshot?.Directory.Refreshing != true && Episodes.Count == 0 && Candidates.Count == 0) ||
-        (Episodes.Count == 0 && Candidates.Count == 0));
-    public bool ShowListLoading => ShowListStatus && ListError.Length == 0 &&
-        (ListLoading || PlayerBusy) && Episodes.Count == 0 && Candidates.Count == 0;
+    public bool ShowListStatus => !NoSources && Episodes.Count == 0 && Candidates.Count == 0;
+    public bool ShowListLoading => ShowListStatus && ListError.Length == 0 && (ListLoading || PlayerBusy);
     public string ListStatus => ListError.Length > 0 ? ListError :
         (ListLoading || PlayerBusy) ? "加载中…" :
         DirectoryMode == "movies" ? "暂无片源" : "暂无选集";
@@ -195,7 +192,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     internal string CurrentSnapshotError => Session.SnapshotFor(this)?.Error ?? snapshot?.Error ?? "";
     public bool ShortVideo => snapshot?.Player.ShortVideo == true;
     public bool IsMovie => string.Equals(snapshot?.Work.Kind ?? Entry.Kind, "movie", StringComparison.Ordinal) || string.Equals(DirectoryMode, "movies", StringComparison.Ordinal);
-    public bool CanShortVideo => HasExecution && !NoSources && !IsMovie;
+    public bool CanShortVideo => HasExecution && !NoSources;
     public string ShortVideoTitle => !string.IsNullOrWhiteSpace(Title) && !string.IsNullOrWhiteSpace(PlayerEpisodeLabel) &&
         !string.Equals(Title, PlayerEpisodeLabel, StringComparison.Ordinal) ? $"{Title}·{PlayerEpisodeLabel}" :
         !string.IsNullOrWhiteSpace(Title) ? Title : PlayerEpisodeLabel;
@@ -236,6 +233,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     internal void Apply(FilmPlaybackSnapshot value)
     {
         bool oldCanShortVideo = CanShortVideo;
+        bool oldCanLoadMore = CanLoadMoreEpisodes;
         bool oldIsMovie = IsMovie;
         bool wasApplying = Applying;
         Applying = true;
@@ -306,6 +304,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             if (previous is null || previous.Player.ShortVideo != value.Player.ShortVideo) Changed(nameof(ShortVideo));
             if (previous is null || previousTitle != Title || previousEpisodeLabel != PlayerEpisodeLabel) Changed(nameof(ShortVideoTitle));
             if (CanShortVideo != oldCanShortVideo) Changed(nameof(CanShortVideo));
+            if (oldCanLoadMore != CanLoadMoreEpisodes) Changed(nameof(CanLoadMoreEpisodes));
             if (IsMovie != oldIsMovie) Changed(nameof(IsMovie));
             if (previous is null || !previous.Player.SamePresentation(value.Player) || previous.Stage != value.Stage || previous.Error != value.Error || previous.ReportError != value.ReportError) NotifyPlayback();
         }

@@ -24,6 +24,11 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
     private var length: Int64?
 
     // Single bounded pull buffer for `PlaybackByteSource` (no per-chunk Task dictionary).
+    private final class PullWindow: Sendable {
+        let offset: Int64
+        init(offset: Int64) { self.offset = offset }
+    }
+    private var window: PullWindow?
     private var pullTask: Task<Void, Never>?
     private var pullOffset: Int64 = 0
     private var pullBuffer = Data()
@@ -86,9 +91,14 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
                 guard fast.count <= count, Int64(fast.count) <= total - offset else {
                     throw PlaybackNetworkError.invalidResponse
                 }
-                lock.withLock {
+                let retired = try lock.withLock {
+                    try checkLocked()
+                    guard position == offset else { throw CancellationError() }
                     position = offset + Int64(fast.count)
+                    return retireOutsideWindowLocked(position)
                 }
+                retired.0?.cancel()
+                retired.1?.resume()
                 return fast
             }
             return try readFromPullBuffer(source: source, offset: offset, count: requestCount, total: total)
@@ -113,6 +123,13 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
         if let source {
             _ = try ensureSourceLength(source)
         }
+        var retiring: Task<Void, Never>?
+        var waiter: CheckedContinuation<Void, Never>?
+        defer {
+            retiring?.cancel()
+            waiter?.resume()
+            if retiring != nil { signal.signal() }
+        }
         return try lock.withLock {
             try checkLocked()
             switch request {
@@ -136,15 +153,30 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
                     do { try file.seek(toOffset: UInt64(target)) }
                     catch { throw AudioCoreError.seekFailed }
                 }
+                if source != nil { (retiring, waiter) = retireOutsideWindowLocked(target) }
                 position = target
                 return target
             }
         }
     }
 
+    private func retireOutsideWindowLocked(_ target: Int64) -> (Task<Void, Never>?, CheckedContinuation<Void, Never>?) {
+        if target >= pullOffset && target < pullOffset + Int64(pullBuffer.count) { return (nil, nil) }
+        let retired = (pullTask, spaceWaiter)
+        window = nil
+        pullTask = nil
+        spaceWaiter = nil
+        pullBuffer.removeAll(keepingCapacity: true)
+        pullOffset = target
+        pullEOF = false
+        pullFailure = nil
+        return retired
+    }
+
     func cancelReads() {
         let (retiring, waiter) = lock.withLock { () -> (Task<Void, Never>?, CheckedContinuation<Void, Never>?) in
             cancelled = true
+            window = nil
             let task = pullTask
             pullTask = nil
             let w = spaceWaiter
@@ -158,7 +190,11 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
 
     func resumeReads() {
         lock.withLock {
-            if !closed { cancelled = false }
+            if !closed {
+                cancelled = false
+                pullFailure = nil
+                pullEOF = false
+            }
         }
     }
 
@@ -166,6 +202,7 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
         let (retiring, waiter, handle) = lock.withLock { () -> (Task<Void, Never>?, CheckedContinuation<Void, Never>?, FileHandle?) in
             closed = true
             cancelled = true
+            window = nil
             let task = pullTask
             pullTask = nil
             let w = spaceWaiter
@@ -224,6 +261,7 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
             var waiterToResume: CheckedContinuation<Void, Never>?
             let immediate: Data? = try lock.withLock {
                 try checkLocked()
+                guard position == offset else { throw CancellationError() }
                 if let pullFailure {
                     self.pullFailure = nil
                     throw pullFailure
@@ -246,11 +284,11 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
                     }
                     return Data(out)
                 }
-                if pullEOF && offset >= pullOffset {
+                if pullEOF && offset >= total {
                     return Data()
                 }
                 // Reposition pull worker if offset is outside current buffer window.
-                if pullTask == nil || offset != pullOffset + Int64(pullBuffer.count) {
+                if pullTask == nil || !pullBuffer.isEmpty || offset != pullOffset {
                     taskToCancel = pullTask
                     pullTask = nil
                     waiterToResume = spaceWaiter
@@ -259,7 +297,9 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
                     pullOffset = offset
                     pullEOF = false
                     pullFailure = nil
-                    pullTask = startPullTask(source: source, startOffset: offset, total: total)
+                    let next = PullWindow(offset: offset)
+                    window = next
+                    pullTask = startPullTask(source: source, window: next, total: total)
                 }
                 return nil
             }
@@ -274,18 +314,18 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
 
     private func startPullTask(
         source: any PlaybackByteSource,
-        startOffset: Int64,
+        window: PullWindow,
         total: Int64
     ) -> Task<Void, Never> {
         Task { [weak self] in
-            var cursor = startOffset
+            var cursor = window.offset
             while !Task.isCancelled {
                 guard let self, !self.isReadCancelled else { return }
-                let needsWait = self.lock.withLock { self.pullBuffer.count >= Self.pullBufferCapacity }
+                guard let needsWait = self.lock.withLock({ self.window === window ? self.pullBuffer.count >= Self.pullBufferCapacity : nil }) else { return }
                 if needsWait {
                     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                         let resumeNow = self.lock.withLock { () -> Bool in
-                            if self.cancelled || self.closed || self.pullBuffer.count < Self.pullBufferCapacity {
+                            if self.window !== window || self.cancelled || self.closed || self.pullBuffer.count < Self.pullBufferCapacity {
                                 return true
                             }
                             self.spaceWaiter = continuation
@@ -296,7 +336,7 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
                     continue
                 }
                 if cursor >= total {
-                    self.lock.withLock { self.pullEOF = true }
+                    self.lock.withLock { if self.window === window { self.pullEOF = true } }
                     self.signal.signal()
                     return
                 }
@@ -304,23 +344,22 @@ final class PlaybackAudioInput: AudioByteInput, @unchecked Sendable {
                 do {
                     let chunk = try await source.read(offset: cursor, count: want)
                     guard !Task.isCancelled else { return }
-                    if chunk.isEmpty {
-                        self.lock.withLock { self.pullEOF = true }
-                        self.signal.signal()
-                        return
-                    }
-                    guard chunk.count <= want, Int64(chunk.count) <= total - cursor else {
-                        self.lock.withLock { self.pullFailure = PlaybackNetworkError.invalidResponse }
-                        self.signal.signal()
-                        return
+                    guard !chunk.isEmpty, chunk.count <= want, Int64(chunk.count) <= total - cursor else {
+                        throw PlaybackNetworkError.invalidResponse
                     }
                     cursor += Int64(chunk.count)
                     self.lock.withLock {
+                        guard self.window === window else { return }
                         self.pullBuffer.append(chunk)
                     }
                     self.signal.signal()
                 } catch {
-                    self.lock.withLock { self.pullFailure = error }
+                    self.lock.withLock {
+                        guard self.window === window else { return }
+                        self.pullTask = nil
+                        self.window = nil
+                        if !(error is CancellationError) { self.pullFailure = error }
+                    }
                     self.signal.signal()
                     return
                 }

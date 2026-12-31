@@ -644,6 +644,19 @@ CREATE TABLE film_video_probe_steps (
         REFERENCES film_video_sources(installation_id, site_key) ON DELETE CASCADE
 ) STRICT;
 
+CREATE TABLE film_danmaku_settings (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    display_area INTEGER NOT NULL DEFAULT 50 CHECK (display_area IN (25, 50, 75, 100)),
+    opacity INTEGER NOT NULL DEFAULT 80 CHECK (opacity BETWEEN 10 AND 100),
+    font_scale INTEGER NOT NULL DEFAULT 100 CHECK (font_scale IN (75, 85, 100, 115, 130)),
+    block_fixed INTEGER NOT NULL DEFAULT 0 CHECK (block_fixed IN (0, 1)),
+    block_scroll INTEGER NOT NULL DEFAULT 0 CHECK (block_scroll IN (0, 1)),
+    block_color INTEGER NOT NULL DEFAULT 0 CHECK (block_color IN (0, 1)),
+    block_advanced INTEGER NOT NULL DEFAULT 0 CHECK (block_advanced IN (0, 1)),
+    block_repeat_count INTEGER NOT NULL DEFAULT 0 CHECK (block_repeat_count IN (0, 1))
+) STRICT;
+
 -- module: data/shared/26_shared_novel.sql
 -- Shared native novel source configurations and bounded definition trees.
 CREATE TABLE novel_sources (
@@ -793,6 +806,29 @@ CREATE TABLE app_cache_settings (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     image_cache_limit_mb INTEGER NOT NULL DEFAULT 0 CHECK (image_cache_limit_mb BETWEEN 0 AND 1048576),
     film_video_cache_limit_mb INTEGER NOT NULL DEFAULT 1024 CHECK (film_video_cache_limit_mb BETWEEN 0 AND 1048576)
+) STRICT;
+
+-- module: data/shared/29_sync_state.sql
+-- Reserved for multi-device synchronization.
+CREATE TABLE sync_profile (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    endpoint TEXT NOT NULL,
+    remote_path TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE sync_domain_cursors (
+    domain TEXT PRIMARY KEY NOT NULL,
+    remote_cursor TEXT NOT NULL,
+    synced_at_ms INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE sync_tombstones (
+    domain TEXT NOT NULL,
+    record_key TEXT NOT NULL,
+    deleted_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (domain, record_key)
 ) STRICT;
 
 -- module: data/music/30_music_songs.sql
@@ -1131,6 +1167,9 @@ CREATE TABLE music_playback_settings (
     revision INTEGER NOT NULL DEFAULT 0 CHECK (revision BETWEEN 0 AND 9007199254740991),
     mode INTEGER NOT NULL DEFAULT 1 CHECK (mode IN (1, 2, 3)),
     lyrics_enabled INTEGER NOT NULL DEFAULT 1 CHECK (lyrics_enabled IN (0, 1)),
+    show_main_lyric INTEGER NOT NULL DEFAULT 1 CHECK (show_main_lyric IN (0, 1)),
+    show_translation INTEGER NOT NULL DEFAULT 1 CHECK (show_translation IN (0, 1)),
+    show_romanization INTEGER NOT NULL DEFAULT 0 CHECK (show_romanization IN (0, 1)),
     quality_request TEXT
 ) STRICT;
 
@@ -1138,7 +1177,7 @@ CREATE TABLE music_playback_lists (
     scope TEXT NOT NULL REFERENCES music_playback_settings(scope) ON DELETE CASCADE,
     list_kind TEXT NOT NULL CHECK (list_kind IN (
         'qualityOrder', 'qualityEnabled', 'spatialOrder', 'spatialEnabled',
-        'officialPlatforms', 'officialEnabled', 'metadataPlatforms', 'metadataEnabled'
+        'officialPlatforms', 'officialEnabled', 'metadataPlatforms', 'metadataEnabled', 'lyricPriorityOrder'
     )),
     position INTEGER NOT NULL CHECK (position >= 0),
     item_value TEXT NOT NULL,
@@ -1197,6 +1236,7 @@ CREATE TABLE music_search_policy_platforms (
 -- module: data/music/35_music_accounts.sql
 -- Shared native music platform credentials and account profiles.
 CREATE TABLE music_accounts (
+    share_enabled INTEGER NOT NULL DEFAULT 0 CHECK (share_enabled IN (0, 1)),
     platform TEXT PRIMARY KEY NOT NULL CHECK (platform IN ('wy', 'tx', 'kg')),
     generation INTEGER NOT NULL CHECK (generation >= 1),
     cookie TEXT,
@@ -1221,7 +1261,7 @@ CREATE TABLE ios_film_player_preferences (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     engine TEXT NOT NULL CHECK (length(engine) > 0),
     default_rate REAL NOT NULL CHECK (default_rate > 0),
-    hold_rate REAL NOT NULL CHECK (hold_rate > 0),
+    danmaku_person_mask INTEGER NOT NULL DEFAULT 0 CHECK (danmaku_person_mask IN (0, 1)),
     seek_step REAL NOT NULL CHECK (seek_step > 0),
     video_scale TEXT NOT NULL DEFAULT 'fit' CHECK (video_scale IN ('fit', 'fill', 'stretch')),
     shows_control_center INTEGER NOT NULL CHECK (shows_control_center IN (0, 1)),
@@ -1305,15 +1345,7 @@ CREATE INDEX idx_ios_music_history_playlist_extras_context ON ios_music_history_
 CREATE TABLE ios_music_appearance_extras (
     scope TEXT PRIMARY KEY NOT NULL REFERENCES music_appearance(scope) ON DELETE CASCADE,
     lock_lyric INTEGER NOT NULL DEFAULT 0 CHECK (lock_lyric IN (0, 1)),
-    lyric_translation INTEGER NOT NULL DEFAULT 1 CHECK (lyric_translation IN (0, 1)),
     lyric_background INTEGER NOT NULL DEFAULT 0 CHECK (lyric_background IN (0, 1))
-) STRICT;
-
-CREATE TABLE ios_music_playback_state (
-    scope TEXT PRIMARY KEY NOT NULL REFERENCES music_playback_settings(scope) ON DELETE CASCADE,
-    show_translation INTEGER NOT NULL DEFAULT 1 CHECK (show_translation IN (0, 1)),
-    occurrence_id TEXT,
-    position_seconds REAL NOT NULL DEFAULT 0 CHECK (position_seconds >= 0)
 ) STRICT;
 
 CREATE TABLE ios_music_fm_selections (

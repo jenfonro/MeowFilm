@@ -47,24 +47,53 @@ enum MusicSongStore {
             }
             try db.scan("SELECT song_id,source_key,platform,info_source,songmid,mid,native_id,hash,name,singer,album_name,duration,img,quality_known FROM music_song_sources WHERE song_id IN (\(placeholders)) ORDER BY song_id,position", args) { c in
                 let key = try c.text(1)
-                var fields = [SQLiteTreeField("source", .text(try c.text(3)))]
-                for (name, column) in [("songmid", 4), ("mid", 5), ("id", 6), ("hash", 7),
-                                       ("name", 8), ("singer", 9), ("albumName", 10), ("img", 12)] {
-                    if let value = try c.optionalText(Int32(column)) { fields.append(.init(name, .text(value))) }
-                }
-                if let duration = try c.optionalDouble(11) { fields.append(.init("duration", .number(duration))) }
-                if let known = try c.optionalBool(13) { fields.append(.init("qualityKnown", .boolean(known))) }
-                if let names = artists[key] { fields.append(.init("artistNames", .array(names.map(SQLiteTreeValue.text)))) }
-                let tree = try extras[key].map(SQLiteValueTree.decode)
-                if case .object(let overrides)? = tree.flatMap({ MusicWireCodec.field("musicInfo", in: $0) }) {
-                    for field in overrides { MusicWireCodec.setField(field.name, field.value, in: &fields) }
-                }
-                let source = MusicSongSource(sourceKey: key, platform: try c.text(2), musicInfo: .object(fields),
-                    extras: tree.flatMap { MusicWireCodec.field("source", in: $0) })
+                let source = try decodeSource(c, artists: artists[key], extras: extras[key])
                 songs[try c.text(0)]?.sources.append(source)
             }
         }
         return songs
+    }
+
+    static func decodeSource(_ c: SQLiteCursor, artists: [String]?, extras: [SQLiteTreeNodeRow]?) throws -> MusicSongSource {
+        let key = try c.text(1)
+        var fields = [SQLiteTreeField("source", .text(try c.text(3)))]
+        for (name, column) in [("songmid", 4), ("mid", 5), ("id", 6), ("hash", 7),
+                               ("name", 8), ("singer", 9), ("albumName", 10), ("img", 12)] {
+            if let value = try c.optionalText(Int32(column)) { fields.append(.init(name, .text(value))) }
+        }
+        if let duration = try c.optionalDouble(11) { fields.append(.init("duration", .number(duration))) }
+        if let known = try c.optionalBool(13) { fields.append(.init("qualityKnown", .boolean(known))) }
+        if let names = artists { fields.append(.init("artistNames", .array(names.map(SQLiteTreeValue.text)))) }
+        let tree = try extras.map(SQLiteValueTree.decode)
+        if case .object(let overrides)? = tree.flatMap({ MusicWireCodec.field("musicInfo", in: $0) }) {
+            for field in overrides { MusicWireCodec.setField(field.name, field.value, in: &fields) }
+        }
+        return MusicSongSource(sourceKey: key, platform: try c.text(2), musicInfo: .object(fields),
+            extras: tree.flatMap { MusicWireCodec.field("source", in: $0) })
+    }
+
+    static func sourcePayload(_ source: MusicSongSource) throws -> SQLiteTreeValue {
+        let info = source.musicInfo
+        let scalarKeys: Set<String> = ["source", "hash", "name", "singer", "albumName", "duration", "img", "qualityKnown", "artistNames"]
+        guard case .object(let fields) = info else { throw MusicServiceError.invalidResponse }
+        return SQLiteTreeValue.object([.init("musicInfo", .object(fields.filter { !scalarKeys.contains($0.name) })),
+            .init("source", source.extras ?? .object([]))])
+    }
+
+    static func sourceValues(_ source: MusicSongSource) -> [SQLiteValue] {
+        let info = source.musicInfo
+        let known: Bool?
+        if case .boolean(let value)? = MusicWireCodec.field("qualityKnown", in: info) { known = value }
+        else { known = nil }
+        return [
+            .text(source.platform), .text(source.platform),
+            .text(source.identity), .optional(source.optionalText("mid")),
+            .optional(MusicWireCodec.field("id", in: info).map { MusicWireCodec.exactID($0) }),
+            .optional(source.optionalText("hash")), .optional(source.optionalText("name")),
+            .optional(source.optionalText("singer")), .optional(source.optionalText("albumName")),
+            source.durationSeconds > 0 ? .real(source.durationSeconds) : .null,
+            .optional(source.optionalText("img")), .optional(known)
+        ]
     }
 
     static func upsert(_ db: SQLiteConnection, song: MusicSong) throws {
@@ -85,19 +114,10 @@ enum MusicSongStore {
                 throw MusicServiceError.nativeIDConflict
             }
             let info = source.musicInfo
-            let known: Bool?
-            if case .boolean(let value)? = MusicWireCodec.field("qualityKnown", in: info) { known = value }
-            else { known = nil }
             try db.upsert("music_song_sources", columns: ["song_id", "source_key", "position", "platform", "info_source",
                 "songmid", "mid", "native_id", "hash", "name", "singer", "album_name", "duration", "img", "quality_known"], values: [
-                    .text(id), .text(source.sourceKey), .integer(position), .text(source.platform), .text(source.platform),
-                    .text(source.identity), .optional(source.optionalText("mid")),
-                    .optional(MusicWireCodec.field("id", in: info).map { MusicWireCodec.exactID($0) }),
-                    .optional(source.optionalText("hash")), .optional(source.optionalText("name")),
-                    .optional(source.optionalText("singer")), .optional(source.optionalText("albumName")),
-                    source.durationSeconds > 0 ? .real(source.durationSeconds) : .null,
-                    .optional(source.optionalText("img")), .optional(known)
-                ], key: ["song_id", "source_key"])
+                    .text(id), .text(source.sourceKey), .integer(position)
+                ] + sourceValues(source), key: ["song_id", "source_key"])
             try db.execute("DELETE FROM music_song_source_artists WHERE song_id=? AND source_key=?", [.text(id), .text(source.sourceKey)])
             if case .array(let names)? = MusicWireCodec.field("artistNames", in: info) {
                 for (index, name) in names.enumerated() {
@@ -106,10 +126,7 @@ enum MusicSongStore {
                         [.text(id), .text(source.sourceKey), .integer(index), .text(name)])
                 }
             }
-            let scalarKeys: Set<String> = ["source", "hash", "name", "singer", "albumName", "duration", "img", "qualityKnown", "artistNames"]
-            guard case .object(let fields) = info else { throw MusicServiceError.invalidResponse }
-            let payload = SQLiteTreeValue.object([.init("musicInfo", .object(fields.filter { !scalarKeys.contains($0.name) })),
-                .init("source", source.extras ?? .object([]))])
+            let payload = try sourcePayload(source)
             try db.execute("DELETE FROM music_song_source_extras WHERE song_id=? AND source_key=?", [.text(id), .text(source.sourceKey)])
             let columns = ["song_id", "source_key"] + SQLiteValueTree.columns
             let placeholders = Array(repeating: "?", count: columns.count).joined(separator: ",")

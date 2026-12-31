@@ -164,14 +164,15 @@ public final class NovelPersonalLibraryViewController: PosterHomeViewController 
         renderedFavorites = Self.orderedShelfEntries(allEntries)
         renderedHistory = Self.orderedHistoryEntries(allEntries)
         let sourceNames = Dictionary(uniqueKeysWithValues: feature.sources.map { ($0.id, $0.name) })
-        return [
+        return (renderedFavorites.isEmpty ? [] : [
             PosterCatalogSection(
                 id: NovelPersonalSectionKind.favorites.rawValue,
                 title: NovelPersonalSectionKind.favorites.title,
                 hasMore: true,
                 statusText: NovelPersonalSectionKind.favorites.emptyText,
                 items: renderedFavorites.map { Self.makeEntryCard($0, isHistory: false, sourceNames: sourceNames, feature: feature) }
-            ),
+            )
+        ]) + [
             PosterCatalogSection(
                 id: NovelPersonalSectionKind.history.rawValue,
                 title: NovelPersonalSectionKind.history.title,

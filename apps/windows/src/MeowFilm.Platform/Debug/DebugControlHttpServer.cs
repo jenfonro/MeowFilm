@@ -456,7 +456,7 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
         {
             if (getShell()?.IsIsolated == true) throw DebugApiException.InvalidState("Storage queries are unavailable in isolation mode.");
             var body = ParseJsonBody(req.Body);
-            string dbName = TryOptionalString(body, "db") ?? "data";
+            string dbName = TryOptionalString(body, "db")?.Trim() is { Length: > 0 } name ? name : "data";
             if (dbName is not ("data" or "cache"))
                 throw DebugApiException.InvalidArgument($"Field 'db' must be 'data' or 'cache', got '{dbName}'.");
             var storage = getStorage(dbName);
@@ -545,19 +545,13 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
             return null;
         if (prop.ValueKind != JsonValueKind.String)
             throw DebugApiException.InvalidArgument($"Field '{name}' must be a string.");
-        var value = prop.GetString()?.Trim();
-        return string.IsNullOrEmpty(value) ? null : value;
+        return prop.GetString();
     }
 
     private static (string Module, string Operation, string Path) ResolveDebugInvokeTarget(
         string? method, string? explicitModule, string? explicitOperation)
     {
         string module, operation;
-        static void ValidatePart(string value, string name)
-        {
-            if (value.Length == 0 || value.IndexOfAny(['.', '?', '#', '\\']) >= 0 || value.Contains("..", StringComparison.Ordinal))
-                throw DebugApiException.InvalidArgument($"Invalid {name}.");
-        }
         if (explicitModule is not null || explicitOperation is not null)
         {
             if (explicitModule is null || explicitOperation is null)
@@ -576,8 +570,6 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
             {
                 module = method[..slash];
                 operation = method[(slash + 1)..];
-                if (module.Length == 0 || operation.Length == 0)
-                    throw DebugApiException.InvalidArgument($"Invalid method format: '{method}'.");
             }
             else
             {
@@ -586,11 +578,8 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
                 foreach (var (id, contract) in RuntimeHttpProtocol.Modules)
                 {
                     if (!method.StartsWith(contract.Prefix, StringComparison.Ordinal)) continue;
-                    var op = method[contract.Prefix.Length..];
-                    if (op.Length == 0)
-                        throw DebugApiException.InvalidArgument($"Empty operation in method: '{method}'.");
                     matchedModule = id;
-                    matchedOperation = op;
+                    matchedOperation = method[contract.Prefix.Length..];
                     break;
                 }
                 if (matchedModule is null && method.IndexOf('.') is int dot and > 0 && dot < method.Length - 1)
@@ -609,13 +598,13 @@ public sealed partial class DebugControlHttpServer : IAsyncDisposable
             throw DebugApiException.InvalidArgument("Missing 'method' or ('module' and 'operation').");
         }
 
-        if (module.Length == 0 || operation.Length == 0 || module.Contains('/') || operation.Contains('/'))
-            throw DebugApiException.InvalidArgument("Invalid module or operation path segment.");
-        if (module.Contains("..", StringComparison.Ordinal) || operation.Contains("..", StringComparison.Ordinal) ||
-            module.IndexOfAny(['?', '#', '\\']) >= 0 || operation.IndexOfAny(['?', '#', '\\']) >= 0)
-            throw DebugApiException.InvalidArgument("Invalid module or operation path segment.");
-        ValidatePart(module, "module");
-        ValidatePart(operation, "operation");
+        if (module.Length == 0 || module.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
+            throw DebugApiException.InvalidArgument("Invalid module.");
+        // Dots separate RPC names within one literal HTTP path segment.
+        if (operation.Length == 0 || operation[0] == '.' || operation[^1] == '.' ||
+            operation.Contains("..", StringComparison.Ordinal) ||
+            operation.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.')))
+            throw DebugApiException.InvalidArgument("Invalid operation.");
         return (module, operation, $"/v1/{module}/{operation}");
     }
 

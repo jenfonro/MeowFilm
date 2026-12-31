@@ -33,7 +33,7 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
     public event Action<MusicDeviceSettingsRecord>? DeviceSettingsChanged;
     public event Action<MusicOnlineSettingsRecord>? OnlineSettingsChanged;
     public event Action<MusicFeedbackSettings>? FeedbackSettingsChanged;
-    public event Action<bool>? ShowTranslationChanged;
+    public event Action<LyricTracks>? TracksChanged;
     private Task<T> ReadAsync<T>(Func<DatabaseSession, T> read, CancellationToken token) => database.ReadSnapshotAsync(read, token);
     private async Task<T> WriteAsync<T>(Func<DatabaseSession, (T Result, bool Mutate)> write, CancellationToken token, Action? onCommitted = null)
     {
@@ -47,21 +47,21 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
     }
     private static void InvokeSafe<T>(Action<T>? listeners, T value) => listeners?.Invoke(value);
 
-    public Task<bool> GetShowTranslationAsync(CancellationToken cancellationToken = default) =>
-        ReadAsync(doc => MusicSettingsStore.ReadShowTranslation(doc, scope), cancellationToken);
+    public Task<LyricTracks> GetTracksAsync(CancellationToken cancellationToken = default) =>
+        ReadAsync(doc => MusicSettingsStore.ReadTracks(doc, scope), cancellationToken);
 
-    public async Task<bool> SaveShowTranslationAsync(bool value, CancellationToken cancellationToken = default)
+    public async Task<LyricTracks> SaveTracksAsync(LyricTracks value, CancellationToken cancellationToken = default)
     {
         bool mutated = false;
         var changed = await WriteAsync(doc =>
         {
-            bool current = MusicSettingsStore.ReadShowTranslation(doc, scope);
+            var current = MusicSettingsStore.ReadTracks(doc, scope);
             if (current == value) return (current, false);
-            MusicSettingsStore.WriteShowTranslation(doc, scope, value);
+            MusicSettingsStore.WriteTracks(doc, scope, value);
             mutated = true;
             return (value, true);
         }, cancellationToken).ConfigureAwait(false);
-        if (mutated) ShowTranslationChanged?.Invoke(value);
+        if (mutated) TracksChanged?.Invoke(value);
         return changed;
     }
 
@@ -237,11 +237,9 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
         }, cancellationToken);
 
     public static readonly string[] MetadataPlatforms = ["wy", "tx", "kg", "kw", "mg"];
+    public static readonly string[] LyricCriteria = ["karaoke", "translation", "romanization", "origin"];
     private static readonly MusicMetadataPolicyRecord DefaultMetadataPolicy =
-        new(0, MetadataPlatforms, MetadataPlatforms);
-
-    private static string[] MetadataOrder(MusicMetadataPolicyRecord policy) =>
-        policy.Platforms.Concat(policy.Enabled.Except(policy.Platforms, StringComparer.Ordinal)).ToArray();
+        new(0, LyricCriteria, MetadataPlatforms, MetadataPlatforms);
 
     private MusicMetadataPolicyRecord MetadataPolicy(DatabaseSession doc) =>
         MusicSettingsStore.ReadMetadataPolicy(doc, scope) ?? DefaultMetadataPolicy;
@@ -260,6 +258,7 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
 
     public async Task<MusicMetadataPolicyRecord> SaveMetadataPolicyAsync(
         long ifRevision,
+        string[] lyricOrder,
         string[] platforms,
         string[] enabled,
         CancellationToken cancellationToken = default)
@@ -271,10 +270,11 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
             var policy = stored ?? DefaultMetadataPolicy;
             MusicRules.Require(ifRevision == policy.Revision, "REVISION_CONFLICT");
             var next = new MusicMetadataPolicyRecord(
-                checked(policy.Revision + 1),
+                checked(policy.Revision + 1), lyricOrder.ToArray(),
                 platforms.ToArray(),
                 enabled.ToArray());
             ValidateMetadataPolicy(next);
+            MusicRules.Require(next.LyricPriorityOrder.Order().SequenceEqual(LyricCriteria.Order()));
             MusicSettingsStore.WriteMetadataPolicy(doc, scope, stored, next);
             return (next, true);
         }, cancellationToken, onCommitted: () => mutated = true).ConfigureAwait(false);
@@ -490,12 +490,14 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
             ["width"] = geometry.Width, ["height"] = geometry.Height
         } : null
     };
-    public JsonObject ExportPlaybackPolicyTransferJson(MusicPreferencesSnapshot snapshot, int playbackMode, bool showTranslation)
+    public JsonObject ExportPlaybackPolicyTransferJson(MusicPreferencesSnapshot snapshot, int playbackMode, LyricTracks tracks)
     {
         var quality = snapshot.QualityPolicy; var official = snapshot.OfficialSources; var metadata = snapshot.MetadataPolicy;
         return new()
         {
-            ["mode"] = playbackMode, ["showTranslation"] = showTranslation, ["qualityRequest"] = quality.Request,
+            ["mode"] = playbackMode, ["showTranslation"] = tracks.Translation,
+            ["showMainLyric"] = tracks.Main, ["showRomanization"] = tracks.Romanization,
+            ["lyricPriorityOrder"] = ToJsonArray(metadata.LyricPriorityOrder), ["qualityRequest"] = quality.Request,
             ["qualityOrder"] = ToJsonArray(quality.QualityOrder), ["qualityEnabled"] = ToJsonArray(quality.QualityEnabled),
             ["spatialOrder"] = ToJsonArray(quality.SpatialOrder), ["spatialEnabled"] = ToJsonArray(quality.SpatialEnabled),
             ["officialPlatforms"] = ToJsonArray(official.Platforms), ["officialEnabled"] = ToJsonArray(official.Enabled),
@@ -662,9 +664,15 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
                     }
                 }
 
-                if (playbackRaw.TryGetProperty("metadataPlatforms", out var metadataPlatformsRaw) || playbackRaw.TryGetProperty("metadataEnabled", out _))
+                if (playbackRaw.TryGetProperty("metadataPlatforms", out var metadataPlatformsRaw) || playbackRaw.TryGetProperty("metadataEnabled", out _) || playbackRaw.TryGetProperty("lyricPriorityOrder", out _))
                 {
                     var currentMetadata = await GetMetadataPolicyAsync(ct);
+                    var lyrics = currentMetadata.LyricPriorityOrder;
+                    if (playbackRaw.TryGetProperty("lyricPriorityOrder", out _))
+                    {
+                        if (TryGetStringArray(playbackRaw, "lyricPriorityOrder", out var items) && items.Order().SequenceEqual(LyricCriteria.Order())) lyrics = items;
+                        else result.AddUnadopted("invalid_lyricPriorityOrder");
+                    }
                     string[] order = currentMetadata.Platforms, enabled = currentMetadata.Enabled;
                     bool valid = true;
                     if (playbackRaw.TryGetProperty("metadataPlatforms", out _))
@@ -681,7 +689,7 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
                     {
                         order = NormalizeOrderedSubset(order, MetadataPlatforms, appendMissing: true);
                         enabled = NormalizeOrderedSubset(enabled, order, appendMissing: false);
-                        if (!order.SequenceEqual(currentMetadata.Platforms) || !enabled.SequenceEqual(currentMetadata.Enabled)) { await SaveMetadataPolicyAsync(currentMetadata.Revision, order, enabled, ct); result.Applied++; }
+                        if (!lyrics.SequenceEqual(currentMetadata.LyricPriorityOrder) || !order.SequenceEqual(currentMetadata.Platforms) || !enabled.SequenceEqual(currentMetadata.Enabled)) { await SaveMetadataPolicyAsync(currentMetadata.Revision, lyrics, order, enabled, ct); result.Applied++; }
                         else if (result.Unadopted == 0) result.Unchanged++;
                     }
                 }

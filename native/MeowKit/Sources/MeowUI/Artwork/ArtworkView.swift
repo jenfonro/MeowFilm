@@ -2,6 +2,25 @@
 import UIKit
 import MeowDebug
 
+/// A list retains its own displayed thumbnails independently of reusable cells
+/// and the process-wide decoded image budget. Each owner uses a single size.
+@MainActor
+public final class ArtworkListImages {
+    private var resources = Set<URL>()
+    private var thumbnails: [URL: UIImage] = [:]
+    public init() {}
+
+    public func retain(_ urls: Set<URL>) {
+        resources = urls
+        thumbnails = thumbnails.filter { urls.contains($0.key) }
+    }
+
+    fileprivate func cached(_ url: URL) -> UIImage? { thumbnails[url] }
+    fileprivate func keep(_ image: UIImage, for url: URL) {
+        if resources.contains(url) { thumbnails[url] = image }
+    }
+}
+
 @MainActor
 open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
     public func debugDescribeImage() -> DebugImageSnapshot {
@@ -26,6 +45,13 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
     public var portraitCropFocus: Bool = false {
         didSet { updateContentsRect() }
     }
+    public weak var listImages: ArtworkListImages?
+    private var displaying = false
+    open func setListVisible(_ visible: Bool) {
+        displaying = visible
+        if visible, let representedURL { load(representedURL, displayIdentity: displayIdentity) }
+    }
+
     private var images: ArtworkImages?
     private var task: Task<Void, Never>?
     private var representedURL: URL?
@@ -73,7 +99,6 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
     public func load(_ url: URL?, displayIdentity: String? = nil, cachedData: Data? = nil) {
         if self.displayIdentity == displayIdentity, representedURL == url, task != nil || completed || failure != nil { return }
         let retainImage = displayIdentity != nil && self.displayIdentity == displayIdentity
-        task?.cancel()
         task = nil
         representedURL = url
         self.displayIdentity = displayIdentity
@@ -81,21 +106,23 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
         failure = nil
         if !retainImage { image = nil }
         guard let url else { completed = true; return }
-        guard let images else { return }
+        guard let images, listImages == nil || displaying else { return }
         let target = decodeMaxPixelSize ?? (bounds.width > 0 && bounds.height > 0
             ? Int((max(bounds.width, bounds.height) * max(traitCollection.displayScale, 2)).rounded())
             : ArtworkImages.DecodeBucket.card.rawValue)
-        if cachedData == nil, let cached = images.cached(url, maxPixelSize: target) {
+        if cachedData == nil, let cached = listImages?.cached(url) ?? images.cached(url, maxPixelSize: target) {
+            listImages?.keep(cached, for: url)
             image = cached
             completed = true
             didLoadImage(cached, data: nil)
             return
         }
-        task = Task { [weak self] in
+        var request: Task<Void, Never>?
+        request = Task { [weak self, weak listImages] in
             do {
                 let (value, data) = try await images.read(url, cachedData: cachedData, maxPixelSize: target)
-                try Task.checkCancellation()
-                guard let self, self.representedURL == url else { return }
+                listImages?.keep(value, for: url)
+                guard let self, self.task == request, self.representedURL == url else { return }
                 if self.crossfadesOnImageChange && !UIAccessibility.isReduceMotionEnabled && self.image !== value {
                     UIView.transition(with: self, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.image = value }
                 } else { self.image = value }
@@ -104,7 +131,7 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
                 self.failure = nil
                 self.didLoadImage(value, data: data)
             } catch {
-                guard !Task.isCancelled, let self, self.representedURL == url else { return }
+                guard !Task.isCancelled, let self, self.task == request, self.representedURL == url else { return }
                 self.task = nil
                 if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
                 if let loadError = error as? ArtworkLoadError {
@@ -121,6 +148,7 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
                 self.didFailImage(url, error: error)
             }
         }
+        task = request
     }
 
     open func didLoadImage(_ image: UIImage, data: Data?) {

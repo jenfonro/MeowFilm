@@ -13,7 +13,7 @@ export function createNeteaseTokenProvider({
   let worker, active, stopping, closing, closed = false, cleanupError, next = 0;
   const queue = [];
   function settle(job, error, token) {
-    clearTimeout(job.timer);
+    if (active !== job) clearTimeout(job.timer);
     if (job.settled) return;
     job.settled = true;
     job.signal?.removeEventListener('abort', job.abort);
@@ -119,7 +119,7 @@ export function createNeteaseTokenProvider({
         debug?.emit({ level: 'debug', cat: 'music-platform', sub: 'netease.token', event: 'token.request', data: { jobId: job.id, queueLength: queue.length } });
         job.abort = () => {
           if (active === job) {
-            failActive('CANCELLED');
+            settle(job, failure('CANCELLED'));
           }
           else {
             const index = queue.indexOf(job);

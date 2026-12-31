@@ -1,8 +1,8 @@
 import http from 'node:http';
 import https from 'node:https';
-import { Transform } from 'node:stream';
+import { Duplex, Transform } from 'node:stream';
 import { performance } from 'node:perf_hooks';
-import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
+import { createBrotliDecompress, createGunzip, createInflate, createInflateRaw } from 'node:zlib';
 
 export const MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024;
 export const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
@@ -14,7 +14,7 @@ export const HOP_ONLY_HEADERS = new Set(['referer', 'origin', 'lt', 'reqid']);
 export const CONTENT_ENCODING_METHODS = Object.freeze(Object.assign(Object.create(null), { gzip: 'createGunzip', 'x-gzip': 'createGunzip', deflate: 'createInflate', br: 'createBrotliDecompress' }));
 const redirects = REDIRECT_STATUSES;
 const hopOnlyHeaders = HOP_ONLY_HEADERS;
-const decompressors = Object.freeze({ gzip: createGunzip, 'x-gzip': createGunzip, deflate: createInflate, br: createBrotliDecompress });
+const decompressors = Object.freeze({ gzip: createGunzip, 'x-gzip': createGunzip, deflate: createDeflateDecoder, br: createBrotliDecompress });
 const streamCompletions = new WeakMap();
 const protectedPorts = new Map();
 
@@ -28,7 +28,7 @@ export function unregisterProtectedPort(port) {
   const count = protectedPorts.get(port);
   if (count === 1) protectedPorts.delete(port); else if (count > 1) protectedPorts.set(port, count - 1);
 }
-function loopbackHost(hostname) {
+export function loopbackHost(hostname) {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   return host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '::' || host === '0.0.0.0' || /^127(?:\.\d{1,3}){3}$/.test(host) || /^::ffff:(?:7f00:|127\.)/i.test(host) || host === '::ffff:0:0' || host === '::ffff:0.0.0.0';
 }
@@ -38,6 +38,42 @@ export function isProtectedSelfUrl(input) {
   return protectedPorts.has(port) && loopbackHost(url.hostname);
 }
 export function isProtectedSelfAddress(ip, port) { return protectedPorts.has(port) && loopbackHost(ip); }
+
+// HTTP deflate can arrive as RFC 1950 or as a bare RFC 1951 stream. Wait for
+// CMF and FLG even across chunks, then pass the entire prefix to one decoder.
+function createDeflateDecoder(options) {
+  let prefix, decoder;
+  return new Duplex({
+    read() { decoder?.resume(); },
+    write(chunk, _encoding, callback) {
+      if (!decoder) {
+        if (prefix) chunk = Buffer.concat([prefix, chunk]);
+        if (chunk.length < 2) {
+          prefix = chunk;
+          callback();
+          return;
+        }
+        prefix = null;
+        const wrapped = (chunk[0] & 15) === 8 && (chunk[0] >> 4) <= 7 && chunk.readUInt16BE(0) % 31 === 0;
+        decoder = (wrapped ? createInflate : createInflateRaw)(options);
+        decoder.on('data', bytes => { if (!this.push(bytes)) decoder.pause(); });
+        decoder.once('end', () => this.push(null));
+        decoder.once('error', error => this.destroy(error));
+      }
+      decoder.write(chunk, callback);
+    },
+    final(callback) {
+      if (!decoder) return callback(new Error('Truncated deflate stream'));
+      decoder.end(callback);
+    },
+    destroy(error, callback) {
+      if (!decoder || decoder.closed) return callback(error);
+      decoder.once('close', () => callback(error));
+      decoder.destroy();
+    },
+  });
+}
+
 export function createDecompressor(encoding, { maxOutputLength = MAX_DECOMPRESSED_BYTES } = {}) {
   const method = CONTENT_ENCODING_METHODS[encoding];
   if (!method) throw new TypeError('Unsupported content encoding');

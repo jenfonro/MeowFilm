@@ -194,6 +194,7 @@ internal sealed class AppSettingsTransfer(
                 ["themeColor"] = await appearance.ExportTransferThemeColorAsync(),
                 ["closeBehavior"] = await closePreferences.ExportTransferCloseBehaviorAsync(),
                 ["mediaControls"] = await mediaControls.ExportTransferJsonAsync(),
+                ["filmPlayer"] = new JsonObject { ["defaultRate"] = film.DefaultRate },
                 ["desktopLyrics"] = desktopLyrics
             },
             ["film"] = await film.ExportTransferJsonAsync(ct),
@@ -212,6 +213,15 @@ internal sealed class AppSettingsTransfer(
         {
         if (SettingsTransferJson.TryGetObject(root, "windows", out var winEl))
         {
+            if (SettingsTransferJson.TryGetObject(winEl, "filmPlayer", out var player))
+            {
+                var result = new SettingsTransferGroupResult("windows", "filmPlayer");
+                if (!SettingsTransferJson.TryGetDouble(player, "defaultRate", out double rate) || !FilmCapability.IsSupportedDefaultRate(rate))
+                    result.AddUnadopted("invalid_defaultRate");
+                else if (film.DefaultRate == rate) result.Unchanged++;
+                else { await film.SaveDefaultRateAsync(rate); result.Applied++; filmTouched = true; }
+                receipt.Add(result);
+            }
             receipt.Add(await appearance.ImportTransferJsonAsync(winEl));
             receipt.Add(await closePreferences.ImportTransferJsonAsync(winEl));
             if (SettingsTransferJson.TryGetObject(winEl, "mediaControls", out var mediaEl))

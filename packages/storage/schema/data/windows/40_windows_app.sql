@@ -41,3 +41,8 @@ CREATE TABLE windows_app_search_history (
 ) STRICT;
 
 CREATE INDEX idx_windows_app_search_history_recent ON windows_app_search_history(used_at_ms DESC, query_text);
+
+CREATE TABLE windows_film_player_preferences (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    default_rate REAL NOT NULL DEFAULT 1 CHECK (default_rate > 0)
+) STRICT;

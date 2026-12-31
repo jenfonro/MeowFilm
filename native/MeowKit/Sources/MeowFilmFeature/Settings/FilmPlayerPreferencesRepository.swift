@@ -4,7 +4,7 @@ import MeowStorage
 
 enum FilmPlayerPreferencesRepository {
     private static let columns = [
-        "engine", "default_rate", "hold_rate", "seek_step", "shows_control_center", "recognizes_chapters",
+        "engine", "default_rate", "danmaku_person_mask", "seek_step", "shows_control_center", "recognizes_chapters",
         "single_tap_center", "single_tap_sides", "double_tap_center", "double_tap_sides",
         "swipe_volume", "swipe_brightness", "swipe_seek", "swipe_episodes",
         "haptic_hold", "haptic_brightness", "haptic_volume", "haptic_seek", "video_scale", "auto_picture_in_picture",
@@ -12,7 +12,7 @@ enum FilmPlayerPreferencesRepository {
 
     static func load(_ db: SQLiteConnection) throws -> FilmPlayerPreferences {
         guard let next: FilmPlayerPreferences = try db.queryOne(
-            "SELECT engine, default_rate, hold_rate, seek_step, shows_control_center, recognizes_chapters, " +
+            "SELECT engine, default_rate, danmaku_person_mask, seek_step, shows_control_center, recognizes_chapters, " +
             "single_tap_center, single_tap_sides, double_tap_center, double_tap_sides, " +
             "swipe_volume, swipe_brightness, swipe_seek, swipe_episodes, " +
             "haptic_hold, haptic_brightness, haptic_volume, haptic_seek, video_scale, auto_picture_in_picture " +
@@ -30,7 +30,7 @@ enum FilmPlayerPreferencesRepository {
             guard let scale = FilmVideoScale(rawValue: try cursor.text(18)) else { throw SQLiteStorageError.corrupt }
             prefs.videoScale = scale
             prefs.defaultRate = try cursor.double(1)
-            prefs.holdRate = try cursor.double(2)
+            prefs.danmakuPersonMask = try cursor.bool(2)
             prefs.seekStep = try cursor.double(3)
             prefs.showsControlCenter = try cursor.bool(4)
             prefs.recognizesChapters = try cursor.bool(5)
@@ -60,7 +60,7 @@ enum FilmPlayerPreferencesRepository {
             .integer(1),
             .text(value.engine.rawValue),
             .real(value.defaultRate),
-            .real(value.holdRate),
+            .bool(value.danmakuPersonMask),
             .real(value.seekStep),
             .bool(value.showsControlCenter),
             .bool(value.recognizesChapters),

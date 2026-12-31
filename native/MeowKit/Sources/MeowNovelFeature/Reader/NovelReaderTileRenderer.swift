@@ -16,11 +16,11 @@ final class NovelReaderTileRenderer {
     }
     private var tiles: [TileSlot] = []
     private var rasterizedTiles: [Int: CGImage] = [:]
-    private var tileRasterGeneration = 0
+    private var rasterSource: NovelReaderRasterPayload?
     private var tileWindow: (first: Int, size: CGSize)?
 
     func invalidate() {
-        tileRasterGeneration += 1
+        rasterSource = nil
         rasterizedTiles.removeAll()
         tileWindow = nil
         for slot in tiles.indices {
@@ -54,10 +54,10 @@ final class NovelReaderTileRenderer {
             tiles[slot].view.isHidden = true
         }
         let visible = firstVisible...lastVisible
-        let generation = tileRasterGeneration
         let pageImageRefs = pageImages.compactMapValues(\.cgImage)
         let pageInk = ink.cgColor
-        let rasterPayload = NovelReaderRasterPayload(page: page, images: pageImageRefs, ink: pageInk)
+        let rasterPayload = rasterSource ?? NovelReaderRasterPayload(page: page, images: pageImageRefs, ink: pageInk)
+        rasterSource = rasterPayload
         let rasterScale = UIScreen.main.scale
         for index in start..<(start + count) {
             let slot = index % count
@@ -84,7 +84,7 @@ final class NovelReaderTileRenderer {
                 DispatchQueue.global(qos: .userInitiated).async { [weak self, weak tile] in
                     let raster = NovelReaderTileView.rasterize(page: rasterPayload.page, originY: y, size: CGSize(width: size.width, height: height), scale: rasterScale, images: rasterPayload.images, ink: rasterPayload.ink)
                     DispatchQueue.main.async {
-                        guard let self, let tile, self.tileRasterGeneration == generation,
+                        guard let self, let tile, self.rasterSource === rasterPayload,
                               self.tiles.indices.contains(slot), self.tiles[slot].configuredSliceIndex == index,
                               let raster else { return }
                         self.rasterizedTiles[index] = raster

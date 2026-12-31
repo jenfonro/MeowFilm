@@ -53,6 +53,8 @@ public final class MusicQueueViewController: MusicPageViewController,
     public override var noticeHost: (any PageNoticeHost)? {
         didSet { for page in histories.values { page.noticeHost = noticeHost } }
     }
+    private let queueImages = MusicSongListArtwork()
+    private let playedImages = MusicSongListArtwork()
     private var currentDataSource: UICollectionViewDiffableDataSource<Int, String>!
     private var songsDataSource: UITableViewDiffableDataSource<String, String>!
     private var reorder: MusicQueueReorderController!
@@ -114,6 +116,7 @@ public final class MusicQueueViewController: MusicPageViewController,
         pager.onSelect = { [weak self] in
             guard let self else { return }
             self.renderChrome()
+            self.updateArtworkVisibility()
             if self.selected.hasPrefix("history:") {
                 self.histories[String(self.selected.dropFirst("history:".count))]?.selectionDidChange()
             }
@@ -228,8 +231,8 @@ public final class MusicQueueViewController: MusicPageViewController,
     }
 
     public override func pageDidBecomeActive() { reconcileAccess() }
-    public override func pageDidBecomeVisible() { updateVisiblePlayback() }
-    public override func pageDidBecomeHidden() { reorder?.cancel(); sheet.cancelInteraction(); dragIntent = nil; updateVisiblePlayback() }
+    public override func pageDidBecomeVisible() { updateVisiblePlayback(); updateArtworkVisibility() }
+    public override func pageDidBecomeHidden() { reorder?.cancel(); sheet.cancelInteraction(); dragIntent = nil; updateVisiblePlayback(); updateArtworkVisibility() }
     public override func pageDidBecomeInactive() {
         reorder?.cancel()
         dragIntent = nil
@@ -264,9 +267,10 @@ public final class MusicQueueViewController: MusicPageViewController,
     }
 
     private func configure(_ cell: MusicQueueCell, row: IndexedQueueEntry) {
+        cell.row.artwork.songList = queueImages
         let track = row.track, active = row.entry.id == queue.queueState.currentID
         let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
-        cell.row.configure(title: track.title, artist: track.artistText, artworkURL: track.coverURL,
+        cell.row.configure(track: track,
                            images: artworkImages, active: active, playing: playing,
                            favorite: library.isFavorite(track), removable: true, reorderable: true, theme: theme)
         cell.row.onFavorite = { [weak self] in
@@ -290,10 +294,11 @@ public final class MusicQueueViewController: MusicPageViewController,
     }
 
     private func configure(_ cell: MusicQueueSongCell, row: IndexedPlayedSong) {
+        cell.row.artwork.songList = playedImages
         let track = row.song.track
         let active = row.song.displayIdentity?.matches(queue.currentDisplayIdentity) == true
         let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
-        cell.row.configure(title: track.title, artist: track.artistText, artworkURL: track.coverURL,
+        cell.row.configure(track: track,
                            images: artworkImages, active: active, playing: playing,
                            favorite: library.isFavorite(track), removable: false, reorderable: false, theme: theme)
         cell.row.onFavorite = { [weak self] in
@@ -307,6 +312,29 @@ public final class MusicQueueViewController: MusicPageViewController,
                 [weak cell] _ in cell?.row.onFavorite?(); return true
             },
         ]
+    }
+
+    private func updateArtworkVisibility() {
+        let queueVisible = isPageVisible && selected == "current"
+        current.setArtworkVisible(queueVisible)
+        for case let cell as MusicQueueCell in current.collection.visibleCells {
+            cell.row.artwork.setListVisible(queueVisible)
+        }
+        for case let cell as MusicQueueSongCell in songs.table.visibleCells {
+            cell.row.artwork.setListVisible(isPageVisible && selected == "songs")
+        }
+    }
+    public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? MusicQueueCell)?.row.artwork.setListVisible(isPageVisible && selected == "current")
+    }
+    public func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? MusicQueueCell)?.row.artwork.setListVisible(false)
+    }
+    public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? MusicQueueSongCell)?.row.artwork.setListVisible(isPageVisible && selected == "songs")
+    }
+    public func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? MusicQueueSongCell)?.row.artwork.setListVisible(false)
     }
 
     public func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
@@ -389,6 +417,7 @@ public final class MusicQueueViewController: MusicPageViewController,
         let indexed = entries.enumerated().map {
             IndexedQueueEntry(entry: $0.element, track: queue.song(for: $0.element), index: $0.offset)
         }
+        queueImages.retain(indexed.map(\.track))
         let update = entryProjection.update(section: 0, items: indexed, id: \.entry.id)
         if update.hasChanges || currentDataSource.snapshot().itemIdentifiers != entryProjection.itemIDs {
             currentDataSource.apply(update.snapshot, animatingDifferences: false)
@@ -428,6 +457,7 @@ public final class MusicQueueViewController: MusicPageViewController,
             }
             return (id: date, items: indexed)
         }
+        playedImages.retain(sections.flatMap { $0.items.map(\.song.track) })
         let update = playedProjection.update(sections: sections, id: \.song.id)
         songsDataSource.applyIfNeeded(update, animatingDifferences: false)
         let live = Set(queue.playedPlaylists.map(\.id))

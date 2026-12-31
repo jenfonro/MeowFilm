@@ -3,17 +3,22 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:desktop="using:MeowFilm.Desktop">
-  <desktop:ModalDialogChrome Title="更换歌词" Width="420" CloseRequested="Close_Click">
+  <desktop:ModalDialogChrome Title="更换歌词" Width="520" CloseRequested="Close_Click">
     <desktop:ModalDialogChrome.BodyContent>
       <Grid RowSpacing="10">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-        <Border Grid.Row="0" CornerRadius="10" Padding="12,10" Background="{ThemeResource MeowFilm.Brush.Surface}">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Grid ColumnSpacing="8">
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBox x:Name="Query" PlaceholderText="搜索歌词" KeyDown="Query_KeyDown"/>
+          <Button Grid.Column="1" Content="搜索" Click="Search_Click"/>
+        </Grid>
+        <Border Grid.Row="1" CornerRadius="10" Padding="12,10" Background="{ThemeResource MeowFilm.Brush.Surface}">
           <StackPanel Spacing="5">
             <TextBlock Text="当前歌词" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource MeowFilm.Brush.Muted}"/>
-            <TextBlock x:Name="CurrentLabel" FontSize="{StaticResource MeowFilm.Font.Size.Body}"/>
+            <ContentControl x:Name="CurrentLabel" HorizontalContentAlignment="Stretch" IsTabStop="False"/>
           </StackPanel>
         </Border>
-        <ListView x:Name="Choices" Grid.Row="1" SelectionMode="None" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+        <ListView x:Name="Choices" Grid.Row="2" MaxHeight="380" SelectionMode="None" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
       </Grid>
     </desktop:ModalDialogChrome.BodyContent>
   </desktop:ModalDialogChrome>

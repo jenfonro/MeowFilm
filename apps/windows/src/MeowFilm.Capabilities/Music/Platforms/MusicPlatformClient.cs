@@ -26,7 +26,9 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
     private IMusicPlatformSessionSource? sessions;
     private bool closed;
     private Task? disposal;
-    internal void BindSessions(IMusicPlatformSessionSource source) => sessions = source;
+    private Action<MusicPlatformSession>? dispatched;
+    internal void BindSessions(IMusicPlatformSessionSource source, Action<MusicPlatformSession> onRequest) =>
+        (sessions, dispatched) = (source, onRequest);
     public Task PrepareRuntimeRecoveryAsync(CancellationToken token)
     {
         // The previous transport has already retired. Never publish into recovery.
@@ -216,6 +218,7 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
                     OperationCanceledException => "CANCELLED", _ => "INVALID_RESPONSE"
                 });
             }
+            if (account is not null && operation != "account.profile") dispatched?.Invoke(account);
             var input = parameters();
             var envelope = new { platform, operation, @params = input };
             if (write) return await CallWrite(envelope, client).ConfigureAwait(false);
@@ -223,7 +226,19 @@ internal sealed class MusicPlatformClient(IRuntimeClient runtime) : IAsyncDispos
             // request borrows the original 60s transport deadline.
             TimeSpan? timeout = platform == "wy" && operation == "sync.prepare" ? TimeSpan.FromSeconds(65) :
                 operation == "sync.read" ? TimeSpan.FromSeconds(120) : null;
-            var value = await Call("music.platform.request", envelope, linked.Token, timeout, client: client).ConfigureAwait(false);
+            JsonElement value;
+            try { value = await Call("music.platform.request", envelope, linked.Token, timeout, client: client).ConfigureAwait(false); }
+            catch (MusicPlatformException error) when ((error.Code is "CLOSED" or "DISCONNECTED") &&
+                (operation is "search" or "song" or "playlists" or "playlist" or "playlist.complete" or "home" or "channels" or
+                    "channel" or "personalPlaylists" or "daily" or "dailyStyle.get" or "fm" or "heartbeat" or
+                    "similar" or "queueRecommendations" or "album" or "artist" or
+                    "charts" or "chorus" or "lyrics" or "audio" or "account.profile" or "sync.read") &&
+                !linked.IsCancellationRequested && runtime is IRuntimeRecovery { State: not RuntimeConnectionState.Closed })
+            {
+                Current(account); authority?.Invoke();
+                client = await Publish(platform, scope, account, linked.Token).ConfigureAwait(false);
+                value = await Call("music.platform.request", envelope, linked.Token, timeout, client: client).ConfigureAwait(false);
+            }
             Current(account); authority?.Invoke();
             return value;
         }, scope);

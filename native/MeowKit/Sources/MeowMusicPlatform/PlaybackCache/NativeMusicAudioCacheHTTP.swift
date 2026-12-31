@@ -24,10 +24,9 @@ struct NativeMusicAudioCacheHTTPContentInfo: Sendable {
 }
 
 public enum NativeMusicAudioCacheFailure: Error { case miss }
-private enum NativeMusicAudioCacheSegmentControl: Error { case preempted }
 
 enum NativeMusicAudioCacheHTTPPolicy {
-    static let maximumBytes: Int64 = 256 * 1024 * 1024
+    static let maximumBytes: Int64 = 2 * 1024 * 1024 * 1024
     static let transferIdle: TimeInterval = 120
     static let transferMaximum: TimeInterval = 30 * 60
     static let maxRedirects = 10
@@ -181,7 +180,7 @@ enum NativeMusicAudioCacheHTTPPolicy {
 
     private static func positiveLength(_ raw: String) -> Int64? {
         guard let count = Int64(raw.trimmingCharacters(in: .whitespaces)),
-              count > 0, count <= maximumBytes else { return nil }
+              count > 0 else { return nil }
         return count
     }
 }
@@ -189,35 +188,19 @@ enum NativeMusicAudioCacheHTTPPolicy {
 struct URLSessionNativeMusicAudioCacheTransport: Sendable {
     func transfer(_ request: NativeMusicAudioCacheHTTPRequest,
                   into sink: NativeMusicAudioCacheSink) async throws {
-        while true {
+        sink.installRequest(request)
+        try await run(request, into: sink)
+        try sink.finishBodyIfComplete()
+    }
+
+    func run(_ request: NativeMusicAudioCacheHTTPRequest, into sink: NativeMusicAudioCacheSink) async throws {
+        let prepared = try NativeMusicAudioCacheHTTPPolicy.request(request)
+        let operation = NativeMusicAudioCacheHTTPTransfer(request: request, sink: sink)
+        try await withTaskCancellationHandler {
             try Task.checkCancellation()
             try sink.checkReceivingAuthorization()
-            guard let segment = try sink.nextSegment() else {
-                try sink.finishBodyIfComplete()
-                return
-            }
-            let segmentRequest = NativeMusicAudioCacheHTTPRequest(
-                url: request.url, headers: request.headers,
-                rangeStart: segment.rangeStart, rangeEnd: segment.rangeEnd
-            )
-            let prepared = try NativeMusicAudioCacheHTTPPolicy.request(segmentRequest)
-            let operation = NativeMusicAudioCacheHTTPTransfer(request: segmentRequest, sink: sink)
-            sink.registerActiveSegmentCancel { operation.preempt() }
-            do {
-                try await withTaskCancellationHandler {
-                    try Task.checkCancellation()
-                    try sink.checkReceivingAuthorization()
-                    try await operation.run(prepared)
-                } onCancel: { operation.cancel() }
-                sink.registerActiveSegmentCancel(nil)
-            } catch NativeMusicAudioCacheSegmentControl.preempted {
-                sink.registerActiveSegmentCancel(nil)
-                continue
-            } catch {
-                sink.registerActiveSegmentCancel(nil)
-                throw error
-            }
-        }
+            try await operation.run(prepared)
+        } onCancel: { operation.cancel() }
     }
 }
 
@@ -272,10 +255,9 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         }
     }
 
-    func cancel() { finish(NativeMusicAudioCacheFailure.miss, cancelSink: true) }
-    func preempt() { finish(NativeMusicAudioCacheSegmentControl.preempted, cancelSink: false) }
+    func cancel() { finish(NativeMusicAudioCacheFailure.miss) }
 
-    private func finish(_ error: Error?, cancelSink: Bool) {
+    private func finish(_ error: Error?) {
         lock.lock()
         guard !finished else { lock.unlock(); return }
         finished = true
@@ -286,7 +268,6 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         responseTask?.cancel()
         session?.invalidateAndCancel()
         if let error {
-            if cancelSink { sink.cancel() }
             continuation?.resume(throwing: error)
         } else { continuation?.resume() }
     }
@@ -297,18 +278,6 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         guard !finished, !receivedResponse, let response = response as? HTTPURLResponse,
               let url = response.url else {
             lock.unlock(); completionHandler(.cancel); cancel(); return
-        }
-        if self.request.rangeStart != nil, ![200, 206].contains(response.statusCode) {
-            // Upstream rejected the preempted range request (416 / 403 / other);
-            // resume the sequential capture instead of failing the whole sink.
-            lock.unlock()
-            completionHandler(.cancel)
-            if sink.rejectRange() {
-                finish(NativeMusicAudioCacheSegmentControl.preempted, cancelSink: false)
-            } else {
-                finish(NativeMusicAudioCacheFailure.miss, cancelSink: true)
-            }
-            return
         }
         receivedResponse = true
         var headers: [String: String] = [:]
@@ -321,7 +290,7 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         let requestedStart = self.request.rangeStart
         responseTask = Task { [sink] in
             do {
-                let placement = try await sink.acceptSegment(metadata, requestedStart: requestedStart)
+                let placement = try await sink.acceptSegment(metadata, requestedStart: requestedStart, requestedEnd: self.request.rangeEnd)
                 try Task.checkCancellation()
                 let alreadyFinished = self.applyPlacement(placement)
                 if alreadyFinished {
@@ -331,14 +300,7 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
                 completionHandler(.allow)
             } catch {
                 completionHandler(.cancel)
-                // A preempted range read is only an optimisation over the initial
-                // sequential transfer: when upstream refuses it, keep the capture
-                // and continue with full sequential reads.
-                if requestedStart != nil, sink.rejectRange() {
-                    self.finish(NativeMusicAudioCacheSegmentControl.preempted, cancelSink: false)
-                } else {
-                    self.finish(error, cancelSink: true)
-                }
+                self.finish(error)
             }
         }
         lock.unlock()
@@ -360,12 +322,12 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         let reachedLimit = limit.map { writeCursor >= $0 } ?? false
         lock.unlock()
         do {
-            let segmentDone = try sink.writeSegment(slice, at: cursor)
+            let segmentDone = try sink.writeSegment(slice, at: cursor, auxiliary: request.rangeStart != nil)
             if segmentDone || reachedLimit {
-                finish(nil, cancelSink: false)
+                finish(nil)
             }
         } catch {
-            finish(error, cancelSink: true)
+            finish(error)
         }
     }
 
@@ -376,12 +338,14 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
         let finalCursor = writeCursor
         lock.unlock()
         if alreadyFinished { return }
-        guard error == nil else { finish(error, cancelSink: true); return }
+        guard error == nil else { finish(error); return }
         do {
-            try sink.finishSegment(start: start, writtenEnd: finalCursor, wasFullRange: request.rangeStart == nil && request.rangeEnd == nil)
-            finish(nil, cancelSink: false)
+            if request.rangeStart == nil {
+                try sink.finishSegment(start: start, writtenEnd: finalCursor, wasFullRange: true)
+            } else if finalCursor <= start { throw NativeMusicAudioCacheFailure.miss }
+            finish(nil)
         } catch {
-            finish(error, cancelSink: true)
+            finish(error)
         }
     }
 
@@ -399,6 +363,6 @@ private final class NativeMusicAudioCacheHTTPTransfer: NSObject, URLSessionDataD
                 response, proposed: request, count: count, origin: self.request.url, headers: self.request.headers,
                 rangeStart: self.request.rangeStart, rangeEnd: self.request.rangeEnd
             ))
-        } catch { completionHandler(nil); finish(error, cancelSink: true) }
+        } catch { completionHandler(nil); finish(error) }
     }
 }

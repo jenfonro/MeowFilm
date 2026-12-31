@@ -82,7 +82,12 @@ async function streamResponse(reply, response, { signal, requestId, contract, on
         response.writeHead(200, { ...headers, 'x-meow-request-id': requestId });
       }
     };
-    if (headers['content-type'].toLowerCase().startsWith('text/event-stream')) { start(); response.flushHeaders(); }
+    if (headers['content-type'].toLowerCase().startsWith('text/event-stream')) {
+      start();
+      response.flushHeaders();
+      // Let clients admit an idle subscription even when no newer snapshot exists.
+      response.write(':\n\n');
+    }
     // The sink keeps pre-header source failures available for a JSON error.
     // ServerResponse write callbacks retain real downstream backpressure.
     const destination = new Writable({

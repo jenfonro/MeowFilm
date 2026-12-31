@@ -9,7 +9,7 @@ export class SourceCandidates {
   #held = new Map();
   #published = new Map();
   #closed = false;
-  constructor({ module, fail }) { this.module = module; this.fail = fail; }
+  constructor({ module, fail, readPublished }) { this.module = module; this.fail = fail; this.readPublished = readPublished; }
   #require(value, code = 'INVALID_REQUEST') { if (!value) throw this.fail(code); }
   #code(kind) {
     return ({ music: { missing: 'SOURCE_NOT_FOUND', integrity: 'SCRIPT_INTEGRITY', encoding: 'SCRIPT_ENCODING' },
@@ -32,7 +32,13 @@ export class SourceCandidates {
     const source = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
     this.#require(source.trim().length > 0 && (this.module !== 'cat' || !source.startsWith('\uFEFF')), this.#code('encoding'));
     const { installationId, sourceRevision } = input;
-    const existing = [this.#pending.get(installationId), this.#published.get(installationId),
+    const contentHash = createHash('sha256').update(bytes).digest('hex');
+    const published = this.#published.get(installationId);
+    if (published?.sourceRevision === sourceRevision) {
+      this.#require(published.contentHash === contentHash && published.basename === input.basename, this.#code('integrity'));
+      return this.receipt(published);
+    }
+    const existing = [this.#pending.get(installationId),
       ...(this.#held.get(installationId)?.keys() ?? [])].find(record => record?.sourceRevision === sourceRevision);
     if (existing) {
       this.#require(existing.source === source, this.#code('integrity'));
@@ -41,7 +47,7 @@ export class SourceCandidates {
     }
     const record = { installationId, sourceRevision, source, sourceBytes: bytes.length,
       ...(this.module === 'music' ? { basename: input.basename } : {}),
-      contentHash: createHash('sha256').update(bytes).digest('hex') };
+      contentHash };
     this.#pending.set(installationId, record);
     return this.receipt(record);
   }
@@ -50,13 +56,15 @@ export class SourceCandidates {
   }
   peek(id, revision) {
     const pending = this.#pending.get(id), published = this.#published.get(id);
-    const record = pending?.sourceRevision === revision ? pending : published?.sourceRevision === revision ? published
-      : [...(this.#held.get(id)?.keys() ?? [])].find(value => value.sourceRevision === revision);
+    const record = pending?.sourceRevision === revision ? pending
+      : [...(this.#held.get(id)?.keys() ?? [])].find(value => value.sourceRevision === revision)
+        ?? (published?.sourceRevision === revision ? published : null);
     this.#require(record, this.#code('missing'));
     return record;
   }
   take(id, revision) {
-    const record = this.peek(id, revision);
+    const candidate = this.peek(id, revision);
+    const record = candidate.source === undefined ? { ...candidate, source: this.readPublished(candidate) } : candidate;
     if (this.#pending.get(id) === record) this.#pending.delete(id);
     // CatRuntime owns its transaction queue, so more than one admitted call
     // can still own an exact complete input. These are live references only.
@@ -70,7 +78,9 @@ export class SourceCandidates {
     if (references > 1) held.set(record, references - 1);
     else held?.delete(record);
     if (held?.size === 0) this.#held.delete(record.installationId);
-    if (published && !this.#closed) this.#published.set(record.installationId, record);
+    if (published && !this.#closed) this.#published.set(record.installationId, {
+      ...this.receipt(record), basename: record.basename,
+    });
   }
   remove(id) { this.#pending.delete(id); this.#published.delete(id); }
   close() { this.#closed = true; this.#pending.clear(); this.#published.clear(); }

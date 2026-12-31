@@ -119,25 +119,11 @@ public final class NovelReadingSession: ObservableObject {
                 guard !hasHistory, session.feature.preferences.autoSwitchSource else { throw error }
                 guard Self.isSwitchableSourceFailure(error) else { throw error }
                 let initialFailure = error
-                let search = try await session.feature.searchSession(forQuery: session.book.name)
-                search.attach()
-                defer { search.detach() }
-                var attempted = Set<String>()
-                for await cards in search.cardUpdates() {
-                    try session.check()
-                    let alternatives = try await search.candidates(from: cards, for: session.book)
-                    for candidate in alternatives where candidate.installationId != session.book.installationId &&
-                        attempted.insert(candidate.installationId + "\n" + candidate.bookUrl).inserted {
-                        try session.check()
-                        do {
-                            try await session.open(candidate, hasHistory: &hasHistory, alternative: true)
-                            return
-                        } catch is CancellationError { throw CancellationError() }
-                        catch {
-                            DebugRuntime.logError(.novel, sub: "reader", event: "candidate.failed", error: error,
-                                data: .object(["sourceId": .string(candidate.installationId)]), level: .warn)
-                        }
-                    }
+                if let match = try await session.findAlternative() {
+                    try session.check(source: match.source)
+                    session.activeLoadingSource = match.source
+                    try await session.adopt(match.catalog, source: match.source, hasHistory: &hasHistory)
+                    return
                 }
                 throw initialFailure
             }
@@ -163,21 +149,108 @@ public final class NovelReadingSession: ObservableObject {
         if let error = search.error { throw NovelError.invalidInput(error) }
         return try await search.candidates(for: book)
     }
-    private func open(_ candidate: NovelBook, hasHistory: inout Bool, alternative: Bool = false) async throws {
+    private struct Alternative: Sendable {
+        let source: NovelSource
+        let catalog: NovelCatalog
+    }
+    private var alternativeResults: AsyncStream<Alternative>.Continuation?
+
+    /// The race owns scheduling only. Already issued source reads stay in running until settlement.
+    private func findAlternative() async throws -> Alternative? {
+        let search = try await feature.searchSession(forQuery: book.name)
+        try check()
+        search.attach()
+        let (stream, results) = AsyncStream<Alternative>.makeStream()
+        let (updates, observer) = AsyncStream<[NovelSearchCard]>.makeStream()
+        search.observeCards(observer)
+        alternativeResults = results
+        let deadline = Task {
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            results.finish()
+        }
+        let id = UUID()
+        running[id] = Task {
+            defer { running[id] = nil; results.finish() }
+            var attempted = Set<String>()
+            do {
+                for await cards in updates {
+                    try check()
+                    guard alternativeResults != nil else { return }
+                    let candidates = try await search.candidates(from: cards, for: book)
+                    let fresh = candidates.filter {
+                        $0.installationId != book.installationId && attempted.insert($0.installationId + "\n" + $0.bookUrl).inserted
+                    }
+                    for start in stride(from: 0, to: fresh.count, by: 3) {
+                        try check()
+                        guard alternativeResults != nil else { return }
+                        let batch = Array(fresh[start..<min(fresh.count, start + 3)])
+                        let found = await withTaskGroup(of: Bool.self) { group in
+                            for candidate in batch {
+                                group.addTask { @MainActor [weak self] in
+                                    guard let self, self.alternativeResults != nil else { return false }
+                                    do {
+                                        try self.check()
+                                        let source = try self.feature.source(for: candidate)
+                                        let catalog = try await self.fetchCatalog(candidate, source: source, alternative: true)
+                                        try self.check(source: source)
+                                        results.yield(.init(source: source, catalog: catalog))
+                                        return true
+                                    } catch {
+                                        if !NovelError.isCancelled(error) {
+                                            DebugRuntime.logError(.novel, sub: "reader", event: "candidate.failed", error: error)
+                                        }
+                                        return false
+                                    }
+                                }
+                            }
+                            for await success in group where success { return true }
+                            return false
+                        }
+                        if found { return }
+                    }
+                }
+            } catch {
+                if !NovelError.isCancelled(error) {
+                    DebugRuntime.logError(.novel, sub: "reader", event: "alternative.search", error: error)
+                }
+            }
+        }
+        defer {
+            deadline.cancel()
+            observer.finish()
+            search.detach()
+            results.finish()
+            if webOwner == NovelWebBroker.currentOwner { alternativeResults = nil }
+        }
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next()
+    }
+
+    private func open(_ candidate: NovelBook, hasHistory: inout Bool) async throws {
         let source = try feature.source(for: candidate)
         activeLoadingSource = source
+        let catalog = try await fetchCatalog(candidate, source: source, alternative: false)
+        try await adopt(catalog, source: source, hasHistory: &hasHistory)
+    }
+    private func fetchCatalog(_ candidate: NovelBook, source: NovelSource, alternative: Bool) async throws -> NovelCatalog {
         var enriched = candidate.withoutTransientTocHTML()
         if source.actions.contains("bookInfo") { enriched = try await feature.sourcesClient.detail(candidate, source: source) }
         try check(source: source)
         if alternative {
+            guard alternativeResults != nil else { throw CancellationError() }
             let matches = try await feature.rules.sourceCandidatesBatch([enriched], for: book)
             try check(source: source)
             guard matches.candidates.contains(where: { $0.sameBook && !$0.needsConfirmation }) else { throw NovelError.differentBook }
             enriched.id = book.id
+            guard alternativeResults != nil else { throw CancellationError() }
         }
         let catalog = try await feature.sourcesClient.chapters(enriched, source: source)
         try check(source: source)
         guard !catalog.chapters.isEmpty else { throw NovelError.noChapter }
+        return catalog
+    }
+    private func adopt(_ catalog: NovelCatalog, source: NovelSource, hasHistory: inout Bool) async throws {
+        try check(source: source)
         let identity = try await feature.rules.identity(catalog.book)
         try check(source: source)
         let existing = NovelLibrary.find(in: feature.local.entries, book: catalog.book, identity: identity)
@@ -464,7 +537,6 @@ public final class NovelReadingSession: ObservableObject {
             return NovelImageStore.Key(source: source, bookUrl: book.bookUrl, url: url, kind: "content")
         })
         imageCache = imageCache.filter { imageKeys.contains($0.key) }
-        for (identity, task) in taskState.imageTasks where !imageKeys.contains(identity.key) { task.cancel() }
     }
     func image(for key: NovelImageStore.Key) -> UIImage? { imageCache[key] }
     func requestImage(identity: NovelReaderImageIdentity, source: NovelSource, book: NovelBook, url: String,
@@ -738,7 +810,7 @@ public final class NovelReadingSession: ObservableObject {
             catch {
                 if !closed, webOwner == taskID, !Task.isCancelled {
                     initialLoad = nil
-                    self.error = NovelDiscoverySession.errorText(error)
+                    if !NovelError.isCancelled(error) { self.error = NovelDiscoverySession.errorText(error) }
                 }
             }
         }
@@ -750,6 +822,7 @@ public final class NovelReadingSession: ObservableObject {
         if let source, !feature.accepts(source) { throw SourceInvalidationError.invalidated }
     }
     private func releaseWebOwner() {
+        alternativeResults?.finish(); alternativeResults = nil
         if let webOwner { feature.web.setActive(false, owner: webOwner) }
         webOwner = nil
     }
@@ -759,23 +832,25 @@ public final class NovelReadingSession: ObservableObject {
         releaseWebOwner()
     }
     public func leave() async {
-        closed = true; imageAdmissionOpen = false; initialLoad = nil; operationTarget = nil; pending?.cancel(); pending = nil; releaseWebOwner()
+        closed = true; imageAdmissionOpen = false; initialLoad = nil; operationTarget = nil; pending = nil; releaseWebOwner()
         await flush()
         let runningTasks = Array(running.values)
-        for task in runningTasks { task.cancel() }
         saveDelay?.cancel(); saveDelay = nil
         var childTasks = runningTasks
 #if os(iOS)
         let imageTasks = Array(taskState.imageTasks.values)
-        for task in imageTasks { task.cancel() }
         childTasks.append(contentsOf: imageTasks)
 #endif
         await flushSettings()
-        for task in childTasks { await task.value }
+        let drains = childTasks
+        closeTask = Task {
+            for task in drains { await task.value }
+            feature.releaseReader(self)
+        }
 #if os(iOS)
         imageCache.removeAll()
 #endif
-        content = nil; original = nil; paidContext = nil; feature.releaseReader(self)
+        content = nil; original = nil; paidContext = nil
     }
     func cancelPendingPositionSave() {
         saveDelay?.cancel(); saveDelay = nil; positionDirty = false

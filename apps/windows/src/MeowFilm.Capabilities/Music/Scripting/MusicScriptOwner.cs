@@ -260,7 +260,7 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             {
                 installationId = id, platform, quality,
                 musicInfo = MusicNodeSongCodec.MusicInfoToElement(selected.Source!, clampNonNegativeDuration: true)
-            }, token).ConfigureAwait(false);
+            }, token, readOnly: true).ConfigureAwait(false);
             MusicRules.Require(ReadString(result, "installationId") == id &&
                 ReadString(result, "platform") == platform &&
                 ReadString(result, "quality") == quality, "TARGET_CHANGED");
@@ -343,7 +343,7 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             var info = selected.Source is null ? MusicNodeSongCodec.BuildObject(_ => { })
                 : MusicNodeSongCodec.MusicInfoToElement(selected.Source, clampNonNegativeDuration: true);
             return ScriptValueAsync("invoke", new { installationId, siteId = platform, operation = "lyric",
-                payload = new { musicInfo = info } }, token);
+                payload = new { musicInfo = info } }, token, readOnly: true);
         }, cancellationToken);
 
     private static MusicScriptSourceSnapshot ReadSnapshot(JsonElement value)
@@ -470,16 +470,18 @@ public sealed class MusicScriptOwner : IAsyncDisposable
         return (records[0].SourceKey, records[0]);
     }
 
-    private async Task<JsonElement> ScriptAsync(string operation, object parameters, CancellationToken token)
+    private async Task<JsonElement> ScriptAsync(string operation, object parameters, CancellationToken token, bool readOnly = false)
     {
-        var value = await ScriptValueAsync(operation, parameters, token).ConfigureAwait(false);
+        var value = await ScriptValueAsync(operation, parameters, token, readOnly).ConfigureAwait(false);
         MusicRules.Require(value.ValueKind == JsonValueKind.Object);
         return value;
     }
 
-    private async Task<JsonElement> ScriptValueAsync(string operation, object parameters, CancellationToken token)
+    private async Task<JsonElement> ScriptValueAsync(string operation, object parameters, CancellationToken token, bool readOnly)
     {
-        var reply = await runtime.CallAsync("music.script." + operation, parameters, token).ConfigureAwait(false);
+        var method = "music.script." + operation;
+        var reply = readOnly ? await runtime.CallReadAsync(method, parameters, token).ConfigureAwait(false)
+            : await runtime.CallAsync(method, parameters, token).ConfigureAwait(false);
         return ScriptValue(reply).Clone();
     }
 

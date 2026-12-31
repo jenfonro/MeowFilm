@@ -11,7 +11,9 @@ const normalizeWorkKey = (value) => {
   const normalized = trimmed.normalize('NFKC').toLowerCase().replace(workKeyStrip, '');
   return normalized || trimmed.normalize('NFKC').toLowerCase();
 };
-const workDisplayKey = (workKey) => `work:${workKey}`;
+// QuickJS-NG 0.18 hashes ropes and flat JSON strings differently in Map/Set.
+// Build flat display keys and use property lookups for long composite keys.
+const workDisplayKey = (workKey) => ['work:', workKey].join('');
 
 const normalizeTMDBInt = (value) => {
   const num = Number(value);
@@ -308,6 +310,21 @@ const cleanTitleForSeasonRules = (rawValue) => {
   return normalizeChineseMarkers(out.replace(/\s+/g, ' ').trim());
 };
 
+const regexes = Object.create(null);
+const regexKeys = [];
+const compiledRegex = (pattern, flags) => {
+  const key = [flags, pattern].join(':');
+  let value = regexes[key];
+  if (!value) {
+    value = new RegExp(pattern, flags);
+    if (regexKeys.length >= 512) delete regexes[regexKeys.shift()];
+    regexKeys.push(key);
+    regexes[key] = value;
+  }
+  value.lastIndex = 0;
+  return value;
+};
+
 const compileSeasonRules = (rows) => {
   return rows
     .map((rule) => {
@@ -318,7 +335,7 @@ const compileSeasonRules = (rows) => {
       const flags = normalizeString(rule.flags) || parsed.flags || 'i';
       const replace = typeof rule.replace === 'string' ? rule.replace.replace(/\\(\d+)/g, '$$$1') : '';
       try {
-        return { re: new RegExp(pattern, flags), replace };
+        return { re: compiledRegex(pattern, flags), replace };
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
         return null;
@@ -498,7 +515,7 @@ const buildRegexFromInput = (value, { defaultFlags = '', forceGlobal = false, di
   let flags = parsed.flags || defaultFlags;
   if (forceGlobal && !flags.includes('g')) flags += 'g';
   try {
-    return new RegExp(parsed.pattern, flags);
+    return compiledRegex(parsed.pattern, flags);
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     if (Array.isArray(diagnostics)) {
@@ -750,7 +767,7 @@ const formatAggregateTVRemark = ({ tmdbMatch, sources } = {}) => {
 
 const mapTmdbItems = (data, computeMatchScore, { rawQuery = '', contentKind = 'tv' } = {}) => {
   const list = getTMDBSearchResults(data);
-  const seen = new Set();
+  const seen = Object.create(null);
   const canonicalQuery = resolveCanonicalSearchVariants(rawQuery, { contentKind }).canonical;
   return list
     .map((item, index) => {
@@ -760,10 +777,10 @@ const mapTmdbItems = (data, computeMatchScore, { rawQuery = '', contentKind = 't
       if (!title || !tmdbType || tmdbId <= 0) return null;
       const keyword = stripSearchAliasMarkers(title, { contentKind: tmdbType }) || title;
       const groupKey = normalizeWorkKey(keyword);
-      const dedupeKey = groupKey ? `${tmdbType}::${groupKey}` : `${tmdbType}:${tmdbId}`;
-      if (seen.has(dedupeKey)) return null;
-      seen.add(dedupeKey);
       if (!groupKey) return null;
+      const dedupeKey = [tmdbType, groupKey].join('::');
+      if (seen[dedupeKey]) return null;
+      seen[dedupeKey] = true;
       const year = getTMDBYear(item);
       const contentKey = buildDisplayedContentKey(title, groupKey);
       const textBadge = buildTMDBSearchTextBadge(item, tmdbType);
@@ -776,6 +793,8 @@ const mapTmdbItems = (data, computeMatchScore, { rawQuery = '', contentKind = 't
         siteName: 'TMDB',
         siteDetail: String(tmdbId),
         title,
+        originalTitle: normalizeString(item.original_title || item.original_name),
+        voteAverage: Number.isFinite(item.vote_average) ? item.vote_average : null,
         poster: getTMDBPosterPath(item),
         backdrop: getTMDBBackdropPath(item),
         year: year > 0 ? year : 0,
@@ -824,7 +843,7 @@ const compareSiteSequence = (left, right) => {
   return left.seq - right.seq;
 };
 
-const siteItemIdentity = (item) => `site:${JSON.stringify([item.siteKey, item.detailId])}`;
+const siteItemIdentity = (item) => ['site:', JSON.stringify([item.siteKey, item.detailId])].join('');
 
 const mapSitePage = ({ query, aggregateRules, seasonRules, site, page, payload }) => {
   const safeQuery = normalizeString(query);
@@ -921,11 +940,11 @@ const enrichTMDBDetail = ({ item, payload: detail, today }) => {
 };
 
 const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previousOrder, previousRawOrder, previousPosters }) => {
-  const seenSite = new Set();
+  const seenSite = Object.create(null);
   const sites = (Array.isArray(siteItems) ? siteItems : []).filter((item) => {
     const identity = siteItemIdentity(item);
-    if (seenSite.has(identity)) return false;
-    seenSite.add(identity);
+    if (seenSite[identity]) return false;
+    seenSite[identity] = true;
     return true;
   });
   // Aggregate the copies that are actually returned, without modifying cached TMDB data.
@@ -1016,15 +1035,24 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
   }));
   const rawMetadata = tmdb.map((item) => ({ ...item, displayKey: item.id }));
   const ordered = (metadataItems, siteItemsList, previous) => {
-    const byKey = new Map([...metadataItems, ...siteItemsList].map((item) => [item.displayKey, item]));
+    const input = [...metadataItems, ...siteItemsList];
+    const byKey = Object.create(null);
+    const consumed = Object.create(null);
+    for (const item of input) byKey[item.displayKey] = item;
     const items = [];
-    (Array.isArray(previous) ? previous : []).forEach((key) => {
-      if (!byKey.has(key)) return;
-      items.push(byKey.get(key));
-      byKey.delete(key);
-    });
-    // Only new cards participate in this round's sorting.
-    const added = Array.from(byKey.values()).sort((left, right) => compareDisplayedResults(left, right, context));
+    for (const key of Array.isArray(previous) ? previous : []) {
+      if (!byKey[key] || consumed[key]) continue;
+      items.push(byKey[key]);
+      consumed[key] = true;
+    }
+    // Keep input order for ties, even for numeric keys or repeated identities.
+    const added = [];
+    for (const { displayKey } of input) {
+      if (consumed[displayKey]) continue;
+      added.push(byKey[displayKey]);
+      consumed[displayKey] = true;
+    }
+    added.sort((left, right) => compareDisplayedResults(left, right, context));
     for (const item of added) items.push(item);
     return items;
   };

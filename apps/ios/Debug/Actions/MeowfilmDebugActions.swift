@@ -322,6 +322,17 @@ extension MeowfilmDebugHost {
                 default:
                     return nil
                 }
+            case "film":
+                let saved: Bool
+                if key == "danmakuPersonMask", let enabled = val.boolValue {
+                    saved = await assembly.playerPreferences.set(\.danmakuPersonMask, enabled)
+                } else if key == "defaultRate", let rate = val.doubleValue {
+                    saved = await assembly.playerPreferences.set(\.defaultRate, rate)
+                } else if key.hasPrefix("danmaku.") {
+                    saved = try await assembly.playerPreferences.danmaku.set(String(key.dropFirst("danmaku.".count)),
+                        flag: val.boolValue, number: val.intValue)
+                } else { return nil }
+                return .object(["key": .string(key), "value": val, "saved": .bool(saved)])
             case "music":
                 guard let music = assembly.music else { throw DebugAPIError.invalidState("Music service unavailable") }
                 switch key {
@@ -337,12 +348,24 @@ extension MeowfilmDebugHost {
                     try await music.queue.refresh()
                     music.metadata.reloadPreferences()
                     return .object(["key": .string(key), "value": .bool(b)])
-                case "showTranslation":
-                    guard let b = val.boolValue else { throw DebugAPIError.invalidArgument("showTranslation must be bool") }
-                    _ = try await music.services.preferences.updatePlaybackPreferences(.init(ifRevision: music.queue.preferences.revision, showTranslation: b))
-                    try await music.queue.refresh()
-                    music.metadata.reloadPreferences()
+                case "showTranslation", "showMainLyric", "showRomanization":
+                    guard let b = val.boolValue else { throw DebugAPIError.invalidArgument("Expected bool") }
+                    var change = MusicSettingsChange(ifRevision: music.queue.preferences.revision)
+                    if key == "showTranslation" { change.showTranslation = b }
+                    else if key == "showMainLyric" { change.showMainLyric = b }
+                    else { change.showRomanization = b }
+                    try await music.queue.setLyricTracks(change)
                     return .object(["key": .string(key), "value": .bool(b)])
+                case "lyricPriorityOrder", "metadataPlatforms":
+                    guard let array = val.arrayValue else { throw DebugAPIError.invalidArgument("Expected array") }
+                    let prefs = try await music.services.preferences.metadataPreferences()
+                    let values = array.compactMap(\.stringValue)
+                    let change = MusicMetadataPreferencesChange(ifRevision: prefs.revision,
+                        platforms: key == "metadataPlatforms" ? values.compactMap(MusicPlatformID.init(rawValue:)) : nil,
+                        lyricPriorityOrder: key == "lyricPriorityOrder" ? values.compactMap(MusicLyricPriority.init(rawValue:)) : nil)
+                    _ = try await music.services.preferences.updateMetadataPreferences(change)
+                    music.metadata.reloadPreferences()
+                    return .object(["key": .string(key), "value": val])
                 default:
                     return nil
                 }
@@ -589,7 +612,7 @@ extension MeowfilmDebugHost {
             return .object(["domain": .string("music"), "command": .string(command), "state": updated])
         case "film":
             if command == "panel" {
-                guard let panel = params["panel"]?.stringValue, ["settings", "info", "pan", "quality", "rate", "none"].contains(panel) else { throw DebugAPIError.invalidArgument("Invalid film player panel") }
+                guard let panel = params["panel"]?.stringValue, ["settings", "danmaku", "info", "pan", "quality", "rate", "none"].contains(panel) else { throw DebugAPIError.invalidArgument("Invalid film player panel") }
                 guard let player = coordinator?.filmPlayer, player.viewIfLoaded?.window != nil else { throw DebugAPIError.invalidState("FilmPlayerViewController is not presented") }
                 if !player.debugSetPanel(panel, open: params["open"]?.boolValue) { throw DebugAPIError.invalidState("Film player panel is unavailable") }
                 return .object(["domain": .string("film"), "command": .string("panel"), "state": playbackSnapshot()["film"] ?? .null])

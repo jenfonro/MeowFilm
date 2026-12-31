@@ -3,7 +3,7 @@ CREATE TABLE ios_film_player_preferences (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     engine TEXT NOT NULL CHECK (length(engine) > 0),
     default_rate REAL NOT NULL CHECK (default_rate > 0),
-    hold_rate REAL NOT NULL CHECK (hold_rate > 0),
+    danmaku_person_mask INTEGER NOT NULL DEFAULT 0 CHECK (danmaku_person_mask IN (0, 1)),
     seek_step REAL NOT NULL CHECK (seek_step > 0),
     video_scale TEXT NOT NULL DEFAULT 'fit' CHECK (video_scale IN ('fit', 'fill', 'stretch')),
     shows_control_center INTEGER NOT NULL CHECK (shows_control_center IN (0, 1)),
@@ -87,15 +87,7 @@ CREATE INDEX idx_ios_music_history_playlist_extras_context ON ios_music_history_
 CREATE TABLE ios_music_appearance_extras (
     scope TEXT PRIMARY KEY NOT NULL REFERENCES music_appearance(scope) ON DELETE CASCADE,
     lock_lyric INTEGER NOT NULL DEFAULT 0 CHECK (lock_lyric IN (0, 1)),
-    lyric_translation INTEGER NOT NULL DEFAULT 1 CHECK (lyric_translation IN (0, 1)),
     lyric_background INTEGER NOT NULL DEFAULT 0 CHECK (lyric_background IN (0, 1))
-) STRICT;
-
-CREATE TABLE ios_music_playback_state (
-    scope TEXT PRIMARY KEY NOT NULL REFERENCES music_playback_settings(scope) ON DELETE CASCADE,
-    show_translation INTEGER NOT NULL DEFAULT 1 CHECK (show_translation IN (0, 1)),
-    occurrence_id TEXT,
-    position_seconds REAL NOT NULL DEFAULT 0 CHECK (position_seconds >= 0)
 ) STRICT;
 
 CREATE TABLE ios_music_fm_selections (

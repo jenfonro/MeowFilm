@@ -186,7 +186,7 @@ public class CatalogHomeSection : INotifyPropertyChanged
     public string StatusText => state switch
     {
         CatalogSectionState.Failed => customFailedText ?? defaultFailedText,
-        CatalogSectionState.Cancelled => "加载已取消",
+        CatalogSectionState.Cancelled => "",
         CatalogSectionState.Ready when Items.Count == 0 => emptyText,
         _ => ""
     };
@@ -293,7 +293,7 @@ public class CatalogDataSection : INotifyPropertyChanged
     public string StatusText => state switch
     {
         CatalogSectionState.Failed => customFailedText ?? defaultFailedText,
-        CatalogSectionState.Cancelled => "加载已取消",
+        CatalogSectionState.Cancelled => "",
         CatalogSectionState.Ready when Items.Count == 0 => emptyText,
         _ => ""
     };

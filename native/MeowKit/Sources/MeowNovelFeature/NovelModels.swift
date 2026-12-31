@@ -1,7 +1,18 @@
 import Foundation
 import MeowRuntime
+import MeowContracts
 
-public enum NovelError: Error, Equatable, Sendable, LocalizedError {
+public enum NovelError: Error, Equatable, Sendable, LocalizedError, CancellationErrorRepresentable {
+    public var isCancellationError: Bool {
+        switch self {
+        case .ruleExecution("CANCELLED"): return true
+        default: return false
+        }
+    }
+    static func isCancelled(_ error: Error) -> Bool {
+        error is CancellationError || (error as? any CancellationErrorRepresentable)?.isCancellationError == true ||
+            (error as? URLError)?.code == .cancelled
+    }
     case closed, runtimeClosed, runtimeConnectionFailed(Int), runtimeLaunchFailed(String), invalidResponse, corruptStorage, noSource, noChapter, differentBook, imageReleaseFailed, invalidInput(String), invalidRule([String]), importFailures([String]), ruleExecution(String)
     public var errorDescription: String? {
         switch self {

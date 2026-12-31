@@ -439,6 +439,8 @@ public static class AppLauncher
                 }
                 if (quietDebug) shell.ShowBackgroundInactive();
                 else shell.Activate();
+                runtime.RecoveryFailed += () => shell.DispatcherQueue.TryEnqueue(() =>
+                    NoticeOutlet.Post(shell.Root, "运行器启动失败，本地功能仍可使用"));
                 if (runtime.State == RuntimeConnectionState.Failed)
                 {
                     void ShowRuntimeFailure(object sender, RoutedEventArgs args)

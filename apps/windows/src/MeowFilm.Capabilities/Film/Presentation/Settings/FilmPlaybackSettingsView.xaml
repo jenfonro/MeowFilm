@@ -30,6 +30,7 @@
   <Button Content="重试" Click="Retry_Click" Style="{StaticResource Settings.Button}" Margin="0,8,0,0" HorizontalAlignment="Left" IsEnabled="{x:Bind CanRetryRead, Mode=OneWay}" Visibility="{x:Bind HasReadFailure, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.Name="重新读取智能播放设置" />
   <StackPanel Grid.Row="1">
     <StackPanel x:Name="PreferencesForm" Visibility="Collapsed">
+     <Border Style="{StaticResource Settings.Section}"><ContentPresenter x:Name="DefaultRateHost" HorizontalContentAlignment="Stretch"/></Border>
      <Border Style="{StaticResource Settings.Section}">
       <Grid local:SettingsLayout.Mode="Pair">
        <Grid.ColumnDefinitions>

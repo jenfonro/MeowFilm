@@ -149,7 +149,6 @@ public final class MusicPlaybackController: ObservableObject {
             self.restoredAudioDelivery = info.delivery
             self.restoredSelection = info.selection
             self.sourceSession.syncActiveSourceTitle()
-            if info.position > 0 { self.clock.position = info.position }
         }
     }
     public func cancelPendingSourceSelection() { preparation?.cancel(); preparation = nil; sourceSession.cancelSelection(); cancelRestrictedSkip() }
@@ -213,7 +212,7 @@ public final class MusicPlaybackController: ObservableObject {
         syncActiveAudioDelivery(stream: transport.activeAudioStreamInfo)
         sourceSession.syncActiveSourceTitle()
         clock.position = value.startPosition
-        metadata?.selectCurrent()
+        metadata?.selectCurrent(force: true)
         observeBytes(value)
     }
 
@@ -681,10 +680,14 @@ public final class MusicPlaybackController: ObservableObject {
         return true
     }
     func report(_ error: Error) {
-        if let error = error as? PlaybackNetworkError { publishError(error.localizedDescription); return }
-        if let error = error as? NativePlaybackError { publishError(error.localizedDescription); return }
+        if let message = Self.failureMessage(error) { publishError(message) }
+    }
+
+    static func failureMessage(_ error: Error) -> String? {
+        if let error = error as? PlaybackNetworkError { return error == .cancelled ? nil : error.localizedDescription }
+        if let error = error as? NativePlaybackError { return error.localizedDescription }
         let failure = MusicServiceError.sanitized(error)
-        if failure != .cancelled { publishError(failure.localizedDescription) }
+        return failure.isCancellationError ? nil : failure.localizedDescription
     }
 
     private func publishError(_ message: String) {

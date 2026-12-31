@@ -13,8 +13,9 @@ final class MusicArtworkHTTP: @unchecked Sendable {
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 30
-        configuration.timeoutIntervalForResource = 30
+        configuration.httpMaximumConnectionsPerHost = 20
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 15
         session = URLSession(configuration: configuration)
     }
 
@@ -29,7 +30,7 @@ final class MusicArtworkHTTP: @unchecked Sendable {
         guard Self.permits(url) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
-        request.timeoutInterval = 30
+        request.timeoutInterval = 10
         let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {

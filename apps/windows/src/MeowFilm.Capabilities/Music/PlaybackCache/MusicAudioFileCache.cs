@@ -27,7 +27,7 @@ internal sealed record MusicAudioFileCacheStats(
     [property: JsonPropertyName("rootPath")] string RootPath);
 
 /// <summary>
-/// Evictable local playback audio cache (256 MiB, 30-day TTL), aligned with iOS:
+/// Evictable local playback audio cache (2 GiB, 30-day TTL), aligned with iOS:
 /// - Multi-dimensional key Hash(scope, song, signature) isolates distinct sources/qualities.
 /// - Atomic .part -> .audio commit prevents truncated files on crash.
 /// - Active read leases defer unlink until playback finishes.
@@ -36,7 +36,7 @@ internal sealed record MusicAudioFileCacheStats(
 internal sealed partial class MusicAudioFileCache : IAsyncDisposable
 {
     internal const string StorageOwner = "music.playback-files.v1";
-    internal const long Capacity = 256L * 1024 * 1024, Ttl = 30L * 86400000;
+    internal const long Capacity = 2L * 1024 * 1024 * 1024, Ttl = 30L * 86400000;
 
     internal static string ScriptSignature(string installation, string platform, string recording, string quality) =>
         MusicRules.CanonicalTupleHash(installation, platform, recording, quality);
@@ -649,7 +649,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             string localPartPath = FilePath(partFileName);
             partPath = localPartPath;
             RegisterTemporary(partFileName);
-            var headers = info.Kind == "script" && receipt.Headers.Count > 0
+            var headers = receipt.Headers.Count > 0
                 ? new Dictionary<string, string>(receipt.Headers, StringComparer.OrdinalIgnoreCase)
                 : new Dictionary<string, string>();
             var handle = File.OpenHandle(localPartPath, FileMode.Create, FileAccess.ReadWrite,

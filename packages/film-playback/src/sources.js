@@ -1,6 +1,13 @@
 import { checkSource, identity, object, requireValue, sourceIdentity, text } from './identity.js';
 import { readOwnerRevision } from '@meowfilm/storage/statements';
 
+function accountFingerprint(instance) {
+  const saved = (instance.accountSync ?? []).filter(row => row.status === 'saved')
+    .map(({ provider, revision }) => [provider, revision ?? null])
+    .sort(([a], [b]) => a.localeCompare(b));
+  return identity(saved);
+}
+
 /**
  * Self-contained live source & pan-alias resolver inside the Node film owner.
  * Combines `film.video-sources` + `cat.sources` native settings with live
@@ -91,7 +98,6 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
         String(a.siteKey ?? '').localeCompare(String(b.siteKey ?? '')));
       const seenKeys = new Set();
       for (const row of ordered) {
-        if (row.installationId === 'builtin') continue;
         if (!object(row) || !text(row.installationId) || !text(row.siteKey)) continue;
         if (catEnabled && catEnabled.get(row.installationId) !== true) continue;
         const inst = catByInstall.get(row.installationId);
@@ -103,6 +109,8 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
           installationId: row.installationId,
           siteId: row.siteKey,
           generation: inst.generation,
+          sourceHash: inst.sourceHash,
+          accountFingerprint: accountFingerprint(inst),
           name: text(row.name) || text(site.name) || row.siteKey,
           enabled: row.enabled !== false,
           searchable: row.searchEnabled !== false && siteHasSearch,
@@ -126,6 +134,8 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
             installationId: inst.installationId,
             siteId: site.key,
             generation: inst.generation,
+            sourceHash: inst.sourceHash,
+            accountFingerprint: accountFingerprint(inst),
             name: text(site.name) || site.key,
             enabled: true,
             searchable: siteHasSearch,

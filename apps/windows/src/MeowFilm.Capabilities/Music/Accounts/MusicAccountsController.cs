@@ -335,7 +335,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
             {
                 qrLoading = true;
                 AccountBindings();
-                challenge = await accounts.BeginQrAsync(platform, token);
+                challenge = await accounts.BeginQrAsync(platform, CancellationToken.None);
                 token.ThrowIfCancellationRequested();
                 qrChallenge = challenge;
                 accountQrImage = challenge.DisplayKind == "png" ? MusicAccountQrImage.DecodePng(challenge.ImageBase64!) : MusicAccountQrImage.Create(challenge.Url!);
@@ -346,7 +346,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
             {
                 long remainingToExpiresAtMs = challenge.ExpiresAt - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 if (remainingToExpiresAtMs <= 0) { accountStatus = "二维码已过期"; break; }
-                var reply = await accounts.PollQrAsync(platform, challenge.ChallengeId, token);
+                var reply = await accounts.PollQrAsync(platform, challenge.ChallengeId, CancellationToken.None);
                 token.ThrowIfCancellationRequested();
                 accountStatus = reply.Status switch { "waiting" => "等待扫码", "confirming" => "等待确认", "refused" => "已拒绝登录", "authenticated" => "登录成功", _ => "二维码已过期" };
                 AccountBindings();

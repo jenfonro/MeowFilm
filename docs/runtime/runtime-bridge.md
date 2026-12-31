@@ -88,9 +88,9 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 ## SSE 快照流
 
-`text/event-stream` 响应在进入流管线前立即写出 HTTP 200 响应头并调用 `flushHeaders()`；非 SSE 二进制流仍保留原有延迟写头语义。连接复用时只检查已连接 socket 的远端地址，不叠加 DNS `lookup` 监听；重定向失败路径在校验下一跳前关闭当前响应流，清理失败由 bridge 会话 `close()` 暴露。
+`text/event-stream` 响应在进入流管线前写出 HTTP 200 响应头，调用 `flushHeaders()` 后立即发送一次 3 字节的 SSE 注释 `:\n\n`。即使 `after` 已是最新序号，客户端也能收到响应体并完成连接准入。该注释不触发快照观察者，不计入 `eventCount`，不改变 `sequence`。非 SSE 二进制流仍保留原有延迟写头语义。连接复用时只检查已连接 socket 的远端地址，不叠加 DNS `lookup` 监听；重定向失败路径在校验下一跳前关闭当前响应流，清理失败由 bridge 会话 `close()` 暴露。
 
-`@meowfilm/runtime-bridge/sse` 的 `createSnapshotStream({ listeners, isClosed, getSequence, getSnapshot, after, signal })` 返回 `text/event-stream`、`cache-control: no-store` 的原始流结果。每帧是 `id: <sequence>\nevent: snapshot\ndata: <JSON>\n\n`，只发送 `after` 之后的最新状态，随背压合并，不发送周期心跳帧；客户端仅对响应头建立阶段设连接准入时限，流建立后不设帧间空闲超时。关闭时先摘监听再写 EOF；`dispose()` 销毁流。`GET /v1/{module}/events/{sessionId}` 路由由 `film` 会话快照与 `source` Web 交互快照提供。`GET /v1/source/events/{sessionId}` 的快照包含 `sessionId`、`sequence` 与当前 `requests`，请求字段和响应方法见[Web 交互契约](source-library.md#web-待办与购章)。原生以事件驱动呈现，离页、切源或客户端断开立即关闭流，不保留后台轮询。
+`@meowfilm/runtime-bridge/sse` 的 `createSnapshotStream({ listeners, isClosed, getSequence, getSnapshot, after, signal })` 返回 `text/event-stream`、`cache-control: no-store` 的原始流结果。每个快照帧是 `id: <sequence>\nevent: snapshot\ndata: <JSON>\n\n`，只发送 `after` 之后的最新状态，随背压合并，不发送周期心跳帧；客户端仅对响应头建立阶段设连接准入时限，流建立后不设帧间空闲超时。关闭时先摘监听再写 EOF；`dispose()` 销毁流。`GET /v1/{module}/events/{sessionId}` 路由由 `film` 会话快照与 `source` Web 交互快照提供。`GET /v1/source/events/{sessionId}` 的快照包含 `sessionId`、`sequence` 与当前 `requests`，请求字段和响应方法见[Web 交互契约](source-library.md#web-待办与购章)。原生以事件驱动呈现，离页、切源或客户端断开立即关闭流，不保留后台轮询。
 
 ## 完整源码候选
 
@@ -98,13 +98,15 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 每个安装只保留当前执行记录和一个未采用完整候选；已取入操作及退休执行版本由实际所有者持有至结束。新完整上传原子替换未采用候选，不建立全版本缓存。尚持有的同键同内容幂等，不同内容报模块完整性错误；同一份源码身份 hash 只计算一次并复用。source 的规范化执行源码与原始上传内容身份分别保留。
 
-音乐文件 `sources.add/update` 与 Cat 文件 `install/update` 必须指定 sourceRevision；source 已不再提供源码 upload/load 路由；不存在的版本明确失败，不采用最新候选。音乐首次文件导入由调用方预分配 UUID，网络导入由运行器分配。sourceRevision 是正安全整数，可跳号，不是安装目录 revision 或执行 generation。字段、身份及各模块前置拒绝不消费候选；真正取入操作后失败释放候选，重试须显式重新上传。未采用候选在下一次完整上传、删除或会话关闭释放，无超时或数量额度。实际源码由业务安装目录持久保存，不把上传候选当作第二份安装事实。
+音乐文件 `sources.add/update` 与 Cat 文件 `install/update` 必须指定 sourceRevision；source 已不再提供源码 upload/load 路由；不存在的版本明确失败，不采用最新候选。音乐首次文件导入由调用方预分配 UUID，网络导入由运行器分配。sourceRevision 是正安全整数，可跳号，不是安装目录 revision 或执行 generation。字段、身份及各模块前置拒绝不消费候选；真正取入操作后失败释放候选，重试须显式重新上传。未采用候选在下一次完整上传、删除或会话关闭释放，无超时或数量额度。发布后只保留候选身份与摘要，再次取用从业务安装目录读取，不保留第二份内存源码。
 
 ## 共享上游传输
 
 `@meowfilm/runtime-bridge/transport` 提供 `createTransport({ error, timeoutMs = 0, keepAlive = true, strictEncoding = true, debug, debugCat, debugSub })`，返回冻结的 `{ request, diagnostics, close }`。调用方提供领域错误工厂 `error(code, { cause })`。`request({ url, method = 'GET', headers = {}, body, follow = 0, responseMode = 'body', jar, timeoutMs, expiresAt, expiredCode, signal, validateURL, dispatched, debugCat, debugSub, debugMeta })` 支持 string／Uint8Array 请求体；未显式指定长度或分块传输时自动补 `content-length`。默认 `body` 模式返回 `{ status, statusMessage, headers, cookies, body, url }`（body 为解压后的 Buffer）；`headers` 模式返回相同元数据与空 Buffer，并在最终响应头后销毁响应体及底层连接；`stream` 模式返回 `{ status, statusMessage, headers, cookies, url, stream, close }`，不缓冲完整响应体，流结束或显式关闭前仍计入活动操作。cookies 是原始 `set-cookie` 数组，url 为末跳地址。诊断返回冻结的 `{ closed, activeOperations, activeRequests, activeSockets }`。
 
 `follow` 为 0 时返回原始 3xx；正数为最多跟随的跳数。PRG 跳转按 303（非 HEAD）及 POST 的 301／302 转为 GET 并清除请求体相关头；跨跳清除 referer／origin／lt／reqid，跨源另清除 authorization。跳转检测环路、每跳调用可选 `validateURL`，并拒绝含用户名或密码的 URL。jar 每跳读取 Cookie 并写入 Set-Cookie。请求级 timeoutMs 或 expiresAt 到期以 expiredCode 失败；signal 中止并排空交换。支持按响应头解压 gzip、x-gzip、deflate、br；strictEncoding 默认拒绝未知编码为 `UPSTREAM_FORMAT`，关闭时保留原始编码；解压后删去编码和原始长度头。HEAD 及 204／205／304 不解压。`close()` 拒绝新请求、销毁在途连接和池中 socket 并等待物理关闭。
+
+`Content-Encoding: deflate` 按前两个字节识别 zlib 封装（RFC 1950），无该封装则按原始 DEFLATE（RFC 1951）解码。两种格式均流式处理，不重发请求；解压失败仍返回 `UPSTREAM_FORMAT`，不把压缩数据当作明文。
 
 调用方可用 keepAlive 控制连接池；timeoutMs 默认为 0（不设时限）。每跳独立记录 HTTP 请求、响应与错误，单次请求可覆盖分类、子类及 debugMeta。
 
@@ -136,7 +138,7 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 通用 handler 抛出的未知值（包括 `null`／`undefined`）返回 `INVALID_RESPONSE`；错误响应本身写入失败则关闭该交换，不等待未发送的响应。正常响应背压仍由原请求持有至完成或连接关闭。
 
-客户端严格检查响应 contract、请求 ID、信封和允许的 code；显式 close 或服务端返回 CLOSED 映射为 `.closed`；传输层断连／连接失败映射为 `.connectionFailed(code)`；启动器失败映射为 `RuntimeLaunchError`，坏响应为 INVALID_RESPONSE，无重试或降级。公共载荷边界见[运行器装配](script-runtime.md#构建发布与验证边界)。
+客户端严格检查响应 contract、请求 ID、信封和允许的 code；显式 close 或服务端返回 CLOSED 映射为 `.closed`；传输层断连／连接失败映射为 `.connectionFailed(code)`；启动器失败映射为 `RuntimeLaunchError`，坏响应为 INVALID_RESPONSE，不重试或降级。公共载荷边界见[运行器装配](script-runtime.md#构建发布与验证边界)。
 
 ## 请求边界
 
@@ -145,3 +147,9 @@ JSON 业务值深度上限为 64；HTTP request body 上限为 4 MiB，上游 ma
 桥接关闭会话时保留清理失败状态，并在 `close()` 以 `INVALID_RESPONSE` 暴露；请求结束不清除此会话级失败。
 
 关闭运行器与模块时保留首个真实关闭错误并继续完成资源排空。iOS supervisor 的 `close` 操作在失败时返回 `closed: false` 与错误码；Windows 关闭失败输出 `WINDOWS_RUNTIME_CLOSE_FAILED`、序列化调试错误并设置非零退出码。
+
+## 前台连接与业务恢复
+
+返回前台先探活，健康则沿用现有会话。探活超时本身不是物理退出或断连证据，不能据此终止在途业务。可恢复的断连按宿主协议静默重绑；仅非关闭期间的幂等读可在瞬断后等待重绑并透明重试一次。显式关闭、物理退出或启动失败不走瞬断重试；真实启动失败与运行器终止须向用户报告。
+
+非幂等请求（包括会话命令、反馈、同步写、风格保存及签到）不自动重放；由业务所有者核对结果、结算未知状态或按明确协议重建会话。`SESSION_NOT_FOUND` 是业务会话丢失，不是传输断开；影视的恢复、资源缺失及过期 occurrence 按[影视错误边界](film-playback.md#读取恢复)处理。

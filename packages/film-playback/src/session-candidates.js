@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isCandidateAllowed, isItemBlocked, isLineBlocked } from './policy.js';
-import { contentResults, matchesResult, normalizeDetail, recognizeCandidates } from './recognition.js';
+import { contentResults, matchesResults, normalizeDetail, recognizeCandidates } from './recognition.js';
 import { createRecognitionRules, providerFamily, qualityKey } from './rules.js';
 import { clone, codeOf, identity, isIdentifier, normalizeWorkKey,
   resultDetailId, text } from './identity.js';
@@ -47,7 +47,19 @@ export function createSessionCandidates({ runtime, metadata }) {
       acceptedSet = new Set(unchecked.filter((_, idx) => matching[idx]));
     }
 
-    const recognition = createRecognitionRules(session.candidates.rules);
+    const hints = new Map();
+    if (session.identity.kind !== 'movie' && kind !== 'hydrate') {
+      const pending = items.filter(row => !(row.seasonHint > 0) && (!acceptedSet || acceptedSet.has(row)));
+      if (pending.length) {
+        const seasons = await createRecognitionRules(session.candidates.rules).batch(pending.map(row => ({
+          kind: 'season', record: {
+            rawTitle: text(row.rawTitle ?? row.vod_name ?? row.title ?? row.name) || session.identity.fallbackTitle,
+            vod_remarks: text(row.textBadge ?? row.vod_remarks ?? row.remark),
+          },
+        })));
+        pending.forEach((row, index) => hints.set(row, seasons[index]));
+      }
+    }
     for (const raw of items) {
       const detailId = resultDetailId(raw);
       if (!isIdentifier(detailId)) continue;
@@ -57,17 +69,22 @@ export function createSessionCandidates({ runtime, metadata }) {
       const id = identity(source.key, detailId);
       const rawTitle = text(raw.rawTitle ?? raw.vod_name ?? raw.title ?? raw.name) || session.identity.fallbackTitle;
       const remark = text(raw.textBadge ?? raw.vod_remarks ?? raw.remark);
-      let seasonHint = Number.isSafeInteger(raw.seasonHint) && raw.seasonHint > 0 ? raw.seasonHint : undefined;
-      if (seasonHint === undefined && session.identity.kind !== 'movie' && rawTitle) {
-        const extracted = await recognition.season({ rawTitle, vod_remarks: remark });
-        if (Number.isSafeInteger(extracted) && extracted > 0) seasonHint = extracted;
-      }
+      const seasonHint = raw.seasonHint > 0 ? raw.seasonHint : hints.get(raw);
       if (runtime.isClosed() || session.playback.released || !admitted()) return false;
 
       if (session.candidates.resultKeys.has(id)) {
         const existing = session.candidates.results.find(item => item.id === id);
         if (existing) {
           if (!attachedDisplayOnly) existing.attachedDisplayOnly = false;
+          if (kind === 'result' && raw.sourceKind === 'site' && (!attachedDisplayOnly || existing.attachedDisplayOnly)) {
+            existing.title = existing.rawTitle = existing.source.rawTitle = rawTitle;
+            existing.remark = existing.source.remark = remark;
+            existing.remarkMaxEpisode = extractMaxEpisodeFromRemark(`${remark} ${rawTitle}`);
+            existing.raw = clone(raw.raw);
+            existing.smartMatchCache = null;
+            if (seasonHint) existing.seasonHint = seasonHint;
+            continue;
+          }
           if (rawTitle && !existing.rawTitle) existing.rawTitle = rawTitle;
           if (remark && !existing.remark) {
             existing.remark = remark;
@@ -214,7 +231,7 @@ export function createSessionCandidates({ runtime, metadata }) {
       row.globalEpisode === candidate.globalEpisode && row.season === targetSeason);
   }
 
-  async function smartResultEligible(session, result, targetSeason) {
+  function smartResultEligible(session, result, targetSeason) {
     if (!result || result.attachedDisplayOnly) return false;
     const blocks = library.read().blocks;
     if (isItemBlocked(blocks, session.identity.targetId, result.source.key, result.source.detailId)) return false;
@@ -242,19 +259,22 @@ export function createSessionCandidates({ runtime, metadata }) {
         if (hasSeasonSplitCard) return false;
       }
     }
+    return true;
+  }
+
+  async function smartResults(session, rows, targetSeason) {
+    const eligible = rows.filter(row => smartResultEligible(session, row, targetSeason));
     const metadataValue = metadata.playbackMetadata(session);
-    if (!metadataValue) return true;
-    const target = {
-      ...metadataValue,
-      kind: session.identity.kind,
-      title: session.identity.keyword,
-      ...(targetSeason > 0 ? { season: targetSeason } : {}),
-    };
-    const cacheKey = identity(result.raw, session.candidates.rules.revision, session.identity.kind, session.identity.keyword, targetSeason);
-    if (result.smartMatchCache?.key === cacheKey) return result.smartMatchCache.value;
-    const matched = await matchesResult(result.raw, { target, rules: session.candidates.rules });
-    result.smartMatchCache = { key: cacheKey, value: matched };
-    return matched;
+    if (!metadataValue) return eligible;
+    const target = { ...metadataValue, kind: session.identity.kind, title: session.identity.keyword,
+      ...(targetSeason > 0 ? { season: targetSeason } : {}) };
+    const key = identity(session.identity.keyword, session.identity.kind, targetSeason, session.candidates.rules.revision);
+    const pending = eligible.filter(row => !row.manualId && !row.linkedHistory && (row.smartMatchCache?.key !== key || row.smartMatchCache.metadata !== metadataValue));
+    if (pending.length) {
+      const matched = await matchesResults(pending.map(row => row.raw), { target, rules: session.candidates.rules });
+      pending.forEach((row, index) => { row.smartMatchCache = { key, metadata: metadataValue, value: matched[index] }; });
+    }
+    return eligible.filter(row => row.manualId || row.linkedHistory || row.smartMatchCache.value);
   }
 
   function candidateAllowed(session, candidate, {
@@ -400,7 +420,7 @@ export function createSessionCandidates({ runtime, metadata }) {
     }
   }
 
-  async function searchPage(session, source, { canSchedule, timeoutMs, maxPages } = {}) {
+  async function searchPage(session, source, { canSchedule, maxPages } = {}) {
     if (!source || source.enabled === false || source.searchable === false) return false;
     const state = session.candidates.search.get(source.key);
     if (!state || state.completed || (maxPages !== undefined && state.page >= maxPages)) return false;
@@ -411,7 +431,7 @@ export function createSessionCandidates({ runtime, metadata }) {
       state.loading = true; state.error = null; runtime.publish(session);
       try {
         const page = await data.search(source, session.identity.keyword, state.page + 1,
-          { canSchedule: admitted, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+          { canSchedule: admitted });
         if (!admitted()) return false;
         const alreadyConfirmed = page.page <= state.page;
         const hasNewRaw = page.items.some(raw => {
@@ -488,7 +508,7 @@ export function createSessionCandidates({ runtime, metadata }) {
     addResults,
     ensureRecognized,
     hasValidRecognitionCache,
-    smartResultEligible,
+    smartResults,
     candidateAllowed,
     loadDetail,
     searchPage,

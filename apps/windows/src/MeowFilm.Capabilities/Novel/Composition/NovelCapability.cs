@@ -17,6 +17,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
 {
     public const string HomeRoute = "novel-home", DataRoute = "novel-data", ReaderRoute = "novel-reader";
     private readonly NovelDiscoveryController discovery;
+    private readonly IStorageDatabase searchDatabase;
     private bool applyingReaderSettings;
     internal NovelDiscoveryController Discovery => discovery;
     internal bool IsStopping => stopping || disposed;
@@ -39,7 +40,9 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public NovelCapability(IRuntimeClient runtime, IStorageDatabase store, IStorageDatabase cacheStorage, string? tempRoot = null)
     {
         Sources = new NovelSourceService(runtime, store);
+        (runtime as IRuntimeRecovery)?.RegisterRecoveryScope(Sources);
         Library = new NovelLibrary(store, cacheStorage);
+        searchDatabase = cacheStorage;
         Rules = new NovelRuleProgram(runtime);
         Navigation = [new(HomeRoute, "小说", "\uE8F1", ShowInSidebar: false)
             { IconData = "M12,5 C9,3 6,3 3,4 L3,19 C6,18 9,18 12,20 C15,18 18,18 21,19 L21,4 C18,3 15,3 12,5 L12,20" },
@@ -167,6 +170,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
 
     public async Task InitializeAsync(CancellationToken token)
     {
+        await NativeSearchCache.Novel.OpenAsync(searchDatabase, token);
         await Library.InitializeAsync(token);
         await Sources.EnsureReadyAsync(token);
     }
@@ -316,13 +320,15 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             .OrderBy(source => source.Order).ToArray();
         if (!searchSessions.TryGetValue(query, out var search))
         {
-            search = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync, Library.Appearance.SearchConcurrency);
+            search = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync, Library.Appearance.SearchConcurrency,
+                searchDatabase, Library.SearchCleanRules);
             RegisterSearch(query, search);
             searchSessions.Add(query, search);
         }
-        else if (!search.HasSameSources(sourceSnapshot))
+        else if (!search.HasSameSources(sourceSnapshot, Library.SearchCleanRules))
         {
-            var replacement = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync, Library.Appearance.SearchConcurrency);
+            var replacement = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync, Library.Appearance.SearchConcurrency,
+                searchDatabase, Library.SearchCleanRules);
             RegisterSearch(query, replacement);
             searchSessions[query] = replacement;
             foreach (var holder in search.Holders) holder.Rebind(replacement);
@@ -340,7 +346,8 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             await current.WaitForBatchAsync(token);
             return;
         }
-        var replacement = new NovelSearch(Sources, Rules, current.Query, current.Sources, RefreshSearchAsync, Library.Appearance.SearchConcurrency);
+        var replacement = new NovelSearch(Sources, Rules, current.Query, current.Sources, RefreshSearchAsync, Library.Appearance.SearchConcurrency,
+            searchDatabase, Library.SearchCleanRules, refresh: true);
         RegisterSearch(current.Query, replacement);
         if (searchSessions.TryGetValue(current.Query, out var owner) && ReferenceEquals(owner, current))
             searchSessions[current.Query] = replacement;
@@ -368,8 +375,9 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             .OrderBy(source => source.Order).ToArray();
         foreach (var (query, current) in searchSessions.ToArray())
         {
-            if (current.HasSameSources(sourceSnapshot)) continue;
-            var replacement = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync, Library.Appearance.SearchConcurrency);
+            if (current.HasSameSources(sourceSnapshot, Library.SearchCleanRules)) continue;
+            var replacement = new NovelSearch(Sources, Rules, query, sourceSnapshot, RefreshSearchAsync, Library.Appearance.SearchConcurrency,
+                searchDatabase, Library.SearchCleanRules);
             RegisterSearch(query, replacement);
             searchSessions[query] = replacement;
             foreach (var holder in current.Holders) holder.Rebind(replacement);

@@ -8,7 +8,7 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 
 `settingsChanged` 按 `film.rules`、`film.preferences`、`film.video-sources`、`cat.sources` 重读相关配置。Cat 先完成配置发布再通知 film；运行器按真实来源／账号身份变化失效 data、会话、搜索和清洗路由。仅标签变化不撤销健康媒体。
 
-真实后台挂起后由应用重绑 Cat 网关并重启已启用猫源 Worker；film 模块同时重绑本地 `streamCleaner` 回环监听并撤销旧监听上的路由。旧流不迁移到新回环地址，由播放业务在连接恢复后按当前会话重新解析；重绑不改变搜索会话的脱离时限或热会话数量上限。
+从后台返回先按[桥接契约](runtime-bridge.md)探活，健康时沿用当前连接。确认需要重绑时由应用重绑 Cat 网关并重启已启用猫源 Worker；film 模块同时重绑本地 `streamCleaner` 回环监听并撤销旧监听上的路由。旧流不迁移到新回环地址，由播放业务在连接恢复后按当前会话重新解析；重绑不改变播放会话的脱离时限或热会话数量上限。
 
 智能选源、季度、画质与失败边界的唯一规范见[共同播放契约](../common/film/playback.md)，搜索聚合见[共同搜索契约](../common/film/search.md)。本文件定义运行器协议与现行实现事实。
 
@@ -18,11 +18,12 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 
 | operation | 输入与结果 |
 | --- | --- |
-| `session.open` | `{entrySurface?,entry,searchReference?,restoreOnly?}` → 初始展示 snapshot，并返回本次打开的 `attachmentId`；同关键词热会话在无新入参覆写时直接复用其快照 |
+| `session.open` | `{entrySurface?,entry,searchReference?,restoreOnly?,hydrate?}` → 初始展示 snapshot，并返回本次打开的 `attachmentId`；同关键词热会话在无新入参覆写时直接复用其快照 |
 | `session.command` | `{sessionId,action,...}` → snapshot；动作包括 `browse.source/line/season/refresh`、`select.item`、`episodes.more`、`search.more(manual?)`、`stop`、`preview`、`shortvideo` |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
 | `session.release` | `{sessionId,keepMedia?,forceDestroy?,attachmentId?}` → `{released:true}`、`{retained:true}` 或携带旧 `attachmentId` 时 `{released:false,superseded:true}` |
 | `play.resolve` | `{sessionId,mode?:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,paused?,prewarm?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}`；请求中止时立即撤销当前解析令牌 |
+| `play.danmaku` | `{sessionId,occurrenceId,descriptor?}` → `{sessionId,occurrenceId,items}`，见[弹幕读取](#弹幕读取) |
 | `play.progress` | `{sessionId,occurrenceId,position,duration,paused,ended?}` → snapshot；真实播放进度含 `position = 0` 也建立历史，`ended:true` 标记完播 |
 | `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
 | `play.chapters` | `{sessionId,occurrenceId,chapters:[{title,start,end}]}` → `{segments:[{kind:'intro'\|'outro',start,end}]}` |
@@ -32,10 +33,10 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | `manual.update` | `{action:'save',item}` 或 `{action:'remove',id}` |
 | `rules.group.preview` | `{group,rules,request}` → 草稿预览，不写入 |
 | `rules.preview` | `{request,rules?}` → 预览 |
-| `search.open` | `{query}` → 搜索 snapshot，内部读取当前视频源；接受调用方 `signal` |
+| `search.open` | `{query}` → 搜索 snapshot 与本次打开独有的顶层 `attachmentId`；接受调用方 `signal` |
 | `search.snapshot` | `{sessionId}` → 搜索 snapshot |
-| `search.command` | `{sessionId,action:'more'\|'stop'\|'resume'}` → 受理后的 snapshot |
-| `search.release` | `{sessionId}` → 释放搜索消费者 |
+| `search.command` | `{sessionId,action:'more'}` 或 `{sessionId,attachmentId,action:'stop'\|'resume'}` → 受理后的 snapshot |
+| `search.release` | `{sessionId,attachmentId}` → `{released:true}`，只释放对应附着 |
 | `data.metadata.entry` | 同上 → `{value,...}`、请求身份、成功时间、完整度和 cache 状态，刷新失败可带同身份旧成功值 |
 | `data.invalidate` | `{domain}` → 失效指定来源、账号或元数据域并排空 |
 
@@ -45,9 +46,13 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 
 默认规则唯一来自 `packages/film-rules/defaults.json`。组名 `episodeClean/episode/season/movie/search` 对应五组规则；净化组是字符串数组，匹配组是 `{pattern,replace,flags}` 数组。空数组保留为空。分组预览只合并所选草稿与必要的已保存关联组，其他页面草稿不参与。
 
-原生只持久化非空 pattern 和原始字段，运行器加载时归一化并在独立 QuickJS-NG 0.18.0 Runtime／Context 执行。执行 revision 包含规则及程序／内核／Unicode 身份，与存储 CAS revision 独立。新搜索捕获不可变快照，有效搜索交接继续用该快照，保存不重置已有任务或媒体，也不清原始来源缓存。
+原生只持久化非空 pattern 和原始字段，运行器加载时归一化并在独立 QuickJS-NG 0.18.0 Runtime／Context 执行。执行 revision 包含规则及程序／内核／Unicode 身份，与存储 CAS revision 独立。新搜索捕获不可变快照，有效搜索交接继续用该快照，保存使旧搜索失效，不重置播放中的媒体，也不清原始来源缓存。
 
-搜索 snapshot 包含 `sessionId/query/rulesRevision/round/sequence/siteState/metadataState/loading/hasMore/noSources/invalidated/cards/rawCards`。每卡仅带纯展示字段、轻量 entry 和 selectionId，不暴露来源配置或 raw。原生选数组与转发动作，聚合和排序遵循[搜索契约](../common/film/search.md)。仅改封面来源时原位投影；其他来源资格变化使旧搜索失效。有效 `searchReference` 在 `session.open` 内部交接规则、详情、游标和组成员；失效引用按输入 entry 打开。
+相同规范化词、来源、规则与 TMDB 配置指纹只创建一个活跃搜索会话，并发打开共享创建过程。附着与 SSE 观察独立；最后一个活跃附着停止或释放才停止新调度，最后一个附着释放且观察者清空才回收。站点与 TMDB 并发回包，按微批发布投影。SQLite [搜索缓存](../common/settings-storage.md#搜索缓存)保存源游标、站点和 TMDB 的有序结构化项及最近结算的聚合与原始视图顺序，命中时先恢复顺序再投影并重建可交接的选择，只续跑未完成部分。
+
+猫源的进程内代次只约束活跃会话。持久查询按脚本内容、可搜索站点及顺序、已同步账号版本等计算来源指纹，恢复时绑定当前代次。启动期间来源分批就绪、账号初次同步和临时不完整的站点集合不清除其他指纹的缓存。只有匹配当前指纹且未过期的查询可恢复；真实路由或账号变更仍撤销旧查询。
+
+搜索 snapshot 包含 `sessionId/query/queryKey/rulesRevision/round/sequence/siteState/sitesCompleted/sitesTotal/metadataState/metadataError/error/loading/hasMore/noSources/invalidated/cards/rawCards`。`query` 保留会话展示词，`queryKey` 为稳定归一键。每卡仅带纯展示字段、轻量 entry 和 selectionId，不暴露来源配置或 raw。原生选数组与转发动作，聚合和排序遵循[搜索契约](../common/film/search.md)。仅改封面来源时原位投影；其他来源资格变化使旧搜索失效。有效 `searchReference` 在 `session.open` 内部交接规则、详情、游标和组成员；失效引用按输入 entry 打开。
 
 ## 数据与目录读取
 
@@ -59,19 +64,21 @@ data owner 统一合并相同请求，在 32 MiB 有界内存缓存中管理成�
 
 智能目录自动补季时，符合条件的结果并发读取。目标季首次识别出剧集即返回，不再发起本轮后续详情或分享请求；已发出的短请求自然结算并按原规则入缓存。选择指定站点和主动加载更多独立于自动补季。详情缺失、当前详情尚未完成识别或仍有可展开分享的结果可继续处理；已展开的线路不因其他线路待展开而重新读取。播放与浏览共享详情和识别结果，各自保留操作错误，只有当前详情读取者能结束该结果的加载状态。
 
-来源菜单、线路与目录使用同一浏览选择。智能目录有效结果不足两项或当前站点失效时，结束该选择的等待，并从菜单可见结果中复用已有可展示文件的未屏蔽线路，优先保留有效指定站点；没有可展示线路则清空选择并结束加载，不自动重读失败站点。加载更多接替补季时只表示加载更多，不继承上一操作的加载态。
+来源菜单、线路与目录使用同一浏览选择。智能目录只需一个有效剧集站点；自动展开后仍无识别集数或当前站点失效时，结束该选择的等待，并从菜单可见结果中复用已有可展示文件的未屏蔽线路，优先保留有效指定站点；没有可展示线路则清空选择并结束加载，不自动重读失败站点。加载更多接替补季时只表示加载更多，不继承上一操作的加载态。
 
-智能目录的单站详情或识别错误按来源记录，不中断其他站点的补季或加载更多；首选站点未命中时可继续尝试其余合资格结果。直接浏览具体站点时，目录返回该次操作的错误。
+智能目录的单站详情或识别错误按来源记录，不中断其他站点的补季或加载更多；首选站点未命中时可继续尝试其余合资格结果。直接浏览具体站点时，目录返回该次操作的错误。自动切换到关联资料目录与手动选择使用相同的浏览生命周期，不继承前一目录的线路、加载任务或错误，也不改写正在解析或播放的选集意图。
+
+异步资料使智能目录不再可选时，按[入口选源规则](../common/film/search.md)交接目录：保留有效手选和原始卡指定站点；有 TMDB 时按资料偏好选择，只有豆瓣时优先可用视频站点，无可用站点再选资料目录。接管站点的详情尚未展开时发布加载态，不把交接过程报告为 `NOT_FOUND`。实际读取失败仍由当前目录报告。
 
 跨词 `attachedDisplayOnly` 可供手动浏览、不参与自动匹配。内容其他季度可保留菜单，智能选源另核对目标季集；历史／人工关联不自动获得独立内容证明。人工 bootstrap 失败计数与候选排序见[播放契约](../common/film/playback.md)。
 
 ## 读取恢复
 
-`session.open({...,restoreOnly:true})` 只恢复业务会话与展示，不自动取址或准备。请求不接受旧 browsing 快照，菜单和目录按当前来源及资料事实重新装配。迟到资料、关联或恢复回执不触发播放，也不覆盖后发选择。已成功原生展示可按[页面契约](../common/pages/data-requests.md#展示与执行生命周期)保留，执行仍核对当前 session、来源和文件资格。
+`session.open({...,restoreOnly:true})` 只恢复业务会话与展示，不自动取址或准备。会话丢失时可将最后一次 snapshot 的 `hydrate` 原样交回，包含元数据槽、浏览选择、播放意图、来源偏好、竖屏状态、进度与暂停状态。`siteResults` 只保留 `sourceKey` 及条目的 `detailId/rawTitle/remark/seasonHint/attachedDisplayOnly`；按当前来源重装目录，不接受旧媒体权限或爬虫原始行。迟到资料、关联或恢复回执不触发播放，也不覆盖后发选择。已成功原生展示可按[页面契约](../common/pages/data-requests.md#展示与执行生命周期)保留，执行仍核对当前 session、来源和文件资格。
 
-会话固定关键词；`session.release` 会把会话标记为已脱离并记录脱离时间，脱离超过 30 分钟或超出 24 个脱离热会话上限（按最近脱离顺序淘汰最久者）时销毁并撤销执行与清洗流。`session.open` 命中同关键词热会话时清除脱离标记并恢复附着；该会话已 `matched` 且新入参没有覆写目标季集、类型、年份、元数据槽位或搜索交接内容时直接返回热会话快照，不重置阶段、不清空排除集合、不重跑初始化。恢复资料失败不构造旧文件权限，显式刷新可重跑业务初始化；初始化失败没有可重试的媒体候选。
+会话固定关键词；`session.release` 会把会话标记为已脱离并记录脱离时间，脱离超过 30 分钟或超出 24 个脱离热会话上限（按最近脱离顺序淘汰最久者）时销毁并撤销执行与清洗流。`session.open` 命中同关键词热会话时清除脱离标记并恢复附着；该会话已 `matched` 或 `unmatched` 且新入参没有覆写目标季集、类型、年份、元数据槽位或搜索交接内容时直接返回热会话快照，不重置阶段、不清空排除集合、不重跑初始化。恢复资料失败不构造旧文件权限，显式刷新可重跑业务初始化；初始化失败没有可重试的媒体候选。
 
-初始化中的补充元数据（豆瓣之后的 TMDB 交叉匹配、纯站点卡之后的 TMDB／豆瓣补拉）各自隔离失败：只写入 `metadataError` 与告警日志，不中断主初始化，也不污染 `browsing.error` 或 `playback.error`。进入入口上下文时若搜索期已缓存第 1 页站点结果，会在发布首帧前同步灌入并推进该源游标。
+初始化时并发读取已配置的 TMDB／豆瓣槽，未配置时跳过，不报告 `NOT_CONFIGURED`。有站点候选时不等待补充资料；真实补拉失败各自隔离：只写入 `metadataError` 与告警日志，不中断主初始化，也不污染 `browsing.error` 或 `playback.error`。进入入口上下文时若搜索期已缓存第 1 页站点结果，会在发布首帧前同步灌入并推进该源游标。
 
 ## 观察与媒体反馈
 
@@ -106,14 +113,16 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 | code／分类 | 语义 |
 | --- | --- |
 | `INVALID_REQUEST/INVALID_RULES/INVALID_PREFERENCES` | 所选输入、规则或偏好无法消费 |
-| `NOT_FOUND/STALE_SESSION` | 目标不存在或 occurrence／会话已失效 |
+| `SESSION_NOT_FOUND` | 会话不存在或对应搜索附着已释放 |
+| `NOT_FOUND` | 指定站点或其他目标资源不存在 |
+| `STALE_SESSION` | 旧 occurrence 或已失效的搜索配置 |
 | `NO_VIDEO_SOURCES/NO_MATCH/MEDIA_UNAVAILABLE` | 无有效来源、无匹配候选或无可用播放地址 |
 | `PERMISSION_DENIED` | native 配置所有权拒绝 HTTP 写入 |
 | `CLOSED/CANCELLED/TIMEOUT/RESOURCE_LIMIT` | 关闭、取消、计算截止或资源预算失败 |
 | `CAPABILITY_UNAVAILABLE/UNSUPPORTED_OPERATION` | 缺能力或来源不支持该动作，搜索游标可结束 |
 | `CORRUPT_STORAGE/STORAGE_ERROR/STORAGE_CONFLICT` | 存储损坏、读写失败或 CAS 冲突 |
 
-客户端不得把 `STALE_SESSION` 映射为用户通知。活跃可见的搜索会话收到 `STALE_SESSION`／`NOT_FOUND` 时最多静默重开一次，并仅在 `session.open` 成功接回有效快照后重新允许后续重开；停止、释放、隐藏或失效的搜索会话只清理本地观察身份，不重开、不提示。播放错误同样不因 stale session 向用户呈现。热会话空闲时限与数量上限不随该行为调整。
+仅 `SESSION_NOT_FOUND` 触发播放详情的静默回灌。搜索在 `SESSION_NOT_FOUND` 或配置失效的 `STALE_SESSION` 时，仅对仍可见且持有查询的消费者重新 `search.open` 取得新附着。停止、释放、隐藏时不重开；不把旧 occurrence 当作会话丢失，不吞掉资源 `NOT_FOUND`。
 | `SCRIPT_FAILURE/UPSTREAM_ERROR` | 脚本／上游真实失败；其他 provider 码按其契约传播 |
 | `PAN_INTERCEPTION_UNSUPPORTED` | 已开启接管但无法完成准确分享交接 |
 | `MEDIA_INVALID_PLAY/MEDIA_INVALID_URL/MEDIA_INVALID_HEADERS` | 清洗器播放输入、地址或头不合法 |
@@ -131,14 +140,14 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 
 
-普通直链直接交原生；HLS 重写与受支持 ClearKey CENC 才创建 localhost 路由。本地流处理 GET／HEAD、Range、子清单、分片／密钥映射和背压。progressive CENC MP4 以具体 resource 为作用域单飞缓存一次完整读取并解密的内存明文，后续 GET／HEAD 与 Range 直接复用；撤销时中断在途读取并等待排空后释放。分片 CENC 按 init／媒体分片规整，不转码。
+普通直链直接交原生；HLS 重写与受支持 ClearKey CENC 才创建 localhost 路由。本地流处理 GET／HEAD、Range、子清单、分片／密钥映射和背压。progressive CENC MP4 以具体 resource 为作用域单飞缓存一次完整读取并解密的内存明文，未淘汰时后续 GET／HEAD 与 Range 直接复用，已完成资源受内存上限约束；撤销时中断在途读取并等待排空后释放。分片 CENC 按 init／媒体分片规整，不转码。
 
 清洗器没有路由空闲超时。路由只随候选替换、session release、来源／账号 invalidate、后台回环重绑或运行器关闭撤销，主动关闭在途响应并等待结算；单客户端断开关闭该次请求。新请求不能复活已撤销路由或密钥。模块先关闭会话、搜索、清洗器与规则，再排空 data／缓存及状态通知，最后关闭资料库和来源注册表。
 
 清洗器接管上游播放包并返回本地回环地址时，会清空响应中的上游 `play.header`，避免原始请求头被继续用于本地代理请求。渐进式 CENC MP4 在资源作用域内仅完整拉取并解密一次；后续 Range 由解密缓冲按字节区间服务。HLS 识别不依赖文件扩展名，可依据响应内容类型或清单标记识别。DASH init 与媒体分片通过资源级单飞边界协调，媒体分片解密前确保 init 状态已完成。
 
 
-`shortvideo` 仅可用于非电影且有来源的会话，否则返回 `INVALID_REQUEST`。停止与释放会话将 `shortVideo` 及其预热身份重置。短视频播放中可预热下一集：仅调用 `data.resolve` 使用 data 模块短效地址缓存，不调用清洗器、不改当前播放状态，也不写 `film_history`。
+有来源即可开启 `shortvideo`，电影和剧集共用该入口；没有相邻集时不切集、不预取。停止与释放会话将 `shortVideo` 及其预热身份重置。短视频播放中可预热下一集：仅调用 `data.resolve` 使用 data 模块短效地址缓存，不调用清洗器、不改当前播放状态，也不写 `film_history`。
 
 ### 历史目录卡片
 
@@ -157,6 +166,18 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 `play.progress` 只有真实进度（包括位置 0）才建立历史；停止、替换与释放的历史／停止上报受该进度门禁约束。
 
-非 ClearKey 且格式提示非 HLS／DASH 的候选通过 `probeUnknownCandidate` 探测一次；仅非 ClearKey 的 HLS 候选建立 HLS 清洗回环路由，ClearKey 候选按格式分别建立 CENC DASH 或 progressive 解密回环路由；非 ClearKey 的普通直链、DASH 及未知直通候选均脱离回环代理直接透传给客户端。持久化路由保存解析地址与探测资料，命中时按来源、站点和账号 revision 及有效期复用；DRM 候选不读写持久化路由缓存，避免缺失 DRM 材料时复用路由。逐候选 ClearKey 路由为 `/cenc/<ownerId>/<resourceId>/manifest.mpd`、`/cenc/<ownerId>/<resourceId>/stream.mp4`，分组子资源为 `/cenc/<ownerId>/<childId>(/.*)?`；每个候选的 `headers` 随其独立资源传递，路由去重键纳入规范化请求头，避免不同候选串头。HLS 清洗与 ClearKey CENC 重写保留原候选顺序，清洗／解密路由条目使用空 `headers`，直通条目与 `raw` 回退保留候选自己的请求头；对伪装图片头的 `.ts` 分片，清洗器剥离伪装前缀后透传真实字节，并使 `HEAD`、`GET` 和 `Range` 使用一致的资源坐标。
+明确的 `.mp4`、`.mkv` 普通直链无需阻塞探测；其余未知格式候选探测一次，探测归清洗器关闭排空；仅非 ClearKey 的 HLS 候选建立 HLS 清洗回环路由，ClearKey 候选按格式分别建立 CENC DASH 或 progressive 解密回环路由；非 ClearKey 的普通直链、DASH 及未知直通候选均脱离回环代理直接透传给客户端。持久化路由保存解析地址与探测资料，命中时按来源、站点和账号 revision 及有效期复用；DRM 候选不读写持久化路由缓存，避免缺失 DRM 材料时复用路由。逐候选 ClearKey 路由为 `/cenc/<ownerId>/<resourceId>/manifest.mpd`、`/cenc/<ownerId>/<resourceId>/stream.mp4`，分组子资源为 `/cenc/<ownerId>/<childId>(/.*)?`；每个候选的 `headers` 随其独立资源传递，路由去重键纳入规范化请求头，避免不同候选串头。HLS 清洗与 ClearKey CENC 重写保留原候选顺序，清洗／解密路由条目使用空 `headers`，直通条目与 `raw` 回退保留候选自己的请求头；对伪装图片头的 `.ts` 分片，清洗器剥离伪装前缀后透传真实字节，并使 `HEAD`、`GET` 和 `Range` 使用一致的资源坐标。
 
 脱离态热会话保留 30 分钟（并受数量上限约束）；复用命中须满足会话状态与新入参条件。猫源换代会清理受影响会话结果、当前清洗流和选源任务，并复位该来源搜索游标，避免旧代游标进入新脚本状态。
+
+## 弹幕读取
+
+`play.resolve` 和可用的 `play.prefetch` 在 `play.danmaku` 提供 `{disabled:boolean,url?:string,headers?:Record<string,string>,format?:'xml'|'json'|'auto',inlinePayload?:unknown}`。猫源入口依次识别 `danmaku`、`danmu`、`danmuku` 和 `extra.danmaku`，`extra.nodanmu === true` 禁用。猫源代理地址与媒体地址按同一归属重写。
+
+猫源可给单个 HTTP(S) 地址或有序线路数组，线路为 URL 字符串或 `{name?,url,headers?,format?}`。回执只提供首个有效地址，备用线路和各自请求头由 occurrence 持有。读取时按顺序取首个有可用评论的结果，不混合不同线路；切集后不再发起下一条请求。带时间的评论对象数组和弹幕元组数组仍作为内联内容解析。
+
+B 站 XML 弹幕从 `d` 元素的 `p` 属性读取参数，属性等号两侧允许 XML 空白。正文忽略注释，普通文本解码实体，CDATA 内容按字面保留，其中的 `</d>` 不结束弹幕。
+
+`film.play.danmaku` 接受 `{sessionId:string,occurrenceId:string,descriptor?:{url?:string,headers?:Record<string,string>,format?:'xml'|'json'|'auto'}}`。只读取当前 occurrence 拥有的描述符，调用方可省略 descriptor，不能另指定上游。独立于起播解析 B 站 XML、DPlayer／Artplayer JSON 的 `danmuku` 或 `data.danmu`，返回 `{sessionId:string,occurrenceId:string,items:Array<{timeMs:number,mode:'scroll'|'top'|'bottom'|'advanced',color:number,text:string,weight?:number}>}`。按毫秒升序，颜色为 RGB 整数。空态或拉取失败返回空数组，不改变播放状态；接收方丢弃迟到的旧 occurrence 响应。
+
+`film_play_routes` 按来源引擎和安装身份失效，过期清理并按最近使用限制为 512 条。只保存首条非回环弹幕 URL、对应格式、开关与独立的 `film_play_route_danmaku_headers`，不持久化临时回环地址或内联内容。缓存未禁用但缺少可用弹幕，或当前回环线路失效且无其他可用结果时，按原候选重新取一次描述符以恢复线路，不替换在播媒体。

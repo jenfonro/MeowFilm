@@ -73,7 +73,7 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
             if (!canSchedule()) return undefined;
             if (isManual) return candidates.searchPage(session, source, { canSchedule });
             const deadline = Date.now() + 15_000;
-            return raceBudget(candidates.searchPage(session, source, { canSchedule, timeoutMs: 15_000, maxPages: 3 }),
+            return raceBudget(candidates.searchPage(session, source, { canSchedule, maxPages: 3 }),
               deadline - Date.now(), runtime.closeSignal);
           }));
           if (runtime.isActive(session, 'search', token) && session.metadata.sources.length === 0 &&
@@ -92,7 +92,7 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
       }
       case 'shortvideo':
         requireValue(typeof input.enabled === 'boolean');
-        requireValue(!input.enabled || session.identity.kind !== 'movie' && !session.candidates.noSources, 'INVALID_REQUEST');
+        requireValue(!input.enabled || !session.candidates.noSources, 'INVALID_REQUEST');
         session.playback.shortVideo = input.enabled;
         if (!input.enabled) {
           session.playback.shortVideoPrefetchKey = null;

@@ -234,7 +234,7 @@ public sealed partial class PanAccounts
                     _ = CloseLoginAsync();
                     return;
                 case "expired": session.SessionId = null; session.Status = "二维码已过期"; break;
-                case "cancelled": session.SessionId = null; session.Status = "登录已取消"; break;
+                case "cancelled": session.SessionId = null; session.Status = ""; break;
                 default: throw new BridgeException("INVALID_RESPONSE");
             }
             LoginChanged();
@@ -270,29 +270,7 @@ public sealed partial class PanAccounts
             credentials.Clear(); Notify(Error(error)); return Task.CompletedTask;
         }
         session.Status = ""; session.ManualSaving = true; LoginChanged();
-        var before = nativeWrites;
-        return session.Save = nativeWrites = RunRow(session.Row, async (request, current) =>
-        {
-            await Task.Yield();
-            try
-            {
-                await before;
-                if (!current() || !ReferenceEquals(login, session)) return;
-                var outcome = await settings.SaveAsync(session.Row.Provider, credentials, request.Token);
-                credentials.Clear();
-                if (!current() || !ReferenceEquals(login, session)) return;
-                session.Row.Publish(outcome.Account);
-                if (outcome.Delivery is RuntimeSettingsDelivery.Failed)
-                    Notify("凭据已保存本地，运行器暂未生效");
-                else Notify("网盘凭据已保存");
-                _ = CloseLoginAsync();
-            }
-            finally
-            {
-                credentials.Clear(); session.ManualSaving = false;
-                if (ReferenceEquals(login, session)) LoginChanged();
-            }
-        });
+        return SaveCredentialsAsync(session, credentials);
     }
 
     public Task CloseLoginAsync()

@@ -38,7 +38,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
             if (snapshot.Error is not null) return "小说搜索失败";
             if (snapshot.States.Count == 0) return "暂无可用书源";
             if (snapshot.States.Any(state => state.Phase == NovelSearchSourcePhase.Failed)) return "小说搜索失败";
-            if (snapshot.States.All(state => state.Phase == NovelSearchSourcePhase.Cancelled)) return "已取消";
+            if (snapshot.States.All(state => state.Phase == NovelSearchSourcePhase.Cancelled)) return "";
             return "暂无结果";
         }
     }
@@ -490,7 +490,8 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
                 "UPSTREAM_FORMAT" => "TMDB 数据格式错误",
                 "UPSTREAM_HTTP" => "TMDB 服务异常",
                 "NOT_CONFIGURED" => "TMDB 未配置",
-                "CLOSED" or "CANCELLED" => "",
+                "CLOSED" or "DISCONNECTED" => "运行器不可用，请重试",
+                "CANCELLED" => "",
                 _ => "TMDB 请求失败"
             },
             FilmSearchChannelState.Loading => "TMDB 加载中…",
@@ -498,7 +499,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
         };
         if (metadataStatus != nextMetadataStatus) { metadataStatus = nextMetadataStatus; Changed(nameof(MetadataStatus)); }
         string nextStatus = session is null ? "" : session.Loading ? "" :
-            Cards.Count > 0 ? "" : session.SitesState == FilmSearchChannelState.Cancelled ? "已取消" :
+            Cards.Count > 0 ? "" : session.SitesState == FilmSearchChannelState.Cancelled ? "" :
             session.SitesState == FilmSearchChannelState.NoSources ? "无可用搜索来源" :
             !string.IsNullOrEmpty(nextError) ? nextError : "暂无结果";
         if (status != nextStatus) { status = nextStatus; Changed(nameof(Status)); }

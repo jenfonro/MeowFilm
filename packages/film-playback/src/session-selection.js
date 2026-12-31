@@ -27,6 +27,13 @@ function isUnexpandedHostedShare(candidate) {
   return Boolean(candidate?.share && parseShare(candidate.playId) !== null);
 }
 
+function playReceipt(play) {
+  const receipt = fields(play, ['parse', 'url', 'header', 'headers', 'format', 'drm', 'watchReport']);
+  // Alternate routes and their headers stay with the owning occurrence.
+  if (play.danmaku) receipt.danmaku = fields(play.danmaku, ['disabled', 'url', 'headers', 'format', 'inlinePayload']);
+  return receipt;
+}
+
 export function createSessionSelection({ runtime, metadata, candidates, browsing }) {
   const { data, library, streamCleaner, debug } = runtime;
 
@@ -67,8 +74,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       try {
         const expandedResult = await budgeted(runtime.runIO(session, token, result.source, {
           accountProviders: line.episodes.map(item => item.share?.provider ?? item.provider ?? line.provider),
-        }, () => data.expand(result.source, line, { canSchedule: active,
-          ...(deadline === undefined ? {} : { timeoutMs: Math.max(1, deadline - Date.now()) }) })));
+        }, () => data.expand(result.source, line, { canSchedule: active })));
         if (expandedResult.timedOut || !active() || !withinDeadline()) return false;
         const expanded = expandedResult.value;
         const currentIndex = detail.lines.findIndex(value => value.id === line.id);
@@ -96,7 +102,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     explicit = false, position, paused,
   } = {}) {
     if (!runtime.isActive(session, 'playback', token)) { cleaned.release(); return false; }
-    const { play } = cleaned;
+    const play = { ...cleaned.play, danmaku: descriptor.danmaku };
     session.playback.resolvingCandidate = null;
     session.playback.preserveCurrentOnFailure = false;
     // Update session affinity so subsequent episodes prefer the same (source, line) seamlessly!
@@ -574,11 +580,10 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
 
       const trySortedResults = async candidatesList => {
         const sorted = candidates.sortResultsForSmartSearch(session, candidatesList, targetSeason, targetEpisode);
-        for (const result of sorted) {
+        for (const result of await candidates.smartResults(session, sorted, targetSeason)) {
           if (!runtime.isActive(session, 'playback', token)) return false;
           if (visited.has(result.id)) continue;
           if (!runtime.smartSourceAllowed(session, result.source)) continue;
-          if (!await candidates.smartResultEligible(session, result, targetSeason)) continue;
           visited.add(result.id);
           if (await consumeResult(session, result, token)) return true;
         }
@@ -650,7 +655,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             state.page < 3 && Date.now() < deadline) {
           const remainingMs = deadline - Date.now();
           const pageWork = runtime.runIO(session, token, source, null, () => candidates.searchPage(
-            session, source, { canSchedule: siteAdmitted, timeoutMs: Math.max(1, remainingMs), maxPages: 3 }));
+            session, source, { canSchedule: siteAdmitted, maxPages: 3 }));
           const pageResult = await raceBudget(pageWork, remainingMs, runtime.closeSignal);
           if (pageResult.timedOut || !pageResult.value || !siteAdmitted()) return;
           if (session.metadata.sources.length === 0 && session.browsing.sourceId === null) {
@@ -665,13 +670,10 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           }
           const siteResults = candidates.sortResultsForSmartSearch(session,
             session.candidates.results.filter(r => r.source.key === source.key), targetSeason, targetEpisode);
-          for (const result of siteResults) {
+          for (const result of await candidates.smartResults(session, siteResults, targetSeason)) {
             if (!siteAdmitted() || Date.now() >= deadline) return;
             if (visited.has(result.id)) continue;
             if (!runtime.smartSourceAllowed(session, result.source)) continue;
-            const eligible = await candidates.smartResultEligible(session, result, targetSeason);
-            if (!siteAdmitted() || Date.now() >= deadline) return;
-            if (!eligible) continue;
             visited.add(result.id);
             const detailRemaining = deadline - Date.now();
             if (detailRemaining <= 0) return;
@@ -954,7 +956,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
 
   function buildPrefetchReceipt(session, sessionId, direction, entry) {
     const { candidate, intent } = entry;
-    const play = fields(entry.play, ['parse', 'url', 'header', 'headers', 'format', 'drm', 'watchReport']);
+    const play = playReceipt(entry.play);
     return {
       sessionId, direction, available: true, occurrenceId: entry.occurrenceId,
       ...(entry.routeKey ? { routeKey: entry.routeKey } : {}),
@@ -980,7 +982,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     requireValue(direction === 1 || direction === -1, 'INVALID_REQUEST');
     const session = runtime.get(input.sessionId);
     const unavailable = { sessionId: input.sessionId, direction, available: false };
-    if (!session.playback.shortVideo || session.identity.kind === 'movie') return unavailable;
+    if (!session.playback.shortVideo) return unavailable;
     const target = neighborCandidate(session, direction);
     if (!target) return unavailable;
     const { candidate, intent } = target;
@@ -1021,7 +1023,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           id: occurrenceId, occurrenceId, direction, intent: clone(intent), candidate, descriptor,
           routeKey: descriptor.routeKey, probeMeta: cleaned.probeMeta ?? descriptor.probeMeta,
           entityId: cleaned.entityId ?? descriptor.entityId,
-          play: cleaned.play, cleanerLastError: cleaned.lastError, release: cleaned.release, neighborKey,
+          play: { ...cleaned.play, danmaku: descriptor.danmaku }, cleanerLastError: cleaned.lastError, release: cleaned.release, neighborKey,
         };
         neighbors.set(neighborKey, entry);
         while (neighbors.size > 2) {
@@ -1482,7 +1484,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
               [401, 403, 410].includes(input.failureStatus), 'INVALID_REQUEST');
             if (input.failureStatus !== undefined) {
               await data.invalidatePlayRoute(selectedFailed, failedReceipt?.routeKey);
-              await data.invalidateResolvedAddress(selectedFailed, { signal });
+              await data.invalidateResolvedAddress(selectedFailed);
             }
             runtime.excluded(session, selectedFailed);
             if (session.playback.current?.candidate.id === input.failedCandidateId) {
@@ -1568,7 +1570,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         const selected = session.playback.current;
         requireValue(selected?.play && selected.candidate && selected.token === session.playback.activeResolution,
           runtime.selectionError(session, 'MEDIA_UNAVAILABLE'));
-        const play = fields(selected.play, ['parse', 'url', 'header', 'headers', 'format', 'drm', 'watchReport']);
+        const play = playReceipt(selected.play);
       
         return {
           sessionId: session.identity.id,

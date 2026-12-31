@@ -158,7 +158,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
                     catch { /* A display observer cannot alter the authoritative read/CAS outcome. */ }
                 }
             }
-            catch (OperationCanceledException) { if (refresh && Current()) status = "已取消"; }
+            catch (OperationCanceledException) {  }
             catch (Exception error)
             {
                 if (!Current()) return;
@@ -256,7 +256,7 @@ public sealed class MusicAccountDetailsViewModel(MusicAccountOwner source) : INo
         "HANDOFF_UNCONFIRMED" => "账号写入待核对",
         "RATE_LIMITED" => "请求过于频繁",
         "VERIFICATION_REQUIRED" or "DEVICE_CONTEXT_REQUIRED" => "等待平台验证",
-        "CANCELLED" => "已取消",
+        "CANCELLED" => "",
         "CLOSED" => "已停止",
         "UNSUPPORTED" => "资料读取不可用",
         _ => "资料或权益读取失败"

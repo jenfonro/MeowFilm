@@ -478,6 +478,8 @@ function createOwner(input) {
 
 export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url => runtimeTransport.isProtectedSelfUrl(url), isProtectedAddress = (ip, port) => runtimeTransport.isProtectedSelfAddress(ip, port) } = {}) {
 
+  const probes = new Map(), progressive = new Map();
+  let retainedBytes = 0;
   const owners = new Map(), sockets = new Set(), active = new Set();
   const agents = { 'http:': new http.Agent({ keepAlive: true }), 'https:': new https.Agent({ keepAlive: true }) };
   let server, starting, closing, rebinding, closed = false, origin;
@@ -545,14 +547,30 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
     finally { rebinding = undefined; }
   }
 
-  function refresh(_owner) {}
+  // Only indexed child URLs rotate. Root playback routes stay valid until release.
+  function indexResource(owner, index, key, id) {
+    index.delete(key);
+    index.set(key, id);
+    if (index.size > 16_384) {
+      const [oldKey, oldId] = index.entries().next().value;
+      index.delete(oldKey);
+      owner.resources.delete(oldId);
+      owner.routes.delete(oldId);
+      owner.tracksByRoute.delete(oldId);
+    }
+  }
+
+  function releaseProgressive(resource) {
+    retainedBytes -= progressive.get(resource) ?? 0;
+    progressive.delete(resource);
+    resource.progressiveStream = null;
+  }
 
   function token(owner) { return randomBytes(24).toString('base64url'); }
 
   function addResource(owner, spec, kind, route) {
     const id = token(owner);
     owner.resources.set(id, { ...spec, kind, route });
-    refresh(owner);
     return id;
   }
 
@@ -563,7 +581,7 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
     const key = `${route}\0${spec.url}\0${spec.hlsVariables ? stringifyJSONValue(spec.hlsVariables) : ''}\0${canonicalHeadersKey(headers)}`;
     const existing = state.hlsIndex.get(key);
     const id = existing && state.resources.has(existing) ? existing : addResource(state, { ...spec, headers }, 'hls', route);
-    state.hlsIndex.set(key, id);
+    indexResource(state, state.hlsIndex, key, id);
     return `${origin}/hls/${state.id}/${id}/${route}`;
   }
 
@@ -584,8 +602,7 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
         if (row.template) templates.push({ resolve: compileDASHTemplate(row.url, row.path), path: row.path, resource });
         else resources.set(row.path, resource);
       }
-      owner.routes.set(id, rendition); owner.dashIndex.set(key, id);
-      refresh(owner);
+      owner.routes.set(id, rendition); indexResource(owner, owner.dashIndex, key, id);
       return `${origin}/cenc/${owner.id}/${id}/`;
     }
     const kind = spec.format === 'dash' ? 'cenc-manifest' : spec.format === 'binary' ? 'binary' : 'cenc';
@@ -597,7 +614,7 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
       { ...spec, headers, ...(kind === 'cenc' ? { renditionId: null } : {}) }, kind, route);
     const resource = owner.resources.get(id);
     if (kind === 'cenc') resource.renditionId = id;
-    owner.dashIndex.set(key, id);
+    indexResource(owner, owner.dashIndex, key, id);
     return `${origin}/cenc/${owner.id}/${id}`;
   }
 
@@ -662,12 +679,16 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
           { signal: ownerRecord.controller.signal, trexSizes }) };
     })();
     resource.progressiveStream = promise;
-    promise.catch(() => { if (resource.progressiveStream === promise) resource.progressiveStream = null; });
+    promise.then(result => {
+      if (resource.progressiveStream !== promise || !result.bytes) return;
+      progressive.set(resource, result.bytes.length);
+      retainedBytes += result.bytes.length;
+      while (retainedBytes > 64 * 1024 * 1024) releaseProgressive(progressive.keys().next().value);
+    }, () => { if (resource.progressiveStream === promise) releaseProgressive(resource); });
     return promise;
   }
 
   async function serveResource(owner, work, request, response, resource) {
-    refresh(owner);
     if (resource.route === 'seg') {
       await writeHlsSegment(work, request, response, resource);
       return;
@@ -852,7 +873,7 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
     const cenc = /^\/cenc\/([A-Za-z0-9_-]{32})\/([A-Za-z0-9_-]{32})(?:\/(.*))?$/.exec(path);
     const owner = owners.get(hls?.[1] ?? cenc?.[1]);
     if (!owner || owner.revoked) { writeError(response, 404, 'MEDIA_NOT_FOUND'); return; }
-    refresh(owner);
+
     const resource = hls ? owner.resources.get(hls[2]) : resolveCencResource(owner, cenc[2], cenc[3]);
     if (hls && (!resource || !['pl', 'seg', 'binary', 'probe'].includes(resource.route))) { writeError(response, 404, 'MEDIA_NOT_FOUND'); return; }
     if (!resource) { writeError(response, 404, 'MEDIA_NOT_FOUND'); return; }
@@ -886,7 +907,7 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
       owner.revoked = true;
       const streamWorks = [...owner.resources.values()].map(resource => {
         const promise = resource.progressiveStream;
-        resource.progressiveStream = null;
+        releaseProgressive(resource);
         return promise;
       }).filter(Boolean);
       owner.controller.abort(failure('MEDIA_CANCELLED'));
@@ -912,16 +933,24 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
   }
 
   async function probeUnknownCandidate(candidate, scope) {
-    const owner = { agents, isProtectedAddress, isProtectedUrl: protectedUrl, controller: new AbortController() };
-    const first = await upstream({ owner, headers: candidate.headers }, candidate.url, 'GET', { range: 'bytes=0-511' });
+    if (closed) throw failure('MEDIA_CLOSED');
+    const owner = { agents, scope, isProtectedAddress, isProtectedUrl: protectedUrl, controller: new AbortController() };
+    const work = readProbe(candidate, owner);
+    probes.set(owner, work);
+    try { return await work; }
+    finally { probes.delete(owner); }
+  }
+
+  async function readProbe(candidate, owner) {
+    const first = await upstream({ owner, controller: owner.controller, headers: candidate.headers }, candidate.url, 'GET', { range: 'bytes=0-511' });
     let incoming = first.incoming, finalUrl = first.url, responseMethod = 'GET';
     if (incoming.statusCode === 405 || incoming.statusCode === 416) {
       incoming.destroy();
-      const head = await upstream({ owner, headers: candidate.headers }, candidate.url, 'HEAD', {});
+      const head = await upstream({ owner, controller: owner.controller, headers: candidate.headers }, candidate.url, 'HEAD', {});
       incoming = head.incoming; finalUrl = head.url; responseMethod = 'HEAD';
       if ([405, 416, 501].includes(incoming.statusCode)) {
         incoming.destroy();
-        const fallback = await upstream({ owner, headers: candidate.headers }, candidate.url, 'GET', {});
+        const fallback = await upstream({ owner, controller: owner.controller, headers: candidate.headers }, candidate.url, 'GET', {});
         incoming = fallback.incoming; finalUrl = fallback.url; responseMethod = 'GET';
       }
     }
@@ -965,9 +994,9 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
     }
     const classified = await Promise.all(candidates.map(async candidate => {
       const hinted = classifyMediaFormat(candidate.url, play.format);
-      if (isClearKey || hinted === 'hls' || hinted === 'dash') return { ...candidate, format: hinted, probeMeta: null };
+      if (isClearKey || hinted !== 'unknown') return { ...candidate, format: hinted, probeMeta: null };
       const probe = await probeUnknownCandidate(candidate, scope && typeof scope === 'object' ? scope : {});
-      return { ...candidate, ...probe, format: probe.format === 'unknown' && hinted === 'direct' ? 'direct' : probe.format };
+      return { ...candidate, ...probe };
     }));
     const needsOwner = classified.some(c => isClearKey || c.format === 'hls');
     if (!needsOwner) {
@@ -1022,11 +1051,16 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
     diagnostics() { return { closed, listening: Boolean(server?.listening), activeOwners: owners.size, activeStreams: active.size }; },
     async invalidate(predicate) {
       if (typeof predicate !== 'function') throw failure('MEDIA_INVALID_PREDICATE');
+      const matching = [...probes].filter(([owner]) => predicate(owner.scope));
+      for (const [owner] of matching) owner.controller.abort(failure('MEDIA_CANCELLED'));
+      await Promise.allSettled(matching.map(([, work]) => work));
       await Promise.all([...owners.values()].filter(owner => predicate(owner.scope)).map(revoke));
     },
     close() {
       if (!closing) closing = (async () => {
         closed = true;
+        for (const owner of probes.keys()) owner.controller.abort(failure('MEDIA_CLOSED'));
+        await Promise.allSettled([...probes.values()]);
         if (rebinding) await rebinding.catch(() => {});
         if (starting) await starting.catch(() => {});
         await Promise.all([...owners.values()].map(revoke));

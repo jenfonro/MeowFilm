@@ -15,6 +15,7 @@
       <RadioButton Content="数据源" Tag="metadata" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" AutomationProperties.Name="数据源设置" Visibility="{x:Bind HasMetadataSettings, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" KeyDown="Section_KeyDown" />
       <RadioButton Content="网盘账号" Tag="pan" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" AutomationProperties.Name="网盘账号" KeyDown="Section_KeyDown" />
       <RadioButton Content="内置网盘接管" Tag="pan-routing" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" AutomationProperties.Name="内置网盘接管" KeyDown="Section_KeyDown" />
+      <RadioButton Content="弹幕设置" Tag="danmaku" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" KeyDown="Section_KeyDown"/>
       <RadioButton x:Name="BusinessNavigation" Visibility="Collapsed" Content="智能播放设置" Tag="preferences" GroupName="FilmSettingsSection" Style="{StaticResource MeowFilm.SettingsTab}" Checked="Section_Checked" KeyDown="Section_KeyDown" />
      </StackPanel>
     </desktop:SettingsTabHost>
@@ -94,6 +95,9 @@
     </ContentControl>
    </ScrollViewer>
   </Grid>
+  <ScrollViewer x:Name="DanmakuPage" Grid.Row="1" Visibility="Collapsed" Style="{StaticResource MeowFilm.SettingsScrollViewer}">
+   <Border Style="{StaticResource Settings.Section}"><ContentPresenter x:Name="DanmakuHost" HorizontalContentAlignment="Stretch"/></Border>
+  </ScrollViewer>
   <ScrollViewer x:Name="BusinessPage" x:Load="False" Grid.Row="1" Visibility="Collapsed" Style="{StaticResource MeowFilm.SettingsScrollViewer}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" />
   <local:PanAccountsView x:Name="PanPage" x:Load="False" Grid.Row="1" Visibility="Collapsed" />
   <ScrollViewer x:Name="PanInterceptionPage" x:Load="False" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Style="{StaticResource MeowFilm.SettingsScrollViewer}" AutomationProperties.Name="内置网盘接管设置">

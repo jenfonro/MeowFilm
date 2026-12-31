@@ -464,12 +464,14 @@ export function createNodeRealm(session, node) {
     for(const application of bootApplications){
       try{Promise.resolve(application.ready?.()).catch(()=>{});}catch{}
     }
-    const deadline=Date.now()+timeoutMs;
-    while(!hasListeningServer()&&Date.now()<deadline){
-      if(session.root.signal.aborted)return false;
-      await new Promise(resolve=>setTimeout(resolve,25));
-    }
-    return hasListeningServer();
+    if(hasListeningServer())return true;
+    if(session.root.signal.aborted)return false;
+    let timer;
+    try{
+      await session.root.race(Promise.race([node.services.started.promise,
+        new Promise(resolve=>{timer=setTimeout(resolve,timeoutMs);})]));
+      return hasListeningServer();
+    }finally{clearTimeout(timer);}
   };
   const startupSignals=text=>{
     const factory=/\bcatServerFactory\b/.test(text);

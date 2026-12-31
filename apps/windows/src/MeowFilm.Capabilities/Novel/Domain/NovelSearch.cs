@@ -1,3 +1,4 @@
+using MeowFilm.Platform.Storage;
 using System.Text.Json;
 using MeowFilm.Core.Runtime;
 using Microsoft.UI.Dispatching;
@@ -69,7 +70,7 @@ public sealed class NovelSearchConsumer : IDisposable
     }
 }
 
-public sealed class NovelSearch
+public sealed partial class NovelSearch
 {
     private readonly NovelSourceService sources;
     private readonly NovelRuleProgram rules;
@@ -92,13 +93,13 @@ public sealed class NovelSearch
     public event EventHandler? Drained;
     public int HolderCount => holders.Count;
     internal IReadOnlyList<NovelSearchConsumer> Holders => holders.ToArray();
-    internal bool HasSameSources(IReadOnlyList<NovelSource> other) => Sources.Count == other.Count &&
-        Sources.Select(source => (source.InstallationId, source.Revision)).SequenceEqual(
-            other.Select(source => (source.InstallationId, source.Revision)));
+    internal bool HasSameSources(IReadOnlyList<NovelSource> other, IReadOnlyList<NovelSearchCleanRule> cleanRules) =>
+        fingerprint == Fingerprint(other, cleanRules);
     public bool IsDrained => holders.Count == 0 && !snapshot.Loading;
 
     internal NovelSearch(NovelSourceService sources, NovelRuleProgram rules, string query, IReadOnlyList<NovelSource> sourceSnapshot,
-        Func<NovelSearchConsumer, CancellationToken, Task> refreshOwner, int searchConcurrency = 64)
+        Func<NovelSearchConsumer, CancellationToken, Task> refreshOwner, int searchConcurrency,
+        IStorageDatabase database, IReadOnlyList<NovelSearchCleanRule> cleanRules, bool refresh = false)
     {
         this.sources = sources;
         this.rules = rules;
@@ -106,6 +107,9 @@ public sealed class NovelSearch
         this.searchConcurrency = searchConcurrency;
         Query = query;
         Sources = sourceSnapshot.ToArray();
+        this.database = database;
+        this.refresh = refresh;
+        fingerprint = Fingerprint(Sources, cleanRules);
     }
 
     internal void Attach(NovelSearchConsumer consumer) => holders.Add(consumer);
@@ -194,7 +198,21 @@ public sealed class NovelSearch
         CancellationToken webAndAdmission, CancellationToken lifetime)
     {
         Exception? preparationError = null;
-        try { await sources.EnsureExecutionReadyAsync(lifetime); }
+        try
+        {
+            if (first && !refresh && await RestoreAsync(lifetime))
+            {
+                selected = snapshot.States.Where(state => !state.IsSettled).ToArray();
+                if (selected.Count == 0)
+                {
+                    await PublishAsync(current => current with { Loading = false });
+                    if (holders.Count == 0) Drained?.Invoke(this, EventArgs.Empty);
+                    return true;
+                }
+                first = false;
+            }
+            await sources.EnsureExecutionReadyAsync(lifetime);
+        }
         catch (Exception error) { preparationError = error; }
         if (preparationError is not null)
         {
@@ -227,7 +245,10 @@ public sealed class NovelSearch
             return true;
         }
         using var sourceConcurrency = new SemaphoreSlim(searchConcurrency);
-        try { await Task.WhenAll(queued.Select(SearchSourceAsync)); }
+        try
+        {
+            await Task.WhenAll(queued.Select(SearchSourceAsync));
+        }
         finally
         {
             await PublishAsync(current => current with { Loading = false });
@@ -238,6 +259,7 @@ public sealed class NovelSearch
         async Task SearchSourceAsync(NovelSearchSourceState state)
         {
             bool admitted = false;
+            Task? save = null;
             try
             {
                 await sourceConcurrency.WaitAsync(webAndAdmission);
@@ -253,12 +275,19 @@ public sealed class NovelSearch
                 if (retired || !sources.IsCurrent(state.Source)) return;
                 await PublishAsync(current =>
                 {
-                    var additions = books.Where(book => !current.Candidates.Any(existing => existing.SourceIdentity == book.SourceIdentity)).ToArray();
+                    var known = current.Candidates.Select(book => book.SourceIdentity).ToHashSet(StringComparer.Ordinal);
+                    var additions = books.Where(book => known.Add(book.SourceIdentity)).ToArray();
+                    var candidates = additions.Length == 0 ? current.Candidates : current.Candidates.Concat(additions).ToArray();
+                    var completed = state with
+                    {
+                        Phase = NovelSearchSourcePhase.Completed, Page = state.Page + 1,
+                        CanLoadMore = additions.Length > 0, Failure = null
+                    };
+                    save = SavePageAsync(completed, candidates, lifetime);
                     return current with
                     {
-                        Candidates = additions.Length == 0 ? current.Candidates : current.Candidates.Concat(additions).ToArray(),
-                        States = ReplaceState(current.States, state.Source.InstallationId,
-                            state with { Phase = NovelSearchSourcePhase.Completed, Page = state.Page + 1, CanLoadMore = additions.Length > 0, Failure = null })
+                        Candidates = candidates,
+                        States = ReplaceState(current.States, state.Source.InstallationId, completed)
                     };
                 });
             }
@@ -279,6 +308,7 @@ public sealed class NovelSearch
                 });
             }
             finally { if (admitted) sourceConcurrency.Release(); }
+            if (save is not null) await save;
         }
     }
 

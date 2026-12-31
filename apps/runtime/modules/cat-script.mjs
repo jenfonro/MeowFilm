@@ -32,7 +32,8 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
   requireValue(typeof dataRoot === 'string');
   requireValue(['runtime', 'native'].includes(configurationOwner));
   const native = configurationOwner === 'native';
-  const sources = new SourceCandidates({ module: 'cat', fail: code => new ScriptHostError(code) });
+  const sources = new SourceCandidates({ module: 'cat', fail: code => new ScriptHostError(code),
+    readPublished: record => runtime.readSource(record.contentHash).toString('utf8') });
   const lifetime = new AbortController();
   const pending = new Set();
   const runtime = createCatRuntime({ dataRoot, openDatabase, configurationOwner, accounts, debug });

@@ -13,7 +13,8 @@ internal sealed record MusicCatalogContext(
     Func<MusicCatalogSection, Task>? More = null,
     Action<FrameworkElement, MusicCatalogCard?>? Visible = null,
     bool PlaylistListView = false,
-    MusicCatalogPlaybackState? PlaybackState = null)
+    MusicCatalogPlaybackState? PlaybackState = null,
+    Func<Task>? AppendSongs = null)
 {
     internal void UpdateVisibleSlot(FrameworkElement slot, MusicCatalogCard? card) => Visible?.Invoke(slot, card);
 }

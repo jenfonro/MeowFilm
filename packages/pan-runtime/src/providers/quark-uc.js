@@ -288,11 +288,19 @@ function shareFile(file) {
 }
 
 async function destination(config, ctx) {
-  const matches = (await directory(config, ctx)).filter((item) => isDirectory(item) && itemName(item) === 'MeowFilm');
+  let parent = '0';
+  for (const segment of ctx.savePathSegments ?? ['MeowFilm']) {
+    parent = await childDirectory(config, ctx, parent, segment);
+  }
+  return parent;
+}
+
+async function childDirectory(config, ctx, parent, segment) {
+  const matches = (await directory(config, ctx, { parent })).filter(item => isDirectory(item) && itemName(item) === segment);
   requireValue(matches.length <= 1, 'UPSTREAM_FORMAT');
   if (matches.length === 1) return itemId(matches[0]);
   const result = await webJSON(config, ctx, apiURL(config, 'file'), {
-    method: 'POST', json: { pdir_fid: '0', file_name: 'MeowFilm', dir_path: '', dir_init_lock: false },
+    method: 'POST', json: { pdir_fid: parent, file_name: segment, dir_path: '', dir_init_lock: false },
   });
   const id = object(result.data) ? itemId(result.data) : '';
   requireValue(id && id !== '0', 'UPSTREAM_FORMAT');

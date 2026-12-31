@@ -493,8 +493,24 @@ sealed partial class MusicDesktopLyricsWindow : Window
         AddChoice(layout, "双行", Settings.DesktopLyricLayout == "double", () => Settings.SetDesktopLyricLayoutAsync("double"));
         menu.Items.Add(layout); menu.Items.Add(ColorMenu("普通颜色", "normal", Settings.DesktopLyricNormalColor));
         menu.Items.Add(ColorMenu("逐字高亮颜色", "highlight", Settings.DesktopLyricHighlightColor)); menu.Items.Add(new MenuFlyoutSeparator());
-        var translation = new ToggleMenuFlyoutItem { Text = "显示译文", IsChecked = Lyrics.ShowLyricTranslation };
-        translation.Click += (_, _) => RunUiAction(() => Lyrics.ExecuteMediaShortcutAsync(MediaShortcutAction.ToggleTranslation)); menu.Items.Add(translation);
+        if (Lyrics.HasRomanization)
+        {
+            var romanization = new ToggleMenuFlyoutItem { Text = "显示音译", IsChecked = Lyrics.ShowRomanization };
+            romanization.Click += (_, _) => Lyrics.ToggleRomanization();
+            menu.Items.Add(romanization);
+            if (Lyrics.HasTranslation)
+            {
+                var main = new ToggleMenuFlyoutItem { Text = "显示主歌词", IsChecked = Lyrics.ShowMainLyric };
+                main.Click += (_, _) => Lyrics.ToggleMainLyric();
+                menu.Items.Add(main);
+            }
+        }
+        if (Lyrics.HasTranslation)
+        {
+            var translation = new ToggleMenuFlyoutItem { Text = "显示译文", IsChecked = Lyrics.ShowLyricTranslation };
+            translation.Click += (_, _) => RunUiAction(() => Lyrics.ExecuteMediaShortcutAsync(MediaShortcutAction.ToggleTranslation));
+            menu.Items.Add(translation);
+        }
         menu.Closed += (_, _) => { if (ReferenceEquals(settingsMenu, menu)) settingsMenu = null; ObservePointer(); };
         settingsMenu = menu; ShowHover(true); menu.ShowAt(SettingsButton);
     });

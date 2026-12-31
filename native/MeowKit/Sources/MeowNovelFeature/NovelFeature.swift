@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import MeowStorage
 
 @MainActor
 public final class NovelFeature: ObservableObject {
@@ -22,7 +23,9 @@ public final class NovelFeature: ObservableObject {
     private var searchSessionLRU: [String] = []
     private var progressSave: Task<Void, Never>?
     private var closing: Task<Void, Never>?
-    public init(library: NovelLibrary, sources: NovelSourceConfiguration, rules: NovelRuleProcessor, runtime: NovelRuntime) {
+    let searchStore: NovelSearchStore
+    public init(library: NovelLibrary, sources: NovelSourceConfiguration, rules: NovelRuleProcessor, runtime: NovelRuntime, cacheDatabase: SQLiteDatabase) {
+        searchStore = NovelSearchStore(database: cacheDatabase)
         self.library = library; self.sourcesConfig = sources; self.rules = rules
         discovery = NovelDiscoverySession()
         sourcesClient = NovelSourceClient(runtime: runtime)
@@ -31,6 +34,7 @@ public final class NovelFeature: ObservableObject {
         web.onError = { [weak self] in self?.error = $0 }
     }
     public func preloadLocal() async {
+        do { try await searchStore.purge() } catch { self.error = error.localizedDescription }
         do { try await reloadLocal() } catch { self.error = error.localizedDescription }
         do { try await refreshSources() } catch { self.error = error.localizedDescription }
     }

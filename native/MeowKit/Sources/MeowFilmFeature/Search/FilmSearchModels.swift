@@ -56,7 +56,8 @@ public struct FilmSearchCard: Equatable, Sendable {
 
 public struct FilmSearchSnapshot: Equatable, Sendable {
     public let sessionID: UUID
-    public let query: String
+    public var query: String
+    public let queryKey: String
     public var sequence: Int64 = -1
     public var siteState: FilmSearchChannelState = .idle
     public var metadataState: FilmSearchChannelState = .idle
@@ -98,6 +99,7 @@ extension FilmSearchSnapshot {
               let sequence = fields["sequence"]?.filmInteger else { throw FilmSearchError.invalidResponse }
         sessionID = id
         query = try fields.filmString("query")
+        queryKey = try fields.filmString("queryKey")
         self.sequence = Int64(sequence)
         siteState = FilmSearchChannelState(rawValue: fields["siteState"]?.filmText ?? "") ?? .idle
         metadataState = FilmSearchChannelState(rawValue: fields["metadataState"]?.filmText ?? "") ?? .idle

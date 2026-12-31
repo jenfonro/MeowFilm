@@ -142,7 +142,11 @@ public sealed partial class MusicLyricRowView : UserControl
             lastShowTranslation = showTranslation;
             LyricTranslation.Visibility = showTranslation ? Visibility.Visible : Visibility.Collapsed;
         }
-        RomanizationText.Visibility = RomanizationText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        bool main = lyrics?.DisplayMain != false;
+        PlainText.Visibility = main && WordsPanel.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        WordsPanel.Visibility = main && WordsPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        LyricTranslation.FontSize = RomanizationText.FontSize = main ? 14 : 20;
+        RomanizationText.Visibility = lyrics?.ShowRomanization == true && RomanizationText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private Brush? TryBrush(string key) =>

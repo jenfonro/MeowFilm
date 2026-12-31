@@ -50,13 +50,13 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 ## 搜索、融合与观察者
 
-`MusicSearchCoordinator` 管理歌曲／歌单独立查询、平台页、轮次、内存页缓存及通知。`MusicSearchController` 以关键词、类型、查询 ID、偏好签名与账号 scope／userId 接收结果；`Changed` 推进内容 `Revision`，不建立额外过期票据。`NativeMusicSearchDiscovery` 经 `wy/searchDiscovery` 读取热词、建议、歌曲及榜单；同账号共享在途读取，`Rotate()` 仅本地轮换至多六个已有建议。
+`MusicSearchCoordinator` 管理歌曲／歌单独立查询、平台页、轮次、持久化查询缓存及通知。`MusicSearchController` 以关键词、类型、查询 ID、偏好签名与账号 scope／userId 接收结果；`Changed` 推进内容 `Revision`，不建立额外过期票据。`NativeMusicSearchDiscovery` 经 `wy/searchDiscovery` 读取热词、建议、歌曲及榜单；同账号共享在途读取，`Rotate()` 仅本地轮换至多六个已有建议。
 
-歌曲和歌单分别保存 `Order/Enabled/Pages/Concurrency/CacheMinutes`。实际派发按 `Enabled` 自身顺序，`Order` 只控制设置行顺序。每轮按 `Pages`、平台页长和 `Concurrency` 读取，提交连续页前缀；`More` 为真而游标不前进报 `PAGINATION_STALLED`，不按短页猜结束。平台错误独立保留，不清空其他结果。
+歌曲和歌单分别保存 `Order/Enabled/Pages/Concurrency/CacheMinutes`。实际派发按 `Order` 中启用的平台顺序。每轮按 `Pages`、平台页长和 `Concurrency` 读取，提交连续页前缀；`More` 为真而游标不前进报 `PAGINATION_STALLED`，不按短页猜结束。平台错误独立保留，不清空其他结果。
 
-歌曲以 `songId` 融合，歌单以平台与远端 ID 融合。`MusicRankFusion` 使用 `score = Σ 1 / (5 + 平台最佳 rank)`，同平台只贡献最佳名次；同分以平台优先次序和稳定身份决胜。首轮回执可以重排，第二轮起保留已有分组位置、追加新项。`MusicSearchObservation` 保留平台、页范围、原检查时间、查询内顺序、缓存标记、错误及歌曲；`MatchingObserved` 发布已完成歌曲轮次的观察，不额外请求，也不把宽泛页缺席当精确查空。
+搜索单曲只接收具有有效在线录音来源的候选。纯展示行不参与融合、缓存与入队，也不改变上游排名和分页游标。歌曲以 `songId` 融合，歌单以平台与远端 ID 融合。`MusicRankFusion` 使用 `score = Σ 1 / (5 + 平台最佳 rank)`，同平台只贡献最佳名次；同分以平台优先次序和稳定身份决胜。各轮均按来源回执增量融合，首轮可以重排，第二轮起保留已有分组位置、追加新项。「综合」单曲区与「单曲」页可将已加载且未入队的歌曲按序追加。`MusicSearchObservation` 保留平台、页范围、原检查时间、查询内顺序、缓存标记、错误及歌曲；`MatchingObserved` 发布已完成歌曲轮次的观察，不额外请求，也不把宽泛页缺席当精确查空。
 
-`MusicSearchCoordinator` 按已保存的 `CacheMinutes`（1–1440 分钟）管理已完成页缓存与退休查询保留期限。缓存键包含查询、类型、平台、页范围、页长、派发签名和账号身份。刷新绕过已完成缓存，仍共享在途任务；退休查询停止新分页，已派发短请求自然结算，账号仍当前时可缓存，旧查询不覆盖新集合。最终关闭等待已登记轮次。
+`MusicSearchCoordinator` 按已保存的 `CacheMinutes`（1–1440 分钟）管理缓存库查询快照。缓存键包含查询、类型、派发签名和账号身份；冷命中恢复平台进度、排名、录音来源、附加字段与有序歌手，再临时采用歌曲映射当前 songId。冷读时单条缺失来源的歌曲被剔除，同平台后续条目的位置保持连续，已有融合排名和分页进度不变。开库、读取、写入清过期，写事务按最近使用限制 64 条、16 MiB。平台连续页各自提交游标、候选及融合排名，失败不删除已成功的页。离开结果页暂停新派发，保留查询和已有卡片；同键返回仅续跑未完成平台的缺页。刷新绕过已完成缓存，仍共享在途任务；切词等导致退休的查询停止新分页，已派发短请求自然结算，账号仍当前时可缓存，旧查询不覆盖新集合。最终关闭等待已登记轮次。
 
 搜索历史统一由壳层 `IDesktopSearchHistory`／`AppSearchHistory` 持有，三域共用表 `windows_app_search_history`，关键词去重置顶、不按数量截断；音乐发现页复用全局历史且不提供清空或取消操作，音乐设置页不保留独立的「清空搜索历史」按钮。布局、控件重绑及歌单卡重排不启动搜索，滚动只在明确分页需求时调用 `NextAsync`。
 
@@ -74,9 +74,9 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 ## 歌词、元数据与桌面窗口
 
-`MusicLyricApplication` 优先读取当前歌的本地歌词，再按已启用元数据平台顺序使用已有录音映射，保留脚本 lyric 回退。Node 负责平台正文、专有格式解密与附属轨错误；原生负责通用时间轴与 WinUI 呈现。元数据平台偏好同时控制歌词与封面选择，不改变音频来源优先级。`MusicLocalLyricsService` 保存永久歌曲关联的本地歌词；显式导入 `.lrc/.qrc/.yrc/.txt` 读取严格 UTF-8 或带 BOM UTF-16，确认后才关联当前歌曲，不保存路径。
+`MusicLyricApplication` 优先读取当前歌的本地歌词，在线自动选词仅使用已有录音映射，受控并发读取官方与脚本歌词。Node 负责平台正文、专有格式解密与附属轨错误；原生负责通用时间轴与 WinUI 呈现。图片优先级与歌词选词顺序独立。选词默认依次比较逐字、翻译、音译、原平台；原平台排首位时先读在播来源平台，命中即止。全屏与桌面共享主、译、音三轨偏好，初始显示主轨和翻译。仅三轨齐全时允许隐藏主轨；切歌不改写偏好。`MusicLocalLyricsService` 保存永久歌曲关联的本地歌词；显式导入 `.lrc/.qrc/.yrc/.txt` 读取严格 UTF-8 或带 BOM UTF-16，确认后才关联当前歌曲，不保存路径。
 
-`MusicLyricsCache`／`LyricsCacheStore` 使用缓存库 `cached_music_lyrics`、`cached_music_lyric_lines`、`cached_music_lyric_words` 与 `windows_cached_music_lyric_word_extras`，保留 30 天 TTL、单条 1 MiB。全局图片仍由 `SQLiteArtworkDiskStore` 管理 `cached_images` 与 `resources-v1/artwork/`；音乐清缓存保留全局图片。
+`MusicLyricsCache`／`LyricsCacheStore` 使用缓存库 `cached_music_lyrics`、`cached_music_lyric_lines`、`cached_music_lyric_words` 与 `windows_cached_music_lyric_word_extras`，单条 1 MiB，未关联音频时保留 30 天，按最近使用限制 1024 条、32 MiB。全局图片仍由 `SQLiteArtworkDiskStore` 管理 `cached_images` 与 `resources-v1/artwork/`；音乐清缓存保留全局图片。
 
 底栏音质按钮仅在无当前歌曲时隐藏：匹配音源中显示「匹配中」；在线曲目的音质按钮可按需打开音质／音源菜单，已得实测音质显示实测档位，冷启动优先恢复已持久化的确认音质指针，无记录时显示「匹配中」并异步匹配；无可用音源显示「暂无音源」，本地曲目显示「本地」；播放按钮使用主题半透明圆面与单一居中图标位；匹配／缓冲期间显示单弧加载转圈并禁用，`CanTogglePlayback` 随之关闭而切歌保持可用。完整播放器的 `MusicLyricList` 绑定校正后 `Position`、`IsPlaying`、已接受的 `PlaybackRate` 和 occurrence `PresentationKey`。单一 Composition 时间轴驱动 `MusicLyricWordView` 普通／高亮层互补 `RectangleClip`：活跃行裁剪上下保留 4 DIP 字形余量，底部绑定实时行高并保留 RTL 镜像；非活跃行移除裁剪并隐藏高亮层，全部非活跃行使用统一文字颜色。只有实际逐字时间才启用逐字高亮，不从普通 LRC 估算词。列表虚拟化、当前行跟随与手动预览由同一呈现 owner 管理；滚行动画由 `CompositionTarget.Rendering` 驱动 240ms 三次缓出，逐帧以 `disableAnimation` 写入 `ChangeView`，长跨度跳转仍保持平滑，用户手滚或卸载立即停止；目标行最多提前 0.16 秒切换，且不早于上一句末字结束。手动滚动五秒后恢复跟随，预览框不阻断滚轮输入；校正每次 0.5 秒，漂移阈值 0.06 秒，不永久保存每首偏移。播放位置高频采样在完整播放器或桌面歌词消费时开启，关闭后复位。歌词加载期间完整播放器以当前句样式显示「加载中」，不叠加独立旋转进度。视口遮罩以中心对称：上缘 0→0.16→0.33 渐隐，0.33–0.67 核心三行无衰减，下缘 0.67→0.84→1 镜像渐隐。隐藏／卸载停动画，恢复用最新真实样本；媒体欠载未提供独立歌词缓冲信号时，呈现外推到后续真实样本再校准。
 
@@ -93,7 +93,7 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 | 账号与平台 | 账号文件、平台登录／详情、收藏与歌单同步 |
 | 搜索 | 搜索平台与高级设置 |
 | 播放音质 | 音乐首页目录源、起播音质、错源管理及音质／空间类别排序 |
-| 歌词与封面 | 歌词、封面平台顺序 |
+| 歌词与封面 | 图片平台顺序、歌词特征顺序 |
 | 音源 | 内置与脚本音源的启停、检测、编辑、更新与删除；内置平台行平台列留空，外部脚本导入时不执行脚本，启用或检测后仅显示实际支持或已检测的平台；检测状态使用语义状态胶囊（正常、部分、检测中、异常、未检测），网络源添加与编辑保存使用按钮内嵌转圈 |
 
 `MusicSettingsPageController` 消费领域服务，账号和音源分别由专门控制器处理；视图不保存第二份偏好。`SettingsPriorityList` 以独立开关和单个拖拽手柄提交顺序，支持拖动及 Alt+Up／Alt+Down 键盘排序，补全可选行只影响显示。颜色、登录、源编辑和来源选择使用共享模态宿主；普通文字为系统常规字重。
@@ -119,6 +119,6 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 ## 播放短路径与歌词选择
 
-自动回播先尝试按歌曲 `song_id` 查找有效本地音频或在途文件，命中后直接起播且不显示「匹配中」；手选音源或音质明确绕过该路径。默认音质为 `auto`，按等级从高到低逐档选源。全屏播放器「更多」提供「更换歌词」，候选标注逐字／逐行并优先采用卡拉 OK 逐字歌词，`cached_music_lyrics` 保存 `provider_label`。
+自动回播先尝试按歌曲 `song_id` 查找有效本地音频或在途文件，命中后直接起播且不显示「匹配中」；手选音源或音质明确绕过该路径。默认音质为 `auto`，按等级从高到低逐档选源。全屏播放器「更多」提供「更换歌词」，当前项与候选标注逐字／逐行、翻译、音译及官方平台图标。手动搜索从已启用平台各取首屏至多五首，再限并发取词；选中后按当前歌曲直接保存歌词与来源，不改写录音映射，迟到的自动结果不能覆盖。
 
 综合搜索的单曲与歌单预览各最多 5 条；结果超过 5 条或存在续页时显示「查看更多」，流式结果从 5 增至 6 条会更新按钮。

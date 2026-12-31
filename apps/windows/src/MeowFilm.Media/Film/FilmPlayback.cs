@@ -79,6 +79,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     public bool HasOutput => hasOutput;
     public bool IsBuffering => buffering;
     public bool IsPaused => paused;
+    public bool DesiredPaused { get => desiredPaused; set => desiredPaused = value; }
     public bool CanSeek => canSeek;
     public double PositionSeconds => Volatile.Read(ref position);
     public double LastConfirmedPosition => Volatile.Read(ref lastConfirmedPosition);
@@ -153,11 +154,9 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         finally { operations.Release(); }
     }
 
-    public void SetDesiredPaused(bool value) => desiredPaused = value;
-
+    // Apply to this output only; a queued command must not replace a newer playback intent.
     public async Task SetPausedAsync(string expectedOccurrenceId, bool value)
     {
-        SetDesiredPaused(value);
         if (Volatile.Read(ref pending)?.Identity == expectedOccurrenceId) return;
         await RunCommandAsync(expectedOccurrenceId, active => { SetProperty(active.Handle, "pause", value ? "yes" : "no"); return true; });
         paused = value;
@@ -210,11 +209,11 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     }
 
     public Task PlayAsync(string occurrenceId, IReadOnlyList<FilmPlaybackCandidate> candidates,
-        double startPosition, bool startPaused, CancellationToken token = default) =>
-        Task.Run(() => PlayCoreAsync(occurrenceId, candidates, startPosition, startPaused, token), token);
+        double startPosition, CancellationToken token = default) =>
+        Task.Run(() => PlayCoreAsync(occurrenceId, candidates, startPosition, token), token);
 
     private async Task PlayCoreAsync(string occurrenceId, IReadOnlyList<FilmPlaybackCandidate> candidates,
-        double startPosition, bool startPaused, CancellationToken token)
+        double startPosition, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(occurrenceId) || candidates.Count == 0 ||
             !double.IsFinite(startPosition) || startPosition < 0)
@@ -229,7 +228,6 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         try
         {
             ThrowIfDisposed();
-            desiredPaused = startPaused;
             var oldCurrent = current;
             current = null;
             session = TakeShortVideoSession(occurrenceId);

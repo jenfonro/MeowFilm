@@ -48,6 +48,8 @@ Windows 支持 `GET /debug/v1/ui/tree?window=<name>` 检查主窗口以及桌面
 - **与 Node 侧 `/v1/debug/*` 的协同与降级**：Windows 原生宿主在握手 JSON 中透传完整 `debug` 配置并在 RPC/SSE 请求附带 `X-Meow-Debug-Op` / `X-Meow-Debug-Trace`。当连接的 Node 运行时尚未注册 `/v1/debug/*` 路由时，`/debug/v1/diag/summary`、`/debug/v1/diag/threads`、`/debug/v1/diag/gc`、`/debug/v1/config` 自动保留完整原生数据并将 `node` 段标为 `available: false`；`/debug/v1/diag/node/heapsnapshot` 与 `/debug/v1/diag/node/cpu-profile` 返回 `503 RUNTIME_UNAVAILABLE`。
 
 
+音乐搜索的「综合」与「单曲」页在 `content.sectionActions` 中公开单曲标题行的「添加到播放列表」按钮。通过 `section.action.invoke`（`sectionId=search-songs`、`id=append`）调用同一追加动作，返回本次请求的已加载歌曲数 `requested`、操作后队列总数 `queueCount`、不同歌曲数 `distinctSongCount` 和当前条目 `currentEntryId`。
+
 搜索结果 Debug 与页面共用 `CatalogCard` 呈现和 `NovelSearchConsumer` 实际会话；RawList 动作只调用页面的同一项模式动作一次。
 
 ## 调试会话安全与动作边界
@@ -55,3 +57,7 @@ Windows 支持 `GET /debug/v1/ui/tree?window=<name>` 检查主窗口以及桌面
 `active-session.json` 与 `session.json` 均写入当前运行器的 `sessionToken`；调试控制 HTTP 请求必须携带匹配的 `X-Meow-Debug-Token`，并严格校验 `Host` 为绑定的本地地址与端口，其他 Host 直接拒绝。请求体按 4 KiB 分块读取，单次 invoke 的服务端时限夹取到 180 秒；超限或不匹配不降级处理。
 
 Novel 调试动作包含 `NovelReaderWindow` 的弹出／收回、手势翻页与 FPS 采样开关；动作只作用于当前阅读器窗口并返回实际状态，不通过控件树扫描猜测窗口。
+
+## 播放偏好与状态
+
+音乐设置读写支持 `showMainLyric`、`showTranslation`、`showRomanization`、`metadataPlatforms` 与 `lyricPriorityOrder`。影视设置支持默认倍速与 `danmaku.*` 偏好；播放器状态报告默认倍速、弹幕偏好、弹幕数量及智能目录是否可追加，面板状态区分设置和弹幕二级页。

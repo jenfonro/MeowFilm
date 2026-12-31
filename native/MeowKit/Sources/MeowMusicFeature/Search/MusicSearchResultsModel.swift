@@ -34,7 +34,7 @@ public final class MusicSearchResultsModel: ObservableObject {
     @Published public private(set) var automaticPaginationHeld = false
 
     private struct PlatformPage {
-        var songs: [MusicSong] = []
+        var songs: [MusicSearchStore.SongItem] = []
         var playlists: [MusicPublicBrowseCollection] = []
         var ranks: [String: Double] = [:]
         var pages: [MusicSongPage] = []
@@ -42,13 +42,91 @@ public final class MusicSearchResultsModel: ObservableObject {
         var next: Int? = 1
         var failure: MusicSearchPlatformFailure?
     }
+
+    // A dispatched round keeps its own query's providers and display order even
+    // after the page switches queries. Only the current round publishes to UIKit.
+    @MainActor private final class SectionResults {
+        let order: [MusicPlatformID]
+        var providers: [MusicPlatformID: PlatformPage]
+        var songs: [MusicSearchSong] = []
+        var playlists: [MusicPublicBrowseCollection] = []
+        var pendingWrite: Task<Void, Never>?
+
+        init(order: [MusicPlatformID]) {
+            self.order = order
+            providers = Dictionary(uniqueKeysWithValues: order.map { ($0, PlatformPage()) })
+        }
+
+        func restore(_ pages: [MusicPlatformID: MusicSearchStore.Page], section: MusicSearchSection) {
+            var positions: [String: Int] = [:]
+            for platform in order {
+                guard let page = pages[platform] else { continue }
+                var state = PlatformPage(songs: page.songs, playlists: page.playlists,
+                    lastPage: max(1, (page.next ?? 2) - 1), next: page.next)
+                for (index, item) in page.songs.enumerated() {
+                    state.ranks[item.key] = Double(index + 1)
+                    let rank = page.fusedRanks[item.key]!
+                    let id = item.track.songID
+                    positions[id] = min(positions[id] ?? rank, rank)
+                }
+                for (index, item) in page.playlists.enumerated() {
+                    state.ranks[item.id] = Double(index + 1)
+                    positions[item.id] = page.fusedRanks[item.id]
+                }
+                providers[platform] = state
+            }
+            if section == .songs {
+                // Adoption can merge recordings. Use the normal variant/platform
+                // grouping, but take the first stored position of each adopted ID.
+                songs = MusicSearchFusion.songs(songBatches, platformOrder: order)
+                    .sorted { positions[$0.id]! < positions[$1.id]! }
+            } else {
+                playlists = order.flatMap { providers[$0]?.playlists ?? [] }
+                    .sorted { positions[$0.id]! < positions[$1.id]! }
+            }
+        }
+
+        private var songBatches: [MusicSearchFusion.SongBatch] {
+            order.map { platform in
+                let page = providers[platform]!
+                return .init(platform: platform, items: page.songs.map { $0.track }, ranks: page.ranks)
+            }
+        }
+
+        func merge(_ section: MusicSearchSection, first: Bool) {
+            if section == .songs {
+                songs = MusicSearchFusion.appendSongs(displayed: first ? [] : songs,
+                    adding: songBatches, platformOrder: order)
+            } else {
+                let batches = order.map { platform in
+                    let page = providers[platform]!
+                    return MusicSearchFusion.PlaylistBatch(platform: platform, items: page.playlists, ranks: page.ranks)
+                }
+                playlists = MusicSearchFusion.appendPlaylists(displayed: first ? [] : playlists,
+                    adding: batches, platformOrder: order)
+            }
+        }
+
+        func fusedRanks(_ section: MusicSearchSection) -> [String: Int] {
+            if section == .playlists {
+                return Dictionary(uniqueKeysWithValues: playlists.enumerated().map { ($0.element.id, $0.offset) })
+            }
+            let positions = Dictionary(uniqueKeysWithValues: songs.enumerated().map { ($0.element.id, $0.offset) })
+            var ranks: [String: Int] = [:]
+            for page in providers.values {
+                for item in page.songs { ranks[item.key] = positions[item.track.songID] }
+            }
+            return ranks
+        }
+    }
+
     private enum ReadMode { case initial, more, retry }
     private let catalog: MusicCatalogService
     private let repository: MusicSongService
     private let matcher: MusicSongMatcher
     private let accounts: MusicAccountAccessStore
     private let cache: MusicSearchResultsCache.Storage
-    private var states: [MusicSearchSection: [MusicPlatformID: PlatformPage]] = [:]
+    private var states: [MusicSearchSection: SectionResults] = [:]
     private var tasks: [MusicSearchSection: Task<Void, Never>] = [:]
     private var rounds: [MusicSearchSection: Int] = [:]
     private var accountSnapshot: [MusicAccountPlatform: MusicAccountSnapshot]
@@ -69,8 +147,8 @@ public final class MusicSearchResultsModel: ObservableObject {
         accountSnapshot = accounts.snapshots
     }
 
-    public var moreSongs: Bool { states[.songs]?.values.contains { $0.next != nil } == true }
-    public var morePlaylists: Bool { states[.playlists]?.values.contains { $0.next != nil } == true }
+    public var moreSongs: Bool { states[.songs]?.providers.values.contains { $0.next != nil } == true }
+    public var morePlaylists: Bool { states[.playlists]?.providers.values.contains { $0.next != nil } == true }
     public var songPlatformsEmpty: Bool { preferences.songPlatforms.isEmpty }
     public var playlistPlatformsEmpty: Bool { preferences.effectivePlaylistPlatforms.isEmpty }
     public func isCurrentQuery(_ expected: String) -> Bool {
@@ -101,12 +179,14 @@ public final class MusicSearchResultsModel: ObservableObject {
     public func resumePagination() { if visible { automaticPaginationHeld = false } }
 
     public func submit(_ keyword: String, preferences: MusicSearchPreferences) {
+        let term = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isCurrentQuery(term) || self.preferences != preferences else { return }
         clear()
-        query = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        query = term
         self.preferences = preferences
         accountSnapshot = accounts.snapshots
-        states[.songs] = Dictionary(uniqueKeysWithValues: preferences.songPlatforms.map { ($0, PlatformPage()) })
-        states[.playlists] = Dictionary(uniqueKeysWithValues: preferences.effectivePlaylistPlatforms.map { ($0, PlatformPage()) })
+        states[.songs] = SectionResults(order: preferences.songPlatforms)
+        states[.playlists] = SectionResults(order: preferences.effectivePlaylistPlatforms)
         if visible { appear() }
     }
 
@@ -130,7 +210,13 @@ public final class MusicSearchResultsModel: ObservableObject {
     }
 
     public func cancel(_ section: MusicSearchSection, byUser: Bool = true) {
-        tasks[section] = nil
+        if tasks.removeValue(forKey: section) != nil, let active = states[section] {
+            let retained = SectionResults(order: active.order)
+            retained.providers = active.providers
+            retained.songs = active.songs
+            retained.playlists = active.playlists
+            states[section] = retained
+        }
         if section == .songs {
             songsLoading = false
             songsCancelled = byUser
@@ -164,9 +250,10 @@ public final class MusicSearchResultsModel: ObservableObject {
 
     private func load(_ section: MusicSearchSection, mode: ReadMode) {
         guard visible, isCurrentQuery(query), tasks[section] == nil else { return }
-        let order = section == .songs ? preferences.songPlatforms : preferences.effectivePlaylistPlatforms
+        guard let results = states[section] else { return }
+        let order = results.order
         let platforms = order.filter { platform in
-            guard let state = states[section]?[platform], state.next != nil else { return false }
+            guard let state = results.providers[platform], state.next != nil else { return false }
             switch mode {
             case .initial: return state.lastPage == 0 && state.failure == nil
             case .more: return true
@@ -179,8 +266,8 @@ public final class MusicSearchResultsModel: ObservableObject {
             }
             return
         }
-        if mode != .initial || rounds[section] == nil { rounds[section, default: 0] += 1 }
-        let first = rounds[section] == 1
+        let initial = mode == .initial && rounds[section] == nil
+        if mode != .initial || initial { rounds[section, default: 0] += 1 }
         let request = query
         let access = accountSnapshot
         let settings = section == .songs ? preferences.songs : preferences.playlists
@@ -190,25 +277,52 @@ public final class MusicSearchResultsModel: ObservableObject {
         work = Task { [weak self] in
             guard let self else { return }
             let active = work
+            let policy = MusicWireCodec.canonicalStrings(order.map(\.rawValue) +
+                [String(settings.pages), String(settings.concurrency), String(settings.cacheMinutes)])
+            let scope = MusicWireCodec.canonicalStrings(order.map { platform in
+                let account = platform.accountPlatform.flatMap { access[$0] }
+                return MusicWireCodec.canonicalStrings([platform.rawValue, account?.scope ?? "", String(account?.generation ?? 0)])
+            })
+            let key = MusicSearchStore.Key(scope: scope, songs: section == .songs, query: request,
+                policy: policy, minutes: settings.cacheMinutes)
+            var remaining = platforms
+            if initial {
+                do {
+                    let saved = try await catalog.searchStore.read(key)
+                    guard accepts(section, request: request, access: access, work: active) else { return }
+                    if !saved.pages.isEmpty {
+                        rounds[section] = max(1, saved.round)
+                        results.restore(saved.pages, section: section)
+                        remaining.removeAll { saved.pages[$0] != nil }
+                        publish(section, results: results)
+                    }
+                } catch {
+                    DebugRuntime.logError(.search, sub: "music", event: "cache.read", error: error)
+                }
+            }
+            guard accepts(section, request: request, access: access, work: active) else { return }
+            let round = rounds[section]!
+            let first = initial && remaining.count == platforms.count
             await withTaskGroup(of: Void.self) { group in
-                for platform in platforms {
+                for platform in remaining {
                     group.addTask { @MainActor in
-                        await self.read(section, platform: platform, settings: settings, first: first,
-                            request: request, access: access, work: active)
+                        await self.read(section, platform: platform, settings: settings, first: first, results: results,
+                            request: request, access: access, work: active, key: key, round: round)
                     }
                 }
             }
             guard self.accepts(section, request: request, access: access, work: active) else { return }
             if section == .songs {
                 do {
-                    let pages = order.flatMap { self.states[section]?[$0]?.pages ?? [] }
-                    try await self.matcher.observeSearchPages(pages, references: order.flatMap { self.states[section]?[$0]?.songs.map(\.ref) ?? [] })
+                    let pages = order.flatMap { results.providers[$0]?.pages ?? [] }
+                    let references: [MusicReference] = order.flatMap { results.providers[$0]?.songs.map { $0.track.ref } ?? [] }
+                    try await self.matcher.observeSearchPages(pages, references: references)
                 } catch {
                     DebugRuntime.logError(.search, sub: "music.results", event: "observations.failed", error: error)
                 }
             }
             guard self.accepts(section, request: request, access: access, work: active) else { return }
-            self.publish(section, first: first)
+            self.publish(section, results: results)
             self.tasks[section] = nil
             if section == .songs { self.songsLoading = false } else { self.playlistsLoading = false }
         }
@@ -221,12 +335,13 @@ public final class MusicSearchResultsModel: ObservableObject {
     }
 
     private func read(_ section: MusicSearchSection, platform: MusicPlatformID, settings: MusicSearchPreferences.Kind,
-                      first: Bool, request: String, access: [MusicAccountPlatform: MusicAccountSnapshot],
-                      work: Task<Void, Never>?) async {
-        guard let start = states[section]?[platform]?.next else { return }
+                      first: Bool, results: SectionResults, request: String, access: [MusicAccountPlatform: MusicAccountSnapshot],
+                      work: Task<Void, Never>?, key: MusicSearchStore.Key, round: Int) async {
+        guard accepts(section, request: request, access: access, work: work),
+              let start = results.providers[platform]?.next else { return }
         let trace = MusicRequestTrace(section == .songs ? .search : .playlist, platform: platform)
         trace.record(.started)
-        states[section]?[platform]?.failure = nil
+        results.providers[platform]?.failure = nil
         let catalog = catalog
         let cache = cache
         let account = MusicAccountPlatform(rawValue: platform.rawValue)
@@ -248,15 +363,16 @@ public final class MusicSearchResultsModel: ObservableObject {
                         }
                     }
                 }, accept: { range, value in
-                    guard self.accepts(section, request: request, access: access, work: work),
-                          var state = self.states[section]?[platform] else { throw MusicServiceError.cancelled }
+                    guard self.accounts.snapshots == access else { throw MusicServiceError.cancelled }
+                    var state = results.providers[platform]!
                     let offset = max(Double(range.page - 1) * Double(range.limit), state.ranks.values.max() ?? 0)
                     switch value {
                     case .songs(let page):
                         for (index, song) in page.items.enumerated() {
                             let key = MusicSearchFusion.sourceIdentity(song, platform: platform)
-                            if state.ranks[key] == nil { state.ranks[key] = offset + Double(index + 1) }
-                            if !state.songs.contains(song) { state.songs.append(song) }
+                            guard state.ranks[key] == nil else { continue }
+                            state.ranks[key] = offset + Double((song.sourcePosition ?? index) + 1)
+                            state.songs.append((key, song))
                         }
                         state.pages.append(page)
                         state.next = page.nextPage
@@ -268,9 +384,24 @@ public final class MusicSearchResultsModel: ObservableObject {
                         state.next = page.nextPage
                     }
                     state.lastPage = range.page
-                    self.states[section]?[platform] = state
-                    if section == .songs { self.songsLoaded = true } else { self.playlistsLoaded = true }
-                    if first { self.publish(section, first: true) }
+                    results.providers[platform] = state
+                    results.merge(section, first: first)
+                    if self.accepts(section, request: request, access: access, work: work) {
+                        self.publish(section, results: results)
+                    }
+                    if settings.cacheMinutes > 0 {
+                        // Serialize snapshots in display order, not in executor arrival order.
+                        let ranks = results.fusedRanks(section)
+                        let write = Task<Void, Never> { [previous = results.pendingWrite, state] in
+                            await previous?.value
+                            do {
+                                try await catalog.searchStore.write(key, round: round, platform: platform, number: range.page,
+                                    next: state.next, songs: state.songs, playlists: state.playlists, fusedRanks: ranks)
+                            } catch { DebugRuntime.logError(.search, sub: "music", event: "cache.write", error: error) }
+                        }
+                        results.pendingWrite = write
+                        await write.value
+                    }
                     return state.next
                 })
             trace.record(.completed)
@@ -278,31 +409,23 @@ public final class MusicSearchResultsModel: ObservableObject {
             trace.failed(error)
             guard accepts(section, request: request, access: access, work: work) else { return }
             let failure = MusicServiceError.sanitized(error)
-            if failure != .cancelled {
-                states[section]?[platform]?.failure = .init(platform: platform, error: failure, diagnosticID: trace.logicalID)
+            if !failure.isCancellationError {
+                results.providers[platform]?.failure = .init(platform: platform, error: failure, diagnosticID: trace.logicalID)
             }
         }
     }
 
-    private func publish(_ section: MusicSearchSection, first: Bool) {
+    private func publish(_ section: MusicSearchSection, results: SectionResults) {
+        let failures = results.order.compactMap { results.providers[$0]?.failure }
         if section == .songs {
-            let batches = preferences.songPlatforms.map {
-                MusicSearchFusion.SongBatch(platform: $0, items: states[section]?[$0]?.songs ?? [], ranks: states[section]?[$0]?.ranks ?? [:])
-            }
-            songs = first ? MusicSearchFusion.songs(batches, platformOrder: preferences.songPlatforms)
-                : MusicSearchFusion.appendSongs(displayed: songs, adding: batches, platformOrder: preferences.songPlatforms)
+            songs = results.songs
             songsLoaded = true
-            songFailures = preferences.songPlatforms.compactMap { states[section]?[$0]?.failure }
+            songFailures = failures
             observeSongs()
         } else {
-            let order = preferences.effectivePlaylistPlatforms
-            let batches = order.map {
-                MusicSearchFusion.PlaylistBatch(platform: $0, items: states[section]?[$0]?.playlists ?? [], ranks: states[section]?[$0]?.ranks ?? [:])
-            }
-            playlists = first ? MusicSearchFusion.playlists(batches, platformOrder: order)
-                : MusicSearchFusion.appendPlaylists(displayed: playlists, adding: batches, platformOrder: order)
+            playlists = results.playlists
             playlistsLoaded = true
-            playlistFailures = order.compactMap { states[section]?[$0]?.failure }
+            playlistFailures = failures
         }
     }
 
@@ -317,14 +440,16 @@ public final class MusicSearchResultsModel: ObservableObject {
     }
 
     private func project(_ current: [String: MusicSong]) {
-        for platform in preferences.songPlatforms {
-            let rows = states[.songs]?[platform]?.songs.map { current[$0.songID] ?? $0 }
-            states[.songs]?[platform]?.songs = rows ?? []
+        guard let results = states[.songs] else { return }
+        for platform in results.order {
+            let rows = results.providers[platform]?.songs.map { (key: $0.key, track: current[$0.track.songID] ?? $0.track) }
+            results.providers[platform]?.songs = rows ?? []
         }
-        songs = songs.map { row in
+        results.songs = results.songs.map { row in
             .init(id: row.id, track: current[row.track.songID] ?? row.track,
                 variants: row.variants.map { current[$0.songID] ?? $0 }, matchedPlatforms: row.matchedPlatforms, score: row.score)
         }
+        songs = results.songs
     }
 }
 #endif

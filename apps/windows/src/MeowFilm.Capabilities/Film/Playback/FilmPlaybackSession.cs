@@ -70,6 +70,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private Task? progress;
     private readonly FilmLibrary library;
     private readonly FilmPlaybackSettings business;
+    internal Action<string>? VerifyPan { get; set; }
+    internal FilmDanmakuSettingsStore PlayerSettings => business.Player;
     private readonly FilmVideoDiskCache videoCache;
     private readonly Dictionary<string, FilmPlaybackPage> playbackPages = new(StringComparer.Ordinal);
     private IReadOnlySet<string> retainedNavigationLocations = new HashSet<string>(StringComparer.Ordinal);
@@ -81,7 +83,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private object debugSnapshot = new { hasSession = false, hasOutput = false, pending = false };
     internal string ExecutionError { get; private set; } = "";
     private double rate = 1;
-    private int desiredPlaying = 1;
+    // A user command after dispatch takes precedence over the pause value in that reply.
+    private bool pauseCommandSinceDispatch;
     private string? aspect;
     private int progressQueued;
     private bool resumePlaybackAfterRuntime;
@@ -137,7 +140,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     internal event EventHandler<string>? OperationFailed;
     internal bool IsTransitioning => pending is not null || pendingPublication is not null;
     public FrameworkElement? MediaView => videoSurface;
-    public bool DesiredPlaying => Volatile.Read(ref desiredPlaying) != 0;
+    public bool DesiredPlaying => !media.DesiredPaused;
     public bool IsPlaying => HasOutput && !MediaPaused;
     internal bool IsBuffering => HasOutput && media.IsBuffering;
     public bool HasOutput => current is { TerminalReported: false } input && HoldsNativeScope(input) && media.HasOutput;
@@ -251,6 +254,12 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         try
         {
             if (!ReferenceEquals(owner, sessionOwner) || closed) return;
+            if (!reconnect)
+            {
+                rate = PlayerSettings.DefaultRate;
+                pauseCommandSinceDispatch = false;
+                if (!ReferenceEquals(page, targetPage)) SetPauseIntent(false);
+            }
             page = targetPage; presenting = true;
             var captured = await connectRuntime(reconnect, token);
             captured.Revoked.ThrowIfCancellationRequested();
@@ -290,6 +299,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             DebugLog.Info(DebugCategories.FilmPlayback, "session", "session.opened",
                 new { owner = owner?.Page.NavigationIdentity, sessionId = opened.SessionId, sequence = opened.Sequence,
                     targetId = opened.TargetId, kind = opened.Work.Kind, reconnect });
+            if (!HasOutput && !pauseCommandSinceDispatch && opened.Player.Current is { } restored)
+                SetPauseIntent(restored.Paused);
             Apply(opened, replaceSession: reconnect);
             if (reconnect && ExecutionError.Length > 0 && (HasOutput || current is null))
                 SetExecutionError("");
@@ -394,8 +405,18 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         var oldObservation = observation; var oldObserving = observing;
         if (oldObservation is not null) await oldObservation.CancelAsync();
         if (oldObserving is not null) await oldObserving;
-        var latest = new FilmPlaybackSnapshot(await client.CallAsync("session.snapshot",
-            new { sessionId = state.SessionId.ToString() }, activeConnection.Revoked));
+        FilmPlaybackSnapshot latest;
+        try
+        {
+            latest = new FilmPlaybackSnapshot(await client.CallAsync("session.snapshot",
+                new { sessionId = state.SessionId.ToString() }, activeConnection.Revoked));
+        }
+        catch (Exception error) when (Code(error) == "SESSION_NOT_FOUND" && ReferenceEquals(rpc, client))
+        {
+            rpc = null;
+            await ReconnectAsync(token);
+            return;
+        }
         if (!ReferenceEquals(owner, sessionOwner) || closing is not null) throw new FilmPlaybackException("STALE_SESSION");
         page?.SetConnectionError("");
         Apply(latest);
@@ -444,12 +465,6 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         media.SetShortVideoEnabled(next.Player.ShortVideo);
         if (leavingShortVideo) CancelShortVideoPrefetch();
         if (enteringShortVideo && current is { Started: true } started) StartShortVideoPrefetch(next.SessionId, started.OccurrenceId);
-        if (leavingShortVideo && rate != 1)
-        {
-            rate = 1;
-            if (media.HasOutput && current is { } rateInput) _ = Track(media.RateAsync(rateInput.OccurrenceId, 1));
-            NotifyMedia();
-        }
         if (current is { } active && !IsTransitioning && next.Player.Current?.OccurrenceId != active.RuntimeOccurrenceId &&
             !(active.RuntimeIndependent && next.Player.Current is null))
         {
@@ -628,7 +643,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             pending = null; SetCurrentInput(null); processingId = "";
             snapshot = null; rpc = null; connection = null; retainedWindow = null; presenting = false;
             page?.ExecutionEnded();
-            rate = 1; aspect = null;
+            aspect = null;
             runtimeRevoke.Dispose();
             pendingPublication = null;
             observation?.Dispose(); observation = null; observing = null;
@@ -641,9 +656,21 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
 
     private Task Track(Task task, bool notifyError = true)
     {
-        operations.Add(task);
-        _ = SettleAsync(task, notifyError, sessionOwner);
-        return task;
+        var owner = sessionOwner;
+        var work = RecoverMissingAsync(task, owner, rpc);
+        operations.Add(work);
+        _ = SettleAsync(work, notifyError, owner);
+        return work;
+    }
+    private async Task RecoverMissingAsync(Task task, SessionRequest? owner, Transport? client)
+    {
+        try { await task; }
+        catch (Exception error) when (Code(error) == "SESSION_NOT_FOUND" && client is not null)
+        {
+            if (IsInactiveOwner(owner) || !ReferenceEquals(client, rpc) || opening is not null) return;
+            rpc = null;
+            await ReconnectAsync();
+        }
     }
     private async Task SettleAsync(Task task, bool notifyError, SessionRequest? owner)
     {
@@ -652,7 +679,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         catch (Exception error)
         {
             string code = Code(error);
-            if (IsInactiveOwner(owner) && IsStaleOrCancelled(code)) return;
+            if (closed || IsInactiveOwner(owner) && (IsStaleOrCancelled(code) || code is "CLOSED" or "DISCONNECTED")) return;
             if (notifyError && !FilmPlaybackError.IsCancelled(code)) OperationFailed?.Invoke(this, code);
         }
         finally { operations.Remove(task); UpdateDebugSnapshot(); }
@@ -784,12 +811,33 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
 
     internal Task PauseAsync() => HasOutput ? SetPausedAsync(!MediaPaused) : Task.CompletedTask;
 
-    internal Task SetPausedAsync(bool paused) { Volatile.Write(ref desiredPlaying, paused ? 0 : 1); media.SetDesiredPaused(paused); return Track(ControlMediaAsync(async input =>
+    private void SetPauseIntent(bool paused)
     {
-        await media.SetPausedAsync(input.OccurrenceId, paused);
-        await FlushProgressLockedAsync();
-        NotifyMedia();
-    })); }
+        if (media.DesiredPaused == paused) return;
+        media.DesiredPaused = paused;
+        Changed(nameof(DesiredPlaying));
+    }
+
+    internal Task SetPausedAsync(bool paused)
+    {
+        pauseCommandSinceDispatch = true;
+        SetPauseIntent(paused);
+        if (!HasOutput)
+        {
+            // The native first frame can be committed before rate/aspect and session publication finish.
+            if (pending is { } starting && media.HasOutput && HoldsNativeScope(starting))
+                return Track(media.SetPausedAsync(starting.OccurrenceId, paused));
+            if (!paused && !IsTransitioning && page is { CanPlay: true } activePage) return PlayAsync(activePage);
+            NotifyMedia();
+            return Task.CompletedTask;
+        }
+        return Track(ControlMediaAsync(async input =>
+        {
+            await media.SetPausedAsync(input.OccurrenceId, paused);
+            await FlushProgressLockedAsync();
+            NotifyMedia();
+        }));
+    }
 
     internal Task SeekAsync(double position)
     {
@@ -988,7 +1036,9 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         playbackRequest = null;
         pendingPublication?.Cancel();
         var request = new Dictionary<string, object?>(input, StringComparer.Ordinal);
-        if (!request.ContainsKey("paused") && media.HasOutput) request["paused"] = media.IsPaused;
+        if (!request.ContainsKey("paused") && (HasOutput || IsTransitioning || pauseCommandSinceDispatch))
+            request["paused"] = media.DesiredPaused;
+        pauseCommandSinceDispatch = false;
         playbackRequest = request;
         notifiedResolveError = "";
         return Track(ResolveAndPlayAsync(targetPage, request, request));
@@ -1046,6 +1096,23 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
     }
 
+    internal FilmComment[] Comments { get; private set; } = [];
+    private async Task ReadCommentsAsync(Input input, Guid id, Transport client, RuntimeConnection captured)
+    {
+        string occurrenceId = input.RuntimeOccurrenceId;
+        try
+        {
+            var result = await client.CallAsync("play.danmaku", new { sessionId = id.ToString(), occurrenceId }, captured.Revoked);
+            if (FilmJson.Text(result, "sessionId") != id.ToString() || FilmJson.Text(result, "occurrenceId") != occurrenceId) return;
+            var rows = await Task.Run(() => FilmComment.Read(result.GetProperty("items")));
+            if (closed || snapshot?.SessionId != id || !ReferenceEquals(input, current) || input.RuntimeOccurrenceId != occurrenceId) return;
+            Comments = rows;
+            PropertyChanged?.Invoke(this, new(nameof(Comments)));
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { DebugLog.Warn(DebugCategories.FilmPlayback, "session", "danmaku.failed", error: error); }
+    }
+
     private void SetCurrentInput(Input? input)
     {
         if (playbackWindow is not null)
@@ -1056,6 +1123,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             if (input?.EntityId is null) _ = Track(videoCache.EndPlaybackAsync());
         }
         current = input;
+        Comments = [];
+        PropertyChanged?.Invoke(this, new(nameof(Comments)));
         if (input?.EntityId is not null) playbackWindow = new CancellationTokenSource();
     }
 
@@ -1084,10 +1153,16 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         processingId = requestId;
         try
         {
-            var (resolution, direct) = await client.ResolvePlayAsync(initialSnapshot.SessionId, request, runtimeOperation.Token);
+            string? pan = request.TryGetValue("pan", out var requested) && requested is JsonElement selected
+                ? selected.GetString() : initialSnapshot.Player.ActivePan is { Length: > 0 } currentPan
+                    ? currentPan : initialSnapshot.Player.Current?.Provider;
+            if (pan is { Length: > 0 }) VerifyPan?.Invoke(pan);
+            var (resolution, direct) = await client.ResolvePlayAsync(initialSnapshot.SessionId, request, capturedConnection.Revoked);
             while (IsActive())
             {
                 RequireResolution(resolution, initialSnapshot.SessionId);
+                if (resolution.SourceInfo.Pan is { Length: > 0 } provider && provider != pan)
+                    VerifyPan?.Invoke(provider);
                 var input = new Input(resolution.OccurrenceId, resolution.CandidateId, resolution.SourceInfo);
                 input.RouteKey = resolution.RouteKey;
                 input.RuntimeIndependent = direct;
@@ -1098,22 +1173,25 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     var cachedCandidates = new List<FilmPlaybackCandidate>(resolution.Candidates.Count);
                     for (int candidateIndex = 0; candidateIndex < resolution.Candidates.Count; candidateIndex++)
                     {
+                        if (!IsActive()) return;
                         var candidate = resolution.Candidates[candidateIndex];
                         var source = new CacheSource(candidate.Address, candidate.Headers, input.RouteKey);
                         FilmVideoIdentity? identity;
-                        try { identity = await TryIdentifyAsync(source, publication.Token, candidateIndex == 0, candidateIndex == 0); }
+                        try { identity = await TryIdentifyAsync(source, capturedConnection.Revoked, candidateIndex == 0, candidateIndex == 0); }
                         catch (HttpRequestException error)
                         {
                             int? failureStatus = videoCache.TakeFailureStatus(input.RouteKey);
                             if (error.StatusCode is not (System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Gone) ||
                                 failureStatus is not int actualStatus || actualStatus is not (401 or 403 or 410)) throw;
+                            if (!IsActive()) return;
                             statusFailover = await client.ResolvePlayAsync(initialSnapshot.SessionId, new Dictionary<string, object?>
                             {
                                 ["mode"] = "smart", ["action"] = "switch", ["failedCandidateId"] = resolution.CandidateId,
                                 ["routeKey"] = input.RouteKey, ["failureStatus"] = actualStatus, ["paused"] = resolution.Paused
-                            }, runtimeOperation.Token);
+                            }, capturedConnection.Revoked);
                             break;
                         }
+                        if (!IsActive()) return;
                         if (identity is null)
                         {
                             cachedCandidates.Add(candidate);
@@ -1128,19 +1206,23 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                                 ["sessionId"] = initialSnapshot.SessionId.ToString(), ["mode"] = "smart", ["action"] = "route.identity",
                                 ["routeKey"] = input.RouteKey, ["entityId"] = identity.EntityId,
                                 ["probeMeta"] = new { contentType = identity.ContentType, totalBytes = identity.TotalBytes, acceptRanges = true }
-                            }, runtimeOperation.Token); }
+                            }, capturedConnection.Revoked); }
                             catch (Exception) when (capturedConnection.Revoked.IsCancellationRequested) { }
                             if (!IsActive()) return;
                             if (current is { EntityId: { Length: > 0 } oldEntity, Started: true } existing &&
                                 oldEntity == identity.EntityId && media.Identity == existing.OccurrenceId)
                             {
-                                await videoCache.HotSwapUpstreamAsync(identity, source, publication.Token);
+                                await videoCache.HotSwapUpstreamAsync(identity, source, capturedConnection.Revoked);
+                                if (!IsActive()) return;
                                 existing.RuntimeOccurrenceId = input.RuntimeOccurrenceId;
                                 existing.CandidateId = input.CandidateId;
                                 existing.SourceInfo = input.SourceInfo;
                                 existing.RouteKey = input.RouteKey;
                                 existing.TotalBytes = identity.TotalBytes;
                                 Apply(resolution.Snapshot);
+                                Comments = [];
+                                Changed(nameof(Comments));
+                                _ = Track(ReadCommentsAsync(existing, initialSnapshot.SessionId, client, capturedConnection), notifyError: false);
                                 return;
                             }
                         }
@@ -1165,13 +1247,14 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     if (current is { Started: true } previous && media.Identity == previous.OccurrenceId &&
                         snapshot?.Player.ShortVideo != true)
                     {
-                        await FlushProgressLockedAsync();
+                        _ = Track(FlushProgressLockedAsync(), notifyError: false);
                         await media.StopAsync(previous.OccurrenceId);
                     }
+                    if (!IsActive()) return;
+                    if (!pauseCommandSinceDispatch) SetPauseIntent(resolution.Paused);
                     pending = input;
                     page?.NotifySessionState();
-                    await media.PlayAsync(input.OccurrenceId, mediaCandidates,
-                        resolution.ResumePosition, resolution.Paused,
+                    await media.PlayAsync(input.OccurrenceId, mediaCandidates, resolution.ResumePosition,
                         input.RuntimeIndependent ? publication.Token : runtimeOperation.Token);
                     if (!media.HasOutput || media.Identity != input.OccurrenceId)
                         throw new FilmPlaybackException(PlaybackError.OpenFailed);
@@ -1186,6 +1269,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     outputReady = true;
                     UpdateVideoWindow(input);
                     Apply(resolution.Snapshot);
+                    _ = Track(ReadCommentsAsync(input, initialSnapshot.SessionId, client, capturedConnection), notifyError: false);
                     if (snapshot?.Player.ShortVideo == true && ReferenceEquals(current, input)) StartShortVideoPrefetch(initialSnapshot.SessionId, input.OccurrenceId);
                 }
                 catch (OperationCanceledException) { throw; }
@@ -1231,6 +1315,12 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         {
             if (!IsActive()) return;
             string code = Code(error);
+            if (code == "SESSION_NOT_FOUND" && ReferenceEquals(client, rpc) && !IsInactiveOwner(owner))
+            {
+                rpc = null;
+                await ReconnectAsync();
+                return;
+            }
             if (FilmPlaybackError.IsCancelled(code)) return;
             if (code is not ("NO_MATCH" or "NO_VIDEO_SOURCES") && (!HasOutput || code is "STALE_SESSION" or "CLOSED"))
                 SetExecutionError(code);

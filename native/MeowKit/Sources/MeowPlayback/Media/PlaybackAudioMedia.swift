@@ -39,8 +39,14 @@ final class PlaybackAudioMedia {
                     Task { @MainActor [weak self] in self?.report(error) }
                 }
                 if let source = resource.byteSource {
-                    inputRoute = "byteSource"
-                    input = PlaybackAudioInput(source: source)
+                    do {
+                        _ = try await source.information()
+                        inputRoute = "byteSource"
+                        input = PlaybackAudioInput(source: source)
+                    } catch PlaybackByteSourceDisposition.streamDirectly {
+                        inputRoute = "http"
+                        input = PlaybackHTTPStreamInput(plan: plan)
+                    }
                 } else if plan.route == .local {
                     inputRoute = "local"
                     let url = plan.url

@@ -175,7 +175,7 @@ public final class ArtworkImages {
             return ByteResult(
                 data: data,
                 expiresAt: nil,
-                cacheInMemory: cacheable,
+                cacheInMemory: true,
                 image: decoded,
                 decodedPixelSize: validationMaxPixelSize
             )

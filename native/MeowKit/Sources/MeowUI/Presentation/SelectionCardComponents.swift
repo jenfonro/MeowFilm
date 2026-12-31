@@ -75,9 +75,6 @@ public final class SelectionCardTableCell: UITableViewCell, PageThemeable {
             accentBar.bottomAnchor.constraint(equalTo: card.bottomAnchor),
             accentBar.widthAnchor.constraint(equalToConstant: 3),
 
-            badge.widthAnchor.constraint(equalToConstant: 26),
-            badge.heightAnchor.constraint(equalToConstant: 26),
-
             rowStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
             rowStack.trailingAnchor.constraint(equalTo: checkView.leadingAnchor, constant: -10),
             rowStack.topAnchor.constraint(greaterThanOrEqualTo: card.topAnchor, constant: 8),
@@ -103,7 +100,7 @@ public final class SelectionCardTableCell: UITableViewCell, PageThemeable {
         titleLabel.text = nil
         detailLabel.text = nil
         detailLabel.isHidden = false
-        badge.text = nil
+        badge.configure(text: nil, logoName: nil)
         isRowSelected = false
         isRowDimmed = false
         applyAppearance()
@@ -113,6 +110,7 @@ public final class SelectionCardTableCell: UITableViewCell, PageThemeable {
         title: String,
         detail: String,
         leadingBadgeText: String? = nil,
+        leadingLogo: String? = nil,
         selected: Bool,
         dimmed: Bool = false,
         theme: PageTheme
@@ -123,8 +121,7 @@ public final class SelectionCardTableCell: UITableViewCell, PageThemeable {
         titleLabel.text = title
         detailLabel.text = detail
         detailLabel.isHidden = detail.isEmpty
-        badge.text = leadingBadgeText ?? ""
-        badge.applyTheme(theme)
+        badge.configure(text: leadingBadgeText, logoName: leadingLogo)
         applyAppearance()
     }
 

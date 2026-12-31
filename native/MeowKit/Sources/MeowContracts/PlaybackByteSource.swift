@@ -18,6 +18,10 @@ public struct PlaybackCacheProgress: Equatable, Sendable {
 /// A single immutable representation with a growing, contiguous local prefix.
 /// Reads wait for their bytes; cancelling a read never changes the producer.
 /// Retiring the consumer unblocks its reads and releases its selection lifetime.
+public enum PlaybackByteSourceDisposition: Error {
+    case streamDirectly
+}
+
 public protocol PlaybackByteSource: AnyObject, Sendable {
     var id: UUID { get }
     var progress: PlaybackCacheProgress { get }

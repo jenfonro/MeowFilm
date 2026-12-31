@@ -136,10 +136,12 @@ def validate_value_tree(target_name: str, name: str, ddl: str, col_rows: list[tu
             allowed = re.search(rf"\b{re.escape(col)}\s+IN\s*\(\s*('(?:[^']|'')*'|\d+)", ddl, re.I)
             if allowed:
                 root[col] = probe.execute(f"SELECT {allowed.group(1)}").fetchone()[0]
+        kind_column = "value_kind" if "kind" in prefix_cols else "kind"
         root.update(node_id=0, parent_id=None, prop_key=None, item_index=None,
-                    kind="object", bool_value=None, int_value=None, real_value=None, text_value=None)
+                    bool_value=None, int_value=None, real_value=None, text_value=None)
+        root[kind_column] = "object"
         prop_key = "key".encode("utf-16le") if col_types["prop_key"] == "BLOB" else "key"
-        child = dict(root, node_id=1, parent_id=0, prop_key=prop_key, kind="null")
+        child = dict(root, node_id=1, parent_id=0, prop_key=prop_key, **{kind_column: "null"})
 
         def insert(row: dict) -> None:
             columns = ", ".join(f'"{col}"' for col in row)
@@ -187,7 +189,7 @@ def validate_value_tree(target_name: str, name: str, ddl: str, col_rows: list[tu
                       "text": ("text_value", b"ok" if col_types["text_value"] in ("BLOB", "ANY") else "ok"),
                       "number_text": ("text_value", "1")}
             for kind in ("null", "object", "array", *values):
-                valid = dict(child, kind=kind)
+                valid = dict(child, **{kind_column: kind})
                 if kind in values:
                     col, value = values[kind]
                     valid[col] = value

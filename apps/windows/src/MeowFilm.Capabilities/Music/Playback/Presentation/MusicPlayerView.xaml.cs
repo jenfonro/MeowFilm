@@ -254,11 +254,8 @@ public partial class MusicPlayerView : UserControl
         {
             var retiring = flyoutRetired; CloseFlyout(); await retiring;
             if (!IsLoaded || Playback.CurrentSong is null) return;
-            string track = Playback.PlaybackPresentationKey;
-            var candidates = await Lyrics.GetCandidatesAsync();
-            if (!IsLoaded || track != Playback.PlaybackPresentationKey || candidates.Count == 0) return;
             lyricsHost = host;
-            lyricsPicker = new(candidates, Lyrics, () => lyricsHost?.RequestClose());
+            lyricsPicker = new(Lyrics, () => lyricsHost?.RequestClose());
             host.Show(this, lyricsPicker, () => { lyricsHost = null; lyricsPicker = null; menuInput?.Closed(MoreButton); });
         }
         finally { openingOverlay = false; }

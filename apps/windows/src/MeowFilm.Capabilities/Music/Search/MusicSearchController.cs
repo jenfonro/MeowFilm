@@ -84,14 +84,15 @@ public sealed class MusicSearchController : MusicContentController
         MusicRules.Require(word.Length > 0 && tab is "overview" or "songs" or "playlists");
         bool changed = ActiveQuery != word;
         ActiveQuery = word; ActiveTab = tab; Activate(); ClearStatus();
-        foreach (var (kind, id) in sessionIds.ToArray())
+        foreach (var (kind, id) in sessionIds)
+        {
             if (changed) _ = coordinator.CancelAsync(id);
+            else if (tab != "overview" && tab != kind) coordinator.Pause(id);
+        }
         if (changed)
         {
             scrollOffsets.Clear();
-            sessionIds.Clear(); snapshots.Clear();
-            MusicSongRowReconciler.Reconcile(SearchSongsSource, []);
-            ReconcileSections(OverviewSections, []); ReconcileSections(PlaylistSections, []);
+            ClearResults();
         }
         NotifyAll();
         await LoadKindsAsync(word, tab, false);
@@ -107,16 +108,17 @@ public sealed class MusicSearchController : MusicContentController
                 var session = await accounts.AcquireAsync(platform);
                 return platform + ":" + (session is null ? "public" : session.Scope + "/" + session.UserId);
             }));
-            string capturedSignature = JsonSerializer.Serialize(policy) + "/" + string.Join("|", identities);
+            string scope = NativeSearchCache.Fingerprint(identities);
+            string capturedSignature = NativeSearchCache.Fingerprint(policy) + "/" + scope;
             if (!IsActive || ActiveQuery != query || ActiveTab != tab) return;
             signature = capturedSignature;
             var kinds = tab == "overview" ? new[] { "songs", "playlists" } : new[] { tab };
-            await Task.WhenAll(kinds.Select(kind => StartKindAsync(query, kind, capturedSignature,
+            await Task.WhenAll(kinds.Select(kind => StartKindAsync(query, kind, capturedSignature, scope,
                 kind == "songs" ? policy.Songs : policy.Playlists, refresh)));
         }
         finally { loadingKinds--; ReconcileResultSections(); NotifyAll(); }
     }
-    private Task StartKindAsync(string query, string kind, string capturedSignature, MusicSearchKindRecord policy, bool refresh)
+    private Task StartKindAsync(string query, string kind, string capturedSignature, string scope, MusicSearchKindRecord policy, bool refresh)
     {
         string key = query + "\0" + kind + "\0" + capturedSignature;
         if (starts.TryGetValue(key, out var pending)) return pending;
@@ -127,8 +129,8 @@ public sealed class MusicSearchController : MusicContentController
             try
             {
                 if (!IsActive || ActiveQuery != query || signature != capturedSignature || ActiveTab != "overview" && ActiveTab != kind) return;
-                var value = await coordinator.StartAdmittedAsync(query, kind, policy.Enabled, (int)policy.Pages,
-                    (int)policy.Concurrency, (int)policy.CacheMinutes, refresh, CancellationToken.None, capturedSignature);
+                var value = await coordinator.StartAdmittedAsync(query, kind, policy.Order.Where(policy.Enabled.Contains).Union(policy.Enabled).ToArray(), (int)policy.Pages,
+                    (int)policy.Concurrency, (int)policy.CacheMinutes, refresh, CancellationToken.None, NativeSearchCache.Fingerprint(policy), scope);
                 if (ActiveQuery != query || signature != capturedSignature) return;
                 sessionIds[kind] = value.Id;
                 starts.Remove(key);
@@ -140,8 +142,8 @@ public sealed class MusicSearchController : MusicContentController
     private void SearchChanged(MusicSearchSnapshot value) => _ = Dispatcher.EnqueueAsync(() => Accept(value));
     private void Accept(MusicSearchSnapshot value)
     {
-        if (value.Keyword != ActiveQuery || sessionIds.GetValueOrDefault(value.Kind) != value.Id) return;
-        if (snapshots.TryGetValue(value.Kind, out var previous) && previous.Revision > value.Revision) return;
+        if (!IsActive || value.Keyword != ActiveQuery || sessionIds.GetValueOrDefault(value.Kind) != value.Id) return;
+        if (snapshots.TryGetValue(value.Kind, out var previous) && (previous.Id == value.Id ? previous.Revision > value.Revision : value.Loading && value.ItemCount == 0)) return;
         snapshots[value.Kind] = value;
         if (value.Kind == "songs") MusicSongRowReconciler.Reconcile(SearchSongsSource, value.Songs.Select(song => SongRow.FromRecord(song)).ToArray());
         ReconcileResultSections();
@@ -150,12 +152,21 @@ public sealed class MusicSearchController : MusicContentController
             ReportUiError(new MusicOperationException(value.Code));
         NotifyAll();
     }
+    private void ClearResults()
+    {
+        sessionIds.Clear(); snapshots.Clear(); cards.Clear(); reportedErrors.Clear();
+        MusicSongRowReconciler.Reconcile(SearchSongsSource, []);
+        ReconcileSections(OverviewSections, []); ReconcileSections(PlaylistSections, []);
+    }
     private void ReconcileResultSections()
     {
-        var songs = snapshots.GetValueOrDefault("songs")?.Songs.Select(MusicCatalogDto.SongCard).Select(Retain).ToArray() ?? [];
-        var playlists = snapshots.GetValueOrDefault("playlists")?.Playlists.Select(MusicCatalogDto.Collection).Select(Retain).ToArray() ?? [];
         var songSnapshot = snapshots.GetValueOrDefault("songs");
         var playlistSnapshot = snapshots.GetValueOrDefault("playlists");
+        var songs = songSnapshot?.Songs.Select(MusicCatalogDto.SongCard).Select(Retain).ToArray() ?? [];
+        var playlists = playlistSnapshot?.Playlists.Select(MusicCatalogDto.Collection).Select(Retain).ToArray() ?? [];
+        var activeKeys = songs.Concat(playlists).Select(card => card.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in cards.Keys.Where(key => !activeKeys.Contains(key)).ToArray()) cards.Remove(key);
+        reportedErrors.RemoveWhere(error => !sessionIds.ContainsValue(error.Session));
         ReconcileSections(OverviewSections, [new("单曲", songs.Take(5).ToArray(), "search-songs", Layout: "song-columns", IsLoading: SearchSongsLoading,
                 ShowMore: songs.Length > 5 || songSnapshot?.More == true),
             new("歌单", playlists.Take(5).ToArray(), "search-playlists", Layout: "playlist-rail", IsLoading: SearchPlaylistsLoading,
@@ -176,6 +187,9 @@ public sealed class MusicSearchController : MusicContentController
         MusicPlayContextRecord.Empty with { SourceType = "search", SearchKeyword = ActiveQuery },
         new(ActiveQuery, ActiveQuery, "search", ""), searchDirect: true);
     public Task PlaySongAsync(SongRow song) => TrackAsync(() => PlaySongCoreAsync(song));
+    public Task AppendLoadedSongsAsync() => SearchSongsSource.Count == 0 ? Task.CompletedTask :
+        TrackAsync(() => actions.AppendAsync(SearchSongsSource.Select(song => song.Record).ToArray(),
+            MusicPlayContextRecord.Empty with { SourceType = "search", SearchKeyword = ActiveQuery }, next: false));
     public Task AppendSongAsync(SongRow song) => TrackAsync(() => actions.AppendAsync([song.Record],
         MusicPlayContextRecord.Empty with { SourceType = "search", SearchKeyword = ActiveQuery }));
     public Task OpenCardAsync(MusicCatalogCard card) => card.Song is { } song
@@ -187,11 +201,14 @@ public sealed class MusicSearchController : MusicContentController
     private void PolicyChanged(MusicSearchPolicyRecord policy) => _ = Dispatcher.EnqueueAsync(async () =>
     { if (IsActive && ActiveQuery.Length > 0) await RefreshAsync(); });
     private void AccountChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
-    { coordinator.Invalidate(platform); sessionIds.Clear(); snapshots.Clear(); cards.Clear(); MusicSongRowReconciler.Reconcile(SearchSongsSource, []); ReconcileSections(OverviewSections, []); ReconcileSections(PlaylistSections, []); if (IsActive && ActiveQuery.Length > 0) await RefreshAsync(); });
+    {
+        coordinator.Invalidate(platform);
+        ClearResults();
+        if (IsActive && ActiveQuery.Length > 0) await RefreshAsync();
+    });
     public override void Deactivate()
     {
-        foreach (var id in sessionIds.Values.ToArray()) _ = coordinator.CancelAsync(id);
-        sessionIds.Clear();
+        foreach (var id in sessionIds.Values) coordinator.Pause(id);
         base.Deactivate();
     }
     public override async ValueTask DisposeAsync()

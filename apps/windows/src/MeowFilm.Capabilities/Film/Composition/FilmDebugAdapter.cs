@@ -310,10 +310,12 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         return new
         {
             shortVideo = page?.ShortVideo ?? false,
+            defaultRate = filmPlayback.PlayerSettings.DefaultRate, danmaku = filmPlayback.PlayerSettings.Current,
+            danmakuCount = filmPlayback.Comments.Length, canLoadMoreEpisodes = page?.CanLoadMoreEpisodes,
             activePanel = playerView.DebugActivePlayerPanel,
             controlsVisible = playerView.DebugControlsVisible,
             activeWindow = (playerView.IsPipActive || playerView.IsFullscreenActive) ? "film-player" : "main",
-            panelOptions = new { pan = (page?.PlayerPanOptions ?? []).Select(o => o.Label).ToArray(), quality = (page?.PlayerQualityOptions ?? []).Select(o => o.Label).ToArray(), rate = new[] { "0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×", "3×" } },
+            panelOptions = new { pan = (page?.PlayerPanOptions ?? []).Select(o => o.Label).ToArray(), quality = (page?.PlayerQualityOptions ?? []).Select(o => o.Label).ToArray(), rate = new[] { "0.75×", "1×", "1.25×", "1.5×", "2×", "2.5×", "3×" } },
             state,
             stage = page?.CurrentStage,
             engine = "libmpv",
@@ -422,20 +424,20 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             }
             case "panel":
                 string panel = Text("panel");
-                if (panel is not ("settings" or "pan" or "quality" or "rate" or "none")) throw DebugApiException.InvalidArgument($"Unknown player panel '{panel}'.");
+                if (panel is not ("settings" or "danmaku" or "pan" or "quality" or "rate" or "none")) throw DebugApiException.InvalidArgument($"Unknown player panel '{panel}'.");
                 try { view.DebugSetPlayerPanel(panel, DebugParams.GetBool(parameters, "open")); }
                 catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
                 break;
             case "play":
+                if (!session.HasOutput && session.Playback is not { CanPlay: true })
+                    throw DebugApiException.InvalidState("No active film output or playable film page.");
+                await session.SetDesiredPlayingAsync(true);
+                break;
             case "toggle":
-                if (session.HasOutput) await session.SetPausedAsync(command == "toggle" && session.IsPlaying);
-                else if (command == "toggle") await session.SetDesiredPlayingAsync(true);
-                else if (session.Playback is { CanPlay: true } playable) { await session.SetDesiredPlayingAsync(true); await session.PlayAsync(playable); }
-                else throw DebugApiException.InvalidState("No active film output or playable film page.");
+                await session.TogglePlaybackAsync();
                 break;
             case "pause":
-                if (session.HasOutput) await session.SetPausedAsync(true);
-                else await session.SetDesiredPlayingAsync(false);
+                await session.SetDesiredPlayingAsync(false);
                 break;
             case "stop":
                 if (session.HasSession || session.HasOutput) await session.StopPlaybackAsync();
@@ -555,6 +557,21 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         var key = (DebugParams.GetString(parameters, "key") ?? "").Trim().ToLowerInvariant();
         if (parameters is not { ValueKind: JsonValueKind.Object } obj || !obj.TryGetProperty("value", out var val))
             throw DebugApiException.InvalidArgument("Missing 'value'.");
+        var store = capability.PlaybackSession.PlayerSettings;
+        if (key == "defaultrate" && val.ValueKind == JsonValueKind.Number && FilmDanmakuSettingsStore.Rates.Contains(val.GetDouble()))
+        {
+            await store.SaveDefaultAsync(val.GetDouble());
+            return new { saved = true, domain = "film", key, value = store.DefaultRate };
+        }
+        if (key.StartsWith("danmaku.", StringComparison.Ordinal))
+        {
+            var field = new[] { "enabled", "displayArea", "opacity", "fontScale", "blockFixed", "blockScroll", "blockColor", "blockAdvanced", "blockRepeatCount" }
+                .SingleOrDefault(name => key.Equals("danmaku." + name, StringComparison.OrdinalIgnoreCase));
+            if (field is null) throw DebugApiException.InvalidArgument("Unknown danmaku setting.");
+            var result = await store.ImportAsync(JsonSerializer.SerializeToElement(new Dictionary<string, JsonElement> { [field] = val }));
+            if (result.Unadopted > 0) throw DebugApiException.InvalidArgument("Invalid danmaku setting.");
+            return new { saved = true, domain = "film", key, value = store.Current };
+        }
         if (key.StartsWith("paninterception.", StringComparison.Ordinal) || key.StartsWith("pan.", StringComparison.Ordinal))
         {
             var provider = key[(key.IndexOf('.') + 1)..];

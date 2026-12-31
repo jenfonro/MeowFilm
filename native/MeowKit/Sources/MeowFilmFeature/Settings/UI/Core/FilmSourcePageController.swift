@@ -63,7 +63,7 @@ final class FilmSourcePageState {
                 if self?.snapshot == nil { try await service.initialize() }
             } catch {
                 guard !Task.isCancelled, let self, let host = self.host, host.isPageActive else { return }
-                host.enqueueError(error.localizedDescription)
+                if !PageViewController.isCancellationError(error) { host.enqueueError(error.localizedDescription) }
                 return
             }
             for await snapshot in await service.snapshots() {
@@ -112,7 +112,7 @@ final class FilmSourcePageState {
             } catch {
                 snapshot = await service.snapshot
                 busy = false; self.busyRowID = nil; onRender()
-                host?.enqueueError(error.localizedDescription)
+                if !PageViewController.isCancellationError(error) { host?.enqueueError(error.localizedDescription) }
             }
         }
     }
@@ -149,7 +149,7 @@ final class FilmSourcePageState {
                 self.stopBatchRequested = false
                 self.onRender()
                 if self.host?.isPageActive == true {
-                    self.host?.enqueueError(error.localizedDescription)
+                    if !PageViewController.isCancellationError(error) { self.host?.enqueueError(error.localizedDescription) }
                 }
             }
         }

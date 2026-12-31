@@ -208,7 +208,7 @@ final class MusicSearchDiscoveryModel: ObservableObject {
             } catch {
                 guard let self, !self.closed, self.access == access, self.accounts.snapshots == access, self.discoveryTask == work else { return }
                 let failure = MusicServiceError.sanitized(error)
-                for component in components { self.componentFailures[component] = failure }
+                if !failure.isCancellationError { for component in components { self.componentFailures[component] = failure } }
             }
         }
         discoveryTask = work
@@ -242,7 +242,7 @@ final class MusicSearchDiscoveryModel: ObservableObject {
                 self.observeSongs()
             } catch {
                 guard let self, !self.closed, self.access == access, self.accounts.snapshots == access, self.memberTask == work else { return }
-                self.chartContent[chart.id] = .failed(MusicServiceError.sanitized(error))
+                if let failure = MusicServiceError.notification(error) { self.chartContent[chart.id] = .failed(failure) }
             }
         }
         memberTask = work

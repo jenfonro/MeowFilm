@@ -5,7 +5,7 @@ import MeowMusicPlatform
 import MeowUI
 
 @MainActor
-final class MusicLyricsPickerViewController: FloatingCardDialogController, UITableViewDelegate {
+final class MusicLyricsPickerViewController: FloatingCardDialogController, UITableViewDelegate, UISearchBarDelegate {
     override var usesCompactHeader: Bool { true }
     override var showsHeaderDivider: Bool { false }
     override var usesCustomBodyContainer: Bool { true }
@@ -17,6 +17,8 @@ final class MusicLyricsPickerViewController: FloatingCardDialogController, UITab
     private let accounts: [MusicAccountPlatform: MusicAccountSnapshot]
     private let access = MusicQueueAuthorization()
     private var observations: Set<AnyCancellable> = []
+    private let searchBar = UISearchBar()
+    private var lookup = MusicQueueAuthorization()
     private let currentTitle = UILabel()
     private let currentCard = SelectionCardTableCell(style: .default, reuseIdentifier: nil)
     private let status = UILabel()
@@ -49,12 +51,18 @@ final class MusicLyricsPickerViewController: FloatingCardDialogController, UITab
         table.delegate = self
         table.rowHeight = 64
         table.register(SelectionCardTableCell.self, forCellReuseIdentifier: SelectionCardTableCell.reuseIdentifier)
-        for item in [currentTitle, currentCard, table] as [UIView] {
+        searchBar.searchBarStyle = .minimal
+        searchBar.placeholder = "搜索歌词"
+        searchBar.delegate = self
+        for item in [searchBar, currentTitle, currentCard, table] as [UIView] {
             item.translatesAutoresizingMaskIntoConstraints = false
             bodyContainer.addSubview(item)
         }
         NSLayoutConstraint.activate([
-            currentTitle.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+            searchBar.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+            searchBar.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 8),
+            searchBar.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -8),
+            currentTitle.topAnchor.constraint(equalTo: searchBar.bottomAnchor),
             currentTitle.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 16),
             currentCard.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
             currentCard.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
@@ -81,14 +89,30 @@ final class MusicLyricsPickerViewController: FloatingCardDialogController, UITab
             .sink { [weak self] _ in self?.render() }.store(in: &observations)
         applyTheme()
         render()
+        load(nil)
+    }
+
+    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+        searchBar.resignFirstResponder()
+        let text = (searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        load(text.isEmpty ? nil : text)
+    }
+
+    private func load(_ query: String?) {
+        lookup.revoke()
+        let request = MusicQueueAuthorization()
+        lookup = request
+        status.text = "加载中"
         runDialogTask(key: "candidates", onError: { [weak self] error in
             guard let self, self.admitted else { return }
+            guard request.isActive, !MusicServiceError.sanitized(error).isCancellationError else { return }
             self.status.text = "暂无歌词"
-            self.enqueueError(MusicServiceError.sanitized(error).localizedDescription)
+            if let failure = MusicServiceError.notification(error) { self.enqueueError(failure.localizedDescription) }
         }) { [weak self] in
             guard let self, self.admitted else { return }
-            let values = try await self.presentation.metadata.lyricCandidates(access: self.access)
+            let values = try await self.presentation.metadata.lyricCandidates(query: query, access: request)
             guard self.admitted else { return }
+            guard request.isActive else { return }
             self.status.text = values.isEmpty ? "暂无歌词" : nil
             self.candidates = values
             self.render()
@@ -106,14 +130,20 @@ final class MusicLyricsPickerViewController: FloatingCardDialogController, UITab
 
     override func dialogWillClose() {
         access.revoke()
+        lookup.revoke()
         observations.removeAll()
     }
 
     private func configure(_ cell: SelectionCardTableCell, row: Row) {
         let mode = row.result.hasKaraoke ? "逐字" : "逐行"
-        let translated = row.result.lines.contains { !$0.translation.isEmpty }
-        cell.configure(title: row.result.providerLabel, detail: translated ? mode + " · 翻译" : mode,
-                       leadingBadgeText: mode, selected: row.selected, theme: theme)
+        var tags = [mode]
+        if row.result.lines.contains(where: { !$0.translation.isEmpty }) { tags.append("翻译") }
+        if row.result.lines.contains(where: { !$0.romanization.isEmpty }) { tags.append("音译") }
+        let logo = MusicPlatformID.allCases.first {
+            row.result.sourceKey.hasPrefix("[\"" + $0.rawValue + "\",")
+        }?.settingsLogoName
+        cell.configure(title: row.result.providerLabel, detail: tags.joined(separator: " · "),
+                       leadingBadgeText: mode, leadingLogo: logo, selected: row.selected, theme: theme)
     }
 
     private func render() {
@@ -126,7 +156,7 @@ final class MusicLyricsPickerViewController: FloatingCardDialogController, UITab
         }
         let rows = candidates.map { Row(result: $0, selected: $0.sourceKey == current?.sourceKey) }
         let update = projection.update(section: 0, items: rows, id: { $0.result.sourceKey },
-                                       isChanged: { $0.selected != $1.selected })
+                                       isChanged: { $0.selected != $1.selected || $0.result.lines != $1.result.lines || $0.result.providerLabel != $1.result.providerLabel })
         dataSource.applyIfNeeded(update)
     }
 
@@ -144,7 +174,7 @@ final class MusicLyricsPickerViewController: FloatingCardDialogController, UITab
               let id = dataSource.itemIdentifier(for: indexPath), let row = projection[id] else { return }
         runDialogTask(key: "select", onError: { [weak self] error in
             guard let self, self.admitted else { return }
-            self.enqueueError(MusicServiceError.sanitized(error).localizedDescription)
+            if let failure = MusicServiceError.notification(error) { self.enqueueError(failure.localizedDescription) }
         }) { [weak self] in
             guard let self, self.admitted else { return }
             try await self.presentation.metadata.persistLyricsSelection(row.result, access: self.access)

@@ -528,7 +528,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                     guard !Task.isCancelled, self.navigation.topViewController === page else { return }
                 }
             } catch {
-                guard !(error is CancellationError), !Task.isCancelled else { return }
+                guard !PageViewController.isCancellationError(error), !Task.isCancelled else { return }
                 (page as? PageViewController)?.enqueueError(error.localizedDescription)
             }
         }
@@ -669,7 +669,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
                 return MeowfilmLibraryViewController(
                     pageFactories: tabFactories,
                     trailingButtonsProvider: { tab, child, host in
-                        guard tab == .music, let musicLib = child as? MusicLibraryViewController else { return [] }
+                        guard tab == .music, let musicLib = child as? any MusicLibraryHeaderProviding else { return [] }
                         return musicLib.makeHeaderTrailingButtons(host: host)
                     },
                     onOpenSettings: { [weak self] in self?.showSettings() },

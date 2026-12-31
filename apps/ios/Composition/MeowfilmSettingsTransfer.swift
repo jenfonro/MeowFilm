@@ -228,7 +228,8 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             "ios": ["musicAppearanceExtras": appearance.extras, "musicSearchPlaylists": search.searchPlaylists,
                 "filmPlayer": assembly.playerPreferences.exportTransferFields(),
                 "novelExtras": try await resources.novelLibrary.exportIOSNovelExtras()],
-            "film": ["tmdb": try await resources.filmMetadata.exportTransferFields(),
+            "film": ["danmaku": assembly.playerPreferences.danmaku.exportTransferFields(),
+                "tmdb": try await resources.filmMetadata.exportTransferFields(),
                 "douban": try await resources.filmDoubanSettings.exportTransferFields(),
                 "preferences": try await resources.filmSettings.exportPreferencesTransferFields(),
                 "rules": try await resources.filmRules.exportTransferFields(), "cat": sources.cat,
@@ -260,7 +261,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         malformed(root.fields("general"), objects: ["musicAppearance", "playbackVolumes"], arrays: [], strings: ["musicCatalogSource"], domain: "general")
         malformed(root.fields("ios"), objects: ["musicAppearanceExtras", "filmPlayer", "novelExtras"], arrays: [], booleans: ["musicSearchPlaylists"], domain: "ios")
         malformed(root.fields("pan"), objects: ["accounts"], arrays: [], domain: "pan")
-        malformed(root.fields("film"), objects: ["tmdb", "douban", "preferences", "rules"], arrays: [], domain: "film")
+        malformed(root.fields("film"), objects: ["danmaku", "tmdb", "douban", "preferences", "rules"], arrays: [], domain: "film")
         malformed(root.fields("music"), objects: ["playback", "online", "search", "feedback", "sync"], arrays: [], domain: "music")
         malformed(root.fields("novel"), objects: ["reading"], arrays: ["sources", "cookies"], domain: "novel")
 
@@ -333,6 +334,9 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 if result.touched { touchedDomains.insert("film") }
             }
             if let film = root.fields("film") {
+                if let fields = film.fields("danmaku") {
+                    groups.append(try await assembly.playerPreferences.danmaku.importTransferFields(fields))
+                }
                 if let fields = film.fields("tmdb") {
                     let result = try await resources.filmMetadata.importTransferFields(fields)
                     groups.append(result)

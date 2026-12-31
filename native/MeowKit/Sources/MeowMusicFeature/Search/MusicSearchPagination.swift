@@ -25,7 +25,7 @@ enum MusicSearchPagination {
     static func read<Value: Sendable>(platform: MusicPlatformID, start: Int,
         pages: Int, concurrency: Int,
         load: @escaping @MainActor @Sendable (MusicSearchPagination.Request) async throws -> Value,
-        accept: @escaping @MainActor (MusicSearchPagination.Request, Value) throws -> Int?) async throws {
+        accept: @escaping @MainActor (MusicSearchPagination.Request, Value) async throws -> Int?) async throws {
         guard start > 0, pages >= 0, concurrency >= 1 else { throw MusicServiceError.invalidRequest }
         let size = MusicSearchPagination.pageSize(platform)
         var nextToStart = start, started = 0, inFlight = 0, exhausted = false
@@ -58,7 +58,7 @@ enum MusicSearchPagination {
                         halted = true
                     case .success(let value):
                         do {
-                            let cursor = try accept(request, value)
+                            let cursor = try await accept(request, value)
                             accepted += 1
                             if cursor == request.nextPage {
                                 let (next, overflow) = nextToAccept.addingReportingOverflow(1)

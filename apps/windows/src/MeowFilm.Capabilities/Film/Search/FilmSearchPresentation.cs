@@ -101,7 +101,7 @@ internal sealed class FilmSearchPreparedSnapshot
     internal FilmSearchPreparedSnapshot(FilmSearchSession session, JsonElement snapshot, FilmSearchDisplay? previous, bool readDisplay = true)
     {
         Snapshot = snapshot;
-        (Id, Query) = ReadIdentity(snapshot);
+        (Id, QueryKey) = ReadIdentity(snapshot);
         Sequence = snapshot.GetProperty("sequence").GetInt64();
         Invalidated = FilmJson.Bool(snapshot, "invalidated");
         if (Invalidated) return;
@@ -119,7 +119,7 @@ internal sealed class FilmSearchPreparedSnapshot
 
     internal JsonElement Snapshot { get; }
     internal string Id { get; }
-    internal string Query { get; }
+    internal string QueryKey { get; }
     internal long Sequence { get; }
     internal bool Invalidated { get; }
     internal int Round { get; }
@@ -133,11 +133,11 @@ internal sealed class FilmSearchPreparedSnapshot
     internal FilmSearchChannelState MetadataState { get; }
     internal FilmSearchDisplay? Display { get; }
 
-    internal static (string Id, string Query) ReadIdentity(JsonElement snapshot)
+    internal static (string Id, string QueryKey) ReadIdentity(JsonElement snapshot)
     {
         string id = FilmJson.RequiredText(snapshot, "sessionId");
         if (!Guid.TryParse(id, out _)) throw new FilmPlaybackException("INVALID_RESPONSE");
-        return (id, FilmSearchJson.Text(snapshot, "query"));
+        return (id, FilmJson.RequiredText(snapshot, "queryKey"));
     }
 
     private static FilmSearchChannelState State(string state) => state switch

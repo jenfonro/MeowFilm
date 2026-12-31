@@ -32,10 +32,14 @@ internal sealed class MusicLyricsCache(IStorageDatabase cacheDatabase) : IAsyncD
             double.IsFinite(word.DurationSec) && word.DurationSec >= 0 &&
             (word.OffsetSec is null || double.IsFinite(word.OffsetSec.Value))));
 
-    internal Task SaveAsync(string songId, string sourceKey, string providerLabel, IReadOnlyList<CachedLyricLine> lines,
+    internal Task SaveAsync(string songId, string sourceKey, string providerLabel, IReadOnlyList<CachedLyricLine> lines, bool manual,
         CancellationToken token = default) => cacheDatabase.WriteAsync(db =>
         {
             RequireOpen();
+            if (!manual && db.Query("""
+                SELECT 1 FROM cached_music_lyrics WHERE song_id=$id AND source_key LIKE 'manual:%'
+                AND (updated_at_ms > $expired OR EXISTS (SELECT 1 FROM windows_music_audio_files WHERE info_song_id=$id))
+                """, r => r.GetInt32(0), ("$id", songId), ("$expired", Now - Ttl)).Count != 0) return false;
             long bytes = EstimateBytes(sourceKey, providerLabel, lines);
             if (bytes > MaximumSingleLyricBytes) throw new StorageException(StorageError.Limit);
             LyricsCacheStore.SaveRecord(db, songId, new(sourceKey, providerLabel, Now, bytes, lines));
@@ -44,6 +48,14 @@ internal sealed class MusicLyricsCache(IStorageDatabase cacheDatabase) : IAsyncD
                 WHERE updated_at_ms<=$expired
                   AND NOT EXISTS (SELECT 1 FROM windows_music_audio_files a WHERE a.info_song_id=cached_music_lyrics.song_id)
                 """, ("$expired", Now - Ttl));
+            db.Execute("""
+                DELETE FROM cached_music_lyrics WHERE song_id IN (
+                    SELECT song_id FROM (
+                        SELECT song_id, row_number() OVER recent AS n, sum(stored_bytes) OVER recent AS bytes
+                        FROM cached_music_lyrics WINDOW recent AS (ORDER BY updated_at_ms DESC, song_id)
+                    ) WHERE n > 1024 OR bytes > 33554432
+                )
+                """);
             return true;
         }, token);
 

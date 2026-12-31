@@ -46,7 +46,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     // The page owns the action lifetime; this identifies its originating control.
     var playbackOrigin: PlaybackOrigin?
     var pendingOrigin: UUID?
-    var pendingPlaylistFetch: Task<[MusicSong], Error>?
     var showsSectionPlayback: Bool {
         guard let request = page?.request else { return false }
         switch request {
@@ -187,7 +186,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             observeDistinct(page.$actionError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
             observeDistinct(page.$filters.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
             observeDistinct(page.$selectedFilter.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderState() }
-            observeDistinct(page.$previewResetRevision.eraseToAnyPublisher()) { [weak self] _ in self?.resetFMPreviews() }
+            observe(page.previewReset.eraseToAnyPublisher()) { [weak self] _ in self?.resetFMPreviews() }
         }
         observeDistinct(queue.$queueState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.updateVisiblePlaybackState()
@@ -575,7 +574,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     }
 
     func showActionErrorIfNeeded() {
-        guard let page, let error = page.actionError, let id = page.actionErrorID else { return }
+        guard let page, let error = page.actionError, !error.isCancellationError, let id = page.actionErrorID else { return }
         enqueueError(error.message(operation: page.actionOperation, platform: page.requestPlatform?.title ?? page.displayedHomeSource?.selected.title, diagnosticID: page.actionDiagnosticID), acknowledged: { [weak page] in
             page?.dismissActionError(id: id)
         })
@@ -584,7 +583,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     func showReadErrorIfNeeded() {
         let section = sections.first { $0.error != nil }
         let error = page?.error ?? section?.error
-        guard let error, let page else {
+        guard let error, !error.isCancellationError, let page else {
             clearErrorSource("read")
             return
         }
@@ -694,8 +693,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         guard let page else { return }
         let origin = PlaybackOrigin(page: page.actionPageID, section: section.id, item: item, preview: selected?.ref)
         let pending = UUID()
-        pendingPlaylistFetch?.cancel()
-        pendingPlaylistFetch = nil
         pendingOrigin = pending
         perform(operation: "播放歌曲") { [weak self] in
             guard let self else { return }
@@ -745,13 +742,11 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         let access = accounts.snapshots
         let own = page?.actionPageID
         let fetch = Task { try await catalog.collectionTracks(collection) }
-        pendingPlaylistFetch = fetch
         let tracks = try await fetch.value
         guard isPageActive, page?.actionPageID == own, accounts.snapshots == access,
               pendingOrigin == pending, !Task.isCancelled else {
             throw MusicServiceError.staleAccess
         }
-        pendingPlaylistFetch = nil
         let index: Int
         if let selected {
             guard let position = tracks.firstIndex(where: {

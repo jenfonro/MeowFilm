@@ -61,7 +61,8 @@ public sealed record MusicSearchSnapshot(
 
 internal sealed record MusicSearchPage(SearchCandidate[] Items, bool More, int Next)
 {
-    internal static MusicSearchPage Read(JsonElement response, string platform, MusicSearchKind kind, int page)
+    internal static async Task<MusicSearchPage> ReadAsync(JsonElement response, string platform, MusicSearchKind kind,
+        int page, MusicSongService songs)
     {
         bool more = response.GetProperty("more").GetBoolean();
         int next = more ? response.GetProperty("continuation").GetProperty("page").GetInt32() : page;
@@ -71,6 +72,8 @@ internal sealed record MusicSearchPage(SearchCandidate[] Items, bool More, int N
             ? offEl.GetInt64()
             : (page - 1) * (long)MusicSearchPaging.For(platform).PageSize;
         var rows = new List<SearchCandidate>();
+        var recordings = new List<MusicSongRecord>();
+        var ranks = new List<double>();
         int index = 0;
         foreach (var raw in response.GetProperty("items").EnumerateArray())
         {
@@ -78,9 +81,12 @@ internal sealed record MusicSearchPage(SearchCandidate[] Items, bool More, int N
                 ? rEl.GetDouble() : offset + index + 1;
             if (kind == MusicSearchKind.Songs)
             {
-                var normalized = NativeMusicSong.Normalize(MusicNodeSongCodec.ReadSong(raw));
-                string key = NativeMusicSong.SourceKey(normalized);
-                rows.Add(new SearchCandidate(platform, key, normalized, null, rank));
+                // Display-only catalog rows still occupy their upstream rank but cannot be queued.
+                if (MusicCatalogSongs.PlatformRecording(raw) is { } recording && NativeMusicSong.IsOnline(recording))
+                {
+                    recordings.Add(recording);
+                    ranks.Add(rank);
+                }
             }
             else
             {
@@ -98,6 +104,15 @@ internal sealed record MusicSearchPage(SearchCandidate[] Items, bool More, int N
                 rows.Add(new SearchCandidate(platform, id, null, playlist, rank));
             }
             index++;
+        }
+        if (recordings.Count > 0)
+        {
+            var adopted = await songs.AdoptSongsAsync(recordings, authoritative: true, durable: false).ConfigureAwait(false);
+            for (int i = 0; i < adopted.Length; i++)
+            {
+                var song = adopted[i];
+                rows.Add(new SearchCandidate(platform, NativeMusicSong.SourceKey(song), song, null, ranks[i]));
+            }
         }
         return new MusicSearchPage(rows.ToArray(), more, next);
     }

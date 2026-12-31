@@ -16,6 +16,8 @@ final class MusicQueueCurrentPage: UIViewController, UITableViewDelegate {
     }
 
     private let artworkImages: MusicArtworkImages
+    private let candidateImages = MusicSongListArtwork()
+    private var artworkVisible = false
     private let layout = MusicQueueListLayout()
     lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
     let retry = UIButton(type: .system), returnToQueue = UIButton(type: .system)
@@ -101,6 +103,7 @@ final class MusicQueueCurrentPage: UIViewController, UITableViewDelegate {
             IndexedCandidate(candidate: $0.element, index: $0.offset)
         }
         snapshotID = recommendations?.id
+        candidateImages.retain(indexed.map(\.candidate.song))
         let update = candidateProjection.update(section: 0, items: indexed, id: \.candidate.id)
         recommendationDataSource.applyIfNeeded(update, animatingDifferences: false)
         if themeChanged && !update.structureChanged {
@@ -140,12 +143,24 @@ final class MusicQueueCurrentPage: UIViewController, UITableViewDelegate {
 
     private func configure(_ cell: UITableViewCell, candidate: MusicSimilarModeCandidate, index: Int) {
         guard let cell = cell as? MusicQueueSongCell else { return }
-        cell.row.configure(title: candidate.song.title, artist: candidate.song.artistText,
-                           artworkURL: candidate.song.coverURL, images: artworkImages,
+        cell.row.artwork.songList = candidateImages
+        cell.row.configure(track: candidate.song, images: artworkImages,
                            active: false, playing: false, favorite: nil, removable: false, reorderable: false, theme: theme)
         cell.accessibilityIdentifier = "music.queue.recommendation." + candidate.id
         cell.accessibilityLabel = [candidate.song.title, candidate.song.artistText].filter { !$0.isEmpty }.joined(separator: "，")
         cell.accessibilityTraits = .button
+    }
+    func setArtworkVisible(_ visible: Bool) {
+        artworkVisible = visible
+        for case let cell as MusicQueueSongCell in recommendations.visibleCells {
+            cell.row.artwork.setListVisible(visible)
+        }
+    }
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? MusicQueueSongCell)?.row.artwork.setListVisible(artworkVisible)
+    }
+    func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? MusicQueueSongCell)?.row.artwork.setListVisible(false)
     }
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: false)

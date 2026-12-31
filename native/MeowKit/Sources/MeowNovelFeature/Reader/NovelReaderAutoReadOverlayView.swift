@@ -6,7 +6,6 @@ final class NovelReaderAutoReadOverlayView: UIView {
     let capsule = UIButton(type: .system), panel = UIView(), mode = UISegmentedControl(items: ["左右翻页", "上下滚屏"]), speed = UISlider(), exit = UIButton(type: .system)
     private let slowLabel = UILabel(), fastLabel = UILabel()
     private var panelVisible = false
-    private var panelAnimationRevision = 0
     var onExpand: (() -> Void)?; var onExit: (() -> Void)?
     var onMode: ((NovelAutoReadMode) -> Void)?; var onSpeed: ((Double) -> Void)?
     override init(frame: CGRect) {
@@ -32,7 +31,6 @@ final class NovelReaderAutoReadOverlayView: UIView {
         let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled
         if visible == panelVisible {
             if !shouldAnimate {
-                panelAnimationRevision += 1
                 panel.layer.removeAllAnimations()
                 panel.transform = .identity
                 panel.isHidden = !visible
@@ -40,8 +38,6 @@ final class NovelReaderAutoReadOverlayView: UIView {
             }
             return
         }
-        panelAnimationRevision += 1
-        let revision = panelAnimationRevision
         panelVisible = visible
         panel.layer.removeAllAnimations()
         if visible {
@@ -69,7 +65,7 @@ final class NovelReaderAutoReadOverlayView: UIView {
                 ) {
                     self.panel.transform = CGAffineTransform(translationX: 0, y: 210)
                 } completion: { [weak self] _ in
-                    guard let self, self.panelAnimationRevision == revision, !self.panelVisible else { return }
+                    guard let self, !self.panelVisible else { return }
                     self.panel.isHidden = true
                     self.panel.transform = .identity
                 }

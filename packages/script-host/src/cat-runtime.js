@@ -1,3 +1,5 @@
+import { Agent as HttpAgent } from 'node:http';
+import { Agent as HttpsAgent } from 'node:https';
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
@@ -114,7 +116,9 @@ export class CatRuntime {
     this.proxyTasks = new Set();
     this.proxyCloseDebts = new Set();
     this.transactions = new Map(); this.pending = new Set(); this.closed = false;
-    this.initialStartSignal = new AbortController();
+    this.lifetime = new AbortController();
+    this.proxyAgents = { 'http:': new HttpAgent({ keepAlive: true, maxFreeSockets: 8, timeout: 30_000 }),
+      'https:': new HttpsAgent({ keepAlive: true, maxFreeSockets: 8, timeout: 30_000 }) };
     this.initialization = null;
     this.applied = new Map();
     this.failures = new Map();
@@ -297,8 +301,8 @@ export class CatRuntime {
       debug: this.debug,
       protocol: 'cat',
       startSignal: input.startSignal
-        ? AbortSignal.any([input.startSignal, this.initialStartSignal.signal])
-        : this.initialStartSignal.signal,
+        ? AbortSignal.any([input.startSignal, this.lifetime.signal])
+        : this.lifetime.signal,
       startParams: {
         dataRoot: this.dataRoot,
         settings: { value: this.workerSettings(input.installationId) },
@@ -384,7 +388,7 @@ export class CatRuntime {
     this.registerProxyMappings(candidate, candidate.catSnapshot.endpoints);
     this.candidates.delete(installationId);
     this.sweepProxies();
-    this.scheduleAccountSync(candidate);
+    this.scheduleAccountSync(candidate, this.accounts?.providers, true);
     this.notifyStateChanged();
   }
   connectAccounts(accounts) {
@@ -395,7 +399,7 @@ export class CatRuntime {
       if (event.kind === 'status-expired') return;
       for (const session of this.sessions.values()) this.scheduleAccountSync(session, [event.provider]);
     });
-    for (const session of this.sessions.values()) this.scheduleAccountSync(session);
+    for (const session of this.sessions.values()) this.scheduleAccountSync(session, accounts.providers, true);
   }
   onAccountSaved(listener) {
     this.accountSavedListeners.add(listener);
@@ -411,12 +415,12 @@ export class CatRuntime {
       try { listener(); } catch { /* Observation cannot change runtime state. */ }
     }
   }
-  scheduleAccountSync(session, providers = this.accounts?.providers) {
+  scheduleAccountSync(session, providers, initialSync = false) {
     if (!this.accounts || !providers || this.closed) return;
     for (const provider of providers)
-      this.queueAccountSync(session, { provider }, { automatic: true }).catch(() => {});
+      this.queueAccountSync(session, { provider }, { automatic: true, initialSync }).catch(() => {});
   }
-  queueAccountSync(session, { provider, credentials }, { signal, automatic = false } = {}) {
+  queueAccountSync(session, { provider, credentials }, { signal, automatic = false, initialSync = false } = {}) {
     requireValue(this.accounts || credentials !== null && typeof credentials === 'object' && !Array.isArray(credentials));
     const input = this.accounts ? null : cloneJSONValue(credentials);
     let state = this.accountSync.get(session);
@@ -514,7 +518,7 @@ export class CatRuntime {
         const previousRevision = state.savedRevisions.get(provider);
         if (record.revision !== undefined) state.savedRevisions.set(provider, record.revision);
         if (!this.accounts || previousRevision !== record.revision) {
-          this.publishAccountSaved(session, state, record);
+          this.publishAccountSaved(session, state, record, initialSync);
         }
       }
       record.status = value.status === 'saved' ? 'saved' : 'unsupported';
@@ -549,12 +553,12 @@ export class CatRuntime {
     work.finally(() => scope.close()).catch(() => {});
     return result;
   }
-  publishAccountSaved(session, state, record) {
+  publishAccountSaved(session, state, record, initialSync) {
     for (const listener of this.accountSavedListeners) {
       // Revocation is synchronous; its physical drain can include an invoke
       // waiting for this tail and therefore has independent lifetime ownership.
       const drain = Promise.resolve(listener({ installationId: session.installationId,
-        generation: session.generation, provider: record.provider })).catch(error => {
+        generation: session.generation, provider: record.provider, initialSync })).catch(error => {
         if (state.records.get(record.provider) === record) {
           record.status = 'failed'; record.errorCode = safeError(error).code;
         }
@@ -1416,7 +1420,7 @@ export class CatRuntime {
         task.scope.close(fault('HOST_CLOSED'));
         task.recovery?.close(fault('HOST_CLOSED'));
       }
-      this.initialStartSignal.abort(fault('HOST_CLOSED'));
+      this.lifetime.abort(fault('HOST_CLOSED'));
       for (const worker of this.initializingWorkers.values()) {
         const stopping = this.stopWorker(worker);
         this.pending.add(stopping);
@@ -1436,6 +1440,7 @@ export class CatRuntime {
         catch (error) { failure ??= safeError(error, 'SERVICE_ERROR'); }
       }
       await proxyClosing;
+      for (const agent of Object.values(this.proxyAgents)) agent.destroy();
       try { await this.downloader?.close?.(); } catch (error) { failure ??= error; }
       this.sessions.clear();
       this.candidates.clear();

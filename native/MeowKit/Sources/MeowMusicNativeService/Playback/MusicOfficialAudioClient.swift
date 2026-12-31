@@ -3,6 +3,10 @@ import MeowDebug
 import MeowMusicPlatform
 
 public actor MusicOfficialAudioClient {
+    private func audioSession(_ platform: MusicAccountPlatform) async throws -> MusicAccountSnapshot {
+        try await accountSessions.acquireSession(platform: platform, authenticated: false)
+    }
+
     public let accountSessions: MusicAccountSessionService
     private let platformCatalog: MusicPlatformCatalog
     private var urlCache: MusicNativeAccountURLCache
@@ -39,7 +43,7 @@ public actor MusicOfficialAudioClient {
     public func latestMeasured(for source: MusicSongSource) async throws -> (selection: MusicPlaybackSelection, delivery: MusicAudioDelivery)? {
         guard !closed else { throw MusicServiceError.closed }
         guard let platform = MusicAccountPlatform(rawValue: source.platform) else { return nil }
-        let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
+        let account = try await audioSession(platform)
         let scope = account.scope ?? "guest:" + source.platform
         guard let record = try urlCache.latestMeasured(scope: scope, platform: source.platform, nativeID: source.nativeID) else { return nil }
         let selection = MusicPlaybackSelection(installationId: "official:" + (account.scope ?? platform.rawValue),
@@ -48,7 +52,7 @@ public actor MusicOfficialAudioClient {
     }
     private func readOptions(_ source: MusicSongSource) async throws -> [MusicPlaybackOption] {
         guard let platform = MusicAccountPlatform(rawValue: source.platform) else { return [] }
-        let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
+        let account = try await audioSession(platform)
         let catalog = platformCatalog
         let qualities = try await accountSessions.perform(account: account) {
             try await catalog.officialOptions(platform: platform, nativeID: source.nativeID)
@@ -59,7 +63,7 @@ public actor MusicOfficialAudioClient {
     }
     private func account(_ selection: MusicPlaybackSelection) async throws -> MusicAccountSnapshot {
         guard let platform = MusicAccountPlatform(rawValue: selection.siteId) else { throw MusicServiceError.unsupported }
-        let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
+        let account = try await audioSession(platform)
         guard selection.generation == account.generation,
               selection.installationId == "official:" + (account.scope ?? platform.rawValue) else { throw MusicServiceError.staleResult }
         return account
@@ -141,7 +145,7 @@ public actor MusicOfficialAudioClient {
     }
     public func cached(_ source: MusicSongSource, quality: String) async throws -> MusicAudioDeliveryResult? {
         guard let platform = MusicAccountPlatform(rawValue: source.platform) else { return nil }
-        let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
+        let account = try await audioSession(platform)
         let key = MusicNativeAccountURLCache.Key(scope: account.scope ?? "guest:" + source.platform,
             platform: source.platform, nativeID: source.nativeID, quality: quality)
         guard let value = try urlCache.value(for: key) else { return nil }
@@ -158,7 +162,7 @@ public actor MusicOfficialAudioClient {
     }
     public func updateMeasuredDelivery(platform: MusicAccountPlatform, nativeID: String, quality: String, delivery: MusicAudioDelivery) async {
         let account: MusicAccountSnapshot
-        do { account = try await accountSessions.acquireSession(platform: platform, authenticated: false) }
+        do { account = try await audioSession(platform) }
         catch { return }
         let scope = account.scope ?? "guest:" + platform.rawValue
         do { try urlCache.updateMeasured(scope: scope, platform: platform.rawValue, nativeID: nativeID, quality: quality, delivery: delivery) }

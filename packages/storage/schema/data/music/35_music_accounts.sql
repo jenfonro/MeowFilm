@@ -1,5 +1,6 @@
 -- Shared native music platform credentials and account profiles.
 CREATE TABLE music_accounts (
+    share_enabled INTEGER NOT NULL DEFAULT 0 CHECK (share_enabled IN (0, 1)),
     platform TEXT PRIMARY KEY NOT NULL CHECK (platform IN ('wy', 'tx', 'kg')),
     generation INTEGER NOT NULL CHECK (generation >= 1),
     cookie TEXT,

@@ -4,6 +4,7 @@ import MeowMusicPlatform
 public enum MusicHomeChange: Sendable, Equatable { case updated, invalidated }
 
 public actor MusicCatalogService {
+    public nonisolated let searchStore: MusicSearchStore
     private let songs: MusicSongService
     private let preferences: MusicPreferencesService
     private let matcher: MusicSongMatcher
@@ -25,7 +26,8 @@ public actor MusicCatalogService {
 
     public init(songs: MusicSongService, preferences: MusicPreferencesService, matcher: MusicSongMatcher,
                 platformCatalog: MusicPlatformCatalog, accountSessions: MusicAccountSessionService,
-                homeSnapshot: MusicHomeSnapshotStore) {
+                homeSnapshot: MusicHomeSnapshotStore, searchStore: MusicSearchStore) {
+        self.searchStore = searchStore
         self.songs = songs
         self.preferences = preferences
         self.matcher = matcher

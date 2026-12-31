@@ -106,7 +106,7 @@ public sealed class PanAccountRow : INotifyPropertyChanged
             "signedIn" => "已登录",
             "verifying" => "验证中",
             "unverified" => "未验证",
-            "expired" => "失效",
+            "expired" => "已失效",
             "signedOut" => "未登录",
             _ => ""
         };
@@ -147,6 +147,7 @@ public sealed class PanAccountRow : INotifyPropertyChanged
     {
         if (value.Provider != Provider) throw new BridgeException("INVALID_RESPONSE");
         if (value.ErrorCode is null && value.Revision < Revision) return;
+        if (value.Revision != Revision) verifying = false;
         snapshot = value;
         Changed();
     }

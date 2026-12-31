@@ -21,7 +21,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
     @Published public private(set) var nextCursor: MusicBrowseCursor?
     @Published public private(set) var dailyStyle: MusicDailyStyleSelection?
     @Published public private(set) var request: MusicPublicBrowseRequest
-    @Published private(set) var previewResetRevision = 0
+    let previewReset = PassthroughSubject<Void, Never>()
     @Published public private(set) var isLoading = false
     @Published public private(set) var isActing = false
     @Published public private(set) var loaded = false
@@ -170,7 +170,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
     }
     func invalidate(clear: Bool) {
         retireArtwork()
-        previewResetRevision &+= 1
+        previewReset.send()
         task = nil
         homeTask = nil
         actionTask = nil
@@ -300,7 +300,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
             trace.failed(error)
             if !closed, visible, request == own, accounts.snapshots == account, !Task.isCancelled {
                 let safe = MusicServiceError.sanitized(error)
-                if safe != .cancelled { actionError = safe; actionDiagnosticID = trace.logicalID }
+                if !safe.isCancellationError { actionError = safe; actionDiagnosticID = trace.logicalID }
             }
         }
     }
@@ -399,7 +399,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
                 invalidate(clear: true)
                 if isHome { displayedHomeSource = source }
                 if visible, displayVisible { await loadIfNeeded() }
-            } catch { self.error = MusicServiceError.sanitized(error) }
+            } catch { self.error = MusicServiceError.notification(error) }
         }
     }
 
@@ -418,7 +418,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
             loaded = true
             contentIsCurrent = true
             refreshSongProjections()
-        } catch { self.error = MusicServiceError.sanitized(error) }
+        } catch { self.error = MusicServiceError.notification(error) }
     }
 
     public func refresh() async {
@@ -430,7 +430,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
             playlistNeedsRefresh = false
             let own = request
             do { try await catalog.refreshPublicCollection(value) }
-            catch { self.error = MusicServiceError.sanitized(error); return }
+            catch { self.error = MusicServiceError.notification(error); return }
             guard !closed, visible, request == own, !Task.isCancelled else { return }
         }
         await load(cursor: nil, direction: 0, refresh: true)
@@ -442,7 +442,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
             do {
                 let source = try await preferences.homeSourceSelection()
                 if let displayedHomeSource, displayedHomeSource != source { invalidate(clear: true) }
-            } catch { self.error = MusicServiceError.sanitized(error); return }
+            } catch { self.error = MusicServiceError.notification(error); return }
         }
         let expired = contentLoadedAt.map { Date().timeIntervalSince($0) >= Self.discoveryCacheTTL } == true
         if needsDateRefresh || expired || isHome && homeNeedsRefresh || {
@@ -640,7 +640,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
             guard !closed, visible, task == work, request == own,
                   accounts.snapshots == access, !Task.isCancelled else { return false }
             let failure = MusicServiceError.sanitized(error)
-            if failure != .cancelled {
+            if !failure.isCancellationError {
                 self.error = failure
                 errorDiagnosticID = trace.logicalID
                 failedPage = (cursor, direction)
@@ -656,7 +656,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
             songObserver = MusicSongProjectionObserver(songs: songs, apply: { [weak self] values in
                 self?.projectSongs(values)
             }, failed: { [weak self] error in
-                self?.error = MusicServiceError.sanitized(error)
+                self?.error = MusicServiceError.notification(error)
             })
         }
         let ids = (sections + loadedPages.values.flatMap { $0.page.sections })
@@ -668,7 +668,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
             do {
                 let values = try await self.songs.readSongs(ids)
                 self.projectSongs(values)
-            } catch { self.error = MusicServiceError.sanitized(error) }
+            } catch { self.error = MusicServiceError.notification(error) }
         }
     }
 

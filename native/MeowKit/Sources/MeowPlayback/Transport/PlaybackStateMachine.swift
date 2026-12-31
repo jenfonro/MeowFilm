@@ -256,7 +256,8 @@ struct PlaybackStateMachine {
         // Ready-to-play alone does not prove that the timeline is seekable.
         guard isPlayable, isReady, let pending = pendingSeek else { return nil }
         guard supportsSeeking else {
-            fail(NativePlaybackError.seekFailed, generation: pending.generation)
+            clearOutstandingSeek()
+            recordProgress(force: true, discontinuity: true)
             return nil
         }
         guard let duration = snapshot.duration else { return nil }
@@ -277,7 +278,7 @@ struct PlaybackStateMachine {
     mutating func completeSeek(_ seek: Seek, actualPosition: TimeInterval) {
         guard acceptsSeek(seek) else { return }
         guard actualPosition.isFinite, actualPosition >= 0 else {
-            fail(NativePlaybackError.seekFailed, generation: seek.generation)
+            failSeek(seek)
             return
         }
         clearOutstandingSeek()
@@ -302,8 +303,9 @@ struct PlaybackStateMachine {
     }
 
     mutating func seekTimedOut(generation token: UUID, id: UUID) {
-        guard accepts(token), outstandingSeek?.id == id else { return }
-        fail(NativePlaybackError.seekTimedOut, generation: token)
+        guard accepts(token), let seek = outstandingSeek, seek.id == id else { return }
+        if activeSeek != nil { failSeek(seek) }
+        else { clearOutstandingSeek(); recordProgress(force: true, discontinuity: true) }
     }
 
     mutating func progress(generation token: UUID, position: TimeInterval) {

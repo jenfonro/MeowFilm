@@ -176,8 +176,8 @@ public final class NovelCategoryModel: ObservableObject {
                 self.hasLoadedInitial = true
             } catch {
                 guard !self.closed, self.currentTarget == target, self.acceptsSource() else { return }
-                if !(error is CancellationError) {
-                    self.error = NovelDiscoverySession.errorText(error)
+                if !(NovelError.isCancelled(error)) {
+                    if !NovelError.isCancelled(error) { self.error = NovelDiscoverySession.errorText(error) }
                 }
             }
         }

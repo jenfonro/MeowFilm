@@ -1,3 +1,4 @@
+import { describeDanmaku } from './danmaku.js';
 import { randomUUID } from 'node:crypto';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { normalizeTitleKey as sharedNormalizeTitleKey } from '@meowfilm/film-rules/text';
@@ -74,7 +75,7 @@ function detailValue(raw, source, detailId, panSettings = { providers: {} }) {
     requireValue(value.detailId === detailId, 'UPSTREAM_FORMAT');
     return value;
   }
-  catch { throw fail('UPSTREAM_FORMAT'); }
+  catch (cause) { throw fail('UPSTREAM_FORMAT', { cause }); }
 }
 function metadataValue(provider, path, value, completeness) {
   requireValue(object(value) || Array.isArray(value), 'UPSTREAM_FORMAT');
@@ -179,6 +180,7 @@ function mediaValue(value) {
   const format = value.format ?? value.type;
   return {
     ...omitUndefinedEntries(value),
+    danmaku: describeDanmaku(value),
     url,
     header: headers,
     headers,
@@ -471,12 +473,12 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       if (!shares.size) return line;
       const rows = await readAccounts(ownedSignal, deps, checkSchedule);
       const lists = new Map();
-      for (const [key, share] of shares) {
+      await Promise.all([...shares].map(async ([key, share]) => {
         open(ownedSignal);
         const account = selectedAccount(rows, share.provider);
         const files = await loadShareFiles(source, account, share, ownedSignal, checkSchedule, refresh);
         lists.set(key, { files, share });
-      }
+      }));
       const episodes = [];
       const expanded = new Set();
       for (let index = 0; index < line.episodes.length; index++) {
@@ -909,7 +911,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     const request = sourceRequest('play', source, { flag: candidate.flag, playId: candidate.playId });
     const entry = await load(request, async producerSignal => mediaValue(await invoke(source, 'play', {
       flag: candidate.flag, id: candidate.playId, flags: [],
-    }, producerSignal, checkSchedule)), { ttl: addressTTL, dependencies, signal, checkSchedule, refresh });
+    }, producerSignal)), { ttl: addressTTL, dependencies, signal, checkSchedule, refresh });
     return { ...clone(entry.value), resolvedAt: entry.fetchedAt, expiresAt: entry.expiresAt, scope: scopeOf(source) };
   }
 
@@ -934,7 +936,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
             saved.accountRevision === accountRevision) return { url: saved.urls.length === 1 ? saved.urls[0].url :
               saved.urls.map(item => ({ name: item.name, url: item.url, headers: item.headers })),
             headers: saved.urls[0]?.headers ?? {}, format: saved.format, routeKey, routeCacheHit: true,
-            probeMeta: saved.probeMeta, entityId: saved.entityId, needsCleaner: saved.needsCleaner, expiresAt: saved.expiresAt, scope };
+            danmaku: saved.danmaku, probeMeta: saved.probeMeta, entityId: saved.entityId, needsCleaner: saved.needsCleaner, expiresAt: saved.expiresAt, scope };
       }
       const resolved = await resolveValue(candidate, source, ownedSignal, checkSchedule, { refresh });
       const actualRevision = String(resolved.scope?.accountRevision ?? accountRevision);
@@ -955,6 +957,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
         format: cleaned.format ?? descriptor.format ?? 'unknown' }));
     if (!urls.length) return;
     await playRoutes.save({ routeKey: playRouteKey(source, candidate, descriptor.scope?.accountRevision ?? descriptor.accountRevision ?? ''), sourceKey: source.key,
+      sourceEngine: source.engine ?? 'cat', installationId: source.installationId ?? '', danmaku: descriptor.danmaku,
       siteKey: source.siteId ?? source.detailId ?? '', accountRevision: descriptor.scope?.accountRevision ?? descriptor.accountRevision ?? '',
       format: cleaned.format ?? descriptor.format ?? 'unknown', needsCleaner: Boolean(cleaned.ownerId),
       entityId: cleaned.entityId ?? descriptor.entityId ?? null, probeMeta: cleaned.probeMeta ?? descriptor.probeMeta, urls,
@@ -1075,6 +1078,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     cachedSearch, cachedInterceptionRevision,
     metadata, metadataEntry, cachedTargetMetadataEntry, targetMetadataEntry, tmdbTargetEntry, doubanTargetEntry,
     seasonMetadataEntry, metadataSources, isMetadataConfigured, hasDoubanCookie,
+    tmdbRevision: async () => (await settings('tmdb')).revision,
     resolve, refresh, invalidateAddress, invalidateResolvedAddress, savePlayRoute, updatePlayRouteIdentity, invalidatePlayRoute, playRoutes, report, invalidate, diagnostics, close,
   };
 }

@@ -19,6 +19,9 @@ CREATE TABLE music_playback_settings (
     revision INTEGER NOT NULL DEFAULT 0 CHECK (revision BETWEEN 0 AND 9007199254740991),
     mode INTEGER NOT NULL DEFAULT 1 CHECK (mode IN (1, 2, 3)),
     lyrics_enabled INTEGER NOT NULL DEFAULT 1 CHECK (lyrics_enabled IN (0, 1)),
+    show_main_lyric INTEGER NOT NULL DEFAULT 1 CHECK (show_main_lyric IN (0, 1)),
+    show_translation INTEGER NOT NULL DEFAULT 1 CHECK (show_translation IN (0, 1)),
+    show_romanization INTEGER NOT NULL DEFAULT 0 CHECK (show_romanization IN (0, 1)),
     quality_request TEXT
 ) STRICT;
 
@@ -26,7 +29,7 @@ CREATE TABLE music_playback_lists (
     scope TEXT NOT NULL REFERENCES music_playback_settings(scope) ON DELETE CASCADE,
     list_kind TEXT NOT NULL CHECK (list_kind IN (
         'qualityOrder', 'qualityEnabled', 'spatialOrder', 'spatialEnabled',
-        'officialPlatforms', 'officialEnabled', 'metadataPlatforms', 'metadataEnabled'
+        'officialPlatforms', 'officialEnabled', 'metadataPlatforms', 'metadataEnabled', 'lyricPriorityOrder'
     )),
     position INTEGER NOT NULL CHECK (position >= 0),
     item_value TEXT NOT NULL,

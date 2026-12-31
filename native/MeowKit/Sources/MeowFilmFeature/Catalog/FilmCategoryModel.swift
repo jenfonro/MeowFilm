@@ -146,7 +146,8 @@ public final class FilmCategoryModel: ObservableObject {
             } catch {
                 guard let self, !self.closed, self.activeRequest?.id == requestID, self.filters == filters else { return }
                 if !(error is CancellationError) && !Task.isCancelled && (error as? URLError)?.code != .cancelled {
-                    self.error = FilmHomeError.from(error)
+                    let failure = FilmHomeError.from(error)
+                if !failure.isCancellationError { self.error = failure }
                     DebugRuntime.logError(.filmCatalog, sub: "category", event: "load.error", error: error, data: .object([
                         "category": .string(id),
                         "offset": .int(offset)

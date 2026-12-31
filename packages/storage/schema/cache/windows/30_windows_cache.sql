@@ -370,3 +370,15 @@ CREATE TABLE windows_novel_book_candidate_extras (
 ) STRICT;
 
 CREATE INDEX idx_windows_novel_book_candidate_extras_parent ON windows_novel_book_candidate_extras(identity_key, installation_id, book_url, parent_id);
+
+CREATE TABLE windows_music_playback_source_headers (
+    account_scope TEXT NOT NULL,
+    song_id TEXT NOT NULL,
+    entry_kind TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    header_name TEXT NOT NULL CHECK (length(header_name) > 0),
+    header_value TEXT NOT NULL,
+    PRIMARY KEY (account_scope, song_id, entry_kind, signature, header_name),
+    FOREIGN KEY (account_scope, song_id, entry_kind, signature)
+        REFERENCES windows_music_playback_sources(account_scope, song_id, entry_kind, signature) ON DELETE CASCADE
+) STRICT;

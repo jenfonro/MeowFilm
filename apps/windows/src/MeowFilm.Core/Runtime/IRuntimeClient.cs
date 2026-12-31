@@ -6,6 +6,11 @@ public interface IRuntimeClient
 {
     /// <summary>Returns the validated complete {ok, contract, value|code} HTTP envelope.</summary>
     Task<JsonElement> CallAsync(string method, object? parameters = null, CancellationToken cancellationToken = default);
+    /// <summary>Adapter-confirmed read of a mixed-action endpoint. Only the App client
+    /// can reissue it once after a disconnected physical session.</summary>
+    Task<JsonElement> CallReadAsync(string method, object parameters, CancellationToken token,
+        TimeSpan? timeout = null, CancellationToken admission = default) =>
+        timeout is { } deadline ? CallAsync(method, parameters, deadline, token) : CallAsync(method, parameters, token);
     /// <summary>Overrides the deadline for one HTTP call; does not change the host default.</summary>
     Task<JsonElement> CallAsync(string method, object? parameters, TimeSpan timeout,
         CancellationToken cancellationToken = default) => throw new BridgeException("METHOD_UNAVAILABLE");

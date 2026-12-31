@@ -27,7 +27,10 @@ internal sealed record PlaybackSourceEntry(
     bool? Full,
     string? Delivery,
     string? RequestedQuality,
-    PlaybackRecordingSnapshot? Recording);
+    PlaybackRecordingSnapshot? Recording)
+{
+    internal IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
+}
 
 internal sealed record PlaybackRecordingSnapshot(
     string? SourceKey,
@@ -91,7 +94,12 @@ internal static class PlaybackSourceCacheStore
             recording = recording with { ArtistNames = artists, WireExtras = extras };
         }
 
-        return baseEntry with { Recording = recording };
+        var headers = db.Query("""
+            SELECT header_name,header_value FROM windows_music_playback_source_headers
+            WHERE account_scope=$scope AND song_id=$song AND entry_kind=$kind AND signature=$sig
+            """, r => (Name: r.GetString(0), Value: r.GetString(1)), ("$scope", scope), ("$song", songId),
+            ("$kind", entryKind), ("$sig", baseEntry.Signature)).ToDictionary(pair => pair.Name, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        return baseEntry with { Recording = recording, Headers = headers };
     }
 
     internal static void DeleteEntry(DatabaseSession db, string scope, string songId, string entryKind, string signature)
@@ -174,6 +182,15 @@ internal static class PlaybackSourceCacheStore
             ("$rname", rec?.Name), ("$rsinger", rec?.Singer), ("$ralbname", rec?.AlbumName),
             ("$rdur", rec?.Duration), ("$rimg", rec?.Img), ("$rqk", rec?.QualityKnown));
 
+        db.Execute("""
+            DELETE FROM windows_music_playback_source_headers
+            WHERE account_scope=$scope AND song_id=$song AND entry_kind=$kind AND signature=$sig
+            """, ("$scope", scope), ("$song", songId), ("$kind", entryKind), ("$sig", entry.Signature));
+        foreach (var (name, value) in entry.Headers)
+            db.Execute("""
+                INSERT INTO windows_music_playback_source_headers(account_scope,song_id,entry_kind,signature,header_name,header_value)
+                VALUES($scope,$song,$kind,$sig,$name,$value)
+                """, ("$scope", scope), ("$song", songId), ("$kind", entryKind), ("$sig", entry.Signature), ("$name", name), ("$value", value));
         db.Execute("""
             DELETE FROM windows_music_playback_source_rec_artists
             WHERE account_scope=$scope AND song_id=$song AND entry_kind=$kind AND signature=$sig

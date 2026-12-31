@@ -20,7 +20,7 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
 
     private static readonly IReadOnlyList<string> BaseActions =
     [
-        "section.item.invoke", "section.more", "section.page", "header.action.invoke", "tab.select", "list.item.invoke",
+        "section.item.invoke", "section.action.invoke", "section.more", "section.page", "header.action.invoke", "tab.select", "list.item.invoke",
         "list.load_more", "search.submit", "dialog.action", "setting.set", "setting.action",
         "window.close_request", "app.quit", "search.scope.open", "search.scope.select",
         "search.history.open", "search.history.close", "search.history.select", "search.history.remove", "search.history.clear",

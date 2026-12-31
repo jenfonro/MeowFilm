@@ -11,7 +11,7 @@ namespace MeowFilm.Capabilities.PlaybackCache;
 internal sealed class MusicSourceCache(IStorageDatabase database)
 {
     internal const long HistoryTtl = 30L * 86400000;
-    private const int PointerMaximumBytes = 512 * 1024, UrlMaximumBytes = 512 * 1024;
+    private const int PointerMaximumBytes = 8 * 1024 * 1024, UrlMaximumBytes = 16 * 1024 * 1024;
 
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -150,7 +150,7 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
     private static int EstimateEntryBytes(PlaybackSourceEntry entry)
     {
         static int Str(string? s) => s is null ? 0 : Encoding.UTF8.GetByteCount(s);
-        int bytes = 256 + Str(entry.Signature) + Str(entry.Kind) + Str(entry.Platform) + Str(entry.SourceKey) +
+        int bytes = 256 + entry.Headers.Sum(pair => Str(pair.Key) + Str(pair.Value)) + Str(entry.Signature) + Str(entry.Kind) + Str(entry.Platform) + Str(entry.SourceKey) +
             Str(entry.Scope) + Str(entry.Quality) + Str(entry.ActualQuality) +
             Str(entry.QualityPolicySignature) + Str(entry.QualityCacheSignature) + Str(entry.Url) +
             Str(entry.Delivery) + Str(entry.RequestedQuality);

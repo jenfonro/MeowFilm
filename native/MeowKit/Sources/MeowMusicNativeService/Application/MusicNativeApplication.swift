@@ -54,7 +54,8 @@ public actor MusicNativeApplication {
             queue: queue, history: history, sync: sync)
         let homeSnapshot = MusicHomeSnapshotStore(cacheDatabase: cacheDatabase)
         let catalog = MusicCatalogService(songs: songs, preferences: preferences, matcher: matcher,
-            platformCatalog: platformCatalog, accountSessions: accountSessions, homeSnapshot: homeSnapshot)
+            platformCatalog: platformCatalog, accountSessions: accountSessions, homeSnapshot: homeSnapshot,
+            searchStore: MusicSearchStore(database: cacheDatabase, songs: songs, preferences: preferences))
         let recommendations = MusicRecommendationService(songs: songs, preferences: preferences, queue: queue,
             platformCatalog: platformCatalog, accountSessions: accountSessions)
         let officialAudio = MusicOfficialAudioClient(accountSessions: accountSessions, platformCatalog: platformCatalog,
@@ -93,7 +94,7 @@ public actor MusicNativeApplication {
             platformClient: platformClient, preferences: preferences, songs: songs, queue: queue,
             recommendations: recommendations, playbackSession: playbackSession)
         lyrics = MusicLyricService(platformCatalog: platformCatalog, scripts: scripts, presentationCache: presentationCache,
-            songs: songs, preferences: preferences, matcher: matcher)
+            songs: songs, preferences: preferences)
     }
 
     public func prepareStartup() async throws {
@@ -126,6 +127,7 @@ public actor MusicNativeApplication {
         // must not take the durable data store (accounts/library/history) down;
         // once the cache is available, query failures still propagate.
         if cacheDatabase.isAvailable {
+            try await catalog.searchStore.purge()
             _ = try await catalog.restoredHome()
         }
         started = true
@@ -133,6 +135,9 @@ public actor MusicNativeApplication {
         // account snapshot is pushed once the runtime connection becomes ready;
         // reconnects are handled by the client publication queue.
         let sessions = accountSessions
+        await platformClient.setRequestHandler { [weak sessions] platform in
+            await sessions?.checkEntitlementsIfNeeded(platform)
+        }
         await platformClient.setSessionSyncHandler { runtime in
             try await sessions.synchronizePlatformSessions(using: runtime)
         }
@@ -148,6 +153,7 @@ public actor MusicNativeApplication {
         try await officialAudio.clear()
         try await chorusCache.clearAll()
         try await matcher.clear()
+        try await catalog.searchStore.purge(all: true)
         await resolver.clear()
         try await homeSnapshot.clear()
         try await catalog.clearCachedHome()

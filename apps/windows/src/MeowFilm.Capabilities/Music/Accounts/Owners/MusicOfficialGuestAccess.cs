@@ -3,8 +3,18 @@ using MeowFilm.Capabilities.Platforms;
 
 namespace MeowFilm.Capabilities.Accounts;
 
-public sealed partial class MusicAccountOwner
+internal interface IMusicAudioCredentials
 {
+    ValueTask<MusicPlatformSession?> AcquireOfficialAsync(string platform, bool allowGuest, CancellationToken token);
+    bool IsOfficialCurrent(MusicPlatformSession session);
+}
+
+public sealed partial class MusicAccountOwner : IMusicAudioCredentials
+{
+    ValueTask<MusicPlatformSession?> IMusicAudioCredentials.AcquireOfficialAsync(string platform, bool allowGuest, CancellationToken token) =>
+        AcquireOfficialAsync(platform, allowGuest, token);
+    bool IMusicAudioCredentials.IsOfficialCurrent(MusicPlatformSession session) => IsOfficialCurrent(session);
+
     // An anonymous playback lease is NOT an authenticated account session. It is
     // deliberately rejected by the public IsCurrent/AcquireAsync account ports.
     private readonly ConditionalWeakTable<MusicPlatformSession, Lease> officialGuests = new();

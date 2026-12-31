@@ -106,7 +106,10 @@ public final class MusicSourceSessionController: ObservableObject {
     }
 
     public func switchQuality(_ quality: String) async throws { try await select(.quality(quality)) }
-    public func choose(sourceID: String) async throws { try await select(.candidate(sourceID)) }
+    public func choose(sourceID: String) async throws {
+        let position = playback?.activeOccurrenceID == queue.current?.id ? playback?.clock.position : nil
+        try await select(.candidate(sourceID), position: position, autoplay: playback?.wantsPlayback ?? true)
+    }
 
     private func preflight<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
         do { return try await operation() }
@@ -196,7 +199,7 @@ public final class MusicSourceSessionController: ObservableObject {
                 guard let resolved = candidate else { throw MusicServiceError.sourceUnavailable }
                 try check()
                 let start = pendingFailure?.position ?? position
-                var selected = start.map { resolved.starting(at: $0) } ?? resolved
+                let selected = start.map { resolved.starting(at: $0) } ?? resolved
                 candidate = selected
                 do {
                     let resource = try selected.resource()
@@ -223,24 +226,7 @@ public final class MusicSourceSessionController: ObservableObject {
                     try check()
                     try await services.playbackSession.activateSource(attemptID: selected.attemptId)
                     try check()
-                    // Cold resume near EOF restarts at zero; live replacement and explicit seeks retain their exact position.
-                    let coldResume = donor == nil && position == nil && pendingFailure == nil && selected.startPosition > 0
-                    var syncPosition: Double?
-                    if coldResume, !prepared.isSeekable || prepared.duration.map({ $0.isFinite && $0 > 0 && ($0 <= 1 || selected.startPosition >= $0 - 1) }) == true {
-                        selected = selected.starting(at: 0)
-                        candidate = selected
-                        syncPosition = 0
-                    }
-                    do {
-                        try await transport.synchronizeReplacement(prepared, position: syncPosition)
-                    } catch {
-                        guard coldResume, prepared.isSeekable, prepared.hasAttemptedSeek, syncPosition == nil,
-                              (error as? NativePlaybackError) == .seekFailed,
-                              prepared.duration.map({ !$0.isFinite || $0 <= 0 }) ?? true else { throw error }
-                        selected = selected.starting(at: 0)
-                        candidate = selected
-                        try await transport.synchronizeReplacement(prepared, position: 0)
-                    }
+                    try await transport.synchronizeReplacement(prepared)
                     try check()
                     try validatePrepared(selected, prepared: prepared)
                     try selected.fileAuthorization?.check()
@@ -263,10 +249,12 @@ public final class MusicSourceSessionController: ObservableObject {
                     }
                 } catch {
                     try check()
+                    let seeking = prepared?.hasAttemptedSeek == true || (error as? NativePlaybackError) == .seekFailed || (error as? NativePlaybackError) == .seekTimedOut
                     prepared?.cancel()
                     prepared = nil
                     await services.playbackSession.discardSource(attemptID: selected.attemptId)
                     candidate = nil
+                    if seeking { throw error }
                     let failure = MusicServiceError.sanitized(error)
                     guard MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) || error is NativePlaybackError || error is PlaybackNetworkError else { throw error }
                     if value == nil {
@@ -285,7 +273,7 @@ public final class MusicSourceSessionController: ObservableObject {
             if let candidate { await services.playbackSession.discardSource(attemptID: candidate.attemptId) }
             if !permission.isActive { throw MusicServiceError.cancelled }
             if selection === permission {
-                lastError = (error as? PlaybackNetworkError)?.localizedDescription ?? (error as? NativePlaybackError)?.localizedDescription ?? MusicServiceError.sanitized(error).localizedDescription
+                lastError = MusicPlaybackController.failureMessage(error)
                 if recovering { throw error }
                 if expectedNative == nil || pendingFailure != nil {
                     if case .automatic = requested { playback.sourceFailed(error, automatic: true) }
@@ -372,15 +360,15 @@ public final class MusicSourceSessionController: ObservableObject {
                 guard self.accounts?.snapshots == own, self.queue.current?.id == occurrence else { throw MusicServiceError.staleResult }
                 if mayRenew {
                     do {
-                        let renewed = try await self.services.playbackSession.recoverPlayback(attemptID: previous.attemptId, position: fact.position)
+                        let renewed = try await self.services.playbackSession.recoverPlayback(attemptID: previous.attemptId)
                         guard playback.candidate?.attemptId == previous.attemptId else { throw MusicServiceError.staleResult }
-                        try await self.installRecovery(renewed, autoplay: playing, own: own, occurrence: occurrence)
+                        try await self.installRecovery(renewed.starting(at: fact.position), autoplay: playing, own: own, occurrence: occurrence)
                         return
                     } catch {
                         failureError = error
                         let failure = MusicServiceError.sanitized(error)
                         guard MusicSourceFailureClassifier.mayTryAnother(failure) || MusicSourceFailureClassifier.isContentFailure(failure) || error is NativePlaybackError || error is PlaybackNetworkError else { throw error }
-                        self.lastError = failure.localizedDescription
+                        self.lastError = MusicPlaybackController.failureMessage(error)
                     }
                 }
                 let value = try await self.currentSession()

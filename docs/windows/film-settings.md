@@ -70,7 +70,7 @@ TMDB／豆瓣凭据与设置保存为共享 SQLite 中的 plain typed fields；�
 
 ## 网盘账号
 
-`PanAccounts` 由 App 独立装配并注入影视设置，持有网盘账号、导入导出及关闭生命周期，不依附 `FilmCapability` 或音乐账号 owner。表格复用中性 `SettingsTheme.xaml`，只保留平台、状态、操作三列；状态列使用统一圆点胶囊并按状态区分语义色（已登录、验证中、未验证、失效、凭据损坏、未登录）。`PanAccountLoginDialogView` 经 `DesktopModalHost` 呈现，使用原生 `PasswordBox` 与统一加载环：二维码加载环居中于二维码框内，手动保存的加载环位于保存按钮内部。二维码轮询归独立异步 `PanLoginSession`，关闭登录会话后等待轮询排空，不使用页面定时轮询。原生 `PanSettingsStore` 唯一保存凭据，手动整份替换与退出可离线提交，不保留运行器账号副本。进入／切换设置时只读原生配置，并对已配置且未验证的账号（按平台与 `account_revision` 去重）在后台发起一次在线校验，验证期间显示「验证中」但保留行内操作；运行器观察到的失效状态同时同步为失效。二维码、显式刷新与手动保存后的在线校验仍需运行器，离线写入的凭据保持未验证。登录浮层内扫码与手动填写页签切换只暂停轮询，不取消仍有效的二维码会话，也不清空已输入的手动草稿。手动保存在保存按钮内立即执行在线 `pan.refresh`：成功标为已登录并关闭浮层，认证失效标记失效并留在浮层提示，网络等瞬态失败保持未验证并提示稍后刷新。
+`PanAccounts` 由 App 独立装配并注入影视设置，持有网盘账号、导入导出及关闭生命周期，不依附 `FilmCapability` 或音乐账号 owner。表格复用中性 `SettingsTheme.xaml`，只保留平台、状态、操作三列；状态列使用统一圆点胶囊并按状态区分语义色（已登录、验证中、未验证、失效、凭据损坏、未登录）。`PanAccountLoginDialogView` 经 `DesktopModalHost` 呈现，使用原生 `PasswordBox` 与统一加载环：二维码加载环居中于二维码框内，手动保存的加载环位于保存按钮内部。二维码轮询归独立异步 `PanLoginSession`，关闭登录会话后等待轮询排空，不使用页面定时轮询。原生 `PanSettingsStore` 唯一保存凭据，手动整份替换与退出可离线提交，不保留运行器账号副本。进入／切换设置时只读原生配置。后台在线校验按平台与 `account_revision` 去重，验证期间显示「验证中」但保留行内操作；运行器观察到的失效状态同时同步为失效。二维码、显式刷新与手动保存后的在线校验仍需运行器，离线写入的凭据保持未验证。登录浮层内扫码与手动填写页签切换只暂停轮询，不取消仍有效的二维码会话，也不清空已输入的手动草稿。账号 owner 接管已受理的手动保存：写入成功即发布账号，写入与登录浮层清理结算后按凭据 revision 发起后台验证。提前关闭浮层或离页不丢失发布和验证，也不关闭后来打开的浮层。认证失败标记失效，网络瞬断保留凭据及未验证状态，下次使用网盘可再次验证。
 
 四态行动作遵循[网盘公共契约](../runtime/pan-runtime.md#设置页)：`signedOut: [登录]`、`unverified: [编辑, 刷新, 退出登录]`、`signedIn: [编辑, 刷新, 退出登录]`、`expired: [重新登录, 退出登录]`；在线校验进行中沿用基础状态的可见动作，不隐藏编辑、刷新与退出登录，仅对应操作的按钮自身呈现加载态。编辑打开登录浮层并默认显示手动凭据输入，不自动发起二维码请求，操作结果经单次通知发布。
 
@@ -81,6 +81,8 @@ TMDB／豆瓣凭据与设置保存为共享 SQLite 中的 plain typed fields；�
 ## 播放资料与偏好
 
 `FilmSettingsView` 分别挂载独立的 `siteCleanSettings`（`area = "clean"`，挂入魔法匹配页 `SiteCleanHost`）与 `playbackSettings`（`area = "preferences"`，挂入智能播放设置页 `BusinessPage`）两个 `FilmPlaybackSettingsView` 实例，各自同步 `Deactivate`、`Resume` 与 `PrepareShutdownAsync`，共享同一 `FilmPlaybackSettings` 业务 owner。`FilmPlaybackSettings` 直接读写原生 `film.preferences` 偏好，保存后通知 `film.preferences`；人工匹配和屏蔽仍经运行器的 `film.library.get/remove` 与 `film.manual.update` 读写，不建立原生业务副本库。设置专用历史／收藏消费者已移除；业务历史与原生 `FilmLibrary` 收藏照常由原 owner 保留。
+
+影视设置与播放器共用持久化弹幕偏好和默认倍速，保存后同步两处控件；默认倍速变更不改写当前会话倍速。设置传输分别归属 `film.danmaku` 和 `windows.filmPlayer.defaultRate`。导入时字号比例仅采用 75、85、100、115、130，默认倍速仅采用 0.75、1、1.25、1.5、2、2.5、3，其余值计入未采用并保留原值。
 
 优先片源规则、网盘匹配规则及人工匹配编辑下拉选项统一使用实现 `ISettingsPriorityItem` 的强类型 `FilmOrderOption`。优先片源规则和网盘匹配规则复用 `Shared/Settings/SettingsPriorityList`，同一行各占半宽、窄窗口正常堆叠，仅显示外部栏目标题；没有并不存在的启用开关。人工匹配编辑弹窗由声明式 `Film/Presentation/Dialogs/FilmManualMatchDialogView.xaml` 承载并经 `DesktopModalHost.ShowDialogAsync` 居中呈现。键盘移动或拖动完成真实排序变更时自动保存，取消或原地释放不写入，失败恢复已确认顺序；不会夹带或清空未保存的关键词草稿。正常页面没有刷新或总保存按钮，读取失败时提供重试。
 
@@ -115,7 +117,7 @@ TMDB／豆瓣凭据与设置保存为共享 SQLite 中的 plain typed fields；�
 
 ## 设置页懒加载
 
-设置标签内容使用 `x:Load="False"`，首次选中时才创建并绑定；站点净化设置以内联 site-clean box 呈现。`FilmSettingsRuleEditor` 使用虚拟化列表，编辑与确认对话框采用固定宽度模态。网盘来源验证仅在用户显式进入或请求验证时按需发起，不在启动或切换标签时隐式探测。
+设置标签内容使用 `x:Load="False"`，首次选中时才创建并绑定；站点净化设置以内联 site-clean box 呈现。`FilmSettingsRuleEditor` 使用虚拟化列表，编辑与确认对话框采用固定宽度模态。网盘验证由保存、实际使用或显式刷新触发，不在启动或切换标签时隐式探测。
 
 原生收藏 owner 为 `film.playback.library`，设置页不创建收藏或历史的第二份存储所有者。
 

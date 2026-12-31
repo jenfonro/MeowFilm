@@ -49,7 +49,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         var resolver = new MusicSourceResolver(Preferences, Exclusions, Application.Scripts, official,
             Application.SongMatcher, Application.Songs, Application.SourceCache, audioFiles);
         Playback = new(audio, Application.Songs, Application.Queue, Application.History, Application.Collections,
-            Preferences, Exclusions, resolver, audioFiles, localFiles, artwork, dispatcher, new(Application.PlatformCatalog, chorus));
+            Preferences, Exclusions, resolver, audioFiles, localFiles, artwork, dispatcher, new(Application.PlatformCatalog, chorus), Application.Catalog);
         play = new(Application.Queue, Playback);
         recommendations = new(Application.PlatformCatalog, Application.Queue, Application.Songs, play, Application.Accounts, dataStore,
             () => Playback.ChangeModeAsync(1));
@@ -209,7 +209,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         var music = new JsonObject
         {
             ["online"] = Preferences.ExportOnlineTransferJson(snapshot.OnlineSettings),
-            ["playback"] = Preferences.ExportPlaybackPolicyTransferJson(snapshot, Playback.Mode, Lyrics.ShowLyricTranslation),
+            ["playback"] = Preferences.ExportPlaybackPolicyTransferJson(snapshot, Playback.Mode, await Preferences.GetTracksAsync(ct)),
             ["search"] = Preferences.ExportSearchTransferJson(snapshot.SearchPolicy),
             ["feedback"] = Preferences.ExportFeedbackTransferJson(snapshot.FeedbackSettings)
         };
@@ -235,7 +235,13 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         {
             var group = new SettingsTransferGroupResult("music", "playback");
             if (SettingsTransferJson.TryGetInt32(playback, "mode", out int mode) && mode is >= 1 and <= 3) { if (Playback.Mode != mode) { await Playback.ChangeModeAsync(mode); group.Applied++; } else group.Unchanged++; }
-            if (SettingsTransferJson.TryGetBool(playback, "showTranslation", out bool show)) { if (Lyrics.ShowLyricTranslation != show) { Lyrics.ToggleLyricTranslation(); group.Applied++; } else group.Unchanged++; }
+            var tracks = await Preferences.GetTracksAsync(ct);
+            var next = new LyricTracks(
+                SettingsTransferJson.TryGetBool(playback, "showMainLyric", out bool main) ? main : tracks.Main,
+                SettingsTransferJson.TryGetBool(playback, "showTranslation", out bool translation) ? translation : tracks.Translation,
+                SettingsTransferJson.TryGetBool(playback, "showRomanization", out bool romanization) ? romanization : tracks.Romanization);
+            if (next != tracks) { await Preferences.SaveTracksAsync(next, ct); group.Applied++; }
+            else group.Unchanged++;
             receipt.Add(group);
         }
         if (SettingsTransferJson.TryGetObject(musicBlock, "sync", out var sync)) receipt.Add(await Application.LibrarySync.ImportTransferJsonAsync(sync, ct));

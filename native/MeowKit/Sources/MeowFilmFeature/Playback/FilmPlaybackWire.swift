@@ -883,7 +883,7 @@ public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, Can
         self.code = code
         self.detail = detail
     }
-    public var isCancellationError: Bool { code == "CANCELLED" || code == "MEDIA_CANCELLED" }
+    public var isCancellationError: Bool { ["CANCELLED", "MEDIA_CANCELLED"].contains(code) }
     static let invalidResponse = Self(code: "INVALID_RESPONSE")
     static let closed = Self(code: "CLOSED")
     public var errorDescription: String? {
@@ -924,6 +924,7 @@ public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, Can
         case "UPSTREAM_HTTP", "UPSTREAM_ERROR", "MEDIA_UPSTREAM_ERROR": return "上游服务请求失败"
         case "MEDIA_HTTP_DEADLINE", "MEDIA_UPSTREAM_TIMEOUT": return "请求超时"
         case "MEDIA_HTTP_UNAUTHORIZED": return "媒体认证失败"
+        case "NOT_FOUND": return "请求的内容不存在"
         case "MEDIA_HTTP_NOT_FOUND", "MEDIA_NOT_FOUND": return "媒体资源不存在"
         case "MEDIA_HTTP_EXPIRED": return "媒体地址已过期"
         case "MEDIA_HTTP_THROTTLED": return "媒体请求过于频繁"

@@ -109,6 +109,7 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
 
     public func submit(_ query: String) {
         if keyword == query, session != nil || queryTask != nil { return }
+        if keyword == query, session != nil || queryTask != nil { session?.resume(); return }
         let changed = keyword != query
         cancel()
         if changed && isViewLoaded { collection.contentOffset = .zero }
@@ -134,7 +135,7 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 queryTask = nil; render()
-                (parent as? PageViewController ?? self).enqueueError(error.localizedDescription)
+                if !PageViewController.isCancellationError(error) { (parent as? PageViewController ?? self).enqueueError(error.localizedDescription) }
             }
         }
         render()
@@ -178,7 +179,6 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
             spinner.stopAnimating()
             if states.isEmpty { emptyLabel.text = "没有可搜索书源" }
             else if session?.allSourcesFailed == true { emptyLabel.text = "搜索失败" }
-            else if session?.allSourcesCancelled == true { emptyLabel.text = "搜索已取消" }
             else { emptyLabel.text = "未找到书籍" }
             collection.backgroundView = rows.isEmpty ? emptyLabel : nil
         }
@@ -190,12 +190,19 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
             }
             layout.footerReferenceSize = footer ? CGSize(width: 1, height: 44) : .zero
         }
-        dataSource.applyIfNeeded(projection.update(section: 0, items: rows, id: \.id))
+        dataSource.applyIfNeeded(projection.update(section: 0, items: rows, id: \.id)) { [weak self] in
+            guard let self, self.isPageVisible else { return }
+            for case let cell as PosterCatalogCell in self.collection.visibleCells { cell.resumePendingLoad() }
+        }
         if let error = session?.error {
             session?.error = nil
             (parent as? PageViewController ?? self).enqueueError(error)
         }
     }
+    public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        if isPageVisible { (cell as? PosterCatalogCell)?.resumePendingLoad() }
+    }
+
     private func updateSourceProgress(_ states: [NovelSearchSourceState]) {
         sources.isHidden = states.isEmpty
         let done = states.filter { $0.status != .idle && $0.status != .loading }.count

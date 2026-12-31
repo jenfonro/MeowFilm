@@ -74,7 +74,7 @@ public final class RuntimeEmbeddedSupervisor: @unchecked Sendable {
                     let previous = lock.withLock { activeSessionID }
                     if let previous { try closeSession(previous, channel: channel) }
                     try lock.withLock {
-                        guard !exited else { throw RuntimeHTTPError.closed }
+                        guard !exited else { throw RuntimeLaunchError.startupFailed("EXECUTOR_EXITED") }
                         activeSessionID = sessionID
                         self.onUnexpectedExit = onUnexpectedExit
                     }
@@ -97,7 +97,8 @@ public final class RuntimeEmbeddedSupervisor: @unchecked Sendable {
             commands.async { [self] in
                 do {
                     let current = lock.withLock { (exited, activeSessionID, channel) }
-                    guard !current.0, current.1 == sessionID, let channel = current.2 else {
+                    guard !current.0 else { throw RuntimeLaunchError.startupFailed("EXECUTOR_EXITED") }
+                    guard current.1 == sessionID, let channel = current.2 else {
                         throw RuntimeHTTPError.closed
                     }
                     let reply = try channel.exchange(RuntimeJSON.encode(.object([
@@ -164,7 +165,7 @@ public final class RuntimeEmbeddedSupervisor: @unchecked Sendable {
 
     private func executorChannel() throws -> RuntimeSupervisorChannel {
         try lock.withLock {
-            guard !exited else { throw RuntimeHTTPError.closed }
+            guard !exited else { throw RuntimeLaunchError.startupFailed("EXECUTOR_EXITED") }
             if let channel { return channel }
             let payload = try payload()
             var descriptors: [Int32] = [-1, -1]
@@ -301,6 +302,7 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
     private var executorExited = false
     private var running = false
     private var client: RuntimeHTTPClient?
+    private var draining: [ObjectIdentifier: RuntimeHTTPClient] = [:]
     private var endpoint: URL?
     private var pendingOperation: Task<URL, Error>?
     private var closeTask: Task<Void, Error>?
@@ -323,16 +325,16 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         let state = try beginConnect()
         if let existingSessionID = state.sessionID {
             if !forceRebind, let existingEndpoint = state.endpoint {
-                if let client = try? await connect(to: existingEndpoint, timeout: 2) {
-                    return client
+                do { return try await connect(to: existingEndpoint, timeout: 2) }
+                catch let error as RuntimeHTTPError where error.disconnected {
+                    DebugRuntime.logError(.runtimeBridge, sub: "launcher", event: "endpoint.disconnected", error: error)
                 }
             }
             do {
                 let reboundURL = try await rebindSession(sessionID: existingSessionID).value
                 recordEndpoint(reboundURL)
                 return try await connect(to: reboundURL)
-            } catch {
-                guard isRecoverable else { throw error }
+            } catch let error as RuntimeHTTPError where error.disconnected && isRecoverable {
                 DebugRuntime.logError(.runtimeBridge, sub: "launcher", event: "rebind.fallback_restart", error: error)
                 // Keep ownership of the old session until startSession replaces it.
                 lock.withLock { if activeSessionID == existingSessionID { endpoint = nil } }
@@ -360,7 +362,8 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
 
     private func startSession(sessionID: String, configuration: Data) throws -> Task<URL, Error> {
         try lock.withLock {
-            guard closeTask == nil, !executorExited else { throw RuntimeHTTPError.closed }
+            guard closeTask == nil else { throw RuntimeHTTPError.closed }
+            guard !executorExited else { throw RuntimeLaunchError.startupFailed("EXECUTOR_EXITED") }
             running = true
             activeSessionID = sessionID
             endpoint = nil
@@ -375,7 +378,8 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
 
     private func rebindSession(sessionID: String) throws -> Task<URL, Error> {
         try lock.withLock {
-            guard closeTask == nil, !executorExited else { throw RuntimeHTTPError.closed }
+            guard closeTask == nil else { throw RuntimeHTTPError.closed }
+            guard !executorExited else { throw RuntimeLaunchError.startupFailed("EXECUTOR_EXITED") }
             let task = Task { [self] in
                 try await supervisor.rebindSession(sessionID: sessionID)
             }
@@ -413,7 +417,8 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
 
     private func recordSession(sessionID: String, endpoint: URL) throws {
         try lock.withLock {
-            guard closeTask == nil, !executorExited else { throw RuntimeHTTPError.closed }
+            guard closeTask == nil else { throw RuntimeHTTPError.closed }
+            guard !executorExited else { throw RuntimeLaunchError.startupFailed("EXECUTOR_EXITED") }
             self.activeSessionID = sessionID
             self.endpoint = endpoint
             self.running = true
@@ -423,15 +428,16 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
     public func close() async throws {
         let task: Task<Void, Error> = lock.withLock {
             if let closeTask { return closeTask }
-            let task = Task { [self, client, pendingOperation, activeSessionID] in
+            let clients = Array(draining.values) + [client].compactMap { $0 }
+            let task = Task { [self, pendingOperation, activeSessionID] in
                 defer { finishExit() }
-                client?.invalidate()
-                await client?.close()
+                for client in clients { client.invalidate() }
+                for client in clients { await client.waitForDrain() }
                 _ = await pendingOperation?.result
                 if let activeSessionID {
                     try await supervisor.stopSession(sessionID: activeSessionID)
                 }
-                if lock.withLock({ executorExited }) { throw RuntimeHTTPError.closed }
+                if lock.withLock({ executorExited }) { throw RuntimeLaunchError.startupFailed("EXECUTOR_EXITED") }
             }
             closeTask = task
             return task
@@ -465,7 +471,8 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
 
     private func beginConnect() throws -> (sessionID: String?, endpoint: URL?) {
         lock.lock(); defer { lock.unlock() }
-        guard closeTask == nil, !executorExited else { throw RuntimeHTTPError.closed }
+        guard closeTask == nil else { throw RuntimeHTTPError.closed }
+        guard !executorExited else { throw RuntimeLaunchError.startupFailed("EXECUTOR_EXITED") }
         return (activeSessionID, endpoint)
     }
 
@@ -476,7 +483,16 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         self.client = client
         if let endpoint { self.endpoint = endpoint }
         self.running = true
-        if let previous, previous !== client { previous.invalidate() }
+        if let previous, previous !== client {
+            let id = ObjectIdentifier(previous)
+            draining[id] = previous
+            previous.retire()
+            Task { [weak self] in
+                await previous.waitForDrain()
+                guard let self else { return }
+                self.lock.withLock { self.draining[id] = nil }
+            }
+        }
         return true
     }
 
@@ -491,11 +507,11 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         // Retain the session identity until close observes any supervisor drain error.
         if closeTask != nil { activeSessionID = nil }
         endpoint = nil
-        let client = client
+        let clients = Array(draining.values) + [client].compactMap { $0 }
         let waiters = exitWaiters
         exitWaiters.removeAll()
         lock.unlock()
-        client?.invalidate()
+        for client in clients { client.invalidate() }
         for waiter in waiters { waiter.resume() }
     }
 

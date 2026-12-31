@@ -32,7 +32,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
     public event PropertyChangedEventHandler? PropertyChanged;
 
     private void Changed([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new(name));
-    internal void Notify(string message) { if (message.Length > 0) NoticeRaised?.Invoke(message); }
+    internal void Notify(string message) { if (!stopping && message.Length > 0) NoticeRaised?.Invoke(message); }
     private async Task<JsonElement> Call(string operation, object? parameters = null,
         CancellationToken token = default, TimeSpan? timeout = null)
     {
@@ -66,8 +66,8 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         PanAccountException { Code: "NOT_CONFIGURED" } => "请先配置网盘账号",
         PanAccountException { Code: "NOT_FOUND" } => "未找到网盘账号",
         PanAccountException { Code: "UPSTREAM_HTTP" or "UPSTREAM_FORMAT" or "UPSTREAM_ERROR" or "NETWORK_ERROR" or "TIMEOUT" } => "网盘服务暂不可用",
-        PanAccountException { Code: "CANCELLED" } => "操作已取消",
-        PanAccountException { Code: "CLOSED" } or BridgeException { Code: "CLOSED" } => "运行器已关闭",
+        PanAccountException { Code: "CANCELLED" } => "",
+        PanAccountException { Code: "CLOSED" or "DISCONNECTED" } or BridgeException { Code: "CLOSED" or "DISCONNECTED" } => "运行器不可用，请重试",
         PanAccountException { Code: "PERMISSION_DENIED" } => "网盘操作权限不足",
         PanAccountException { Code: "PAN_FAILURE" } => "网盘操作失败",
         PanAccountException { Code: "INVALID_RESPONSE" } or BridgeException { Code: "INVALID_RESPONSE" } => "网盘响应无效",
@@ -199,33 +199,83 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         });
     }
 
+    private Task SaveCredentialsAsync(PanLoginSession session, Dictionary<string, object> credentials)
+    {
+        var before = nativeWrites;
+        long? savedRevision = null;
+        session.Save = nativeWrites = RunRow(session.Row, async (request, current) =>
+        {
+            await Task.Yield();
+            try
+            {
+                await before;
+                if (!current()) return;
+                var outcome = await settings.SaveAsync(session.Row.Provider, credentials, request.Token);
+                credentials.Clear();
+                if (!current()) return;
+                session.Row.Publish(outcome.Account);
+                savedRevision = outcome.Account.Revision;
+                if (outcome.Delivery is RuntimeSettingsDelivery.Failed)
+                    Notify("凭据已保存本地，运行器暂未生效");
+                else Notify("网盘凭据已保存");
+                if (ReferenceEquals(login, session)) _ = CloseLoginAsync();
+            }
+            finally
+            {
+                credentials.Clear(); session.ManualSaving = false;
+                if (ReferenceEquals(login, session)) LoginChanged();
+            }
+        });
+        return Track(VerifySavedAsync(session.Save));
+
+        async Task VerifySavedAsync(Task save)
+        {
+            await save;
+            await cleanup;
+            if (savedRevision is not null && session.Row.Revision == savedRevision) VerifyOnUse(session.Row.Provider);
+        }
+    }
+
+    internal void VerifyOnUse(string provider)
+    {
+        foreach (var row in Rows)
+        {
+            if (provider != row.Provider || stopping || !row.Configured || !row.SupportsRefresh ||
+                row.Status != "unverified" || row.Revision is not long revision || verificationAttempts.GetValueOrDefault(row.Provider) == revision) continue;
+            verificationAttempts[row.Provider] = revision;
+            _ = Track(VerifyAccountAsync(row, revision));
+        }
+    }
+
     private async Task VerifyAccountAsync(PanAccountRow row, long revision)
     {
-        bool attempted = false;
+        bool settled = false;
         row.SetVerifying(true);
         try
         {
             await nativeWrites;
-            if (!active || stopping || !RuntimeActive || row.Revision != revision || row.Editing || row.IsBusy) return;
-            attempted = true;
+            if (stopping || !RuntimeActive || row.Revision != revision) return;
             var reply = await Call("refresh", new { provider = row.Provider });
             if (!reply.GetProperty("refreshed").GetBoolean()) throw new BridgeException("INVALID_RESPONSE");
             var reported = PanAccountSnapshot.Read(reply.GetProperty("account"));
             var saved = await settings.ReadAsync(row.Provider, CancellationToken.None);
             ValidateOnlineAccount(row.Provider, reported, saved);
             var signedIn = saved with { Status = reported.Status };
+            if (stopping || row.Revision != revision || saved.Revision != revision) return;
             settings.SetVerified(signedIn);
-            if (active && !stopping && row.Revision == revision && !row.IsBusy) row.Publish(signedIn);
+            row.Publish(signedIn);
+            settled = true;
         }
         catch (PanAccountException error) when (error.Code is "AUTH_REQUIRED" or "AUTH_FAILED")
         {
             try
             {
                 var saved = await settings.ReadAsync(row.Provider, CancellationToken.None);
-                if (!active || stopping || saved.Revision != revision) return;
+                if (stopping || row.Revision != revision || saved.Revision != revision) return;
                 var expired = saved with { Status = "expired" };
                 settings.SetVerified(expired);
-                if (!row.IsBusy) row.Publish(expired);
+                row.Publish(expired);
+                settled = true;
             }
             catch (Exception readError)
             {
@@ -241,8 +291,9 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         }
         finally
         {
-            if (!attempted && verificationAttempts.GetValueOrDefault(row.Provider) == revision) verificationAttempts.Remove(row.Provider);
-            row.SetVerifying(false);
+            if (!settled && verificationAttempts.GetValueOrDefault(row.Provider) == revision) verificationAttempts.Remove(row.Provider);
+            if (verificationAttempts.GetValueOrDefault(row.Provider) == revision || !verificationAttempts.ContainsKey(row.Provider))
+                row.SetVerifying(false);
         }
     }
 

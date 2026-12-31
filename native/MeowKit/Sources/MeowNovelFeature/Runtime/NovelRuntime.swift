@@ -40,8 +40,11 @@ public actor NovelRuntime {
         if !releasing { try Task.checkCancellation() }
         let id = UUID(), connection = connection
         let task = Task {
-            let value = try await connection().call(module: .source, operation: operation, parameters: parameters,
-                                                    timeout: timeout, channel: channel)
+            let read = operation == "library.invoke" && ["search", "exploreKinds", "explore", "bookInfo", "toc", "content"].contains(parameters["action"].string ?? "")
+            let value = try await runtimeRead(idempotent: read) {
+                try await connection().call(module: .source, operation: operation, parameters: parameters,
+                                            timeout: timeout, channel: channel)
+            }
             // Once HTTP has returned an accepted receipt, the lease must become
             // owned before cancellation or close can discard the caller.
             if operation == "library.image", let reference = value["reference"].string { references.insert(reference) }

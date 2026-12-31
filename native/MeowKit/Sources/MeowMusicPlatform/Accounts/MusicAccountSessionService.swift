@@ -136,6 +136,7 @@ public actor MusicAccountSessionService {
         for operation in active { operation.cancel() }
         await client.retireRequests(platform: platform.rawValue)
         for operation in active { await operation.drain() }
+        _ = await entitlementChecks[platform]?.result
         for value in sms { _ = await value.task.result }
         var runtimeOk = true
         var drainFailure: Error?
@@ -276,11 +277,49 @@ public actor MusicAccountSessionService {
         return try await replace(platform: platform, credential: value.credential, profile: value.profile,
                                  validatedAt: Date(), expected: baseline).status
     }
+    private var entitlementChecks: [MusicAccountPlatform: Task<Void, Error>] = [:]
+
+    public func checkEntitlementsIfNeeded(_ key: String) async {
+        guard let platform = MusicAccountPlatform(rawValue: key), !closed, !transitions.contains(platform),
+              entitlementChecks[platform] == nil else { return }
+        let account: MusicAccountSnapshot
+        do { account = try snapshot(platform: platform) }
+        catch {
+            DebugRuntime.logError(.musicPlayback, sub: "accounts", event: "entitlements.snapshot", error: error)
+            return
+        }
+        guard account.credential != nil, account.validatedAt != nil else { return }
+        let rights = account.profile?.membership
+        let now = Date()
+        guard rights?.vip == nil || rights?.verificationDeferred == true ||
+              rights?.recheckAt.map({ $0 <= now }) == true || rights?.expiresAt.map({ $0 <= now }) == true else { return }
+        let refresh = Task {
+            try check(account)
+            let value = try await perform(platform: platform) { try await self.call(platform, "account.profile") }
+            _ = try applyProfile(value, baseline: account)
+        }
+        entitlementChecks[platform] = refresh
+        let result = await refresh.result
+        // Authentication settlement drains this platform. Never include the settlement in its own drain.
+        entitlementChecks[platform] = nil
+        guard case .failure(let error) = result else { return }
+        if let failure = error as? MusicServiceError, failure.isAuthenticationFailure {
+            do { try await invalidate(account) }
+            catch { DebugRuntime.logError(.musicPlayback, sub: "accounts", event: "entitlements.invalidate", error: error) }
+        } else {
+            DebugRuntime.logError(.musicPlayback, sub: "accounts", event: "entitlements.refresh", error: error)
+        }
+    }
+
     public func refreshProfile(platform: MusicAccountPlatform) async throws -> MusicAccountStatus {
         let baseline = try snapshot(platform: platform)
         guard baseline.credential != nil else { throw MusicServiceError.authRequired }
         if baseline.validatedAt == nil { return try await validate(platform: platform) }
         let value = try await perform(account: baseline) { try await self.call(platform, "account.profile") }
+        return try applyProfile(value, baseline: baseline)
+    }
+    private func applyProfile(_ value: RuntimeValue, baseline: MusicAccountSnapshot) throws -> MusicAccountStatus {
+        let platform = baseline.platform
         let profile = value[music: "profile"]
         let parsedMembership = Self.membership(from: value)
         let nextMembership = parsedMembership.vip == nil && baseline.profile?.membership.vip != nil

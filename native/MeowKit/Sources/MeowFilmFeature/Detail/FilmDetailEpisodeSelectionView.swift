@@ -15,7 +15,9 @@ extension FilmDetailViewController {
         if isDirectoryLoading && items.isEmpty && !episodeCollection.currentItems.isEmpty { return }
         renderHeaderFacts()
         let seasons = snapshot?.directory.seasons ?? []
-        let hideSeasonRow = seasons.isEmpty && items.isEmpty
+        loadMoreEpisodes.isHidden = snapshot?.sourceMenu.selectedID != "smart" || snapshot?.directory.canLoadMore != true
+        loadMoreEpisodes.isEnabled = snapshot?.directory.loadingMore != true
+        let hideSeasonRow = seasons.isEmpty && items.isEmpty && loadMoreEpisodes.isHidden
         seasonRow.isHidden = hideSeasonRow
         seasonRowContainer?.isHidden = hideSeasonRow
         episodeMore.isHidden = items.isEmpty

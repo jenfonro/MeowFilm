@@ -28,7 +28,7 @@ enum MusicAppearanceRepository {
     static func loadPreferences(_ db: SQLiteConnection) throws -> MusicAppearancePreferences {
         guard let next: MusicAppearancePreferences = try db.queryOne(
             "SELECT a.playlist_view, a.player_theme, a.color_mode, a.color_palette, " +
-            "e.lock_lyric, e.lyric_translation, e.lyric_background " +
+            "e.lock_lyric, e.lyric_background " +
             "FROM music_appearance a LEFT JOIN ios_music_appearance_extras e ON e.scope=a.scope " +
             "WHERE a.scope=?",
             [.text(scopeKey)],
@@ -44,8 +44,7 @@ enum MusicAppearanceRepository {
                     colorMode: colorMode,
                     colorPalette: try decodePalette(try cursor.text(3)),
                     lockLyric: try cursor.optionalBool(4) ?? true,
-                    lyricTranslation: try cursor.optionalBool(5) ?? true,
-                    lyricBackground: try cursor.optionalBool(6) ?? true
+                    lyricBackground: try cursor.optionalBool(5) ?? true
                 )
             }
         ) else {
@@ -93,11 +92,10 @@ enum MusicAppearanceRepository {
         )
         try db.upsert(
             "ios_music_appearance_extras",
-            columns: ["scope", "lock_lyric", "lyric_translation", "lyric_background"],
+            columns: ["scope", "lock_lyric", "lyric_background"],
             values: [
                 .text(scopeKey),
                 .bool(value.lockLyric),
-                .bool(value.lyricTranslation),
                 .bool(value.lyricBackground),
             ],
             key: ["scope"]

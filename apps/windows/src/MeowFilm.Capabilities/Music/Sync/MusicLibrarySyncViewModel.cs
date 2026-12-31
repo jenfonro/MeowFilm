@@ -225,7 +225,7 @@ public sealed class MusicLibrarySyncViewModel : INotifyPropertyChanged, IAsyncDi
             "REMOTE_ORDER_UNSUPPORTED" => "远端排序不支持",
             "SYNC_CLOUD_TRANSPORT_REQUIRED" => "酷狗同步不可用",
             "REVISION_CONFLICT" => "同步设置已更新",
-            "CLOSED" => "",
+            "CLOSED" or "DISCONNECTED" => isClosed() ? "" : MusicErrors.ErrorText(code),
             "" => phase switch
             {
                 "partial" => "部分同步失败",

@@ -23,7 +23,7 @@ public struct FilmPlayerPreferences: Codable, Equatable, Sendable {
     public var engine: PlaybackVideoEngine = .ksplayer
     public var videoScale: FilmVideoScale = .fit
     public var defaultRate: Double = 1
-    public var holdRate: Double = 2
+    public var danmakuPersonMask = false
     public var seekStep: Double = 15
     public var showsControlCenter = true
     public var autoPictureInPicture = false
@@ -47,17 +47,12 @@ public struct FilmPlayerPreferences: Codable, Equatable, Sendable {
         [1, 1.25, 1.5, 2, 3].filter { $0 <= engine.maximumRate }
     }
 
-    public static func holdRates(for engine: PlaybackVideoEngine) -> [Double] {
-        [2, 3, 4, 6, 8].filter { $0 <= engine.maximumRate }
-    }
-
     public static let seekSteps: [Double] = [5, 10, 15, 20, 30, 60]
 
     /// Validate product choices before applying the selected engine's rate limit.
     /// Switching back restores choices, not the former high-rate values.
     public mutating func normalize() throws {
         guard Self.defaultRates(for: .ksplayer).contains(defaultRate),
-              Self.holdRates(for: .ksplayer).contains(holdRate),
               Self.seekSteps.contains(seekStep),
               singleTapCenter != .seek,
               doubleTapCenter == .none || doubleTapCenter == .playPause,
@@ -65,11 +60,10 @@ public struct FilmPlayerPreferences: Codable, Equatable, Sendable {
             throw FilmPlayerPreferencesError.invalidPreferences
         }
         defaultRate = min(defaultRate, engine.maximumRate)
-        holdRate = min(holdRate, engine.maximumRate)
     }
 
     func hasSameGestureSettings(as other: Self) -> Bool {
-        holdRate == other.holdRate && seekStep == other.seekStep &&
+        seekStep == other.seekStep &&
             singleTapCenter == other.singleTapCenter && singleTapSides == other.singleTapSides &&
             doubleTapCenter == other.doubleTapCenter && doubleTapSides == other.doubleTapSides &&
             swipeVolume == other.swipeVolume && swipeBrightness == other.swipeBrightness &&
@@ -90,6 +84,7 @@ public final class FilmPlayerPreferencesStore: ObservableObject {
     @Published public private(set) var preferences = FilmPlayerPreferences()
     @Published public private(set) var persistenceError: String?
     public var hasLoadError: Bool { persistenceError != nil }
+    public private(set) lazy var danmaku = FilmDanmakuPreferencesStore(player: self)
     private var database: SQLiteDatabase?
     private var tail: Task<Void, Never>?
     private var closed = false
@@ -103,6 +98,7 @@ public final class FilmPlayerPreferencesStore: ObservableObject {
         guard self.database == nil, !closed else { return }
         self.database = database
         await reload()
+        await danmaku.bind(database)
     }
 
     public func reload() async {
@@ -159,6 +155,7 @@ public final class FilmPlayerPreferencesStore: ObservableObject {
     }
     public func close() async {
         closed = true
+        await danmaku.drain()
         await tail?.value
         guard let database, database.isAvailable, !hasLoadError else { return }
         do { try await database.flush() }
@@ -172,7 +169,7 @@ extension FilmPlayerPreferencesStore {
                     "engine": preferences.engine.rawValue,
                     "videoScale": preferences.videoScale.rawValue,
                     "defaultRate": preferences.defaultRate,
-                    "holdRate": preferences.holdRate,
+                    "danmakuPersonMask": preferences.danmakuPersonMask,
                     "seekStep": preferences.seekStep,
                     "showsControlCenter": preferences.showsControlCenter,
                     "autoPictureInPicture": preferences.autoPictureInPicture,
@@ -207,10 +204,6 @@ extension FilmPlayerPreferencesStore {
                 if let r = JSONObject.double(value), FilmPlayerPreferences.defaultRates(for: .ksplayer).contains(r) { candidate.defaultRate = min(r, candidate.engine.maximumRate) }
                 else { unadopted += 1 }
             }
-            if let value = fields["holdRate"] {
-                if let hr = JSONObject.double(value), FilmPlayerPreferences.holdRates(for: .ksplayer).contains(hr) { candidate.holdRate = min(hr, candidate.engine.maximumRate) }
-                else { unadopted += 1 }
-            }
             if let value = fields["seekStep"] {
                 if let ss = JSONObject.double(value), FilmPlayerPreferences.seekSteps.contains(ss) { candidate.seekStep = ss }
                 else { unadopted += 1 }
@@ -220,6 +213,7 @@ extension FilmPlayerPreferencesStore {
                 guard let boolean = JSONObject.bool(value) else { unadopted += 1; return }
                 candidate[keyPath: path] = boolean
             }
+            boolField("danmakuPersonMask", \.danmakuPersonMask)
             boolField("showsControlCenter", \.showsControlCenter)
             boolField("autoPictureInPicture", \.autoPictureInPicture)
             boolField("recognizesChapters", \.recognizesChapters)

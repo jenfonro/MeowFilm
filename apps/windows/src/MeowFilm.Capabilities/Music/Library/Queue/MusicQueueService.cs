@@ -77,9 +77,9 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
             var adopted = Adopt(db, songs, queueSource?.Kind != "fm");
             Archive(db, current);
             long serial = current.Serial;
-            var entries = adopted.Select(song => new MusicQueueEntryRecord("entry-" + checked(++serial), song.SongId,
+            var entries = adopted.DistinctBy(song => song.SongId).Select(song => new MusicQueueEntryRecord("entry-" + checked(++serial), song.SongId,
                 context ?? MusicPlayContextRecord.Empty)).ToArray();
-            return new(entries[index].EntryId, serial, current.Revision, queueSource, entries, []);
+            return new(entries.First(entry => entry.SongId == adopted[index].SongId).EntryId, serial, current.Revision, queueSource, entries, []);
         }, expectedVersion, cancellationToken, clearRecommendation: true);
 
     public Task<MusicQueueStateRecord> AppendQueueAsync(IReadOnlyList<MusicSongRecord> songs,
@@ -88,13 +88,24 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
         {
             MusicRules.Require(songs.Count > 0);
             long serial = current.Serial;
-            var added = Adopt(db, songs, current.Source?.Kind != "fm").Select(song => new MusicQueueEntryRecord("entry-" + checked(++serial),
-                song.SongId, context ?? MusicPlayContextRecord.Empty)).ToArray();
+            var existing = current.Entries.ToDictionary(entry => entry.SongId);
+            var added = new List<MusicQueueEntryRecord>();
+            foreach (var song in Adopt(db, songs, current.Source?.Kind != "fm").DistinctBy(song => song.SongId))
+            {
+                if (!existing.TryGetValue(song.SongId, out var entry))
+                    added.Add(new("entry-" + checked(++serial), song.SongId, context ?? MusicPlayContextRecord.Empty));
+                else if (next && entry.EntryId != current.CurrentId) added.Add(entry);
+            }
+            if (added.Count == 0) return current;
+            var moved = added.Select(entry => entry.EntryId).ToHashSet();
+            var retained = current.Entries.Where(entry => !moved.Contains(entry.EntryId)).ToList();
             int index = next && current.CurrentId is not null
-                ? Array.FindIndex(current.Entries, entry => entry.EntryId == current.CurrentId) + 1 : current.Entries.Length;
+                ? retained.FindIndex(entry => entry.EntryId == current.CurrentId) + 1 : retained.Count;
+            retained.InsertRange(index, added);
             return current with { Serial = serial, CurrentId = current.CurrentId ?? added[0].EntryId,
-                Entries = current.Entries.Take(index).Concat(added).Concat(current.Entries.Skip(index)).ToArray(),
-                Priority = next ? added.Select(entry => entry.EntryId).Concat(current.Priority).ToArray() : current.Priority };
+                Entries = retained.ToArray(),
+                Priority = next ? added.Select(entry => entry.EntryId).Where(id => id != (current.CurrentId ?? added[0].EntryId))
+                    .Concat(current.Priority.Where(id => !moved.Contains(id))).ToArray() : current.Priority };
         }, expectedVersion, cancellationToken);
 
     public Task<MusicQueueStateRecord> SelectQueueEntryAsync(string id, CancellationToken cancellationToken = default) =>

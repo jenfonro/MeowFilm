@@ -121,8 +121,10 @@ export function createXeapiClient({ transport, clients }) {
       if (closed) return Promise.reject(new Error('CLOSED'));
       const account = context.account;
       const key = account?.scope ?? account?.cookie ?? 'anonymous';
-      let keyState = states.get(key);
-      if (!keyState) { keyState = {}; states.set(key, keyState); }
+      const keyState = states.get(key) ?? {};
+      states.delete(key);
+      states.set(key, keyState);
+      if (states.size > 32) states.delete(states.keys().next().value);
       return xeapiRequest(path, params, { ...context, transport: context.transport ?? transport, client: context.client ?? clients.get('wy'), keyState });
     },
     invalidate() { states.clear(); },

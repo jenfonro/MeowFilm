@@ -99,6 +99,10 @@ public enum MusicServiceError: String, Error, Sendable, LocalizedError, Cancella
 
     public var isAuthenticationFailure: Bool { self == .authRequired || self == .sessionExpired }
     public var isCancellationError: Bool { self == .cancelled }
+    public static func notification(_ error: Error) -> Self? {
+        let failure = sanitized(error)
+        return failure.isCancellationError ? nil : failure
+    }
 
     public static func sanitized(_ error: Error) -> MusicServiceError {
         if error is CancellationError { return .cancelled }

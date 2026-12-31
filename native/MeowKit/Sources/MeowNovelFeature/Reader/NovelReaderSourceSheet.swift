@@ -232,12 +232,12 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
     }
 
     func start() {
-        guard search == nil else { return }
+        guard search == nil, request == nil else { return }
         spinner.startAnimating()
         request = Task { [weak self, session] in
             do {
                 let search = try await session.feature.searchSession(forQuery: session.book.name)
-                guard let self, !Task.isCancelled else { return }
+                guard let self, request != nil, self.search == nil else { return }
                 self.search = search
                 search.attach()
                 updateGroupMenu()
@@ -251,7 +251,7 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
         }
     }
     func stop() {
-        request?.cancel(); matching?.cancel(); subscription = nil
+        request = nil; matching = nil; subscription = nil
         spinner.stopAnimating()
         search?.detach(); search = nil
     }
@@ -265,11 +265,11 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
         loadMoreButton.isEnabled = search.canLoadMore && !search.loading
         loadMoreButton.alpha = loadMoreButton.isEnabled ? 1 : 0.45
         loadMoreButton.configuration?.title = search.loading ? "加载中…" : "加载更多"
-        matching?.cancel()
+        let cards = search.cards
         matching = Task { [weak self, session] in
             do {
                 let candidates = try await search.candidates(for: session.book)
-                guard let self, !Task.isCancelled else { return }
+                guard let self, self.search === search, search.cards == cards else { return }
                 if let error = search.error { search.error = nil; onError?(NovelError.invalidInput(error)) }
                 let current = session.book
                 let currentSubtitle = current.latestChapterTitle.isEmpty ? "当前书源" : current.latestChapterTitle
@@ -292,7 +292,7 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
                 loadMoreButton.isEnabled = search.canLoadMore && !search.loading
                 loadMoreButton.alpha = loadMoreButton.isEnabled ? 1 : 0.45
                 loadMoreButton.configuration?.title = search.loading ? "加载中…" : "加载更多"
-            } catch { if !Task.isCancelled { self?.onError?(error) } }
+            } catch { if self?.search === search { self?.onError?(error) } }
         }
     }
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {

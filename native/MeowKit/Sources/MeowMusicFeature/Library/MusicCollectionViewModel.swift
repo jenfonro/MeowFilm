@@ -77,7 +77,7 @@ public final class MusicCollectionViewModel: ObservableObject {
         guard let self else { return }
         self.tracks = self.tracks.map { values[$0.songID] ?? $0 }
         self.editor?.project(values)
-    }, failed: { [weak self] in self?.error = MusicServiceError.sanitized($0) })
+    }, failed: { [weak self] in self?.error = MusicServiceError.notification($0) })
 
     public init(library: MusicLibraryController, queue: MusicQueueController, playback: MusicPlaybackController,
                 songs: MusicSongService, collectionID: String) {
@@ -165,7 +165,7 @@ public final class MusicCollectionViewModel: ObservableObject {
                 self.projection.observe(Set(tracks.map(\.songID)))
             } catch {
                 guard self.visible, self.read == work else { return }
-                self.error = MusicServiceError.sanitized(error)
+                self.error = MusicServiceError.notification(error)
             }
         }
         read = work
@@ -180,7 +180,7 @@ public final class MusicCollectionViewModel: ObservableObject {
                 try await self.library.toggleFavorite(song)
             } catch {
                 guard !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
-                self.error = MusicServiceError.sanitized(error)
+                self.error = MusicServiceError.notification(error)
             }
         }
     }
@@ -225,7 +225,7 @@ public final class MusicCollectionViewModel: ObservableObject {
                 else { try await self.queue.playDisplayed(filtered, index: index, title: collection.title) }
             } catch {
                 guard !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
-                self.error = MusicServiceError.sanitized(error)
+                self.error = MusicServiceError.notification(error)
             }
         }
     }
@@ -261,7 +261,7 @@ public final class MusicCollectionViewModel: ObservableObject {
                 try await operation()
                 if reload, self.visible, self.displayVisible { self.reload() }
             } catch {
-                if self.visible { self.error = MusicServiceError.sanitized(error) }
+                if self.visible { self.error = MusicServiceError.notification(error) }
             }
         }
         action = work

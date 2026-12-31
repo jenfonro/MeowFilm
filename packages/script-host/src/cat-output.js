@@ -105,7 +105,7 @@ export function normalizeCatOutput(input, { shares = [], settings, mapUrl, opera
     if (!value || typeof value !== 'object') return value;
     return Object.fromEntries(Object.entries(value).map(([key, item]) => {
       if (['header', 'headers', 'cookie', 'cookies'].includes(key.toLowerCase())) return [key, item];
-      const urlField = /(?:^|_)(?:url|urls|src|source|proxy|subs|subtitle|subtitles|lrc|lyric|extra|danmu|danmaku|m3u8|mpd)$/i.test(key) ||
+      const urlField = /(?:^|_)(?:url|urls|src|source|proxy|subs|subtitle|subtitles|lrc|lyric|extra|danmu|danmaku|danmuku|m3u8|mpd)$/i.test(key) ||
         /(?:Url|URL|Urls|URLs)$/.test(key);
       return [key, nested || urlField ? rewriteShape(item, true) : item];
     }));
@@ -185,7 +185,7 @@ export function normalizeCatOutput(input, { shares = [], settings, mapUrl, opera
   if (operation === 'detail' && capturedShares.length && emittedShares === 0)
     throw fault('PAN_INTERCEPTION_UNSUPPORTED');
   for (const field of ['url', 'urls', 'playUrl', 'play_url', 'proxy', 'danmuSearchUrl',
-    'danmu', 'danmaku', 'subs', 'subtitle', 'subtitles', 'lrc', 'lyric', 'extra']) {
+    'danmu', 'danmaku', 'danmuku', 'subs', 'subtitle', 'subtitles', 'lrc', 'lyric', 'extra']) {
     if (Object.hasOwn(result, field)) result[field] = rewriteShape(result[field], true);
   }
   if (Object.hasOwn(result, 'drm')) result.drm = normalizeCatDrm(result.drm);

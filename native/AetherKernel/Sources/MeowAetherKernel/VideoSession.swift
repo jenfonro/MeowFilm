@@ -751,7 +751,7 @@ public final class AetherVideoSession {
         if let failure { throw failure }
     }
 
-    private func displayedPixelBuffer() -> CVPixelBuffer? {
+    public func displayedPixelBuffer() -> CVPixelBuffer? {
         if let layer = playerLayer { return layer.displayedPixelBuffer() }
         return displayLayer?.sampleBufferRenderer.displayedPixelBuffer()
     }

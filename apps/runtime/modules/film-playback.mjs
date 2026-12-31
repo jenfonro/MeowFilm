@@ -28,8 +28,8 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
   const streamCleaner = createStreamCleaner({ debug });
   const data = createPlaybackData({ providerPorts, normalizeTmdbQuery: tmdbQuery, cache, dataRoot, openDatabase, debug, sourceRegistry });
   const rules = createFilmRulesService({ dataRoot, openDatabase, debug });
-  const moduleReady = Promise.all([library.ready, sourceRegistry.ready]);
-  const search = createFilmSearchService({ data, rules, catalog, sourceRegistry, debug });
+  const search = createFilmSearchService({ data, rules, catalog, sourceRegistry, dataRoot, openDatabase, debug });
+  const moduleReady = Promise.all([library.ready, sourceRegistry.ready, data.playRoutes.ready, search.ready]);
   const service = createPlaybackService({ data, library, streamCleaner, rules, sourceRegistry, catalog, debug });
   const spec = contracts.film;
   let closed = false, closing;
@@ -88,15 +88,20 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     if (moduleId === 'cat') {
       const old = before?.instances ?? [], next = after?.instances ?? [];
       instances = next;
-      const routingChanged = moduleId === 'cat' && !isDeepStrictEqual(before?.routing, after?.routing);
+      const routingChanged = before !== undefined && !isDeepStrictEqual(before.routing, after?.routing);
       const interceptionChanged = moduleId === 'cat' && (!isDeepStrictEqual(before?.routing?.providers, after?.routing?.providers) || !isDeepStrictEqual(before?.routing?.mappings, after?.routing?.mappings));
       if (interceptionChanged) work.push(data.invalidateInterception());
       const ids = new Set([...old, ...next].map(row => row.installationId));
       for (const installationId of ids) {
         if (routingChanged || sourceChanged(old.find(row => row.installationId === installationId),
             next.find(row => row.installationId === installationId))) {
-          work.push(invalidate({ kind: 'source', engine: moduleId, installationId }, next));
+          work.push(invalidate({ kind: 'source', engine: moduleId, installationId, routingChanged }, next));
         }
+      }
+      // Searches opened before this worker was ready have no cursor to revoke.
+      if (next.some(row => row.state === 'ready' &&
+          !old.some(item => item.installationId === row.installationId && item.state === 'ready'))) {
+        work.push(search.videoSourcesChanged());
       }
     } else if (moduleId !== 'pan' && (after?.revision !== before?.revision || succeeded && after?.revision === undefined)) {
       work.push(invalidate(moduleId, undefined, true));
@@ -137,6 +142,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     'session.release': input => service.release(input),
     'play.resolve': (input, context) => service.resolvePlay(input, { signal: context?.signal }),
     'play.prefetch': (input, context) => service.prefetchPlay(input, { signal: context?.signal }),
+    'play.danmaku': input => service.danmaku(input),
     'play.progress': input => service.reportProgress(input),
     'play.block': input => service.blockSource(input),
     'play.chapters': input => service.recognizeMediaChapters(input),
@@ -213,7 +219,10 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     async settingsChanged(change) {
       const { block } = change;
       debug?.emit({ level: 'info', cat: 'film-playback', sub: 'film.settings', event: 'settings.changed', data: { block } });
-      if (block === 'film.rules') await rules.settingsChanged(change);
+      if (block === 'film.rules') {
+        await rules.settingsChanged(change);
+        await search.invalidate('film.rules');
+      }
       else if (block === 'film.preferences') { await library.reloadPreferences(); await service.settingsChanged(); }
       else if (block === 'film.video-sources') { await sourceRegistry.reloadVideoSources(); await invalidate('film.video-sources'); }
       else if (block === 'cat.sources') {

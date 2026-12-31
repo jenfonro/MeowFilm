@@ -4,12 +4,35 @@ import MeowContracts
 import MeowDebug
 import MeowUI
 
+@MainActor
+private extension FilmDanmakuPreferencesStore {
+    var debugValues: DebugJSONValue {
+        let p = preferences
+        return .object([
+            "enabled": .bool(p.enabled), "displayArea": .int(p.displayArea),
+            "opacity": .int(p.opacity), "fontScale": .int(p.fontScale),
+            "blockFixed": .bool(p.blockFixed), "blockScroll": .bool(p.blockScroll),
+            "blockColor": .bool(p.blockColor), "blockAdvanced": .bool(p.blockAdvanced),
+            "blockRepeatCount": .bool(p.blockRepeatCount)
+        ])
+    }
+}
+
+extension FilmDanmakuSettingsController: DebugSettingsListConfigurable {
+    var debugSettingsSpec: DebugSettingsPageSpec {
+        .init(target: "settings.film", moduleId: "film", route: "settings/film/danmaku",
+              fallbackTitle: "弹幕设置", domain: "film", section: "danmaku")
+    }
+}
+
 // MARK: - Film Settings Controllers
 
 extension FilmSettingsViewController: DebugSettingsListConfigurable {
     public func debugOpenSection(_ section: String) throws {
         let page: UIViewController
         switch section {
+        case "danmaku":
+            page = FilmDanmakuSettingsController(owner: model.player.danmaku, themeProvider: themeProvider)
         case "search-rules":
             page = FilmRulePageViewController(owner: model.rules, group: .search, themeProvider: themeProvider)
         case "season-rules":
@@ -66,8 +89,11 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
             settings: .object([
                 "domain": .string("film"),
                 "section": .string("root"),
-                "sections": .array(["rules", "search-rules", "season-rules", "cats", "videos", "metadata", "pan", "pan-routing", "preferences", "preferences-detail", "site-clean", "auto-prepare", "player"].map(DebugJSONValue.string)),
+                "sections": .array(["rules", "search-rules", "season-rules", "cats", "videos", "metadata", "pan", "pan-routing", "preferences", "preferences-detail", "site-clean", "auto-prepare", "player", "danmaku"].map(DebugJSONValue.string)),
                 "values": .object([
+                    "defaultRate": .number(model.player.preferences.defaultRate),
+                    "danmakuPersonMask": .bool(model.player.preferences.danmakuPersonMask),
+                    "danmaku": model.player.danmaku.debugValues,
                     "playerEngine": .string(String(describing: model.player.preferences.engine)),
                     "autoPictureInPicture": .bool(model.player.preferences.autoPictureInPicture),
                     "playbackAvailable": .bool(model.playback != nil),

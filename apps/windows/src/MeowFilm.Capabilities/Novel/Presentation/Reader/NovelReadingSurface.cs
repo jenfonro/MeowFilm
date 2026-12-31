@@ -610,11 +610,6 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         resizeTimer.Stop();
         resizePending = false;
         ClearFrame();
-        backgroundRequest?.Cancel();
-        backgroundRequest = null;
-        backgroundImage?.Dispose();
-        backgroundImage = null;
-        ReleaseAllImages();
     }
     private void AnimateTurn(int delta)
     {

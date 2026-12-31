@@ -23,7 +23,7 @@ internal static class FilmPlaybackError
         _ => ""
     };
 
-    internal static bool IsCancelled(string? code) => code is "CANCELLED" or "MEDIA_CANCELLED" or "STALE_SESSION";
+    internal static bool IsCancelled(string? code) => code is "CANCELLED" or "MEDIA_CANCELLED";
 
     internal static bool IsCancelled(Exception error) => IsCancelled(Code(error));
 
@@ -33,8 +33,7 @@ internal static class FilmPlaybackError
     {
         "NO_VIDEO_SOURCES" => "暂无可用视频源",
         "TIMEOUT" or "MEDIA_UPSTREAM_TIMEOUT" or "MEDIA_PREFETCH_TIMEOUT" or PlaybackError.HttpDeadline => "请求超时，请重试",
-        "CLOSED" => "服务已关闭，请重连",
-        "DISCONNECTED" => "连接已断开，请重连",
+        "CLOSED" or "DISCONNECTED" => "运行器不可用，请重试",
         "STALE_SESSION" => "会话已失效，请重连",
         "INVALID_RESPONSE" => "响应无效，请重试",
         "UPSTREAM_FORMAT" => "上游数据格式错误",
@@ -75,7 +74,7 @@ internal static class FilmPlaybackError
         "SOURCE_FAILURE" => "来源请求失败",
         "CAT_FAILURE" or "SCRIPT_FAILURE" => "脚本执行失败",
         "SCRIPT_PROTOCOL_ERROR" => "脚本响应格式错误",
-        "CANCELLED" or "MEDIA_CANCELLED" => "操作已取消",
+        "CANCELLED" or "MEDIA_CANCELLED" => "",
         "MEDIA_BUSY" => "媒体资源正忙，请重试",
         "MEDIA_UNAVAILABLE" => "媒体暂不可用",
         "MEDIA_CLOSED" or PlaybackError.Disposed => "媒体已关闭，请重试",

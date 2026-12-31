@@ -25,7 +25,7 @@ iOS 原生客户端、Windows 原生客户端及同一 App 内的 Node 运行器
 ## 存储格式与边界
 
 - 开发期数据库 `user_version`、内部业务记录的 `schema` 及同义格式 `version` 统一固定为 `1`，不因功能开发递增，不维护历史格式或迁移链。表定义只保留当前模型；固定版本号不代替产品身份、实际字段与关系约束的校验。并发控制的 revision／generation／队列序号，以及第三方协议或工具产物版本，不属于存储格式版本。
-- 应用内部业务记录和结构化缓存必须使用手写、规范化的 SQLite `STRICT` 关系表、typed columns、外键、唯一约束、索引及有序子关系；所有持久化时间点列统一使用 `INTEGER` UTC 毫秒（`*_at_ms`）；音乐队列／历史／相似推荐共用内容寻址表 `music_play_contexts(context_id TEXT PRIMARY KEY)` 消除重复列；跨端同域表（影视源与统一 `film_favorites` 收藏、小说书源／书架／阅读设置、音量、音乐歌曲／队列／历史／上下文、搜索策略、播放设置与音源／录音排除、音乐账号、反馈平台开关与按曲库／平台／账号／远端 ID 标识的歌单重建抑制关系 `music_sync_suppressed_remote_collections`、图片／歌词／高潮复合主键缓存）仅保留双端真实共同读写的列，单端特有字段及语义差异表严格落在对应平台专属表／子表（如 `windows_novel_book_extras`（含 `subline_ratio`、`in_title_zone`）、`windows_novel_preferences`（含默认 64 的小说专属 `search_concurrency`）、`windows_novel_click_area_actions`、`windows_novel_search_clean_rules`、`windows_novel_book_candidates`／`windows_novel_book_candidate_extras`、`ios_novel_preferences`（含默认 64 的小说专属 `search_concurrency`）、`ios_novel_search_purify_rules`、`ios_novel_reading_extras`、`ios_novel_click_area_actions`、`ios_novel_progress_extras`、`ios_film_player_preferences`（含默认关闭的 `auto_picture_in_picture`）、`windows_music_song_local_files`、`{windows,ios}_music_play_context_extras`、`windows_music_{queue,history_playlist}_source_kind`、`ios_music_{queue,history_playlist}_extras`、`windows_app_search_history`、`ios_search_history`、`ios_music_search_policy_extras`、`ios_music_playback_state`、`ios_music_fm_selections`、`windows_cached_music_lyric_word_extras`；在线歌词音译列 `romanization` 已归入共享表 `cached_music_lyric_lines`）。Windows 小说候选缓存位于 rebuildable cache database，按作品 identity 与来源身份／revision 组织书籍声明字段及必要 typed 扩展，不保存正文或来源定义；阅读字重由共享 `novel_reading_settings.font_weight` 唯一持有。
+- 应用内部业务记录和结构化缓存必须使用手写、规范化的 SQLite `STRICT` 关系表、typed columns、外键、唯一约束、索引及有序子关系；所有持久化时间点列统一使用 `INTEGER` UTC 毫秒（`*_at_ms`）；音乐队列／历史／相似推荐共用内容寻址表 `music_play_contexts(context_id TEXT PRIMARY KEY)` 消除重复列；跨端同域表（影视源与统一 `film_favorites` 收藏、小说书源／书架／阅读设置、音量、音乐歌曲／队列／历史／上下文、搜索策略、播放设置与音源／录音排除、音乐账号、反馈平台开关与按曲库／平台／账号／远端 ID 标识的歌单重建抑制关系 `music_sync_suppressed_remote_collections`、图片／歌词／高潮复合主键缓存）仅保留双端真实共同读写的列，单端特有字段及语义差异表严格落在对应平台专属表／子表（如 `windows_novel_book_extras`（含 `subline_ratio`、`in_title_zone`）、`windows_novel_preferences`（含默认 64 的小说专属 `search_concurrency`）、`windows_novel_click_area_actions`、`windows_novel_search_clean_rules`、`windows_novel_book_candidates`／`windows_novel_book_candidate_extras`、`ios_novel_preferences`（含默认 64 的小说专属 `search_concurrency`）、`ios_novel_search_purify_rules`、`ios_novel_reading_extras`、`ios_novel_click_area_actions`、`ios_novel_progress_extras`、`ios_film_player_preferences`（含默认关闭的 `auto_picture_in_picture`）、`windows_music_song_local_files`、`{windows,ios}_music_play_context_extras`、`windows_music_{queue,history_playlist}_source_kind`、`ios_music_{queue,history_playlist}_extras`、`windows_app_search_history`、`ios_search_history`、`ios_music_search_policy_extras`、`ios_music_fm_selections`、`windows_cached_music_lyric_word_extras`；在线歌词音译列 `romanization` 已归入共享表 `cached_music_lyric_lines`）。Windows 小说候选缓存位于 rebuildable cache database，按作品 identity 与来源身份／revision 组织书籍声明字段及必要 typed 扩展，不保存正文或来源定义；阅读字重由共享 `novel_reading_settings.font_weight` 唯一持有。
 - 严禁整份业务对象序列化为 TEXT/BLOB 保存，也严禁使用伪关系 JSON-AST 投影框架与整区文档翻译壳（禁止 `shape_mask`／`null_mask`、禁止由 JSON 往返生成的 `*StorageRecords`／`MusicPersistenceAdapter`／`MusicLibraryProjection` 胶水、禁止原生业务与存储层保留 `MJ`/`LJ`/`JsonNode`/`JsonObject`/`JsonElement`/`JSONEncoder`/`RuntimeValue` 整区文档中转、禁止写入前整表回读再 Diff 或非清空路径整表 `DELETE FROM` 重插、禁止给内部业务表加泛化 `*_extensions` 槽位）。
 - 有界 typed value-tree relations 仅允许用于极少数真正动态的第三方脚本或外部规则／元数据扩展（如 LX 脚本 KV／声明扩展、Reader 书源规则／变量、Cat 配置、TMDB／豆瓣未知扩展字段、第三方音乐源未知元数据字段、导入小说规则扩展）。
 - JSON 仅作为网络、Node/原生私密 IPC、脚本 API、构建元数据与用户明确导入／导出的交换格式；编码或解码 JSON 以形成 API 快照时不表示数据库储存 JSON 文档。
@@ -117,3 +117,31 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 整机设置导入按字段消费并返回结构化 `SettingsTransferReceipt`。回执分别统计 `applied`、`unchanged`、`removed`、`unadopted` 及运行器告警；字段省略表示不改变现值，显式空数组才清空对应集合。完整有效清单（D2）只替换其负责范围，含有效与无效项的混合清单（D3）仅采用有效项并保留未列出的兄弟项；非空且全部无效时零写库并保留原数据。各 owner 只处理本端安装范围，不因一个坏项拒绝整份导入或把非法字段报告为存储损坏。
 
 导入成功只表示本地事务已提交；运行器通知另行报告已生效、未启动或失败，不回滚本地提交。重复导入等值项记为 `unchanged`，不推进 owner revision。书源纯排序调整不推进单源 `revision`；内容、启停或定义变化才推进。`novel_rules.timeout_ms` 必须为正整数且不超过 `3000`，schema `user_version` 保持 `1`。
+
+## 播放设置与同步边界
+
+共享播放偏好由原生所有者按设置作用域提交，显式设置导入导出遵循同一字段与归属。音乐 `music_playback_settings` 的 `show_main_lyric/show_translation/show_romanization` 默认分别为开、开、关；`music_playback_lists` 的 `lyricPriorityOrder` 默认依次为 `karaoke/translation/romanization/origin`。队列与历史不保存音乐播放秒数。Windows 可重建的播放地址及自定义请求头按 `account_scope/song_id/entry_kind/signature` 共同保存、读取及级联删除。
+
+影视弹幕的共享单例为 `film_danmaku_settings`，字段语义见[影视播放](film/playback.md#弹幕)。人像防挡仅由 iOS 播放器偏好所有者写入 `ios_film_player_preferences.danmaku_person_mask`（默认关），弹幕设置只组合观察并转交变更。默认倍速分别由 `ios_film_player_preferences.default_rate` 与 `windows_film_player_preferences.default_rate` 持有，临时手势倍速不入库。
+
+`music_accounts.share_enabled` 默认关；`sync_profile`、`sync_domain_cursors`、`sync_tombstones` 仅预留同步配置、域游标与删除记录的结构，不启用共享账号或跨设备同步。VIP 权益及到期时间以各端现有账号详情为准，不另存第二份。
+
+## 搜索缓存
+
+可重建库按查询保存类型化行与有序子关系；不保存请求凭据、完整来源响应或整包展示 JSON。TTL 按结果写入时间计算，读取只更新最近使用时间。开库清过期一次；读取发现对应查询过期即删除；写事务清过期并按 `last_used_at_ms` 从旧到新淘汰，直到条数和估算字节同时达标。删除父查询级联删除子项，不用后台计时器。
+
+| 所有者 | 隔离与恢复边界 | TTL | 上限 |
+| --- | --- | --- | --- |
+| Node 影视 | 规范化词、来源指纹、完整规则执行 revision（SHA-256 十六进制文本）、TMDB 配置指纹；恢复源游标、站点项、TMDB 项、轮次及两种视图的已结算顺序 | 60 分钟 | 64 个查询、16 MiB |
+| 原生音乐 | 账号或匿名作用域、单曲／歌单类别、词与平台启停、排序及分页策略签名；恢复平台进度、融合序、曲目及录音来源、有序歌手 | `music_search_policy.songs_cache_minutes` 或 `playlists_cache_minutes` | 64 个查询、16 MiB |
+| 原生小说 | 词、书源身份／启停／revision 与净化规则指纹；保存各源完成状态、分页游标及各成功页的有序书籍 | 30 分钟 | 48 个查询、12 MiB |
+
+影视搜索的 `film_search_cache_orders` 按 `(cache_key, kind, position)` 保存最近一轮已结算的 `display_key`，`kind` 为聚合视图 `aggregate` 或原始视图 `raw`。两套顺序与父查询同事务提交、计入 `estimated_bytes` 并随父查询级联删除。投影前恢复已结算顺序，未完成轮次的新增项不提前锁位。
+
+首轮结算时，若站点与 TMDB 均无结果、至少一个站点失败、没有成功站点页且元数据查询也未成功，删除同键检查点，读取时也不视为命中。成功空页、部分成功与未完成检查点仍可复用。
+
+小说搜索按源在 `cached_novel_search_sources` 保存下一页 `next_page`（从 1 开始）与可继续状态 `has_more`（默认 0）。成功页和对应游标一并提交；后续页失败不丢弃已有结果。恢复时按真实分页状态继续，不用结果非空推断还有下一页。
+
+小说搜索结果中的书源动态变量由 `cached_novel_search_book_variables` 按 `(query_text, sources_fingerprint, installation_id, book_url)` 归属到父书目，使用与 `novel_book_variables` 相同的受限值树和节点类型列 `kind`，不存整包 JSON。变量节点与书目一并提交、计入查询的 `estimated_bytes`，冷命中时随书目还原，删除父书目时级联删除。
+
+音乐来源的第三方扩展仅用受限 value-tree 表达；`cached_music_search_item_source_extras.kind` 为查询类别，`value_kind` 为节点值类型。原生必须按歌曲及来源各自的 `artist_position` 还原有序歌手，不把展示串当作结构化输入。

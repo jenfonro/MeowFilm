@@ -31,7 +31,7 @@ public struct PageColor: Equatable, Sendable {
         let a = luminance(self), b = luminance(other)
         return (max(a, b) + 0.05) / (min(a, b) + 0.05)
     }
-    static func hsl(_ hue: Double, saturation: Double, lightness: Double) -> Self {
+    public static func hsl(_ hue: Double, saturation: Double, lightness: Double) -> Self {
         let s = saturation / 100, l = lightness / 100, a = s * min(l, 1 - l)
         func component(_ n: Double) -> UInt32 {
             let k = (n + hue / 30).truncatingRemainder(dividingBy: 12)

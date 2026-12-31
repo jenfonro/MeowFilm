@@ -93,7 +93,7 @@ public final class NovelWebBroker {
             } catch is CancellationError { }
             catch {
                 if !closed, !Task.isCancelled {
-                    latestRequests.removeAll(); interaction?.cancel(); onError?(error.localizedDescription)
+                    latestRequests.removeAll(); interaction?.cancel(); if !NovelError.isCancelled(error) { onError?(error.localizedDescription) }
                     if !owners.isEmpty || !unscopedOwners.isEmpty { Task { [weak self, runtime] in if await runtime.hasActiveCalls() { self?.activate() } } }
                 }
             }
@@ -147,7 +147,7 @@ public final class NovelWebBroker {
         let receipt = await Task { try await self.runtime.call("web.respond", .object(fields)) }.result
         guard latestRequests.contains(where: { $0.request.id == request.id }) else { return }
         answeredIDs.insert(request.id)
-        if case .failure(let error) = receipt, !(error is CancellationError), !closed,
+        if case .failure(let error) = receipt, !(NovelError.isCancelled(error)), !closed,
            ![RuntimeHTTPError.remote("STALE_SOURCE"), .remote("STALE_SESSION")].contains(error as? RuntimeHTTPError ?? .invalidResponse) {
             onError?(error.localizedDescription)
         }
@@ -176,7 +176,7 @@ public final class NovelWebBroker {
             } catch {
                 // Cancellation never returns a Cookie-bearing result.
                 fields = ["id": .string(request.id), "cancelled": .bool(true)]
-                if !(error is CancellationError), !closed { onError?(error.localizedDescription) }
+                if !(NovelError.isCancelled(error)), !closed { onError?(error.localizedDescription) }
             }
             // A UI task may already be cancelled. The accepted cancellation
             // response still has to reach the runtime owner and finish.

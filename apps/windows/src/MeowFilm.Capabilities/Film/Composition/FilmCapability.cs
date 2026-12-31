@@ -79,6 +79,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         library = new FilmLibrary(storage, runtime);
         business = new FilmPlaybackSettings(runtime, storage);
         filmPlayback = new FilmPlaybackSession(playback, sources, capture, dispatcher, library, business, videoCache);
+        filmPlayback.VerifyPan = panAccounts.VerifyOnUse;
         Catalog = new FilmCatalogController(sources, runtime, OpenPlaybackAsync, () => RequestNavigationAsync(DataRoute));
         Catalog.OperationFailed += CatalogFailed;
         Catalog.PropertyChanged += (_, args) =>
@@ -153,7 +154,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
 
     public async Task PrepareStartupAsync(CancellationToken cancellationToken = default)
     {
-        await Task.WhenAll(rules.InitializeAsync(cancellationToken), metadata.PreloadAsync(cancellationToken), sources.InitializeAsync(cancellationToken), business.PreloadPreferencesAsync(cancellationToken), panAccounts.PreloadLocalAsync(cancellationToken));
+        await Task.WhenAll(rules.InitializeAsync(cancellationToken), metadata.PreloadAsync(cancellationToken), sources.InitializeAsync(cancellationToken), business.Player.LoadAsync(cancellationToken), business.PreloadPreferencesAsync(cancellationToken), panAccounts.PreloadLocalAsync(cancellationToken));
         await sources.PreloadPanInterceptionAsync(cancellationToken);
         settings.HydratePreloaded();
         Catalog.RefreshSources();
@@ -294,23 +295,27 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     public FilmSourceService Sources => sources;
 
 
+    public static bool IsSupportedDefaultRate(double rate) => FilmDanmakuSettingsStore.Rates.Contains(rate);
+    public double DefaultRate => business.Player.DefaultRate;
+    public Task SaveDefaultRateAsync(double rate) => business.Player.SaveDefaultAsync(rate);
     public Task<double> ExportPlaybackVolumeTransferAsync(CancellationToken ct = default) => filmPlayback.ExportPlaybackVolumeTransferAsync(ct);
     public Task ImportPlaybackVolumeTransferAsync(double volume, CancellationToken ct = default) => filmPlayback.ImportPlaybackVolumeTransferAsync(volume, ct);
     public async Task<JsonObject> ExportTransferJsonAsync(CancellationToken ct = default)
     {
         var (cat, videoSources) = await sources.ExportTransferJsonAsync(ct);
-        return new JsonObject { ["tmdb"] = await metadata.ExportTmdbTransferJsonAsync(ct), ["douban"] = await metadata.ExportDoubanTransferJsonAsync(ct), ["preferences"] = await business.ExportPreferencesTransferJsonAsync(ct), ["rules"] = await rules.ExportTransferJsonAsync(ct), ["cat"] = cat, ["videoSources"] = videoSources };
+        return new JsonObject { ["tmdb"] = await metadata.ExportTmdbTransferJsonAsync(ct), ["douban"] = await metadata.ExportDoubanTransferJsonAsync(ct), ["danmaku"] = JsonSerializer.SerializeToNode(business.Player.Current, FilmJson.Options), ["preferences"] = await business.ExportPreferencesTransferJsonAsync(ct), ["rules"] = await rules.ExportTransferJsonAsync(ct), ["cat"] = cat, ["videoSources"] = videoSources };
     }
     public async Task<SettingsTransferReceipt> ImportTransferJsonAsync(JsonElement block, CancellationToken ct = default)
     {
         var receipt = new SettingsTransferReceipt();
         if (TryGetObject(block, "tmdb", out var tmdb)) receipt.Add(await metadata.ImportTmdbTransferJsonAsync(tmdb, ct));
         if (TryGetObject(block, "douban", out var douban)) receipt.Add(await metadata.ImportDoubanTransferJsonAsync(douban, ct));
+        if (TryGetObject(block, "danmaku", out var danmaku)) receipt.Add(await business.Player.ImportAsync(danmaku));
         if (TryGetObject(block, "preferences", out var prefs)) receipt.Add(await business.ImportPreferencesTransferJsonAsync(prefs, ct));
         if (TryGetObject(block, "rules", out var ruleBlock)) receipt.Groups.AddRange((await rules.ImportTransferJsonAsync(ruleBlock, ct)).Groups);
         if (TryGetObject(block, "cat", out var cat)) receipt.Groups.AddRange((await sources.ImportCatTransferJsonAsync(cat, ct)).Groups);
         if (TryGetObject(block, "videoSources", out var videos)) receipt.Groups.AddRange((await sources.ImportVideoSourcesTransferJsonAsync(videos, ct)).Groups);
-        foreach (string key in new[] { "tmdb", "douban", "preferences", "rules", "cat", "videoSources" })
+        foreach (string key in new[] { "tmdb", "douban", "danmaku", "preferences", "rules", "cat", "videoSources" })
             if (block.TryGetProperty(key, out var raw) && raw.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null))
                 receipt.Add(new SettingsTransferGroupResult("film", key).AddUnadopted("invalid_section"));
         if (receipt.Groups.Any(group => group.Touched)) await RefreshSettingsAfterImportAsync();
@@ -413,6 +418,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         _ = dispatcher.EnqueueAsync(new Action(() =>
         {
             if (stopping || disposed) return;
+            search.ResumeRuntime();
             ObservePresentationLeave(RestoreVisibleAsync(), "影片资料恢复失败");
         }));
     }

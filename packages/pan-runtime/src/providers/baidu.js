@@ -12,7 +12,6 @@ const qrUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTM
 const netdiskUA = 'netdisk;12.11.9;V2238A;android-android;12;JSbridge4.4.0;jointBridge;1.1.0;';
 const playUA = 'com.android.chrome/131.0.6778.200 (Linux;Android 10) AndroidXMedia3/1.5.1';
 const pageSize = 10000;
-const directory = '/MeowFilm';
 
 function id(value) {
   const result = text(value).trim();
@@ -166,7 +165,7 @@ function reference(file) {
   return file;
 }
 
-function transferredFile(entries, source) {
+function transferredFile(entries, source, directory) {
   requireValue(Array.isArray(entries), 'UPSTREAM_FORMAT');
   const matches = entries.map(record).filter(item => item.from_fs_id === undefined
     ? item.from === source.path : text(item.from_fs_id) === source.fileId);
@@ -186,9 +185,13 @@ async function transferFile(file, ctx) {
   const login = await api(ctx, auth, '/api/loginStatus', { clienttype: '1', web: '1', channel: 'web', version: '0' },
     { optionalErrno: true });
   const token = loginStatusToken(login);
-  await api(ctx, auth, '/api/create', { a: 'commit', bdstoken: token, clienttype: '0', web: '1' }, {
-    method: 'POST', form: { path: directory, isdir: '1', block_list: '[]' }, allowed: ['31066', '-8'],
-  });
+  let directory = '/';
+  for (const segment of ctx.savePathSegments ?? ['MeowFilm']) {
+    directory = posix.join(directory, segment);
+    await api(ctx, auth, '/api/create', { a: 'commit', bdstoken: token, clienttype: '0', web: '1' }, {
+      method: 'POST', form: { path: directory, isdir: '1', block_list: '[]' }, allowed: ['31066', '-8'],
+    });
+  }
   await verify(ctx, auth, file.surl, file.password);
   let fsid = file.fileId;
   if (/^[+-]?\d+$/.test(fsid)) {
@@ -202,7 +205,7 @@ async function transferFile(file, ctx) {
       fsidlist: typeof fsid === 'bigint' ? `[${fsid}]` : JSON.stringify([fsid]), path: directory,
     },
   });
-  return { file: transferredFile(value.extra?.list, file), auth };
+  return { file: transferredFile(value.extra?.list, file, directory), auth };
 }
 
 function baiduPlayId(file) {

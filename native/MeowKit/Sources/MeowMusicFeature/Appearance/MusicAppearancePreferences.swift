@@ -14,7 +14,7 @@ import MeowStorage
 // - player-layout.js:153-176 / player-layout.css:119,147-167: local translation
 //   and background switches default on; neither is visible in record preview.
 // - app-colors.js:11-35,126-182: retain last palette, 128 ordered cache entries,
-//   fallback before cover decode, invalidate late covers on song/mode changes.
+//   retain color before cover decode, invalidate late covers on song/mode changes.
 // Device-local appearance preferences and song-color cache. Consumers observe
 // the shared preference document and published palette changes.
 
@@ -39,19 +39,18 @@ public struct MusicAppearancePreferences: Codable, Equatable, Sendable {
     public var colorMode: MusicColorMode
     public var colorPalette: PagePalette
     public var lockLyric: Bool
-    public var lyricTranslation: Bool
     public var lyricBackground: Bool
 
     public init(playlistView: MusicPlaylistAppearance = .grid, playerTheme: MusicPlayerAppearance = .starlight,
                 colorMode: MusicColorMode = .song, colorPalette: PagePalette = .preset(.sky),
-                lockLyric: Bool = true, lyricTranslation: Bool = true, lyricBackground: Bool = true) {
+                lockLyric: Bool = true, lyricBackground: Bool = true) {
         self.playlistView = playlistView; self.playerTheme = playerTheme
         self.colorMode = colorMode; self.colorPalette = colorPalette; self.lockLyric = lockLyric
-        self.lyricTranslation = lyricTranslation; self.lyricBackground = lyricBackground
+        self.lyricBackground = lyricBackground
     }
 
     private enum CodingKeys: String, CodingKey {
-        case playlistView, playerTheme, colorMode, colorPalette, lockLyric, lyricTranslation, lyricBackground
+        case playlistView, playerTheme, colorMode, colorPalette, lockLyric, lyricBackground
     }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -60,27 +59,10 @@ public struct MusicAppearancePreferences: Codable, Equatable, Sendable {
         colorMode = try values.decode(MusicColorMode.self, forKey: .colorMode)
         colorPalette = try values.decode(PagePalette.self, forKey: .colorPalette)
         lockLyric = try values.decode(Bool.self, forKey: .lockLyric)
-        lyricTranslation = try values.decode(Bool.self, forKey: .lyricTranslation)
         lyricBackground = try values.decode(Bool.self, forKey: .lyricBackground)
     }
 
-    /// Display only. Never clears parsed lines, rebuilds a queue, seeks or refetches lyrics.
-    public func translation(_ text: String, expanded: Bool) -> String? {
-        expanded && lyricTranslation && !text.isEmpty ? text : nil
-    }
-    public func lyricAccessibilityLabel(text: String, translation: String,
-                                        romanization: String = "", expanded: Bool) -> String {
-        var parts = [text]
-        if let translated = self.translation(translation, expanded: expanded) {
-            parts.append(translated)
-        }
-        if expanded && !romanization.isEmpty {
-            parts.append(romanization)
-        }
-        return parts.joined(separator: "\n")
-    }
     public func showsLyricBackground(expanded: Bool) -> Bool { expanded && lyricBackground }
-    public var translationActionLabel: String { lyricTranslation ? "隐藏翻译歌词" : "显示翻译歌词" }
     public var backgroundActionLabel: String { lyricBackground ? "隐藏歌词背景" : "显示歌词背景" }
 
     /// Feed the existing shared system-session owner; do not create another
@@ -162,6 +144,7 @@ import Combine
         self.cacheDatabase = cacheDatabase
         cache = loadedColors; savedLast = cache.last
         publishPreferences(loadedPreferences)
+        publishPalette(animated: false)
     }
 
     /// Call on foreground if another native preferences owner was used.
@@ -180,10 +163,11 @@ import Combine
         }
     }
     private func publishPreferences(_ next: MusicAppearancePreferences) {
+        guard next != preferences else { return }
         let colorChanged = next.colorMode != preferences.colorMode || next.colorPalette != preferences.colorPalette
         if colorChanged {
             if next.colorMode == .song, !songKey.isEmpty {
-                cache.last = cache.color(for: songKey) ?? MusicSongPalette.fallback(for: songKey)
+                if let known = cache.color(for: songKey) { cache.last = known }
             }
         }
         preferences = next
@@ -242,7 +226,7 @@ import Combine
         artworkID = nil
         songKey = nextKey
         if !songKey.isEmpty {
-            cache.last = cache.color(for: songKey) ?? MusicSongPalette.fallback(for: songKey)
+            if let known = cache.color(for: songKey) { cache.last = known }
         }
         publishPalette(animated: true); persistColors()
     }
@@ -259,10 +243,18 @@ import Combine
     }
     @discardableResult public func applyCover(rgba: [UInt8], identity: MusicArtworkIdentity) -> Bool {
         guard accepts(identity), let found = MusicSongPalette.fromPixels(rgba) else { return false }
-        if cache.color(for: songKey) != found { pendingColors[Data(songKey.utf8)] = (songKey, found) }
-        cache.insert(found, for: songKey); cache.last = found
-        publishPalette(animated: true); persistColors()
+        rememberCover(found, songKey: songKey)
         return true
+    }
+
+    func rememberCover(_ found: PageColorway, songKey: String) {
+        if cache.color(for: songKey) != found { pendingColors[Data(songKey.utf8)] = (songKey, found) }
+        cache.insert(found, for: songKey)
+        if self.songKey == songKey {
+            cache.last = found
+            publishPalette(animated: true)
+        }
+        persistColors()
     }
 
     @discardableResult private func edit(_ change: @escaping @Sendable (inout MusicAppearancePreferences) -> Void) async -> Bool {
@@ -365,7 +357,7 @@ extension MusicAppearancePreferencesStore {
         let value = preferences
         return (["playlistView": value.playlistView.rawValue, "playerTheme": value.playerTheme.rawValue,
             "colorMode": value.colorMode.rawValue, "colorPalette": Self.encodePalette(value.colorPalette)],
-            ["lockLyric": value.lockLyric, "lyricTranslation": value.lyricTranslation, "lyricBackground": value.lyricBackground])
+            ["lockLyric": value.lockLyric, "lyricBackground": value.lyricBackground])
     }
     public func importTransferFields(_ fields: JSONObject.Fields?, extras: JSONObject.Fields?) async throws -> SettingsTransferGroupResult {
         guard fields != nil || extras != nil else { return SettingsTransferGroupResult(domain: "music", group: "appearance") }
@@ -379,16 +371,15 @@ extension MusicAppearancePreferencesStore {
         let cm = fields.flatMap { JSONObject.str($0["colorMode"]) }.flatMap(MusicColorMode.init(rawValue:))
         let cp = fields.flatMap { JSONObject.str($0["colorPalette"]) }.flatMap(MusicAppearanceRepository.parsePalette)
         invalid += [pvRaw != nil && pv == nil, ptRaw != nil && pt == nil, cmRaw != nil && cm == nil, cpRaw != nil && cp == nil].filter { $0 }.count
-        let lockRaw = extras?["lockLyric"], transRaw = extras?["lyricTranslation"], bgRaw = extras?["lyricBackground"]
+        let lockRaw = extras?["lockLyric"], bgRaw = extras?["lyricBackground"]
         let lockLyric = extras.flatMap { JSONObject.bool($0["lockLyric"]) }
-        let lyricTrans = extras.flatMap { JSONObject.bool($0["lyricTranslation"]) }
         let lyricBg = extras.flatMap { JSONObject.bool($0["lyricBackground"]) }
-        invalid += [lockRaw, transRaw, bgRaw].filter { $0 != nil }.count - [lockLyric, lyricTrans, lyricBg].filter { $0 != nil }.count
+        invalid += [lockRaw, bgRaw].filter { $0 != nil }.count - [lockLyric, lyricBg].filter { $0 != nil }.count
         let before = preferences
         var after = before
         if let pv { after.playlistView = pv }; if let pt { after.playerTheme = pt }
         if let cm { after.colorMode = cm }; if let cp { after.colorPalette = cp }
-        if let lockLyric { after.lockLyric = lockLyric }; if let lyricTrans { after.lyricTranslation = lyricTrans }
+        if let lockLyric { after.lockLyric = lockLyric }
         if let lyricBg { after.lyricBackground = lyricBg }
         guard after != before else { return SettingsTransferGroupResult(domain: "music", group: "appearance", unchanged: invalid == 0 ? 1 : 0, unadopted: invalid) }
         try await importPreferences { $0 = after }
@@ -430,11 +421,24 @@ final class MusicSystemArtworkState: ObservableObject {
     @Published private(set) var displayedArtwork: MusicSystemArtwork?
     @Published private(set) var systemArtworkTarget: MusicArtworkIdentity?
     @Published private(set) var systemArtworkEnabled = true
+    private var prepared: [String: MusicSystemArtwork] = [:]
+
+    func retain(_ songIDs: Set<String>) {
+        prepared = prepared.filter { songIDs.contains($0.key) }
+    }
+
+    func prepare(_ data: Data, identity: MusicArtworkIdentity) {
+        prepared[identity.songKey] = .init(identity: identity, data: data)
+        if accepts(identity) { displayedArtwork = prepared[identity.songKey] }
+    }
+
     func select(_ track: MusicSong) {
         let identity = MusicArtworkIdentity(songKey: track.songID, artworkID: track.coverURL?.absoluteString ?? "")
         if systemArtworkTarget != identity {
             systemArtworkTarget = identity
-            displayedArtwork = nil
+            if let value = prepared[track.songID], value.identity == identity {
+                displayedArtwork = value
+            }
         }
         setEnabled(true)
     }
@@ -445,7 +449,7 @@ final class MusicSystemArtworkState: ObservableObject {
     func accepts(_ identity: MusicArtworkIdentity) -> Bool { systemArtworkEnabled && systemArtworkTarget == identity }
     @discardableResult func apply(_ data: Data, identity: MusicArtworkIdentity) -> Bool {
         guard accepts(identity) else { return false }
-        displayedArtwork = .init(identity: identity, data: data)
+        prepare(data, identity: identity)
         return true
     }
 }

@@ -29,22 +29,32 @@ public actor RuntimeSession {
             guard !closed else { throw RuntimeHTTPError.closed }
         }
         if case .success(let client)? = outcome, !client.isClosed { return client }
-        if outcome != nil { self.outcome = nil; launch = nil }
-        hasStartedOnce = true
         let id = UUID()
         let client = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RuntimeHTTPClient, Error>) in
                 guard !Task.isCancelled else {
                     continuation.resume(throwing: RuntimeHTTPError.cancelled); return
                 }
+                guard !closed else { continuation.resume(throwing: RuntimeHTTPError.closed); return }
+                // A retry may arrive before the lifetime observer processes retirement.
+                let forceRebind: Bool
+                if case .success(let client)? = outcome {
+                    guard let error = client.admissionError else { continuation.resume(returning: client); return }
+                    guard error.disconnected else { continuation.resume(throwing: error); return }
+                    detachConnection()
+                    forceRebind = true
+                } else {
+                    forceRebind = false
+                }
                 waiters[id] = continuation
-                startLaunchIfNeeded(forceRebind: false)
+                startLaunchIfNeeded(forceRebind: forceRebind)
             }
         } onCancel: {
             Task { await self.cancel(id) }
         }
         guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
-        guard !closed, !client.isClosed else { throw RuntimeHTTPError.closed }
+        guard !closed else { throw RuntimeHTTPError.closed }
+        if let error = client.admissionError { throw error }
         return client
     }
 
@@ -63,7 +73,8 @@ public actor RuntimeSession {
             guard !closed, !client.isClosed else { return (false, nil) }
             return (true, client.endpointURL.absoluteString)
         } catch {
-            client.invalidate()
+            guard (error as? RuntimeHTTPError)?.disconnected == true else { return (false, nil) }
+            client.retire()
             if case .success(let current)? = outcome, current !== client {
                 return (false, nil)
             }
@@ -75,12 +86,12 @@ public actor RuntimeSession {
     /// Probes the loopback HTTP listener after returning from background suspension
     /// and rebinds (or restarts the session) in place before foreground UI reads run.
     @discardableResult
-    public func ensureHealthyOnForeground(forceRebind: Bool = false) async -> Bool {
+    public func ensureHealthyOnForeground() async -> Bool {
         guard !closed, hasStartedOnce || launch != nil else { return false }
-        while let existing = healthCheck {
+        if let existing = healthCheck {
             let reconnected = await existing.value
             if healthCheck == existing { healthCheck = nil }
-            guard forceRebind, !reconnected, !closed else { return reconnected }
+            return reconnected
         }
         let task = Task { () -> Bool in
             if let activeLaunch = launch {
@@ -88,29 +99,28 @@ public actor RuntimeSession {
             }
             guard !closed else { return false }
             if case .success(let client)? = outcome {
-                if !forceRebind, !client.isClosed {
+                if !client.isClosed {
                     do {
                         _ = try await client.describe(timeout: 2)
                         if !client.isClosed { return false }
                     } catch {
                         DebugRuntime.logError(.runtimeBridge, sub: "session", event: "foreground.probe_failed", error: error)
+                        guard (error as? RuntimeHTTPError)?.disconnected == true else { return false }
                     }
                 }
                 guard !closed else { return false }
                 if case .success(let current)? = outcome, current === client {
-                    connectionLifetime?.cancel()
-                    connectionLifetime = nil
-                    client.invalidate()
-                    outcome = nil
-                    launch = nil
-                    DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
+                    client.retire()
+                    guard client.admissionError?.disconnected == true else { return false }
+                    detachConnection()
                 } else if case .success(_)? = outcome {
                     // connectionEnded already published the replacement during describe().
                     return true
                 }
             }
             await reconnect(forceRebind: true)
-            return !closed
+            guard !closed, case .success(let client)? = outcome else { return false }
+            return !client.isClosed
         }
         healthCheck = task
         let result = await task.value
@@ -152,12 +162,22 @@ public actor RuntimeSession {
         await launch?.value
     }
 
+    private func detachConnection() {
+        connectionLifetime?.cancel()
+        connectionLifetime = nil
+        outcome = nil
+        launch = nil
+        DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
+    }
+
     private func connectionEnded(_ client: RuntimeHTTPClient) async {
         guard !closed, case .success(let current)? = outcome, current === client else { return }
-        outcome = nil; launch = nil; connectionLifetime = nil
-        DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
-        // A launcher may rebind its loopback listener or start a fresh session on
-        // the persistent supervisor channel; physical executor exit remains terminal.
+        connectionLifetime = nil
+        guard client.admissionError?.disconnected == true else {
+            DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
+            return
+        }
+        detachConnection()
         await reconnect(forceRebind: true)
     }
 
@@ -186,7 +206,7 @@ public actor RuntimeSession {
         guard let startup = launch else { return .runtimeNotStarted }
         await startup.value
         guard !closed else { return .failed(Self.settingsDeliveryErrorCode(RuntimeHTTPError.closed)) }
-        guard case .success(let client)? = outcome, !client.isClosed else {
+        guard case .success(let client)? = outcome else {
             return .failed(Self.settingsDeliveryErrorCode(launchFailure ?? RuntimeHTTPError.closed))
         }
         do {
@@ -282,12 +302,14 @@ public actor RuntimeSession {
             if case .success(let client) = result { await client.close() }
             return
         }
-        if case .success(let client) = result, !client.isClosed {
-            DebugRuntime.current?.session.updateRuntimeEndpoint(client.endpointURL)
-            DebugRuntime.log(.runtimeBridge, sub: "session", event: "connected", data: .object([
-                "baseUrl": .string(client.endpointURL.absoluteString)
-            ]))
-            for continuation in availability.values { continuation.yield(client) }
+        if case .success(let client) = result {
+            if !client.isClosed {
+                DebugRuntime.current?.session.updateRuntimeEndpoint(client.endpointURL)
+                DebugRuntime.log(.runtimeBridge, sub: "session", event: "connected", data: .object([
+                    "baseUrl": .string(client.endpointURL.absoluteString)
+                ]))
+                for continuation in availability.values { continuation.yield(client) }
+            }
             connectionLifetime?.cancel()
             connectionLifetime = Task { [weak self] in
                 do { try await client.waitUntilClosed(); try Task.checkCancellation() }
@@ -306,8 +328,8 @@ public actor RuntimeSession {
         let pending = waiters
         waiters.removeAll()
         for waiter in pending.values {
-            if case .success(let client) = result, client.isClosed {
-                waiter.resume(throwing: RuntimeHTTPError.closed)
+            if case .success(let client) = result, let error = client.admissionError {
+                waiter.resume(throwing: error)
             } else { waiter.resume(with: result) }
         }
     }

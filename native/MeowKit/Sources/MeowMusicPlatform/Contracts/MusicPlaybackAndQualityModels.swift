@@ -12,7 +12,9 @@ public struct MusicPlaybackPreferences: Equatable, Sendable {
     public var spatialOrder: [String] = MusicQualityPolicy.spatialTypes
     public var spatialEnabled: [String] = MusicQualityPolicy.spatialTypes
     public var lyricsEnabled = true
+    public var showMainLyric = true
     public var showTranslation = true
+    public var showRomanization = false
     public var officialSources: [MusicAccountPlatform] = MusicAccountPlatform.allCases
     public init() {}
     public func sourcePolicyMatches(_ other: MusicPlaybackPreferences) -> Bool {
@@ -175,16 +177,19 @@ public struct MusicSettingsChange: Sendable {
     public var spatialEnabled: [String]?
     public var spatialOrder: [String]?
     public var lyricsEnabled: Bool?
+    public var showMainLyric: Bool?
     public var showTranslation: Bool?
+    public var showRomanization: Bool?
     public var officialSources: [MusicAccountPlatform]?
     public init(ifRevision: Int, mode: MusicPlaybackMode? = nil, qualityEnabled: [String]? = nil,
                 qualityOrder: [String]? = nil, spatialEnabled: [String]? = nil, spatialOrder: [String]? = nil,
-                lyricsEnabled: Bool? = nil, showTranslation: Bool? = nil,
+                lyricsEnabled: Bool? = nil, showTranslation: Bool? = nil, showMainLyric: Bool? = nil, showRomanization: Bool? = nil,
                 officialSources: [MusicAccountPlatform]? = nil, requestQuality: String? = nil) {
         self.requestQuality = requestQuality
         self.ifRevision = ifRevision; self.mode = mode; self.qualityEnabled = qualityEnabled; self.qualityOrder = qualityOrder
         self.spatialEnabled = spatialEnabled; self.spatialOrder = spatialOrder
         self.lyricsEnabled = lyricsEnabled; self.showTranslation = showTranslation
+        self.showMainLyric = showMainLyric; self.showRomanization = showRomanization
         self.officialSources = officialSources
     }
 }
@@ -705,15 +710,21 @@ public struct MusicPlaybackFeedbackSession: Sendable, Equatable {
     }
 }
 
+public enum MusicLyricPriority: String, CaseIterable, Sendable {
+    case karaoke, translation, romanization, origin
+}
+
 public struct MusicMetadataPreferences: Equatable, Sendable {
     public let revision: Int
     public let platforms: [MusicPlatformID]
     public let enabledPlatforms: Set<MusicPlatformID>
+    public let lyricPriorityOrder: [MusicLyricPriority]
 
     public init(revision: Int, platforms: [MusicPlatformID],
-                enabledPlatforms: Set<MusicPlatformID>) {
+                enabledPlatforms: Set<MusicPlatformID>, lyricPriorityOrder: [MusicLyricPriority] = MusicLyricPriority.allCases) {
         self.revision = revision; self.platforms = platforms
         self.enabledPlatforms = enabledPlatforms
+        self.lyricPriorityOrder = lyricPriorityOrder
     }
 }
 
@@ -721,11 +732,13 @@ public struct MusicMetadataPreferencesChange: Sendable {
     public let ifRevision: Int
     public let platforms: [MusicPlatformID]?
     public let enabledPlatforms: Set<MusicPlatformID>?
+    public let lyricPriorityOrder: [MusicLyricPriority]?
 
     public init(ifRevision: Int, platforms: [MusicPlatformID]? = nil,
-                enabledPlatforms: Set<MusicPlatformID>? = nil) {
+                enabledPlatforms: Set<MusicPlatformID>? = nil, lyricPriorityOrder: [MusicLyricPriority]? = nil) {
         self.ifRevision = ifRevision; self.platforms = platforms
         self.enabledPlatforms = enabledPlatforms
+        self.lyricPriorityOrder = lyricPriorityOrder
     }
 }
 

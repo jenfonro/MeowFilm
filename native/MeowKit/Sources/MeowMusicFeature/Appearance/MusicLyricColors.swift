@@ -25,12 +25,19 @@ struct MusicLyricColors: Equatable {
         let ink = contrast(black) >= contrast(white) ? black : white
         let midpoint = backgrounds.first ?? (dark ? PageColor(rgb: 0x151922) : white)
         normal = ink.mixed(with: midpoint, ratio: dark ? 0.52 : 0.50)
-        unsung = ink.mixed(with: midpoint, ratio: dark ? 0.24 : 0.30)
-        let fallback = dark ? PageColorway.sky.lightAccent.mixed(with: white, ratio: 0.42) : PageColorway.sky.lightAccent
-        var candidate = palette.baseColor
-        let saturation = max(candidate.red, max(candidate.green, candidate.blue)) - min(candidate.red, min(candidate.green, candidate.blue))
-        if saturation < 36 { candidate = fallback }
-        else { candidate = dark ? palette.lightAccent.mixed(with: white, ratio: 0.42) : palette.lightAccent }
+        unsung = dark ? PageColor(rgb: 0x9298A5) : ink.mixed(with: midpoint, ratio: 0.42)
+        let base = palette.baseColor
+        let saturation = max(base.red, max(base.green, base.blue)) - min(base.red, min(base.green, base.blue))
+        let warm = (20...85).contains(palette.hue)
+        let candidate: PageColor
+        if dark {
+            candidate = warm || saturation < 36 ? .init(rgb: 0x49EDFF)
+                : .hsl(palette.hue, saturation: 94, lightness: 73)
+        } else if warm || saturation < 36 {
+            candidate = .init(rgb: warm && palette.hue < 43 ? 0x004F68 : 0x233797)
+        } else {
+            candidate = palette.lightAccent
+        }
         highlight = candidate
         secondaryHighlight = candidate.mixed(with: ink, ratio: 0.08)
         self.dark = dark
