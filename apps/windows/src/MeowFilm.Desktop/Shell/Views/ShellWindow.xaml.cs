@@ -160,7 +160,7 @@ public sealed partial class ShellWindow : DesktopWindow
     internal bool IsClosing => _isClosing;
     internal bool IsClosed => _isClosed;
     internal bool IsRequestBusy => _state.IsBusy || _modules.ActiveRequest is not null;
-    internal bool IsContentVisible => IsWindowContentVisible && !IsAnyModalOpen && !_surfaces.Detail.IsOpen && !_surfaces.Queue.IsOpen;
+    internal bool IsContentVisible => IsWindowContentVisible && !IsSystemModalOpen && !_surfaces.Detail.IsOpen && !_surfaces.Queue.IsOpen;
     internal DesktopModalHost? ActiveModalHost => ModalHost.IsOpen ? ModalHost : null;
     internal bool IsSystemModalOpen => ModalHost.IsOpen &&
         (ReferenceEquals(ModalHost.ActiveContent, _closeDialog) || ReferenceEquals(ModalHost.ActiveContent, _resetDialog));
@@ -329,10 +329,10 @@ public sealed partial class ShellWindow : DesktopWindow
         foreach (var page in _modules.Pages)
             DesktopPresentation.SetIsVisible(page.Page.View, contentVisible && ReferenceEquals(page, _modules.CurrentPage));
         if (PlayerDetailHost.Content is FrameworkElement detail)
-            DesktopPresentation.SetIsVisible(detail, visible && !IsAnyModalOpen && _surfaces.Detail.IsOpen);
+            DesktopPresentation.SetIsVisible(detail, visible && !IsSystemModalOpen && _surfaces.Detail.IsOpen);
         if (QueueHost.Content is FrameworkElement queue)
-            DesktopPresentation.SetIsVisible(queue, visible && !IsAnyModalOpen && _surfaces.Queue.IsOpen);
-        if (!contentVisible) _search.CloseHistory();
+            DesktopPresentation.SetIsVisible(queue, visible && !IsSystemModalOpen && _surfaces.Queue.IsOpen);
+        if (!contentVisible || IsAnyModalOpen) _search.CloseHistory();
     }
 
     private bool IsWindowContentVisible => _loaded && !_isClosing && Root.IsLoaded && IsVisible &&

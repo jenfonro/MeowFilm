@@ -166,7 +166,6 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
     private func startInspection(onReady: (@MainActor (MusicSourceSession) -> Void)? = nil) {
         guard admitted, session == nil,
               let song = tracks.first(where: { $0.songID == queue.current?.songID }) ?? tracks.first else { return }
-        let revision = queue.queueState.revision
         loading = true
         runDialogTask(key: "inspect") { [weak self] in
             guard let self else { return }
@@ -174,7 +173,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
                 let value: MusicSourceSession
                 let owns: Bool
                 if self.inspectingCurrent, let occurrence = self.occurrence {
-                    value = try await self.resolver.sourceSession(occurrenceID: occurrence, expectedQueueRevision: revision); owns = false
+                    value = try await self.resolver.sourceSession(occurrenceID: occurrence); owns = false
                 } else { value = try await self.resolver.inspectSources(for: song); owns = true }
                 guard self.admitted else { if owns { await value.close() }; return }
                 self.session = value; self.ownsInspection = owns

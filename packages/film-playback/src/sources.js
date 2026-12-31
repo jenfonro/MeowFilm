@@ -80,9 +80,22 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
     return reply.value.instances;
   }
 
-  async function liveSources({ signal } = {}) {
+  async function liveSourcesState({ signal } = {}) {
     const configured = videoSources;
     const catInstances = await readProviderInstances('cat', signal);
+
+    const pending = catInstances.some(inst => {
+      if (inst?.state !== 'starting') return false;
+      const instEnabled = catEnabled.size > 0
+        ? catEnabled.get(inst.installationId) === true
+        : inst.enabled !== false;
+      if (!instEnabled) return false;
+      if (configured !== null) {
+        const instRows = configured.filter(row => object(row) && row.installationId === inst.installationId);
+        return instRows.length === 0 || instRows.some(row => row.enabled !== false);
+      }
+      return true;
+    });
 
     const resolved = [];
     if (configured !== null) {
@@ -145,7 +158,11 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
         }
       }
     }
-    return resolved;
+    return { sources: resolved, pending };
+  }
+
+  async function liveSources(options) {
+    return (await liveSourcesState(options)).sources;
   }
 
   async function historySourceNames(requestedKeys) {
@@ -187,6 +204,7 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
   return {
     ready, close, reloadVideoSources, reloadCatRouting,
     liveSources,
+    liveSourcesState,
     historySourceNames,
     panMappingsInfo,
     panInterceptionInfo,

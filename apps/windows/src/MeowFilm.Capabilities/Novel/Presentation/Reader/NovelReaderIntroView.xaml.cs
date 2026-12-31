@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 using Windows.Foundation;
 using Windows.UI.ViewManagement;
@@ -21,10 +22,32 @@ public sealed partial class NovelReaderIntroView : UserControl
     private int displayedChapterCount;
     private bool subscribedLibrary;
     private bool detached;
+    private bool embeddedScrollDisabled;
+    private bool startingRead;
+    private double viewportMinHeight;
+    private double lastReportedContentHeight;
+    private byte[]? displayedPaperBgBytes;
+    private CancellationTokenSource? paperBgCts;
     private Point? pressed;
 
     internal Action? DismissRequested { get; set; }
     internal Action? ControlsRequested { get; set; }
+    internal Func<CancellationToken, Task>? StartReadingRequested { get; set; }
+    internal event EventHandler? ContentHeightChanged;
+
+    internal double MeasuredContentHeight
+    {
+        get
+        {
+            double height = ContentPaddingGrid.ActualHeight;
+            if (height <= 0)
+            {
+                ContentPaddingGrid.Measure(new Size(ActualWidth > 0 ? ActualWidth : 540, double.PositiveInfinity));
+                height = ContentPaddingGrid.DesiredSize.Height;
+            }
+            return Math.Max(viewportMinHeight, height);
+        }
+    }
 
     internal NovelReaderIntroView(NovelCapability module, bool isModalCard = false)
     {
@@ -69,12 +92,62 @@ public sealed partial class NovelReaderIntroView : UserControl
     private void IntroScroll_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (!isModalCard)
-            ContentPaddingGrid.MinHeight = IntroScroll.ActualHeight;
+        {
+            ContentPaddingGrid.MinHeight = viewportMinHeight > 0 ? viewportMinHeight : IntroScroll.ActualHeight;
+            NotifyContentHeightChanged();
+        }
+    }
+
+    private void ContentPaddingGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!isModalCard) NotifyContentHeightChanged();
+    }
+
+    private void NotifyContentHeightChanged()
+    {
+        if (isModalCard || detached) return;
+        double height = MeasuredContentHeight;
+        if (height <= 0 || Math.Abs(height - lastReportedContentHeight) < 0.5) return;
+        lastReportedContentHeight = height;
+        ContentHeightChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal void SetViewportHeight(double height)
+    {
+        if (isModalCard || !double.IsFinite(height) || height <= 0) return;
+        if (Math.Abs(viewportMinHeight - height) < 0.5) return;
+        viewportMinHeight = height;
+        ContentPaddingGrid.MinHeight = height;
+        NotifyContentHeightChanged();
+    }
+
+    internal void SetEmbeddedScrollDisabled(bool disabled)
+    {
+        if (isModalCard || embeddedScrollDisabled == disabled) return;
+        embeddedScrollDisabled = disabled;
+        if (disabled)
+        {
+            IntroScroll.VerticalScrollMode = ScrollMode.Disabled;
+            IntroScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+            IntroScroll.HorizontalScrollMode = ScrollMode.Disabled;
+            IntroScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            IntroScroll.ChangeView(0, 0, null, disableAnimation: true);
+        }
+        else
+        {
+            IntroScroll.VerticalScrollMode = ScrollMode.Enabled;
+            IntroScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            IntroScroll.HorizontalScrollMode = ScrollMode.Disabled;
+            IntroScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        }
+        ApplyTheme();
+        NotifyContentHeightChanged();
     }
 
     internal void Detach()
     {
         detached = true;
+        ClearPaperBackgroundImage();
         if (subscribedLibrary)
         {
             module.Library.Changed -= OnLibraryChanged;
@@ -110,6 +183,7 @@ public sealed partial class NovelReaderIntroView : UserControl
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         if (IsLoaded) return;
+        ClearPaperBackgroundImage();
         if (subscribedLibrary)
         {
             module.Library.Changed -= OnLibraryChanged;
@@ -190,7 +264,8 @@ public sealed partial class NovelReaderIntroView : UserControl
             RenderTags(tags);
         }
 
-        bool isLoading = session.Loading;
+        if (!session.IntroStage) startingRead = false;
+        bool isLoading = session.Loading || startingRead;
         string intro = book.Intro;
         if (string.IsNullOrWhiteSpace(intro) && !isLoading)
         {
@@ -282,11 +357,21 @@ public sealed partial class NovelReaderIntroView : UserControl
             CardBorder.BorderBrush = new SolidColorBrush(borderColor);
             CloseButton.Background = cellBrush;
             CloseButton.Foreground = fgBrush;
+            ClearPaperBackgroundImage();
         }
-        else
+        else if (embeddedScrollDisabled || value.Mode == "scroll")
         {
             CardBorder.Background = DesktopVisual.TransparentBrush;
             CardBorder.BorderBrush = null;
+            ClearPaperBackgroundImage();
+        }
+        else
+        {
+            var rawPaper = highContrast ? SystemAppearance.GetElementColor(UIElementType.Window) : NovelTextStyle.BodyColor(value);
+            var opaquePaper = Windows.UI.Color.FromArgb(255, rawPaper.R, rawPaper.G, rawPaper.B);
+            CardBorder.Background = new SolidColorBrush(opaquePaper);
+            CardBorder.BorderBrush = null;
+            SyncPaperBackgroundImage(highContrast ? null : value.BackgroundImage);
         }
 
         NameText.Foreground = fgBrush;
@@ -334,14 +419,81 @@ public sealed partial class NovelReaderIntroView : UserControl
         }
     }
 
+    private void ClearPaperBackgroundImage()
+    {
+        paperBgCts?.Cancel();
+        paperBgCts?.Dispose();
+        paperBgCts = null;
+        displayedPaperBgBytes = null;
+        PaperBackgroundImage.Source = null;
+        PaperBackgroundImage.Visibility = Visibility.Collapsed;
+    }
+
+    private void SyncPaperBackgroundImage(byte[]? bytes)
+    {
+        if (bytes is null || bytes.Length == 0)
+        {
+            ClearPaperBackgroundImage();
+            return;
+        }
+        if (ReferenceEquals(displayedPaperBgBytes, bytes) && PaperBackgroundImage.Source is not null)
+        {
+            PaperBackgroundImage.Visibility = Visibility.Visible;
+            return;
+        }
+        paperBgCts?.Cancel();
+        paperBgCts?.Dispose();
+        var cts = paperBgCts = new CancellationTokenSource();
+        displayedPaperBgBytes = bytes;
+        _ = LoadPaperBackgroundImageAsync(bytes, cts);
+    }
+
+    private async Task LoadPaperBackgroundImageAsync(byte[] bytes, CancellationTokenSource cts)
+    {
+        try
+        {
+            var pixels = await Task.Run(() => ReaderImagePixels.Decode(bytes, 0), cts.Token);
+            if (cts.IsCancellationRequested || detached || !IsLoaded || !ReferenceEquals(paperBgCts, cts)) return;
+            PaperBackgroundImage.Source = pixels.CreateSource();
+            PaperBackgroundImage.Visibility = Visibility.Visible;
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            DebugLog.Warn(DebugCategories.Novel, "reader.background", "intro.load.failed", new { byteCount = bytes.Length }, error: error);
+            if (!detached && ReferenceEquals(paperBgCts, cts))
+            {
+                PaperBackgroundImage.Source = null;
+                PaperBackgroundImage.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
     internal void StartReading() => Start();
 
     private void Start() => module.RunUi(async ct =>
     {
-        if (module.Session is not { } session || session.Loading || session.Chapters.Count == 0) return;
+        if (module.Session is not { } session || session.Loading || startingRead || session.Chapters.Count == 0) return;
         DismissRequested?.Invoke();
         if (module.Route != NovelCapability.ReaderRoute) module.Request(NovelCapability.ReaderRoute);
-        await session.ReadAsync(0, token: ct);
+        startingRead = true;
+        if (!isModalCard)
+        {
+            DesktopButton.SetIsBusy(StartReadPillButton, true);
+            StartReadPillButton.IsEnabled = false;
+        }
+        try
+        {
+            if (StartReadingRequested is { } custom)
+                await custom(ct);
+            else
+                await session.ReadAsync(0, token: ct);
+        }
+        finally
+        {
+            startingRead = false;
+            if (!detached && IsLoaded && boundSession is not null) Present(boundSession);
+        }
     });
 
     private void ShelfPill_Click(object sender, RoutedEventArgs e)
@@ -352,7 +504,7 @@ public sealed partial class NovelReaderIntroView : UserControl
 
     private void StartReadPill_Click(object sender, RoutedEventArgs e)
     {
-        if (boundSession is not { } session || session.Loading) return;
+        if (boundSession is not { } session || session.Loading || startingRead) return;
         if (session.Chapters.Count == 0 && session.LoadError is not null)
         {
             module.BeginInitialOpen(session);
@@ -369,19 +521,21 @@ public sealed partial class NovelReaderIntroView : UserControl
 
     private void Intro_Pressed(object sender, PointerRoutedEventArgs e)
     {
-        if (!isModalCard && DismissRequested is null)
+        if (!isModalCard && DismissRequested is null && !embeddedScrollDisabled && !e.Handled)
             pressed = e.GetCurrentPoint(this).Position;
     }
 
     private void Intro_Released(object sender, PointerRoutedEventArgs e)
     {
-        if (isModalCard || DismissRequested is not null) return;
+        if (isModalCard || DismissRequested is not null || embeddedScrollDisabled) return;
         if (pressed is { } start)
         {
             var point = e.GetCurrentPoint(this).Position;
-            if (point.Y < start.Y - 45) Start();
-            else if (Math.Abs(point.Y - start.Y) < 10 && Math.Abs(point.X - start.X) < 10)
+            if (Math.Abs(point.Y - start.Y) < 10 && Math.Abs(point.X - start.X) < 10)
+            {
                 ControlsRequested?.Invoke();
+                e.Handled = true;
+            }
         }
         pressed = null;
     }

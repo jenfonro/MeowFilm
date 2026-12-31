@@ -96,7 +96,8 @@ public final class MusicPlaybackController: ObservableObject {
             self.restoredAudioDelivery = nil
             self.restoredSelection = nil
             self.sourceSession.syncActiveSourceTitle()
-            if !self.isClosed, !self.isClosing, self.candidate == nil, self.nativeAttempt == nil {
+            if !self.isClosed, !self.isClosing, !self.isNavigating, !self.sourceSession.isResolving,
+               !self.wantsPlay, self.candidate == nil, self.nativeAttempt == nil {
                 self.restoreCurrentIfIdle()
             }
         }
@@ -279,17 +280,17 @@ public final class MusicPlaybackController: ObservableObject {
             provider: candidate.resolvedSelection.installationId, platform: candidate.resolvedSelection.siteId) {
             return false
         }
-        let preferences = try await services.preferences.playbackPreferences()
         if candidate.resolvedSelection.installationId.hasPrefix("official:") {
+            let preferences = try await services.preferences.playbackPreferences()
             guard let platform = MusicAccountPlatform(rawValue: candidate.resolvedSelection.siteId),
                   preferences.officialSources.contains(platform) else { return false }
-        } else {
+        } else if !candidate.isCachedAudio {
             let declarations = try await services.scripts.sources()
             guard declarations.contains(where: { declaration in
                 declaration.item.id == candidate.resolvedSelection.installationId &&
-                (candidate.isCachedAudio && candidate.resolvedSelection.generation == 0 ||
-                    declaration.generation == candidate.resolvedSelection.generation) && declaration.item.enabled &&
-                [.idle, .ready].contains(declaration.item.state) &&
+                declaration.generation == candidate.resolvedSelection.generation &&
+                declaration.item.enabled &&
+                [.idle, .starting, .ready].contains(declaration.item.state) &&
                 declaration.capabilities.contains(where: {
                     $0.siteID == candidate.resolvedSelection.siteId && $0.actions.contains("musicUrl")
                 })
@@ -372,7 +373,49 @@ public final class MusicPlaybackController: ObservableObject {
         navigate(direction, onSelection: onSelection, onCompletion: onCompletion)
     }
 
-    private func navigate(_ direction: MusicDirection, automatic: Bool = false,
+    private func advanceAfterNaturalEnd(attemptID: String, occurrenceID: String) {
+        guard !isClosed, !isClosing else {
+            endTransitionBackgroundTask()
+            transport.releasePreservedSession()
+            return
+        }
+        let access = accounts.snapshots
+        let identity = NSObject()
+        navigationIdentity = identity
+        isNavigating = true
+        let work = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.navigationIdentity === identity {
+                    self.navigation = nil
+                    self.navigationIdentity = nil
+                    self.isNavigating = false
+                }
+            }
+            do {
+                try self.accounts.check(access)
+                let outcome = try await self.queue.advanceAutomatic(fromOccurrenceID: occurrenceID)
+                switch outcome {
+                case .advanced, .skipped:
+                    break
+                case .noNext:
+                    if self.candidate?.attemptId == attemptID || (self.candidate == nil && !self.wantsPlay) {
+                        self.endTransitionBackgroundTask()
+                        self.transport.releasePreservedSession()
+                    }
+                }
+            } catch {
+                if self.candidate?.attemptId == attemptID || (self.candidate == nil && !self.wantsPlay) {
+                    self.endTransitionBackgroundTask()
+                    self.transport.releasePreservedSession()
+                }
+                self.report(error)
+            }
+        }
+        navigation = work
+    }
+
+    private func navigate(_ direction: MusicDirection,
                           onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil,
                           onCompletion: (@MainActor () -> Void)? = nil) -> Bool {
         guard direction == .next ? canNext : canPrevious else { return false }
@@ -392,12 +435,8 @@ public final class MusicPlaybackController: ObservableObject {
             }
             do {
                 try self.accounts.check(access)
-                try await self.queue.advance(direction, automatic: automatic, onSelection: onSelection)
+                try await self.queue.advance(direction, automatic: false, onSelection: onSelection)
             } catch {
-                if automatic {
-                    self.endTransitionBackgroundTask()
-                    self.transport.releasePreservedSession()
-                }
                 self.report(error)
             }
         }
@@ -508,6 +547,10 @@ public final class MusicPlaybackController: ObservableObject {
         clock.rate = event.rate
         if kind == .paused || kind == .stopped || (kind == .ready && !event.wantsPlayback) { wantsPlay = false }
         if kind == .paused || kind == .failed { queue.cancelHomePlayback() }
+        if kind == .failed {
+            endTransitionBackgroundTask()
+            transport.releasePreservedSession()
+        }
         if kind == .playing {
             endTransitionBackgroundTask()
             restrictedFailed.removeAll()
@@ -538,10 +581,7 @@ public final class MusicPlaybackController: ObservableObject {
         let playbackCandidate = candidate
         if fact.kind == .ended {
             beginTransitionBackgroundTask()
-            if !navigate(.next, automatic: true) {
-                endTransitionBackgroundTask()
-                transport.releasePreservedSession()
-            }
+            advanceAfterNaturalEnd(attemptID: fact.attemptId, occurrenceID: fact.occurrenceId)
         }
         if let event, let playbackCandidate {
             _ = feedback.consume(event, candidate: playbackCandidate, automatic: automatic)
@@ -571,18 +611,22 @@ public final class MusicPlaybackController: ObservableObject {
     func finishFailedFact(_ fact: MusicPlaybackFact) { enqueue(fact, event: nil) }
     @discardableResult
     func sourceFailed(_ error: Error, automatic: Bool = true) -> Bool {
-        endTransitionBackgroundTask()
-        transport.releasePreservedSession()
         queue.cancelHomePlayback()
         if automatic, let noCopyright = error as? MusicNoCopyrightError {
             publishError(noCopyright.localizedDescription)
-            if let occurrence = selectionIdentity { beginNoCopyrightSkip(occurrence: occurrence) }
+            if let occurrence = selectionIdentity, beginNoCopyrightSkip(occurrence: occurrence) {
+                return true
+            }
+            endTransitionBackgroundTask()
+            transport.releasePreservedSession()
             return true
         }
         if automatic, let occurrence = selectionIdentity, let restricted = restrictedFailure(error),
            beginRestrictedSkip(failure: restricted, occurrence: occurrence) {
             return true
         }
+        endTransitionBackgroundTask()
+        transport.releasePreservedSession()
         phase = .failed
         report(error)
         if let occurrence = selectionIdentity, queue.canExtendRecommendationTail {
@@ -595,8 +639,10 @@ public final class MusicPlaybackController: ObservableObject {
         return false
     }
 
-    private func beginNoCopyrightSkip(occurrence: String) {
-        guard !isClosed, !isClosing, restrictedSkipIdentity == nil else { return }
+    @discardableResult
+    private func beginNoCopyrightSkip(occurrence: String) -> Bool {
+        guard !isClosed, !isClosing else { return false }
+        if restrictedSkipIdentity != nil { return true }
         restrictedFailed.insert(occurrence)
         let excluded = restrictedFailed
         let access = accounts.snapshots
@@ -615,13 +661,25 @@ public final class MusicPlaybackController: ObservableObject {
             do {
                 try Task.checkCancellation()
                 try self.accounts.check(access)
-                let selected = try await self.queue.advanceSkippingRestricted(excluding: excluded)
-                if selected == nil { self.phase = .failed }
+                let outcome = try await self.queue.advanceSkippingRestricted(excluding: excluded, expectedOccurrenceID: occurrence)
+                switch outcome {
+                case .advanced, .skipped:
+                    break
+                case .noNext:
+                    self.phase = .failed
+                    self.endTransitionBackgroundTask()
+                    self.transport.releasePreservedSession()
+                }
             } catch {
                 let failure = MusicServiceError.sanitized(error)
-                if failure != .cancelled { self.report(failure) }
+                if failure != .cancelled {
+                    self.endTransitionBackgroundTask()
+                    self.transport.releasePreservedSession()
+                    self.report(failure)
+                }
             }
         }
+        return true
     }
 
     private func cancelRestrictedSkip() {
@@ -661,18 +719,26 @@ public final class MusicPlaybackController: ObservableObject {
             do {
                 try Task.checkCancellation()
                 try self.accounts.check(access)
-                let selected = try await self.queue.advanceSkippingRestricted(excluding: excluded)
-                if selected != nil { return }
-                self.phase = .failed
-                self.report(failure)
-                if let occurrence = self.selectionIdentity, self.queue.canExtendRecommendationTail {
-                    _ = try? await self.services.playbackSession.recordSourceFailure(occurrenceID: occurrence)
-                    _ = try? await self.queue.refreshRecommendations()
+                let outcome = try await self.queue.advanceSkippingRestricted(excluding: excluded, expectedOccurrenceID: occurrence)
+                switch outcome {
+                case .advanced, .skipped:
+                    return
+                case .noNext:
+                    self.phase = .failed
+                    self.endTransitionBackgroundTask()
+                    self.transport.releasePreservedSession()
+                    self.report(failure)
+                    if let occurrence = self.selectionIdentity, self.queue.canExtendRecommendationTail {
+                        _ = try? await self.services.playbackSession.recordSourceFailure(occurrenceID: occurrence)
+                        _ = try? await self.queue.refreshRecommendations()
+                    }
                 }
             } catch {
                 let sanitized = MusicServiceError.sanitized(error)
                 if sanitized != .cancelled {
                     self.phase = .failed
+                    self.endTransitionBackgroundTask()
+                    self.transport.releasePreservedSession()
                     self.report(sanitized)
                 }
             }
@@ -722,6 +788,7 @@ public final class MusicPlaybackController: ObservableObject {
         clock.duration = nil
         feedback.invalidate(rejecting: rejecting, reason: reason)
         let old = nativeAttempt
+        let retiringAttemptID = candidate?.attemptId
         nativeAttempt = nil
         activeAudioDelivery = nil
         sourceSession.updateActiveAudioDelivery(nil)
@@ -732,6 +799,14 @@ public final class MusicPlaybackController: ObservableObject {
         terminalAttemptID = nil
         byteUpdates?.cancel()
         if let old { transport.stop(attempt: old, releaseSystemSession: !preservingTransition) }
+        if let retiringAttemptID {
+            let previous = factTail
+            factTail = Task { [weak self] in
+                await previous?.value
+                guard let self else { return }
+                await self.services.playbackSession.retireActive(attemptID: retiringAttemptID)
+            }
+        }
         phase = .idle
     }
 
@@ -746,10 +821,6 @@ public final class MusicPlaybackController: ObservableObject {
         phase = .idle
         activeAudioDelivery = nil
         sourceSession.updateActiveAudioDelivery(nil)
-    }
-    func clearEndedAttemptForQueueAdvance() {
-        guard phase == .ended, let nativeAttempt else { return }
-        retireTerminalAttemptForSelection(nativeAttempt)
     }
 
     public func mediaHandoffCompletion() -> @MainActor () -> Void {

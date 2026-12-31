@@ -361,12 +361,14 @@ final class MusicRecordDiscView: UIView {
     private var rotationStartTime: CFTimeInterval?
     private var rotationStartAngle: CGFloat = 0
     private static let rotationDuration: CFTimeInterval = 32
-    private static let twinkleKeyTimes: [NSNumber] = [0, 0.32, 0.46, 0.60, 1.0]
+    private static let twinkleKeyTimes: [NSNumber] = [0.0, 0.22, 0.45, 0.68, 1.0]
 
     /// Staggered quiet baseline for a paused disc, so the 24 glints never sit at
     /// equal brightness at once.
-    private static func baselineOpacity(_ index: Int) -> Double {
-        0.04 + Double((index * 7) % 12) * (0.34 / 11)
+    private static func baselineOpacity(_ index: Int, dark: Bool) -> Double {
+        let low = dark ? 0.16 : 0.18
+        let span = dark ? 0.42 : 0.44
+        return low + Double((index * 7) % 12) * (span / 11)
     }
 
     override var isHidden: Bool {
@@ -390,7 +392,7 @@ final class MusicRecordDiscView: UIView {
         glintsLayer.mask = glintsMask
         stars = (0..<24).map { index in
             let star = CALayer()
-            star.opacity = Float(Self.baselineOpacity(index))
+            star.opacity = Float(Self.baselineOpacity(index, dark: theme.dark))
             let halo = CAGradientLayer()
             halo.type = .radial
             halo.startPoint = CGPoint(x: 0.5, y: 0.5)
@@ -471,16 +473,59 @@ final class MusicRecordDiscView: UIView {
             outerShadow.shadowOpacity = 1
             outerShadow.shadowRadius = shadowRadius
             outerShadow.shadowOffset = CGSize(width: 0, height: 8)
-            let core = PageColor(rgb: theme.dark ? 0xefe9ff : 0xfffff2)
-            let tint = UIColor(core.mixed(with: material.reflect, ratio: theme.dark ? 0.38 : 0.28))
-            for glint in stars {
-                glint.shape.fillColor = tint.cgColor
-                glint.shape.shadowColor = tint.cgColor
-                glint.halo.colors = [tint.withAlphaComponent(0.38).cgColor,
-                                     tint.withAlphaComponent(0.10).cgColor,
-                                     tint.withAlphaComponent(0).cgColor]
+            let accentOpaque = PageColor(rgb: theme.accent.rgb)
+            let toneOpaque = PageColor(rgb: material.tone.rgb)
+            let reflectOpaque = PageColor(rgb: material.reflect.rgb)
+            let primary: PageColor
+            let secondary: PageColor
+            let haloBase: PageColor
+            let haloAlphas: [CGFloat]
+            let shadowColor: CGColor
+            let shadowOpacity: Float
+            let glintShadowRadius: CGFloat
+            if theme.dark {
+                primary = PageColor(rgb: 0xfbf8ff).mixed(with: accentOpaque, ratio: 0.42)
+                secondary = PageColor(rgb: 0xfff8e8).mixed(with: reflectOpaque, ratio: 0.35)
+                haloBase = accentOpaque.mixed(with: PageColor(rgb: 0xffffff), ratio: 0.25)
+                haloAlphas = [0.48, 0.16, 0]
+                shadowColor = UIColor(haloBase).cgColor
+                shadowOpacity = 0.40
+                glintShadowRadius = 3.0
+            } else {
+                let lightRingRef = PageColor(rgb: 0xeef3f7)
+                var lightPrimary = accentOpaque.mixed(with: toneOpaque, ratio: 0.25).mixed(with: PageColor(rgb: 0xffffff), ratio: 0.12)
+                if lightPrimary.contrastRatio(with: lightRingRef) < 2.2 {
+                    lightPrimary = lightPrimary.mixed(with: PageColor(rgb: theme.ink.rgb), ratio: 0.28)
+                }
+                var lightSecondary = accentOpaque.mixed(with: reflectOpaque, ratio: 0.42).mixed(with: PageColor(rgb: 0xffffff), ratio: 0.24)
+                if lightSecondary.contrastRatio(with: lightRingRef) < 1.85 {
+                    lightSecondary = lightSecondary.mixed(with: lightPrimary, ratio: 0.35)
+                }
+                primary = lightPrimary
+                secondary = lightSecondary
+                haloBase = accentOpaque.mixed(with: reflectOpaque, ratio: 0.38)
+                haloAlphas = [0.42, 0.14, 0]
+                shadowColor = UIColor(primary).cgColor
+                shadowOpacity = 0.34
+                glintShadowRadius = 2.6
+            }
+            let primaryColor = UIColor(primary).cgColor
+            let secondaryColor = UIColor(secondary).cgColor
+            let haloUIColor = UIColor(haloBase)
+            let haloColors = haloAlphas.map { haloUIColor.withAlphaComponent($0).cgColor }
+            for (index, glint) in stars.enumerated() {
+                glint.layer.opacity = Float(Self.baselineOpacity(index, dark: theme.dark))
+                glint.shape.fillColor = index.isMultiple(of: 3) ? secondaryColor : primaryColor
+                glint.shape.shadowColor = shadowColor
+                glint.shape.shadowOpacity = shadowOpacity
+                glint.shape.shadowRadius = glintShadowRadius
+                glint.halo.colors = haloColors
+                glint.halo.locations = [0, 0.48, 1]
             }
             CATransaction.commit()
+            if twinkling && coverHost.layer.speed > 0 {
+                applyTwinkleAnimations()
+            }
             if shadowChanged { setNeedsLayout() }
         }
         coverHost.configure(theme: theme, image: image)
@@ -524,16 +569,29 @@ final class MusicRecordDiscView: UIView {
     @objc private func updateMotionPreference() { updateRotation() }
 
     private func setTwinkling(_ enabled: Bool) {
-        guard twinkling != enabled else { return }
-        twinkling = enabled
+        if !enabled {
+            guard twinkling else { return }
+            twinkling = false
+            for glint in stars {
+                glint.layer.removeAnimation(forKey: "record.star")
+            }
+            return
+        }
+        let missingAnimation = stars.first?.layer.animation(forKey: "record.star") == nil
+        guard !twinkling || missingAnimation else { return }
+        twinkling = true
+        applyTwinkleAnimations()
+    }
+
+    private func applyTwinkleAnimations() {
         let keyTimes = Self.twinkleKeyTimes
-        let peak: Double = theme.dark ? 0.72 : 0.86
-        let opacityValues = [0.04, 0.04, peak, 0.04, 0.04].map { NSNumber(value: $0) }
-        let scaleValues = [0.55, 0.55, 1.0, 0.55, 0.55].map { NSNumber(value: $0) }
+        let base: Double = theme.dark ? 0.14 : 0.16
+        let peak: Double = theme.dark ? 0.88 : 0.92
+        let opacityValues = [base, base, peak, base, base].map { NSNumber(value: $0) }
+        let scaleValues = [0.62, 0.62, 1.15, 0.62, 0.62].map { NSNumber(value: $0) }
         for (index, glint) in stars.enumerated() {
             let star = glint.layer
             star.removeAnimation(forKey: "record.star")
-            guard enabled else { continue }
             let scale = CAKeyframeAnimation(keyPath: "transform.scale")
             scale.values = scaleValues
             scale.keyTimes = keyTimes
@@ -542,11 +600,11 @@ final class MusicRecordDiscView: UIView {
             opacity.keyTimes = keyTimes
             let pulse = CAAnimationGroup()
             pulse.animations = [scale, opacity]
-            let duration = 6.5 + Double((index * 5) % 11) * 0.45
+            let duration = 4.2 + Double((index * 5) % 9) * 0.325
             pulse.duration = duration
             scale.duration = duration
             opacity.duration = duration
-            pulse.timeOffset = Double(index) * 1.6180339887 * 1.73
+            pulse.timeOffset = Double(index) * 1.6180339887 * 1.37
             pulse.repeatCount = .infinity
             pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             star.add(pulse, forKey: "record.star")
@@ -633,18 +691,18 @@ final class MusicRecordDiscView: UIView {
         for (index, glint) in stars.enumerated() {
             let star = glint.layer
             let angle = CGFloat(index) * 2.399963 + 0.45
-            let radius = bounds.width * (0.312 + CGFloat((index * 47) % 160) / 1000)
-            let size = bounds.width * (0.009 + CGFloat(index % 4) * 0.0022)
+            let radius = bounds.width * (0.318 + CGFloat((index * 47) % 148) / 1000)
+            let size = bounds.width * (0.017 + CGFloat(index % 4) * 0.003)
             star.bounds = CGRect(x: 0, y: 0, width: size, height: size)
             star.position = CGPoint(x: bounds.midX + cos(angle) * radius, y: bounds.midY + sin(angle) * radius)
-            glint.halo.frame = star.bounds.insetBy(dx: -size * 0.2, dy: -size * 0.2)
+            glint.halo.frame = star.bounds.insetBy(dx: -size * 0.45, dy: -size * 0.45)
             let shape = glint.shape
             shape.frame = star.bounds
             let points: [CGPoint] = [
-                CGPoint(x: 0.5, y: 0), CGPoint(x: 0.6, y: 0.39),
-                CGPoint(x: 1, y: 0.5), CGPoint(x: 0.6, y: 0.6),
-                CGPoint(x: 0.5, y: 1), CGPoint(x: 0.4, y: 0.6),
-                CGPoint(x: 0, y: 0.5), CGPoint(x: 0.4, y: 0.39)
+                CGPoint(x: 0.5, y: 0), CGPoint(x: 0.61, y: 0.39),
+                CGPoint(x: 1, y: 0.5), CGPoint(x: 0.61, y: 0.61),
+                CGPoint(x: 0.5, y: 1), CGPoint(x: 0.39, y: 0.61),
+                CGPoint(x: 0, y: 0.5), CGPoint(x: 0.39, y: 0.39)
             ]
             let path = UIBezierPath()
             path.move(to: CGPoint(x: points[0].x * size, y: points[0].y * size))

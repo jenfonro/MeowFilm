@@ -6,10 +6,14 @@
              xmlns:local="using:MeowFilm.Capabilities">
  <Border x:Name="CardBorder" BorderThickness="0" Background="Transparent" CornerRadius="0" Padding="0">
   <Grid>
-   <ScrollViewer x:Name="IntroScroll" SizeChanged="IntroScroll_SizeChanged" Style="{StaticResource MeowFilm.OverlayScrollViewer}">
+   <Image x:Name="PaperBackgroundImage" Stretch="Fill" IsHitTestVisible="False" Visibility="Collapsed"/>
+   <ScrollViewer x:Name="IntroScroll" SizeChanged="IntroScroll_SizeChanged"
+                 HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                 Style="{StaticResource MeowFilm.OverlayScrollViewer}">
     <Grid x:Name="ContentPaddingGrid" Padding="28,36,28,32" Background="Transparent"
+          SizeChanged="ContentPaddingGrid_SizeChanged"
           PointerPressed="Intro_Pressed" PointerReleased="Intro_Released">
-     <StackPanel Spacing="14" HorizontalAlignment="Center" MaxWidth="560" VerticalAlignment="Center">
+     <StackPanel Spacing="14" HorizontalAlignment="Stretch" MaxWidth="560" VerticalAlignment="Center">
       <Border x:Name="CoverShadowHost" Width="156" Height="208" CornerRadius="18" HorizontalAlignment="Center" Translation="0,0,16">
        <Border.Shadow><ThemeShadow/></Border.Shadow>
        <Border CornerRadius="18" Background="#18808080" local:CardClip.Radius="18">

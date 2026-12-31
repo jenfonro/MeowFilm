@@ -10,6 +10,7 @@ public struct RuntimeHTTPEvents: AsyncSequence, Sendable {
     let connection: RuntimeHTTPEventConnection
 
     init(sessionID: UUID, after: Int64? = nil, expectedRequestID: String,
+         isClientTerminated: @escaping @Sendable () -> Bool = { false },
          onConnectionLost: (@Sendable () -> Void)? = nil,
          drained: @escaping @Sendable () -> Void) {
         let (stream, continuation) = AsyncThrowingStream<RuntimeValue, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -17,6 +18,7 @@ public struct RuntimeHTTPEvents: AsyncSequence, Sendable {
         connection = RuntimeHTTPEventConnection(sessionID: sessionID, after: after,
                                                 expectedRequestID: expectedRequestID,
                                                 continuation: continuation,
+                                                isClientTerminated: isClientTerminated,
                                                 onConnectionLost: onConnectionLost,
                                                 drained: drained)
         lifetime = RuntimeHTTPEventLifetime(connection)
@@ -73,6 +75,7 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
     private let after: Int64?
     private let expectedRequestID: String
     private let continuation: AsyncThrowingStream<RuntimeValue, Error>.Continuation
+    private let isClientTerminated: @Sendable () -> Bool
     private let onDrain: @Sendable () -> Void
     private let onConnectionLost: (@Sendable () -> Void)?
     private var parser: RuntimeHTTPEventParser
@@ -87,11 +90,13 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
 
     init(sessionID: UUID, after: Int64? = nil, expectedRequestID: String,
          continuation: AsyncThrowingStream<RuntimeValue, Error>.Continuation,
+         isClientTerminated: @escaping @Sendable () -> Bool = { false },
          onConnectionLost: (@Sendable () -> Void)? = nil,
          drained: @escaping @Sendable () -> Void) {
         self.after = after
         self.expectedRequestID = expectedRequestID
         self.continuation = continuation
+        self.isClientTerminated = isClientTerminated
         self.onConnectionLost = onConnectionLost
         onDrain = drained
         parser = RuntimeHTTPEventParser(sessionID: sessionID)
@@ -217,7 +222,13 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
                     connectionLost = RuntimeHTTPError.connectionFailed(code).disconnected
                 }
             } else {
-                failure = !responseAccepted || (!received && after == nil) || parser.incomplete ? .invalidResponse : .closed
+                if !responseAccepted || (!received && after == nil) || parser.incomplete {
+                    failure = .invalidResponse
+                } else if isClientTerminated() {
+                    failure = .closed
+                } else {
+                    failure = .connectionFailed(NSURLErrorNetworkConnectionLost)
+                }
             }
         }
         admissionTimer?.cancel(); admissionTimer = nil
@@ -231,7 +242,7 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
         guard !drained else { lock.unlock(); return }
         drained = true
         admissionTimer?.cancel(); admissionTimer = nil
-        let failure = failure ?? RuntimeHTTPError.closed, pending = waiters
+        let failure = failure ?? (isClientTerminated() ? .closed : .connectionFailed(NSURLErrorNetworkConnectionLost)), pending = waiters
         waiters.removeAll()
         self.session = nil
         lock.unlock()

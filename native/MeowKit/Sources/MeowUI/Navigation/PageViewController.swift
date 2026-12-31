@@ -720,6 +720,28 @@ open class PageViewController: UIViewController {
         return search(source)
     }
 
+    private static func obscuresUnderlyingPage(_ modal: UIViewController) -> Bool {
+        if modal is UIAlertController || modal is FloatingCardDialogController { return false }
+        if modal.modalPresentationStyle == .overFullScreen || modal.modalPresentationStyle == .overCurrentContext {
+            return false
+        }
+        if modal.transitioningDelegate is FixedSheetTransition { return false }
+        return true
+    }
+
+    private static func hasOpaqueModalCoverage(above page: PageViewController) -> Bool {
+        var cursor = page.presentedViewController ?? page.navigationController?.presentedViewController
+        var visited = Set<ObjectIdentifier>()
+        while let current = cursor {
+            guard visited.insert(ObjectIdentifier(current)).inserted else { break }
+            if !current.isBeingPresented && !current.isBeingDismissed && obscuresUnderlyingPage(current) {
+                return true
+            }
+            cursor = current.presentedViewController
+        }
+        return false
+    }
+
     static func reconcileWindowModalCoverage(from source: UIViewController?) {
         guard let source else { return }
         var targets: [PageViewController] = []
@@ -750,9 +772,7 @@ open class PageViewController: UIViewController {
                page.presentedPageModal?.presentingViewController == nil {
                 page.presentedPageModal = nil
             }
-            let modal = page.presentedViewController ?? page.navigationController?.presentedViewController
-            let covered = modal != nil && !(modal is UIAlertController) &&
-                modal?.isBeingPresented == false
+            let covered = hasOpaqueModalCoverage(above: page)
             if page.modalCovered != covered {
                 page.modalCovered = covered
                 page.updateVisibility()

@@ -62,11 +62,11 @@ public actor MusicSourceResolver {
         self.officialAudio = officialAudio
         self.scripts = scripts
     }
-    public func sourceSession(occurrenceID: String, expectedQueueRevision: Int) async throws -> MusicSourceSession {
+    public func sourceSession(occurrenceID: String) async throws -> MusicSourceSession {
         guard !closed else { throw MusicServiceError.closed }
         let state = try await queue.state()
-        guard state.currentID == occurrenceID, state.revision == expectedQueueRevision,
-              let entry = state.entries.first(where: { $0.id == occurrenceID }) else { throw MusicServiceError.staleRevision }
+        guard state.currentID == occurrenceID,
+              let entry = state.entries.first(where: { $0.id == occurrenceID }) else { throw MusicServiceError.targetChanged }
         let settings = try preferences.playbackPreferencesSync()
         if let current, await current.matches(occurrenceID: occurrenceID, settings: settings) { return current }
         await current?.close()

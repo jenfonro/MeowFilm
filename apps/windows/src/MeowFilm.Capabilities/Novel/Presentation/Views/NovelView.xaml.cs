@@ -1,9 +1,12 @@
 using System.Diagnostics;
+using System.Numerics;
 using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
@@ -28,8 +31,12 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private double lastFrame, autoElapsed, lastAutoSave;
     private CatalogBrowseView? browseView;
     private bool automatic, automaticTempPaused, disposed, hostVisible, suppressSliderSeek, suppressAutoSpeedChange;
-    private bool lastControlsVisible, lastReaderVisible;
-    private Point? stagePressed;
+    private bool lastControlsVisible, lastReaderVisible, lastIntroBackVisible;
+    private Point? introDragStart;
+    private uint? introDragPointer;
+    private bool introStageDragging, introBoundaryAnimating;
+    private double introDragLastX, introDragLastTime, introDragVelocity, introDragDisplacement;
+    private readonly Stopwatch introDragClock = new();
     private FrameworkElement? activeIntroModal;
     private FrameworkElement? activeReaderSheet;
     private TaskCompletionSource? activeReaderSheetTcs;
@@ -47,9 +54,13 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private readonly Dictionary<string, double> scrollPositions = [];
 
     internal IReadOnlyList<FrameworkElement> CaptionInteractiveRegions =>
-        ReaderSurface.Visibility == Visibility.Visible && ReaderControls.Visibility == Visibility.Visible
-            ? [BackButton, TopRightActions]
-            : [];
+        ReaderSurface.Visibility != Visibility.Visible
+            ? []
+            : ReaderControls.Visibility == Visibility.Visible
+                ? [BackButton, TopRightActions]
+                : IntroBackButton.Visibility == Visibility.Visible
+                    ? [IntroBackButton]
+                    : [];
 
     private FrameworkElement ReaderModalOwner => ReaderSurface;
 
@@ -107,10 +118,18 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         surface.MapToViewport = pt => (surface.TransformToVisual(Stage).TransformPoint(pt), new Windows.Foundation.Size(Stage.ActualWidth, Stage.ActualHeight));
         surface.TransientMotionInteracted += (_, _) => TemporarilyPauseAutomatic();
         surface.DragStarted += (_, _) => SetControlsVisible(false);
+        surface.ScrollOffsetChanged += SyncIntroScrollPosition;
+        surface.ActiveStreamChapterChanged += OnActiveStreamChapterChanged;
+        surface.BoundaryIntroDragging += OnSurfaceBoundaryIntroDragging;
+        surface.BoundaryIntroFinished += OnSurfaceBoundaryIntroFinished;
+        surface.BoundaryTurnToIntroRequested += OnSurfaceBoundaryTurnToIntroRequested;
         surface.AttachStageInput();
+        Stage.PointerCaptureLost += (_, _) => CancelIntroStageDragOnCaptureLost();
         ReaderSurface.KeyDown += ReaderSheetLayer_KeyDown;
         KeyDown += (s, e) => { if (activeReaderSheet is not null && !e.Handled) ReaderSheetLayer_KeyDown(s, e); };
-        intro.ControlsRequested = ToggleReaderControls;
+        intro.ControlsRequested = () => { ResetIntroStagePointer(); ToggleReaderControls(); };
+        intro.StartReadingRequested = StartReadingFromIntroAsync;
+        intro.ContentHeightChanged += (_, _) => SyncIntroHeightToSurface();
         surface.CrossChapterAsync = index => ChangeChapterAsync(index, automatic, fromPage: true);
         surface.RunInteraction = module.RunUi;
         saveTimer.Tick += (_, _) => { saveTimer.Stop(); if (!disposed) module.RunUi(_ => SavePositionCoreAsync()); };
@@ -186,6 +205,20 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         var next = visible ? Visibility.Visible : Visibility.Collapsed;
         bool changed = ReaderControls.Visibility != next;
         ReaderControls.Visibility = next;
+        UpdateIntroBackVisibility();
+        if (changed) NotifyCaptionRegionsChanged();
+    }
+
+    private void UpdateIntroBackVisibility()
+    {
+        bool show = ReaderSurface.Visibility == Visibility.Visible
+            && module.Session is { IntroStage: true }
+            && ReaderControls.Visibility != Visibility.Visible
+            && ReaderSheetLayer.Visibility != Visibility.Visible;
+        var next = show ? Visibility.Visible : Visibility.Collapsed;
+        bool changed = IntroBackButton.Visibility != next || IntroBackLayer.Visibility != next;
+        IntroBackLayer.Visibility = next;
+        IntroBackButton.Visibility = next;
         if (changed) NotifyCaptionRegionsChanged();
     }
 
@@ -194,9 +227,11 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         if (isPopoutHost) return;
         bool controlsVis = ReaderControls.Visibility == Visibility.Visible;
         bool readerVis = ReaderSurface.Visibility == Visibility.Visible;
-        if (controlsVis == lastControlsVisible && readerVis == lastReaderVisible) return;
+        bool introBackVis = IntroBackButton.Visibility == Visibility.Visible;
+        if (controlsVis == lastControlsVisible && readerVis == lastReaderVisible && introBackVis == lastIntroBackVisible) return;
         lastControlsVisible = controlsVis;
         lastReaderVisible = readerVis;
+        lastIntroBackVisible = introBackVis;
         module.RaisePropertyChanged(nameof(IDesktopImmersiveSource.ImmersiveCaptionRegions));
     }
 
@@ -280,6 +315,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         double paperWidth = ComputePaperWidth(value);
         double sheetWidth = ComputeSheetWidth(paperWidth);
         Paper.Width = paperWidth;
+        IntroBackLayer.Width = paperWidth;
         ReaderControls.Width = paperWidth;
         AutoReadPanel.Width = sheetWidth;
         if (activeReaderSheet is FrameworkElement sheet &&
@@ -294,6 +330,74 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     {
         if (!disposed && ReaderSurface.Visibility == Visibility.Visible)
             UpdatePaperGeometry(module.Library.ReadingAppearance);
+    }
+
+    private void PaperViewport_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        PaperViewportClip.Rect = new Rect(0, 0, PaperViewport.ActualWidth, PaperViewport.ActualHeight);
+        intro.SetViewportHeight(PaperViewport.ActualHeight);
+        SyncIntroHeightToSurface();
+    }
+
+    private void SyncIntroHeightToSurface()
+    {
+        if (disposed || ReaderSurface.Visibility != Visibility.Visible) return;
+        double h = Math.Max(PaperViewport.ActualHeight, intro.MeasuredContentHeight);
+        if (module.Library.ReadingAppearance.Mode == "scroll" && h > 0)
+            IntroHost.Height = h;
+        if (h > 0) surface.SetIntroHeight(h);
+    }
+
+    private void SyncIntroScrollPosition(double scrollOffset, double introSegHeight)
+    {
+        if (disposed || introBoundaryAnimating || introStageDragging) return;
+        if (module.Library.ReadingAppearance.Mode != "scroll") return;
+        if (introSegHeight <= 0 || module.Session?.HasStreamIntro != true)
+        {
+            IntroHost.Visibility = Visibility.Collapsed;
+            IntroHostTransform.X = 0;
+            IntroHostTransform.Y = 0;
+            return;
+        }
+        bool visible = scrollOffset < introSegHeight - 0.5;
+        IntroHostTransform.X = 0;
+        IntroHostTransform.Y = -scrollOffset;
+        IntroHost.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        ReaderSurfaceHostTransform.X = 0;
+        IntroCoverShadow.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnActiveStreamChapterChanged(int chapterIndex)
+    {
+        if (disposed || module.Session is not { } session) return;
+        UpdateIntroChromeState(session);
+        UpdateIntroBackVisibility();
+        UpdatePosition();
+        if (chapterIndex >= 0)
+            module.RunUi(_ => SavePositionCoreAsync());
+    }
+
+    private void UpdateIntroChromeState(NovelBookSession session)
+    {
+        LeftSideToolHost.Visibility = session.IntroStage ? Visibility.Collapsed : Visibility.Visible;
+        AutoToolButton.IsEnabled = !session.IntroStage;
+        AutoToolButton.Visibility = session.IntroStage ? Visibility.Collapsed : Visibility.Visible;
+        AutoToolColumn.Width = session.IntroStage ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        ProgressSlider.IsEnabled = !session.IntroStage;
+
+        bool canPurchase = !session.IntroStage &&
+            session.Chapter is { IsVip: true, IsPay: false } &&
+            module.Sources.Sources.Any(s => s.InstallationId == session.Book.InstallationId && s.Enabled && s.Actions.Contains("payAction"));
+        MoreButton.Visibility = canPurchase ? Visibility.Visible : Visibility.Collapsed;
+
+        bool canPrev = !session.IntroStage && (session.Chapter?.Index ?? 0) > 0;
+        bool canNext = session.IntroStage
+            ? session.Chapters.Count > 0
+            : (session.Chapter?.Index ?? -1) + 1 < session.Chapters.Count;
+        PreviousChapterButton.IsEnabled = canPrev;
+        PreviousChapterButton.Opacity = canPrev ? 1 : 0.45;
+        NextChapterButton.IsEnabled = canNext;
+        NextChapterButton.Opacity = canNext ? 1 : 0.45;
     }
 
     internal void Present()
@@ -333,6 +437,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
             var controlTheme = highContrast ? ElementTheme.Default : dark ? ElementTheme.Dark : ElementTheme.Light;
             Paper.RequestedTheme = controlTheme;
+            IntroBackLayer.RequestedTheme = controlTheme;
             ReaderControls.RequestedTheme = controlTheme;
             AutoReadFloatPill.RequestedTheme = controlTheme;
             AutoReadPanel.RequestedTheme = controlTheme;
@@ -348,6 +453,10 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             BackButton.Background = panelBrush;
             BackButton.BorderBrush = panelBorderBrush;
             BackButton.Foreground = panelFgBrush;
+
+            IntroBackButton.Background = panelBrush;
+            IntroBackButton.BorderBrush = panelBorderBrush;
+            IntroBackButton.Foreground = panelFgBrush;
 
             SourcePill.Background = panelBrush;
             SourcePill.BorderBrush = panelBorderBrush;
@@ -434,40 +543,75 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
             try { AutoSpeedSlider.Value = Math.Clamp(value.AutoSpeed, 1, 10); }
             finally { suppressAutoSpeedChange = false; }
 
-            // Intro vs Reading content
-            IntroHost.Visibility = session.IntroStage ? Visibility.Visible : Visibility.Collapsed;
-            ReaderSurfaceHost.Visibility = session.IntroStage ? Visibility.Collapsed : Visibility.Visible;
-            LeftSideToolHost.Visibility = session.IntroStage ? Visibility.Collapsed : Visibility.Visible;
+            // Intro vs Reading content synthesis
             var dockRestore = !isPopoutHost ? pendingDockRestore : null;
             if (!isPopoutHost) pendingDockRestore = null;
-            if (session.IntroStage)
+            bool isScrollMode = value.Mode == "scroll";
+            surface.IsAutoScrolling = automatic && isScrollMode;
+            intro.SetEmbeddedScrollDisabled(isScrollMode);
+
+            if (!introStageDragging && !introBoundaryAnimating)
             {
-                intro.Present(session);
-            }
-            else
-            {
-                surface.Present(session, value);
-                if (dockRestore?.Anchor is { } dockAnchor)
-                    surface.ApplyAnchor(dockAnchor);
-                surface.ResumeImages();
+                if (isScrollMode)
+                {
+                    IntroHost.VerticalAlignment = VerticalAlignment.Top;
+                    ReaderSurfaceHost.Visibility = Visibility.Visible;
+                    ReaderSurfaceHost.IsHitTestVisible = true;
+                    ReaderSurfaceHostTransform.X = 0;
+                    IntroCoverShadow.Visibility = Visibility.Collapsed;
+                    if (session.HasStreamIntro || session.IntroStage)
+                    {
+                        intro.Present(session);
+                        intro.SetViewportHeight(PaperViewport.ActualHeight);
+                        SyncIntroHeightToSurface();
+                    }
+                    else
+                    {
+                        IntroHost.Visibility = Visibility.Collapsed;
+                        IntroHostTransform.X = 0;
+                        IntroHostTransform.Y = 0;
+                    }
+                    surface.Present(session, value);
+                    if (dockRestore?.Anchor is { } dockAnchor)
+                        surface.ApplyAnchor(dockAnchor);
+                    surface.ResumeImages();
+                    SyncIntroScrollPosition(surface.CurrentOffset, surface.IntroSegmentHeight);
+                }
+                else
+                {
+                    IntroHost.Height = double.NaN;
+                    IntroHost.VerticalAlignment = VerticalAlignment.Stretch;
+                    IntroHostTransform.X = 0;
+                    IntroHostTransform.Y = 0;
+                    ReaderSurfaceHostTransform.X = 0;
+                    IntroCoverShadow.Visibility = Visibility.Collapsed;
+                    IntroHost.Visibility = session.IntroStage ? Visibility.Visible : Visibility.Collapsed;
+                    ReaderSurfaceHost.Visibility = Visibility.Visible;
+                    ReaderSurfaceHost.IsHitTestVisible = !session.IntroStage;
+                    if (session.IntroStage)
+                    {
+                        intro.Present(session);
+                        surface.Present(session, value);
+                        surface.ResumeImages();
+                    }
+                    else
+                    {
+                        surface.Present(session, value);
+                        if (dockRestore?.Anchor is { } dockAnchor)
+                            surface.ApplyAnchor(dockAnchor);
+                        surface.ResumeImages();
+                    }
+                }
             }
 
-            bool canPurchase = !session.IntroStage &&
-                session.Chapter is { IsVip: true, IsPay: false } &&
-                module.Sources.Sources.Any(s => s.InstallationId == session.Book.InstallationId && s.Enabled && s.Actions.Contains("payAction"));
-            MoreButton.Visibility = canPurchase ? Visibility.Visible : Visibility.Collapsed;
-
-            bool canPrev = !session.IntroStage && (session.Chapter?.Index ?? 0) > 0;
-            bool canNext = session.IntroStage
-                ? session.Chapters.Count > 0
-                : (session.Chapter?.Index ?? -1) + 1 < session.Chapters.Count;
-            PreviousChapterButton.IsEnabled = canPrev;
-            PreviousChapterButton.Opacity = canPrev ? 1 : 0.45;
-            NextChapterButton.IsEnabled = canNext;
-            NextChapterButton.Opacity = canNext ? 1 : 0.45;
+            UpdateIntroChromeState(session);
 
             if (changed && dockRestore is null) SetControlsVisible(false);
-            else NotifyCaptionRegionsChanged();
+            else
+            {
+                UpdateIntroBackVisibility();
+                NotifyCaptionRegionsChanged();
+            }
             UpdatePosition();
             if (dockRestore is { ResumeAuto: true } && !session.IntroStage)
                 StartAutomaticReading(dockRestore.ShowAutoPanel);
@@ -485,6 +629,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
                 dockReadyTcs?.TrySetResult();
                 dockReadyTcs = null;
             }
+            UpdateIntroBackVisibility();
             NotifyCaptionRegionsChanged();
             browseView ??= new CatalogBrowseView(module.Discovery);
             BrowseHost.Content = browseView;
@@ -704,14 +849,252 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         SetControlsVisible(ReaderControls.Visibility != Visibility.Visible);
     }
 
+    private async Task StartReadingFromIntroAsync(CancellationToken ct)
+    {
+        if (module.Session is not { } session || session.Chapters.Count == 0) return;
+        if (module.Library.ReadingAppearance.Mode == "scroll" && session.HasPreloadedChapter(0) && surface.ScrollToChapterTop(0))
+        {
+            await SavePositionCoreAsync();
+            return;
+        }
+        await session.ReadAsync(0, token: ct);
+    }
+
+    private void ResetIntroStagePointer()
+    {
+        introDragStart = null;
+        introDragPointer = null;
+        introStageDragging = false;
+        introDragDisplacement = 0;
+    }
+
+    private void CancelIntroStageDragOnCaptureLost()
+    {
+        if (!introStageDragging) { ResetIntroStagePointer(); return; }
+        double displacement = introDragDisplacement;
+        double width = Math.Max(1, PaperViewport.ActualWidth);
+        ResetIntroStagePointer();
+        AnimateIntroBoundaryTransition(direction: 1, fromDisplacement: displacement, width: width, commit: false);
+    }
+
+    private void ApplyIntroBoundaryVisuals(string mode, int direction, double displacement, double width)
+    {
+        double clamped = direction > 0 ? Math.Clamp(displacement, -width, 0) : Math.Clamp(displacement, 0, width);
+        double progress = Math.Clamp(Math.Abs(clamped) / Math.Max(1, width), 0, 1);
+        IntroHostTransform.Y = 0;
+        if (mode == "cover")
+        {
+            IntroHostTransform.X = direction > 0 ? clamped : -width + clamped;
+            ReaderSurfaceHostTransform.X = 0;
+            IntroCoverShadow.Visibility = Visibility.Visible;
+            IntroCoverShadow.Opacity = 0.24 + progress * 0.36;
+            IntroCoverShadowTransform.X = direction > 0 ? width + clamped : clamped;
+        }
+        else if (mode == "slide")
+        {
+            IntroCoverShadow.Visibility = Visibility.Collapsed;
+            IntroHostTransform.X = direction > 0 ? clamped : -width + clamped;
+            ReaderSurfaceHostTransform.X = direction > 0 ? width + clamped : clamped;
+        }
+        else
+        {
+            IntroCoverShadow.Visibility = Visibility.Collapsed;
+            IntroHostTransform.X = 0;
+            ReaderSurfaceHostTransform.X = 0;
+        }
+    }
+
+    private void OnSurfaceBoundaryIntroDragging(int direction, double displacement, double width, bool active)
+    {
+        if (disposed || module.Session is not { } session) return;
+        string mode = module.Library.ReadingAppearance.Mode;
+        if (mode == "scroll") return;
+        if (active)
+        {
+            introBoundaryAnimating = true;
+            SetControlsVisible(false);
+            IntroHost.VerticalAlignment = VerticalAlignment.Stretch;
+            if (IntroHost.Visibility != Visibility.Visible)
+            {
+                intro.Present(session);
+                IntroHost.Visibility = Visibility.Visible;
+            }
+            ReaderSurfaceHost.Visibility = Visibility.Visible;
+            ApplyIntroBoundaryVisuals(mode, direction, displacement, width);
+        }
+    }
+
+    private void OnSurfaceBoundaryIntroFinished(int direction, double displacement, double width, bool commit)
+    {
+        if (disposed) return;
+        AnimateIntroBoundaryTransition(direction, displacement, width, commit);
+    }
+
+    private void OnSurfaceBoundaryTurnToIntroRequested()
+    {
+        if (disposed || module.Session is not { IntroStage: false } session) return;
+        string mode = module.Library.ReadingAppearance.Mode;
+        if (mode == "scroll") return;
+        intro.Present(session);
+        IntroHost.VerticalAlignment = VerticalAlignment.Stretch;
+        IntroHost.Visibility = Visibility.Visible;
+        ReaderSurfaceHost.Visibility = Visibility.Visible;
+        double width = Math.Max(1, PaperViewport.ActualWidth);
+        ApplyIntroBoundaryVisuals(mode, direction: -1, displacement: 0, width: width);
+        AnimateIntroBoundaryTransition(direction: -1, fromDisplacement: 0, width: width, commit: true);
+    }
+
+    private void TransitionIntroToFirstChapterPaged()
+    {
+        if (disposed || introBoundaryAnimating || module.Session is not { IntroStage: true, Chapters.Count: > 0 } session) return;
+        string mode = module.Library.ReadingAppearance.Mode;
+        if (mode == "scroll") return;
+        SetControlsVisible(false);
+        IntroHost.VerticalAlignment = VerticalAlignment.Stretch;
+        IntroHost.Visibility = Visibility.Visible;
+        ReaderSurfaceHost.Visibility = Visibility.Visible;
+        surface.PrepareIntroNextPreview(session, module.Library.ReadingAppearance);
+        double width = Math.Max(1, PaperViewport.ActualWidth);
+        ApplyIntroBoundaryVisuals(mode, direction: 1, displacement: 0, width: width);
+        AnimateIntroBoundaryTransition(direction: 1, fromDisplacement: 0, width: width, commit: true);
+    }
+
+    private void AnimateIntroBoundaryTransition(int direction, double fromDisplacement, double width, bool commit)
+    {
+        if (disposed || module.Session is not { } session)
+        {
+            introBoundaryAnimating = false;
+            return;
+        }
+        var value = module.Library.ReadingAppearance;
+        string mode = value.Mode;
+        bool animate = mode is ("cover" or "slide") && SystemAppearance.AnimationsEnabled && value.AnimateMs > 0 && width >= 1 && IsLoaded && XamlRoot is { IsHostVisible: true };
+
+        void Finish()
+        {
+            if (disposed) return;
+            if (IsLoaded && XamlRoot is { IsHostVisible: true })
+            {
+                var iv = ElementCompositionPreview.GetElementVisual(IntroHost);
+                var sv = ElementCompositionPreview.GetElementVisual(ReaderSurfaceHost);
+                var shv = ElementCompositionPreview.GetElementVisual(IntroCoverShadow);
+                iv.StopAnimation("Offset");
+                sv.StopAnimation("Offset");
+                shv.StopAnimation("Offset");
+                iv.Offset = Vector3.Zero;
+                sv.Offset = Vector3.Zero;
+                shv.Offset = Vector3.Zero;
+            }
+            IntroHostTransform.X = 0;
+            IntroHostTransform.Y = 0;
+            ReaderSurfaceHostTransform.X = 0;
+            IntroCoverShadowTransform.X = 0;
+            IntroCoverShadow.Visibility = Visibility.Collapsed;
+            IntroCoverShadow.Opacity = 1;
+            introBoundaryAnimating = false;
+
+            if (commit)
+            {
+                if (direction > 0)
+                {
+                    if (session.HasPreloadedChapter(0))
+                    {
+                        session.ActivateStreamChapter(0);
+                        Present();
+                        module.RunUi(_ => SavePositionCoreAsync());
+                    }
+                    else
+                    {
+                        module.RunUi(ct => session.ReadAsync(0, token: ct));
+                    }
+                }
+                else
+                {
+                    module.RunUi(async _ =>
+                    {
+                        await SavePositionCoreAsync();
+                        session.ActivateStreamChapter(-1);
+                        Present();
+                    });
+                }
+            }
+            else
+            {
+                Present();
+            }
+        }
+
+        if (!animate)
+        {
+            Finish();
+            return;
+        }
+
+        introBoundaryAnimating = true;
+        var compositor = ElementCompositionPreview.GetElementVisual(PaperViewport).Compositor;
+        var introVisual = ElementCompositionPreview.GetElementVisual(IntroHost);
+        var surfaceVisual = ElementCompositionPreview.GetElementVisual(ReaderSurfaceHost);
+        var shadowVisual = ElementCompositionPreview.GetElementVisual(IntroCoverShadow);
+        var easing = compositor.CreateCubicBezierEasingFunction(new Vector2(.22f, .61f), new Vector2(.36f, 1f));
+        var duration = TimeSpan.FromMilliseconds(Math.Max(1, value.AnimateMs));
+
+        float w = (float)width;
+        float clamped = (float)(direction > 0 ? Math.Clamp(fromDisplacement, -width, 0) : Math.Clamp(fromDisplacement, 0, width));
+        float fromIntroX = direction > 0 ? clamped : -w + clamped;
+        float toIntroX = commit ? (direction > 0 ? -w : 0f) : (direction > 0 ? 0f : -w);
+        float fromSurfaceX = mode == "slide" ? (direction > 0 ? w + clamped : clamped) : 0f;
+        float toSurfaceX = mode == "slide" ? (commit ? (direction > 0 ? 0f : w) : (direction > 0 ? w : 0f)) : 0f;
+
+        IntroHostTransform.X = 0;
+        ReaderSurfaceHostTransform.X = 0;
+        IntroCoverShadowTransform.X = 0;
+
+        var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        var ia = compositor.CreateVector3KeyFrameAnimation();
+        ia.InsertKeyFrame(0, new Vector3(fromIntroX, 0, 0));
+        ia.InsertKeyFrame(1, new Vector3(toIntroX, 0, 0), easing);
+        ia.Duration = duration;
+        introVisual.StartAnimation("Offset", ia);
+
+        if (mode == "slide")
+        {
+            var sa = compositor.CreateVector3KeyFrameAnimation();
+            sa.InsertKeyFrame(0, new Vector3(fromSurfaceX, 0, 0));
+            sa.InsertKeyFrame(1, new Vector3(toSurfaceX, 0, 0), easing);
+            sa.Duration = duration;
+            surfaceVisual.StartAnimation("Offset", sa);
+        }
+        else if (mode == "cover")
+        {
+            IntroCoverShadow.Visibility = Visibility.Visible;
+            IntroCoverShadow.Opacity = 0.6;
+            float fromShadowX = direction > 0 ? w + clamped : clamped;
+            float toShadowX = commit ? (direction > 0 ? 0f : w) : (direction > 0 ? w : 0f);
+            var sha = compositor.CreateVector3KeyFrameAnimation();
+            sha.InsertKeyFrame(0, new Vector3(fromShadowX, 0, 0));
+            sha.InsertKeyFrame(1, new Vector3(toShadowX, 0, 0), easing);
+            sha.Duration = duration;
+            shadowVisual.StartAnimation("Offset", sha);
+        }
+
+        batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(Finish);
+        batch.End();
+    }
+
     private void ReaderWheel(object sender, PointerRoutedEventArgs e)
     {
         int delta = e.GetCurrentPoint(ReadingContentLayer).Properties.MouseWheelDelta;
         if (delta == 0) return;
         e.Handled = true;
-        if (module.Session?.IntroStage == true)
+        if (module.Session is not { } session) return;
+        if (module.Library.ReadingAppearance.Mode == "scroll")
         {
-            if (delta < 0) intro.StartReading();
+            surface.HandleWheel(delta);
+            return;
+        }
+        if (session.IntroStage)
+        {
+            if (delta < 0) TransitionIntroToFirstChapterPaged();
             return;
         }
         surface.HandleWheel(delta);
@@ -719,42 +1102,99 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private void Stage_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (module.Session is null) return;
-        if (ReaderSheetLayer.Visibility == Visibility.Visible) return;
-        if (e.OriginalSource is DependencyObject source && (DesktopVisual.Contains(ReaderControls, source) || DesktopVisual.Contains(AutoReadFloatPill, source) || DesktopVisual.Contains(AutoReadPanel, source) || DesktopVisual.Contains(ReaderSheetLayer, source)))
+        if (module.Session is not { } session) return;
+        if (ReaderSheetLayer.Visibility == Visibility.Visible || introBoundaryAnimating) return;
+        if (e.OriginalSource is DependencyObject source && (
+            DesktopVisual.Contains(IntroBackButton, source) ||
+            DesktopVisual.Contains(ReaderControls, source) ||
+            DesktopVisual.Contains(AutoReadFloatPill, source) ||
+            DesktopVisual.Contains(AutoReadPanel, source) ||
+            DesktopVisual.Contains(ReaderSheetLayer, source)))
             return;
         var point = e.GetCurrentPoint(Stage);
         if (!point.Properties.IsLeftButtonPressed) return;
-        surface.ForwardStagePointerPressed(e);
-        if (!module.Session.IntroStage) return;
-        stagePressed = point.Position;
+        if (module.Library.ReadingAppearance.Mode == "scroll" || !session.IntroStage)
+        {
+            surface.ForwardStagePointerPressed(e);
+            return;
+        }
+        introDragStart = point.Position;
+        introDragPointer = e.Pointer.PointerId;
+        introStageDragging = false;
+        introDragLastX = point.Position.X;
+        introDragLastTime = 0;
+        introDragVelocity = 0;
+        introDragDisplacement = 0;
+        introDragClock.Restart();
     }
 
-    private void Stage_PointerMoved(object sender, PointerRoutedEventArgs e) => surface.ForwardStagePointerMoved(e);
+    private void Stage_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (module.Session is not { } session) return;
+        if (module.Library.ReadingAppearance.Mode == "scroll" || !session.IntroStage)
+        {
+            surface.ForwardStagePointerMoved(e);
+            return;
+        }
+        if (introDragStart is not { } start || introDragPointer != e.Pointer.PointerId) return;
+        var point = e.GetCurrentPoint(Stage);
+        if (!point.Properties.IsLeftButtonPressed)
+        {
+            CancelIntroStageDragOnCaptureLost();
+            return;
+        }
+        double dx = point.Position.X - start.X;
+        if (!introStageDragging)
+        {
+            // Paged intro only allows leftward drag (dx < 0) to enter chapter 1.
+            if (dx >= -8) return;
+            if (session.Chapters.Count == 0 || session.Loading) return;
+            introStageDragging = true;
+            SetControlsVisible(false);
+            Stage.CapturePointer(e.Pointer);
+            IntroHost.VerticalAlignment = VerticalAlignment.Stretch;
+            IntroHost.Visibility = Visibility.Visible;
+            ReaderSurfaceHost.Visibility = Visibility.Visible;
+            surface.PrepareIntroNextPreview(session, module.Library.ReadingAppearance);
+        }
+        double now = introDragClock.Elapsed.TotalMilliseconds;
+        introDragVelocity = (point.Position.X - introDragLastX) / Math.Max(1, now - introDragLastTime);
+        introDragLastX = point.Position.X;
+        introDragLastTime = now;
+        double width = Math.Max(1, PaperViewport.ActualWidth);
+        introDragDisplacement = Math.Clamp(dx, -width, 0);
+        ApplyIntroBoundaryVisuals(module.Library.ReadingAppearance.Mode, direction: 1, displacement: introDragDisplacement, width: width);
+        e.Handled = true;
+    }
 
     private void Stage_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
         if (ReaderSheetLayer.Visibility == Visibility.Visible) return;
-        if (module.Session is { IntroStage: false })
+        if (module.Session is not { } session) return;
+        if (module.Library.ReadingAppearance.Mode == "scroll" || !session.IntroStage)
         {
             surface.ForwardStagePointerReleased(e);
             return;
         }
-        if (stagePressed is not { } start) return;
-        stagePressed = null;
-        if (module.Session is not { } session) return;
+        if (introDragStart is not { } start || introDragPointer != e.Pointer.PointerId) return;
         var end = e.GetCurrentPoint(Stage).Position;
-        surface.ForwardStagePointerReleased(e);
-        if (session.IntroStage && (end.Y - start.Y < -10 || Math.Abs(end.X - start.X) >= 10))
+        bool wasDragging = introStageDragging;
+        double displacement = introDragDisplacement;
+        double velocity = introDragVelocity;
+        ResetIntroStagePointer();
+        if (wasDragging)
         {
-            intro.StartReading();
+            Stage.ReleasePointerCapture(e.Pointer);
+            double width = Math.Max(1, PaperViewport.ActualWidth);
+            bool commit = displacement < 0 && (Math.Abs(displacement) >= Math.Max(56, width * 0.18) || Math.Abs(velocity) >= 0.45);
+            AnimateIntroBoundaryTransition(direction: 1, fromDisplacement: displacement, width: width, commit: commit);
+            e.Handled = true;
             return;
         }
         if (Math.Abs(end.X - start.X) < 10 && Math.Abs(end.Y - start.Y) < 10)
         {
             if (InterceptAutoReadPanelTap()) return;
-            if (session.IntroStage) ToggleReaderControls();
-            else surface.HandleViewportClick(end, new Windows.Foundation.Size(Stage.ActualWidth, Stage.ActualHeight));
+            ToggleReaderControls();
         }
     }
 
@@ -976,6 +1416,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     {
         bool wasAutomatic = automatic;
         automatic = false;
+        surface.IsAutoScrolling = false;
         AutoToolLabel.Text = "自动阅读";
         CompositionTarget.Rendering -= Rendering;
         automaticTempPaused = false;
@@ -1036,6 +1477,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         ReaderSheetPresenter.VerticalAlignment = verticalAlignment;
         ReaderSheetPresenter.Content = sheet;
         ReaderSheetLayer.Visibility = Visibility.Visible;
+        UpdateIntroBackVisibility();
         UpdatePaperGeometry(module.Library.ReadingAppearance);
         _ = DispatcherQueue.TryEnqueue(() =>
         {
@@ -1059,6 +1501,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
                 activeReaderSheet = null;
                 activeReaderSheetTcs = null;
                 activeReaderSheetCanDismiss = null;
+                UpdateIntroBackVisibility();
             }
         }
     }
@@ -1074,6 +1517,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         activeReaderSheet = null;
         activeReaderSheetTcs = null;
         activeReaderSheetCanDismiss = null;
+        UpdateIntroBackVisibility();
         tcs?.TrySetResult();
     }
 
@@ -1361,9 +1805,14 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private async Task<object> ReaderWheelCoreAsync(int delta)
     {
-        if (module.Session?.IntroStage == true)
+        if (module.Library.ReadingAppearance.Mode == "scroll")
         {
-            if (delta < 0) intro.StartReading();
+            surface.HandleWheelImmediate(delta);
+            await SavePositionCoreAsync();
+        }
+        else if (module.Session?.IntroStage == true)
+        {
+            if (delta < 0) TransitionIntroToFirstChapterPaged();
         }
         else
         {
@@ -1408,6 +1857,27 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
 
     private async Task<object> ReaderDragCoreAsync(double startXRatio, double startYRatio, double endXRatio, double endYRatio, int steps)
     {
+        if (module.Session is { IntroStage: true } session && module.Library.ReadingAppearance.Mode != "scroll")
+        {
+            double pw = Math.Max(1, PaperViewport.ActualWidth);
+            double dx = (Math.Clamp(endXRatio, 0, 1) - Math.Clamp(startXRatio, 0, 1)) * pw;
+            if (dx < -8 && session.Chapters.Count > 0 && !session.Loading)
+            {
+                bool commit = Math.Abs(dx) >= Math.Max(56, pw * 0.18);
+                IntroHost.VerticalAlignment = VerticalAlignment.Stretch;
+                IntroHost.Visibility = Visibility.Visible;
+                ReaderSurfaceHost.Visibility = Visibility.Visible;
+                surface.PrepareIntroNextPreview(session, module.Library.ReadingAppearance);
+                ApplyIntroBoundaryVisuals(module.Library.ReadingAppearance.Mode, direction: 1, displacement: Math.Clamp(dx, -pw, 0), width: pw);
+                AnimateIntroBoundaryTransition(direction: 1, fromDisplacement: Math.Clamp(dx, -pw, 0), width: pw, commit: commit);
+            }
+            return new
+            {
+                pageStatus = surface.PageStatus,
+                ratio = surface.CaptureAnchor().Ratio,
+                activePanel = LocalActiveReaderPanel
+            };
+        }
         double w = Math.Max(1, surface.ActualWidth);
         double h = Math.Max(1, surface.ActualHeight);
         var startPt = new Point(Math.Clamp(startXRatio, 0, 1) * w, Math.Clamp(startYRatio, 0, 1) * h);

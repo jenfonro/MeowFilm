@@ -78,8 +78,7 @@ public final class MusicSourceSessionController: ObservableObject {
 
     private func currentSession() async throws -> MusicSourceSession {
         guard let occurrence = queue.current?.id else { throw MusicServiceError.notFound }
-        let value = try await services.resolver.sourceSession(occurrenceID: occurrence,
-            expectedQueueRevision: queue.queueState.revision)
+        let value = try await services.resolver.sourceSession(occurrenceID: occurrence)
         if session !== value {
             updates?.cancel()
             session = value

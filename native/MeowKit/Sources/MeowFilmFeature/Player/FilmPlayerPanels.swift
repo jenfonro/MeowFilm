@@ -10,7 +10,7 @@ extension FilmPlayerViewController {
             let stack = UIStackView(arrangedSubviews: [view])
             stack.isLayoutMarginsRelativeArrangement = true
             stack.directionalLayoutMargins = .init(top: 4, leading: 10, bottom: 4, trailing: 10)
-            stack.backgroundColor = UIColor(white: 0.13, alpha: 0.94)
+            stack.backgroundColor = UIColor(white: 0.14, alpha: 0.62)
             stack.layer.cornerRadius = 14; stack.layer.cornerCurve = .continuous
             return stack
         }
@@ -23,10 +23,21 @@ extension FilmPlayerViewController {
             button.addAction(UIAction { _ in action() }, for: .touchUpInside)
             return button
         }
-        settingsFade.isHidden = true
-        settingsFade.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.82).cgColor]
-        settingsFade.startPoint = CGPoint(x: 0.35, y: 0.5); settingsFade.endPoint = CGPoint(x: 1, y: 0.5)
-        view.layer.addSublayer(settingsFade)
+        settingsDrawerContainer.isHidden = true
+        settingsDrawerContainer.backgroundColor = .clear
+        settingsDrawerContainer.accessibilityIdentifier = "film.player.settings-drawer"
+        settingsDrawerContainer.translatesAutoresizingMaskIntoConstraints = false
+        settingsDrawerGradient.colors = [
+            UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.72).cgColor,
+            UIColor.black.withAlphaComponent(0.90).cgColor,
+            UIColor.black.withAlphaComponent(0.96).cgColor,
+        ]
+        settingsDrawerGradient.locations = [0, 0.22, 0.58, 1.0]
+        settingsDrawerGradient.startPoint = CGPoint(x: 0, y: 0.5)
+        settingsDrawerGradient.endPoint = CGPoint(x: 1, y: 0.5)
+        settingsDrawerContainer.layer.addSublayer(settingsDrawerGradient)
+        view.addSubview(settingsDrawerContainer)
         configure(block, title: "片源错误，换源", id: "block") { [weak self] in self?.confirmBlock() }
         scaleGrid.distribution = .fillEqually; scaleGrid.spacing = 1
         scaleGrid.backgroundColor = UIColor.white.withAlphaComponent(0.18)
@@ -92,22 +103,74 @@ extension FilmPlayerViewController {
         let content = UIStackView(arrangedSubviews: [drawerMain, drawerDanmaku])
         for stack in [drawerMain, drawerDanmaku, content] { stack.axis = .vertical; stack.spacing = 8 }
         content.translatesAutoresizingMaskIntoConstraints = false
-        settingsPanel.isHidden = true
+        settingsPanel.isHidden = false
+        settingsPanel.showsVerticalScrollIndicator = false
         settingsPanel.accessibilityIdentifier = "film.player.settings-panel"
         settingsPanel.translatesAutoresizingMaskIntoConstraints = false
         settingsPanel.addSubview(content)
-        view.addSubview(settingsPanel)
+        settingsDrawerContainer.addSubview(settingsPanel)
         showDanmakuPage(false)
         NSLayoutConstraint.activate([
-            settingsPanel.trailingAnchor.constraint(equalTo: bottom.trailingAnchor),
+            settingsDrawerContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            settingsDrawerContainer.topAnchor.constraint(equalTo: view.topAnchor),
+            settingsDrawerContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            settingsDrawerContainer.leadingAnchor.constraint(equalTo: settingsPanel.leadingAnchor, constant: -44),
+
+            settingsPanel.trailingAnchor.constraint(equalTo: settingsDrawerContainer.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             settingsPanel.widthAnchor.constraint(equalToConstant: 280),
-            settingsPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            settingsPanel.bottomAnchor.constraint(equalTo: settingsDrawerContainer.safeAreaLayoutGuide.bottomAnchor, constant: -8),
             content.leadingAnchor.constraint(equalTo: settingsPanel.contentLayoutGuide.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: settingsPanel.contentLayoutGuide.trailingAnchor),
             content.topAnchor.constraint(equalTo: settingsPanel.contentLayoutGuide.topAnchor),
             content.bottomAnchor.constraint(equalTo: settingsPanel.contentLayoutGuide.bottomAnchor),
             content.widthAnchor.constraint(equalTo: settingsPanel.frameLayoutGuide.widthAnchor)
         ])
+    }
+
+    func setSettingsDrawerOpen(_ open: Bool, animated: Bool) {
+        let wasOpen = settingsDrawerOpen
+        settingsDrawerOpen = open
+        view.setNeedsLayout()
+        if open {
+            updateDrawerValues.forEach { $0() }
+            settingsDrawerContainer.layer.removeAllAnimations()
+            settingsDrawerContainer.isHidden = false
+            settingsDrawerContainer.isUserInteractionEnabled = true
+            view.layoutIfNeeded()
+            let width = max(340, settingsDrawerContainer.bounds.width)
+            if animated && !wasOpen && !UIAccessibility.isReduceMotionEnabled {
+                settingsDrawerContainer.transform = CGAffineTransform(translationX: width, y: 0)
+                settingsDrawerContainer.alpha = 0
+                UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                    self.settingsDrawerContainer.transform = .identity
+                    self.settingsDrawerContainer.alpha = 1
+                }
+            } else {
+                settingsDrawerContainer.transform = .identity
+                settingsDrawerContainer.alpha = 1
+            }
+        } else {
+            settingsDrawerContainer.layer.removeAllAnimations()
+            settingsDrawerContainer.isUserInteractionEnabled = false
+            let width = max(340, settingsDrawerContainer.bounds.width)
+            if animated && wasOpen && !UIAccessibility.isReduceMotionEnabled {
+                UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+                    self.settingsDrawerContainer.transform = CGAffineTransform(translationX: width, y: 0)
+                    self.settingsDrawerContainer.alpha = 0
+                } completion: { [weak self] _ in
+                    guard let self, !self.settingsDrawerOpen else { return }
+                    self.settingsDrawerContainer.isHidden = true
+                    self.settingsDrawerContainer.transform = .identity
+                    self.settingsDrawerContainer.alpha = 1
+                    self.showDanmakuPage(false)
+                }
+            } else {
+                settingsDrawerContainer.isHidden = true
+                settingsDrawerContainer.transform = .identity
+                settingsDrawerContainer.alpha = 1
+                showDanmakuPage(false)
+            }
+        }
     }
 
     func showDanmakuPage(_ secondary: Bool) {
@@ -187,7 +250,7 @@ extension FilmPlayerViewController {
             infoPanel.topAnchor.constraint(equalTo: settingsPanel.topAnchor),
             infoPanel.bottomAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
             infoPanel.leadingAnchor.constraint(equalTo: bottom.leadingAnchor, constant: 52),
-            infoPanel.trailingAnchor.constraint(equalTo: settingsPanel.leadingAnchor, constant: -12)
+            infoPanel.trailingAnchor.constraint(equalTo: settingsDrawerContainer.leadingAnchor, constant: -12)
         ]
         verticalPanels = [
             settingsPanel.topAnchor.constraint(equalTo: safe.centerYAnchor, constant: 6),

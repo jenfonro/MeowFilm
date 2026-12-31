@@ -10,11 +10,11 @@
 
 ## 会话与恢复
 
-`FilmSearchSession` 持有 Node sessionId、attachmentId、FilmSearchSnapshot、订阅及消费者生命周期。只以 snapshot.sequence 排序，不解析未消费的 round；完整 `cards/rawCards` 直接来自 SSE。more 分页，切模式不请求；加载中可按快照提供的站点完成度可选展示 `x/y` 进度；成功空、失败及不可用分别呈现，后台或隐藏不显示取消错误。
+`FilmSearchSession` 持有 Node sessionId、attachmentId、FilmSearchSnapshot（含 `sourcesPending` 与 `sourcesFingerprint`）、订阅及消费者生命周期。只以 snapshot.sequence 排序，不解析未消费的 round；完整 `cards/rawCards` 直接来自 SSE。more 分页，切模式不请求；加载中可按快照提供的站点完成度可选展示 `x/y` 进度；成功空、失败及不可用分别呈现，后台或隐藏不显示取消错误。
 
-`cancel()` 撤销旧 UI 发布、结束本地 loading 并串行发送 stop；停止回执只更新控制态，保留卡片。按归一后的 queryKey 和当前来源配置复用，会话按 sessionId 与 queryKey 接收回执，展示词使用用户本次输入，打开在途时不重复申请。多个呈现消费者共享附着，最后一个隐藏才停止，返回后恢复。停止、恢复及释放均携带打开时取得的附着身份。未采纳的打开回执也在原连接释放附着。收到失效快照或 STALE_SESSION 时先释放原附着，再为可见查询重开；SESSION_NOT_FOUND 或连接已撤销时无需释放。Service 弱跟踪导航持有的会话，消费者关闭排空已接纳调用，不关闭共享 runtime。
+`cancel()` 撤销旧 UI 发布、结束本地 loading 并串行发送 stop；停止回执只更新控制态，保留卡片。按归一后的 queryKey 和当前就绪来源配置签名（仅计入 `enabled && state == "ready" && generation > 0` 的猫源）复用，会话按 sessionId 与 queryKey 接收回执，展示词使用用户本次输入，打开在途时不重复申请。多个呈现消费者共享附着，最后一个隐藏才停止，返回后恢复。停止、恢复及释放均携带打开时取得的附着身份。未采纳的打开回执也在原连接释放附着。收到失效快照或 `STALE_SESSION`／`SESSION_NOT_FOUND` 时先释放原附着（`SESSION_NOT_FOUND` 或连接已撤销时无需释放），只要页面仍可见且未停止，在 100ms 可取消退避后自动重开，连续 `STALE_SESSION` 重开上限 6 次并在成功获得有效快照、取消或来源配置变更时清零，超限后如实暴露错误。Service 弱跟踪导航持有的会话，消费者关闭排空已接纳调用，不关闭共享 runtime。
 
-SSE 断流保留成功显示并报告错误，显式重试读取同 session snapshot 并重订阅。运行器就绪时，可见内容通过 `runtimeDidBecomeAvailable` 排空旧订阅后恢复；仅仍持有查询的可见消费者在会话丢失、来源或刮削配置失效时重开。更换会话身份前先解除旧订阅；旧停止和释放回执不重开。`retainingDisplay/retainingLoadingDisplay` 保留已有展示，新执行不改变未变卡片身份；执行恢复见[读取恢复](../runtime/film-playback.md#读取恢复)。
+SSE 断流保留成功显示并报告错误，显式重试读取同 session snapshot 并重订阅。运行器就绪时，可见内容通过 `runtimeDidBecomeAvailable` 排空旧订阅后恢复；仅仍持有查询的可见消费者在会话丢失、来源或刮削配置失效时重开。更换会话身份前先解除旧订阅；旧停止和释放回执不重开。`retainingDisplay/retainingLoadingDisplay` 在加载中与 `sourcesPending` 期间保留已有展示，新执行不改变未变卡片身份；执行恢复见[读取恢复](../runtime/film-playback.md#读取恢复)。
 
 ## UIKit 投影与资源
 
@@ -30,6 +30,6 @@ SSE 断流保留成功显示并报告错误，显式重试读取同 session snap
 
 `RuntimeHTTPClient.metadataImageURL` 保留 `/v1/tmdb/images/...` 或 `/v1/douban/images/...` 相对身份，`filmImages` 以其作为 ArtworkImages 缓存键；真正读取才绑定 endpoint 和独立请求 ID。完整输入经 ImageIO 生成最长边 1024 缩略图，超过 4 MiB 可显示但不进入共享缓存；部分可解码图不缓存为成功。owner 关闭等待 URLSession task 的 didComplete 和 session 排空。普通外部图片走 FilmHTTP.readArtwork，不携带元数据 API 凭据。
 
-搜索结果通过 `paginationHeld` 限制自动分页：用户开始拖动后才允许在拖动或减速触底时追加一次；发起后重新锁定，首屏布局、切换原始列表或恢复滚动位置不触发翻页，不提供常驻“加载更多”按钮。无结果且加载中时在内容区居中显示转圈指示器，不呈现底部「加载中」文字；已有结果追加时只在网格的 `UICollectionView.elementKindSectionFooter` 显示随内容滚动的转圈；无结果、失败与未启用来源在内容区居中呈现。
+搜索结果通过 `paginationHeld` 限制自动分页：用户开始拖动后才允许在拖动或减速触底时追加一次；发起后重新锁定，首屏布局、切换原始列表或恢复滚动位置不触发翻页，不提供常驻“加载更多”按钮。无结果且 `noSources && sourcesPending` 时居中展示加载指示器与「正在加载视频源…」，无结果且普通加载中时居中显示转圈指示器；已有结果追加时只在网格的 `UICollectionView.elementKindSectionFooter` 显示随内容滚动的转圈；仅在 `noSources && !sourcesPending` 时居中呈现终态「暂无可用视频源」，无结果与失败同样居中呈现。
 
 作品 `groupKey` 规则见[影视搜索](../common/film/search.md)。流式回包改变排序时，稳定卡片身份通过动画增量 diff 更新，不重建整页或重置滚动位置。

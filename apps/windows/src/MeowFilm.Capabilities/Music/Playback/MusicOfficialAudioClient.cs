@@ -50,6 +50,22 @@ internal sealed class MusicOfficialAudioClient(IMusicAudioCredentials accounts, 
         return tail.WaitAsync(token);
     }
 
+    internal async Task<bool> IsOfficialScopeAuthorizedAsync(string platform, string scope, CancellationToken token)
+    {
+        if (string.IsNullOrEmpty(platform) || string.IsNullOrEmpty(scope)) return false;
+        string sharedPrefix = $"shared:{platform}:";
+        if (scope.StartsWith(sharedPrefix, StringComparison.Ordinal))
+        {
+            string cookieHashPrefix = scope[sharedPrefix.Length..];
+            if (cookieHashPrefix.Length == 0) return false;
+            IMusicSharedVipLeaseProvider? provider;
+            lock (sharedGate) provider = sharedVip;
+            return provider?.IsLeaseActive(platform, cookieHashPrefix) == true;
+        }
+        var account = await accounts.AcquireOfficialAsync(platform, allowGuest: true, token).ConfigureAwait(false);
+        return account is not null && string.Equals(account.Scope, scope, StringComparison.Ordinal);
+    }
+
     private void OnSharedPoolChanged(string? targetPlatform)
     {
         List<CancellationTokenSource> toCancel = [];

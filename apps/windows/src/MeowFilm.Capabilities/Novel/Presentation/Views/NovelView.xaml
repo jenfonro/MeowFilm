@@ -53,12 +53,45 @@
     <Grid x:Name="ReadingContentLayer" Background="Transparent">
      <Border x:Name="Paper" Width="540" HorizontalAlignment="Center" VerticalAlignment="Stretch"
              Background="Transparent" BorderThickness="1,0,1,0">
-      <Grid>
-       <ContentControl x:Name="ReaderSurfaceHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
-       <ContentControl x:Name="IntroHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+      <Grid x:Name="PaperViewport" SizeChanged="PaperViewport_SizeChanged">
+       <Grid.Clip>
+        <RectangleGeometry x:Name="PaperViewportClip"/>
+       </Grid.Clip>
+       <ContentControl x:Name="ReaderSurfaceHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+        <ContentControl.RenderTransform>
+         <TranslateTransform x:Name="ReaderSurfaceHostTransform"/>
+        </ContentControl.RenderTransform>
+       </ContentControl>
+       <ContentControl x:Name="IntroHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+        <ContentControl.RenderTransform>
+         <TranslateTransform x:Name="IntroHostTransform"/>
+        </ContentControl.RenderTransform>
+       </ContentControl>
+       <Border x:Name="IntroCoverShadow" Width="10" IsHitTestVisible="False" Visibility="Collapsed"
+               HorizontalAlignment="Left" VerticalAlignment="Stretch">
+        <Border.RenderTransform>
+         <TranslateTransform x:Name="IntroCoverShadowTransform"/>
+        </Border.RenderTransform>
+        <Border.Background>
+         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+          <GradientStop Color="#66000000" Offset="0"/>
+          <GradientStop Color="#00000000" Offset="1"/>
+         </LinearGradientBrush>
+        </Border.Background>
+       </Border>
       </Grid>
      </Border>
      <Border x:Name="BrightnessMask" Background="Black" IsHitTestVisible="False"/>
+    </Grid>
+
+    <Grid x:Name="IntroBackLayer" Visibility="Collapsed" Width="540" HorizontalAlignment="Center" VerticalAlignment="Top">
+     <Grid Height="60" Margin="16,4,16,0" HorizontalAlignment="Stretch" VerticalAlignment="Top">
+      <Button x:Name="IntroBackButton" Style="{StaticResource ReaderCircle}"
+              HorizontalAlignment="Left" VerticalAlignment="Center"
+              Click="Back_Click" AutomationProperties.Name="返回">
+       <desktop:DesktopIcon Kind="ChevronLeft" Size="17"/>
+      </Button>
+     </Grid>
     </Grid>
 
     <Grid x:Name="ReaderControls" Visibility="Collapsed" Width="540" HorizontalAlignment="Center" VerticalAlignment="Stretch">
@@ -137,7 +170,7 @@
        <Grid Margin="0,4,0,0">
         <Grid.ColumnDefinitions>
          <ColumnDefinition Width="*"/>
-         <ColumnDefinition Width="*"/>
+         <ColumnDefinition x:Name="AutoToolColumn" Width="*"/>
          <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
         <Button x:Name="CatalogToolButton" Style="{StaticResource ReaderBottomTool}"

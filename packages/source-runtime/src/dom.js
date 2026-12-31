@@ -58,7 +58,7 @@ function normalizeSelector(input) {
   let selector = String(input ?? '').trim();
   if (selector.startsWith('@css:')) selector = selector.slice(5).trim();
   if (selector.startsWith('body&&')) selector = selector.slice(6).trim();
-  const legacySelection = /((?:\.-?\d+(?::-?\d*)?|!-?\d+(?::-?\d+)*|:-?\d*(?::-?\d*)?))$/
+  const legacySelection = /((?:\.-?\d+(?::-?\d*)?|!-?\d+(?::-?\d+)*|:-?\d*(?::-?\d*)?|\[\s*-?\d*\s*:\s*-?\d*\s*\]))$/
     .exec(selector)?.[1] ?? '';
   const legacyBody = legacySelection ? selector.slice(0, -legacySelection.length) : selector;
   if (legacyBody.startsWith('tag.')) selector = legacyBody.slice(4) + legacySelection;
@@ -178,7 +178,7 @@ function selectorPlan(input) {
       return '';
     });
   let selection = null;
-  const match = /^(.*?)(?::eq\((-?\d+)\)|\.(-?\d+)|!(-?\d+(?::-?\d+)*)|:(first|last)|:(lt|gt)\((-?\d+)\)|\.(-?\d+):(-?\d*)|:(-?\d*):(-?\d*))$/
+  const match = /^(.*?)(?::eq\((-?\d+)\)|\.(-?\d+)|!(-?\d+(?::-?\d+)*)|:(first|last)|:(lt|gt)\((-?\d+)\)|\.(-?\d+):(-?\d*)|:(-?\d*):(-?\d*)|\[\s*(-?\d*)\s*:\s*(-?\d*)\s*\])$/
     .exec(selector);
   if (match && match[1].trim() && !/[>\s+~]$/.test(match[1])) {
     selector = match[1];
@@ -196,11 +196,17 @@ function selectorPlan(input) {
         start: Number(match[8]),
         end: match[9] === '' ? null : Number(match[9]),
       };
-    } else {
+    } else if (match[10] !== undefined) {
       selection = {
         kind: 'slice',
         start: match[10] === '' ? null : Number(match[10]),
         end: match[11] === '' ? null : Number(match[11]),
+      };
+    } else {
+      selection = {
+        kind: 'slice',
+        start: match[12] === '' ? null : Number(match[12]),
+        end: match[13] === '' ? null : Number(match[13]),
       };
     }
   }

@@ -33,6 +33,12 @@ extension FilmDetailViewController {
             poster.load(nil, displayIdentity: heroDisplayIdentity)
             if poster.image == nil {
                 heroUnavailable = true
+                if heroIsPortrait {
+                    heroIsPortrait = false
+                    poster.portraitCropFocus = false
+                    updateHeroMaskLocations()
+                    view.setNeedsLayout()
+                }
                 updateHero()
             }
             return
@@ -42,9 +48,41 @@ extension FilmDetailViewController {
         poster.load(next, displayIdentity: heroDisplayIdentity)
     }
 
+    func updateHeroPortraitState(for image: UIImage) {
+        let work = displayedSnapshot?.work
+        let isFallbackPoster: Bool
+        if let work {
+            isFallbackPoster = work.backdrop.isEmpty || work.backdrop == work.poster
+        } else {
+            isFallbackPoster = detail.backdropURL == nil
+                || detail.backdropURL == detail.item.posterURL
+                || detail.backdropURL == detail.item.largePosterURL
+        }
+        let isPortrait = image.size.height > image.size.width * 1.05
+            || (isFallbackPoster && image.size.width <= image.size.height * 1.15)
+        if heroIsPortrait != isPortrait {
+            heroIsPortrait = isPortrait
+        }
+        poster.portraitCropFocus = isPortrait
+        updateHeroMaskLocations()
+    }
+
+    func updateHeroMaskLocations() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if heroIsPortrait {
+            heroMask.locations = [0, 0.42, 0.94]
+        } else if !logoContainer.isHidden {
+            heroMask.locations = [0, 0.55, 1]
+        } else {
+            heroMask.locations = [0, 0.50, 0.98]
+        }
+        CATransaction.commit()
+    }
+
     func updateHero() {
         guard isViewLoaded, heroSpaceHeight != nil else { return }
-        let height = max(heroSpaceHeight.constant, heroPosterHeight)
+        let height = heroIsPortrait ? heroPosterHeight : max(heroSpaceHeight.constant, heroPosterHeight)
         let geometry = FilmHeroGeometry(offset: scroll.contentOffset.y, height: height,
                                         headerHeight: view.safeAreaInsets.top + PageLayoutMetrics.navigation,
                                         reduceMotion: UIAccessibility.isReduceMotionEnabled)

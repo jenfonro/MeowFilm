@@ -108,7 +108,6 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     }
 
     public func submit(_ query: String) {
-        if keyword == query, session != nil || queryTask != nil { return }
         if keyword == query, session != nil || queryTask != nil { session?.resume(); return }
         let changed = keyword != query
         cancel()

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createRecognitionRules, providerFamily } from './rules.js';
 import { codeOf, fields, identity, isIdentifier, normalizeWorkKey, object,
   requireValue, text, workTargetId } from './identity.js';
-import { createSessionRecord, historyPosition } from './session-helpers.js';
+import { createSessionRecord, historyPosition, raceBudget } from './session-helpers.js';
 import { isItemBlocked } from './policy.js';
 
 export function createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot }) {
@@ -214,7 +214,11 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
           const match = provider === 'tmdb'
             ? await data.tmdbTargetEntry({ kind: session.identity.kind, title,
               ...(session.identity.year ? { year: session.identity.year } : {}) }, options)
-            : await data.doubanTargetEntry({ kind: session.identity.kind, title }, options);
+            : await data.doubanTargetEntry({
+              kind: session.identity.kind,
+              title,
+              ...(session.identity.requestedSeason ? { season: session.identity.requestedSeason } : {}),
+            }, options);
           target = match?.target;
           entry = match?.entry;
         }
@@ -297,7 +301,11 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         metadata.initializePlayIntentFromMetadata(session, previousHistory);
         const primaryMeta = metadata.playbackMetadataSource(session);
         if (primaryMeta?.kind === 'tv' && session.browsing.season !== null) {
-          await metadata.ensureSeasonLoaded(session, primaryMeta, session.browsing.season, { canSchedule: admitted });
+          try {
+            await metadata.ensureSeasonLoaded(session, primaryMeta, session.browsing.season, { canSchedule: admitted });
+          } catch (error) {
+            if (admitted()) recordSupplementalMetadataError(session, error, primaryMeta.provider);
+          }
           if (!admitted()) return;
         }
       } else {
@@ -439,7 +447,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     requireValue(object(rawEntry) && text(rawEntry.title));
 
     const capturedRules = searchEntry?.ruleSnapshot ?? await rules.snapshot();
-    const liveSources = await sourceRegistry.liveSources();
+    const { sources: liveSources, pending: sourcesPending } = await sourceRegistry.liveSourcesState();
     requireValue(!runtime.isClosed(), 'CLOSED');
 
     const recognition = createRecognitionRules(capturedRules);
@@ -451,6 +459,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       !entryKindHint && term !== title ? recognition.canonical(title, entryKindHint) : null,
     ]);
     const titleSeason = entryKindHint ? null : (titleEntry ?? canonical).season;
+    const fallbackTitleSeason = Number.isSafeInteger(titleSeason) && titleSeason > 0 ? titleSeason : null;
 
     const keyword = text(canonical.keyword) || text(rawEntry.title);
     const sessionKey = canonical.sessionKey || normalizeWorkKey(keyword);
@@ -502,6 +511,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         existing.entry.siteEntryKey = siteEntryKey;
         existing.candidates.rules = capturedRules;
         existing.candidates.sources = liveSources;
+        existing.candidates.sourcesPending = Boolean(sourcesPending);
         syncSearchCursors(existing, liveSources);
         if (existing.playback.stage === 'stopped') {
           existing.playback.stage = 'idle';
@@ -518,7 +528,9 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       existing.entry.siteEntryKey = siteEntryKey;
       existing.candidates.rules = capturedRules;
       existing.candidates.sources = liveSources;
+      existing.candidates.sourcesPending = Boolean(sourcesPending);
       syncSearchCursors(existing, liveSources);
+      existing.identity.fallbackTitleSeason = fallbackTitleSeason;
       existing.identity.requestedSeason = requestedSeason;
       existing.identity.requestedEpisode = requestedEpisode;
       existing.browsing.userBrowsedSource = false;
@@ -558,6 +570,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       targetId,
       keyword,
       fallbackTitle: text(rawEntry.title),
+      fallbackTitleSeason,
       fallbackPoster: text(rawEntry.poster),
       kind: rawEntry.kind === 'movie' ? 'movie' : 'tv',
       year: Number.isSafeInteger(rawEntry.year) && rawEntry.year > 0 ? rawEntry.year : undefined,
@@ -566,6 +579,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       restoreOnly: input.restoreOnly === true,
       rules: capturedRules,
       sources: liveSources,
+      sourcesPending,
       playIntent: {
         mode: 'smart',
         kind: rawEntry.kind === 'movie' ? 'movie' : 'tv',
@@ -805,23 +819,60 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function refreshSources() {
-    const freshSources = await sourceRegistry.liveSources();
+    const { sources: freshSources, pending: sourcesPending } = await sourceRegistry.liveSourcesState();
     for (const session of sessions.values()) {
       if (session.playback.released) continue;
       const wasNoSources = session.candidates.noSources;
       session.candidates.sources = freshSources;
-      syncSearchCursors(session, freshSources);
+      session.candidates.sourcesPending = Boolean(sourcesPending);
+      const cursorsChanged = syncSearchCursors(session, freshSources);
       session.candidates.noSources = computeNoSources(session);
       if (session.candidates.noSources && session.playback.stage !== 'playing') {
         session.playback.stage = 'unavailable';
         session.playback.error = 'NO_VIDEO_SOURCES';
         runtime.publish(session);
-      } else if (!session.candidates.noSources && (wasNoSources || session.playback.error === 'NO_VIDEO_SOURCES')) {
-        session.playback.stage = 'idle';
-        session.playback.error = null;
-        runtime.publish(session);
-      } else {
-        runtime.publish(session);
+        continue;
+      }
+      if (!session.candidates.noSources && (wasNoSources || session.playback.error === 'NO_VIDEO_SOURCES')) {
+        if (session.playback.stage === 'unavailable') session.playback.stage = 'idle';
+        if (session.playback.error === 'NO_VIDEO_SOURCES') session.playback.error = null;
+      }
+      runtime.publish(session);
+      if (freshSources.length > 0 && (wasNoSources || cursorsChanged) &&
+          session.sse.attached && !session.playback.stopped &&
+          session.candidates.results.length === 0 &&
+          !session.browsing.userBrowsedSource &&
+          (!session.browsing.sourceId || session.browsing.sourceId.startsWith('meta:')) &&
+          !session.candidates.activeSearch) {
+        const attachmentId = session.sse.attachmentId;
+        const token = {};
+        session.candidates.activeSearch = token;
+        runtime.detached(session, (async () => {
+          try {
+            await session.entry.initialization;
+            if (!runtime.isActive(session, 'search', token) || !session.sse.attached ||
+                session.sse.attachmentId !== attachmentId || session.playback.stopped) return;
+            const searchable = session.candidates.sources.filter(value => {
+              if (value.enabled === false || value.searchable === false) return false;
+              const st = session.candidates.search.get(value.key);
+              return st && !st.completed && st.page === 0;
+            });
+            if (!searchable.length) return;
+            await Promise.all(searchable.map(source => {
+              const canSchedule = () => runtime.isActive(session, 'search', token);
+              if (!canSchedule()) return undefined;
+              return raceBudget(candidates.searchPage(session, source, { canSchedule, maxPages: 1 }),
+                15_000, runtime.closeSignal);
+            }));
+            if (runtime.isActive(session, 'search', token) && session.sse.attached &&
+                session.sse.attachmentId === attachmentId && !session.playback.stopped &&
+                !session.browsing.userBrowsedSource) {
+              await browsing.handoffEmptyDirectory(session);
+            }
+          } finally {
+            if (session.candidates.activeSearch === token) session.candidates.activeSearch = null;
+          }
+        })());
       }
     }
   }

@@ -53,22 +53,25 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
     private var theme = PageTheme.light
     private var buckets: [EpisodeRangeBucket] = []
     private var buttons: [UIButton] = []
-    private var activeBucket: Int?
-    private var onSelect: ((String) -> Void)?
+    private var highlightedBucket: Int?
+    private var onSelect: ((Int, String) -> Void)?
     private var heightConstraint: NSLayoutConstraint!
-    private var needsScrollToActive = false
+    private var needsScrollToHighlighted = false
 
     private let horizontalInset: CGFloat
     private let managesVisibility: Bool
     var hasRanges: Bool { !buckets.isEmpty }
     var rangeTitles: [String] { buckets.map(\.title) }
-    var preferredWidth: CGFloat {
-        buttons.reduce(horizontalInset * 2) { $0 + $1.intrinsicContentSize.width } +
-            CGFloat(max(0, buttons.count - 1)) * stack.spacing
-    }
 
     func selectRange(matching title: String) {
-        if let bucket = buckets.first(where: { $0.title == title }) { onSelect?(bucket.firstItemID) }
+        if let bucket = buckets.first(where: { $0.title == title }) {
+            onSelect?(bucket.bucket, bucket.firstItemID)
+        }
+    }
+
+    static func bucket(for item: FilmDirectoryItem) -> Int {
+        let number = item.episode ?? (item.index + 1)
+        return max(0, (number - 1) / 50)
     }
 
     init(accessibilityPrefix: String, horizontalInset: CGFloat = 16, managesVisibility: Bool = true) {
@@ -104,17 +107,23 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(items: [FilmDirectoryItem], mode: String, theme: PageTheme, onSelect: @escaping (String) -> Void) {
+    func configure(items: [FilmDirectoryItem], mode: String, theme: PageTheme, onSelect: @escaping (Int, String) -> Void) {
         self.theme = theme
         self.onSelect = onSelect
         let nextBuckets = Self.makeBuckets(items: items, mode: mode)
-        let nextActiveBucket = items.first(where: { $0.active }).map { item -> Int in
-            let number = item.episode ?? (item.index + 1)
-            return max(0, (number - 1) / 50)
-        }
-        let activeChanged = nextActiveBucket != activeBucket
         let bucketsChanged = nextBuckets != buckets
-        activeBucket = nextActiveBucket
+        let shouldInitializeHighlight = bucketsChanged
+            || highlightedBucket == nil
+            || !nextBuckets.contains(where: { $0.bucket == highlightedBucket })
+
+        if shouldInitializeHighlight {
+            let activeBucket = items.first(where: { $0.active }).map(Self.bucket(for:))
+            if let activeBucket, nextBuckets.contains(where: { $0.bucket == activeBucket }) {
+                highlightedBucket = activeBucket
+            } else {
+                highlightedBucket = nextBuckets.first?.bucket
+            }
+        }
 
         if bucketsChanged {
             buckets = nextBuckets
@@ -138,9 +147,10 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
                 button.translatesAutoresizingMaskIntoConstraints = false
                 button.heightAnchor.constraint(equalToConstant: 28).isActive = true
                 button.accessibilityIdentifier = "\(prefix).\(bucket.title)"
+                let bucketKey = bucket.bucket
                 let targetID = bucket.firstItemID
                 button.addAction(UIAction { [weak self] _ in
-                    self?.onSelect?(targetID)
+                    self?.onSelect?(bucketKey, targetID)
                 }, for: .touchUpInside)
                 stack.addArrangedSubview(button)
                 buttons.append(button)
@@ -151,15 +161,23 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
 
         applyTheme(theme)
 
-        if activeBucket != nil, (bucketsChanged || activeChanged) {
-            scrollToActiveRange(animated: !bucketsChanged)
+        if highlightedBucket != nil, shouldInitializeHighlight {
+            scrollToHighlightedRange(animated: false)
         }
+    }
+
+    func setHighlightedBucket(_ bucket: Int, animated: Bool) {
+        guard highlightedBucket != bucket,
+              buckets.contains(where: { $0.bucket == bucket }) else { return }
+        highlightedBucket = bucket
+        applyTheme(theme)
+        scrollToHighlightedRange(animated: animated)
     }
 
     func applyTheme(_ theme: PageTheme) {
         self.theme = theme
         for (bucket, button) in zip(buckets, buttons) {
-            let selected = bucket.bucket == activeBucket
+            let selected = bucket.bucket == highlightedBucket
             var config = button.configuration ?? UIButton.Configuration.filled()
             config.baseBackgroundColor = UIColor(selected ? theme.accent : theme.chip)
             config.baseForegroundColor = UIColor(selected ? theme.onAccent : theme.ink)
@@ -172,24 +190,24 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if needsScrollToActive, bounds.width > 0 {
-            scrollToActiveRange(animated: false)
+        if needsScrollToHighlighted, bounds.width > 0 {
+            scrollToHighlightedRange(animated: false)
         }
     }
 
-    func scrollToActiveRange(animated: Bool) {
+    func scrollToHighlightedRange(animated: Bool) {
         guard bounds.width > 0,
-              let activeBucket,
-              let index = buckets.firstIndex(where: { $0.bucket == activeBucket }),
+              let highlightedBucket,
+              let index = buckets.firstIndex(where: { $0.bucket == highlightedBucket }),
               buttons.indices.contains(index) else {
-            needsScrollToActive = activeBucket != nil && !buckets.isEmpty
+            needsScrollToHighlighted = highlightedBucket != nil && !buckets.isEmpty
             return
         }
-        needsScrollToActive = false
+        needsScrollToHighlighted = false
         scroll.layoutIfNeeded()
         let button = buttons[index]
         guard button.frame.width > 0 else {
-            needsScrollToActive = true
+            needsScrollToHighlighted = true
             return
         }
         scroll.scrollRectToVisible(button.convert(button.bounds, to: scroll).insetBy(dx: -horizontalInset, dy: 0), animated: animated)

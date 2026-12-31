@@ -26,16 +26,30 @@ extension FilmDetailViewController {
         guard let snapshot, !items.isEmpty else {
             episodeCollection.isHidden = true
             clearEpisodeCollection()
-            episodeRangeBar.configure(items: [], mode: "empty", theme: theme) { _ in }
+            episodeRangeBar.configure(items: [], mode: "empty", theme: theme) { _, _ in }
             updateRanges(animated: false)
             return
         }
         episodeCollection.isHidden = false
-        episodeRangeBar.configure(items: items, mode: snapshot.directory.mode, theme: theme) { [weak self] firstItemID in
-            self?.episodeCollection.scrollToItem(id: firstItemID, animated: true)
+        episodeRangeBar.configure(items: items, mode: snapshot.directory.mode, theme: theme) { [weak self] bucket, firstItemID in
+            guard let self else { return }
+            self.programmaticRangeTargetBucket = bucket
+            self.episodeRangeBar.setHighlightedBucket(bucket, animated: true)
+            self.episodeCollection.scrollToItem(id: firstItemID, animated: true)
         }
         updateRanges(animated: false)
         applyEpisodeItems(items, snapshot: snapshot)
+    }
+
+    func handleEpisodeViewportAnchorChanged(itemID: String) {
+        guard let items = model?.presentation?.directory.items,
+              let item = items.first(where: { $0.id == itemID }) else { return }
+        let bucket = FilmEpisodeRangeBarView.bucket(for: item)
+        if let target = programmaticRangeTargetBucket {
+            guard bucket == target else { return }
+            programmaticRangeTargetBucket = nil
+        }
+        episodeRangeBar.setHighlightedBucket(bucket, animated: true)
     }
 
     func updateRanges(animated: Bool) {
@@ -44,17 +58,23 @@ extension FilmDetailViewController {
         episodeRangeButton.tintColor = UIColor(rangesExpanded ? theme.accent : theme.ink)
         seasonButton.isHidden = rangesExpanded || model?.presentation?.directory.seasons.isEmpty != false
         if animated { episodeRangeBar.isHidden = false }
-        let width = rangesExpanded ? episodeRangeBar.preferredWidth : 0
-        if rangeWidth.constant != width { rangeWidth.constant = width }
+        if rangesExpanded {
+            rangeCollapsedWidth.isActive = false
+            rangeExpandedLeading.isActive = true
+        } else {
+            rangeExpandedLeading.isActive = false
+            rangeCollapsedWidth.isActive = true
+        }
         if animated {
             UIView.animate(withDuration: 0.22, animations: {
                 self.seasonLeadingHost.layoutIfNeeded()
             }, completion: { _ in
                 self.episodeRangeBar.isHidden = !self.rangesExpanded
-                if self.rangesExpanded { self.episodeRangeBar.scrollToActiveRange(animated: false) }
+                if self.rangesExpanded { self.episodeRangeBar.scrollToHighlightedRange(animated: false) }
             })
         } else {
             episodeRangeBar.isHidden = !rangesExpanded
+            if rangesExpanded { episodeRangeBar.scrollToHighlightedRange(animated: false) }
         }
     }
 
@@ -128,10 +148,18 @@ extension FilmDetailViewController {
         rows.reserveCapacity(items.count)
         for (row, episode) in zip(items, episodes) {
             let itemID = row.id
+            let fallbackActive = row.active
             var handler: (@MainActor () -> Void)? = nil
             if row.isPlayable {
                 handler = { [weak self] in
-                    self?.model?.previewSelectItem(itemID)
+                    guard let self else { return }
+                    let active = (self.model?.presentation ?? self.model?.snapshot)?
+                        .directory.items.first(where: { $0.id == itemID })?.active ?? fallbackActive
+                    if active {
+                        self.playSelection()
+                    } else {
+                        self.model?.previewSelectItem(itemID)
+                    }
                 }
             }
             rows.append(FilmEpisodeListItem(

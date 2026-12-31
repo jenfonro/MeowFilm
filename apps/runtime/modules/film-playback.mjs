@@ -29,7 +29,6 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
   const data = createPlaybackData({ providerPorts, normalizeTmdbQuery: tmdbQuery, cache, dataRoot, openDatabase, debug, sourceRegistry });
   const rules = createFilmRulesService({ dataRoot, openDatabase, debug });
   const search = createFilmSearchService({ data, rules, catalog, sourceRegistry, dataRoot, openDatabase, debug });
-  const moduleReady = Promise.all([library.ready, sourceRegistry.ready, data.playRoutes.ready, search.ready]);
   const service = createPlaybackService({ data, library, streamCleaner, rules, sourceRegistry, catalog, debug, syncHooks });
   const spec = contracts.film;
   let closed = false, closing;
@@ -46,6 +45,16 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
 
   const settledStates = new Map();
   let stateQueue = Promise.resolve();
+  const initialStatesReady = Promise.all(['cat', 'tmdb', 'douban'].map(moduleId => {
+    const work = stateQueue.then(async () => {
+      settledStates.set(moduleId, await providerState(moduleId));
+    });
+    stateQueue = work.catch(error => {
+      debug?.emit({ level: 'warn', cat: 'film-playback', sub: 'film.providers', event: 'provider.state.error', data: { moduleId }, error });
+    }).catch(() => {});
+    return stateQueue;
+  }));
+  const moduleReady = Promise.all([library.ready, sourceRegistry.ready, data.playRoutes.ready, search.ready, initialStatesReady]);
   const subscriptions = [];
   const pendingInvalidations = new Set();
   const trackInvalidation = promise => { pendingInvalidations.add(promise); promise.finally(() => pendingInvalidations.delete(promise)).catch(error => debug?.emit({ level: 'error', cat: 'film-playback', sub: 'film.providers', event: 'provider.invalidation.error', error })); return promise; };
@@ -87,12 +96,10 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
 
   async function applyProviderChange(moduleId, before, after, { succeeded } = {}) {
     const work = [];
-    let instances;
     if (moduleId === 'cat') {
       const old = before?.instances ?? [], next = after?.instances ?? [];
-      instances = next;
       const routingChanged = before !== undefined && !isDeepStrictEqual(before.routing, after?.routing);
-      const interceptionChanged = moduleId === 'cat' && (!isDeepStrictEqual(before?.routing?.providers, after?.routing?.providers) || !isDeepStrictEqual(before?.routing?.mappings, after?.routing?.mappings));
+      const interceptionChanged = !isDeepStrictEqual(before?.routing?.providers, after?.routing?.providers) || !isDeepStrictEqual(before?.routing?.mappings, after?.routing?.mappings);
       if (interceptionChanged) work.push(data.invalidateInterception());
       const ids = new Set([...old, ...next].map(row => row.installationId));
       for (const installationId of ids) {
@@ -101,18 +108,25 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
           work.push(invalidate({ kind: 'source', engine: moduleId, installationId, routingChanged }, next));
         }
       }
-      // Searches opened before this worker was ready have no cursor to revoke.
-      if (next.some(row => row.state === 'ready' &&
-          !old.some(item => item.installationId === row.installationId && item.state === 'ready'))) {
-        work.push(search.videoSourcesChanged());
-      }
+      const results = await Promise.allSettled(work);
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) throw failure.reason;
+      const readinessChanged = before === undefined ||
+        next.some(row => row.state === 'ready' &&
+          !old.some(item => item.installationId === row.installationId && item.state === 'ready')) ||
+        next.some(row => row.state === 'starting' &&
+          !old.some(item => item.installationId === row.installationId && item.state === 'starting')) ||
+        old.some(item => item.state === 'starting' &&
+          !next.some(row => row.installationId === item.installationId && row.state === 'starting'));
+      if (readinessChanged) await search.videoSourcesChanged();
+      await service.updateSourceDisplay(moduleId, next);
+      return;
     } else if (moduleId !== 'pan' && (after?.revision !== before?.revision || succeeded && after?.revision === undefined)) {
       work.push(invalidate(moduleId, undefined, true));
     }
     const results = await Promise.allSettled(work);
     const failure = results.find(result => result.status === 'rejected');
     if (failure) throw failure.reason;
-    if (instances) await service.updateSourceDisplay(moduleId, instances);
   }
 
   function observeProviderChange(moduleId, before, change) {
@@ -128,19 +142,14 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     }).catch(() => {});
     return work;
   }
-  for (const moduleId of ['cat', 'tmdb', 'douban']) {
-    const work = stateQueue.then(async () => settledStates.set(moduleId, await providerState(moduleId)));
-    stateQueue = work.catch(error => {
-      debug?.emit({ level: 'warn', cat: 'film-playback', sub: 'film.providers', event: 'provider.state.error', data: { moduleId }, error });
-    }).catch(() => {});
-  }
 
   const operations = {
     'session.open': async input => {
       const searchEntry = input.searchReference ? search.resolveEntry(input.searchReference) : null;
       return service.open(input, searchEntry ? { searchEntry } : undefined);
     },
-    'session.command': input => service.command(input),
+    'session.command': (input, context) => service.command(input, { signal: context?.signal }),
+    'browse.inspect': (input, context) => service.inspectBrowse(input, { signal: context?.signal }),
     'session.snapshot': input => service.snapshot(input),
     'session.release': input => service.release(input),
     'play.resolve': (input, context) => service.resolvePlay(input, { signal: context?.signal }),

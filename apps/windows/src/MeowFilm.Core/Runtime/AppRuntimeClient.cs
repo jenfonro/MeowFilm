@@ -210,7 +210,7 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
     private static bool Replayable(string method) => method is
         "film.play.danmaku" or "film.rules.preview" or "film.rules.group.preview" or "film.library.get" or "film.history.get" or "film.session.snapshot" or "film.search.snapshot" or
         "film.data.metadata.entry" or "pan.settings.get" or "source.runtime.rules.process" or
-        "source.runtime.library.get" or "cat.script.sources.list" or "music.script.sources.list";
+        "source.runtime.library.get" or "source.runtime.library.releaseImage" or "cat.script.sources.list" or "music.script.sources.list";
 
     private async Task<T> ExecuteAsync<T>(Func<IRuntimeSession, CancellationToken, Task<T>> invoke,
         CancellationToken caller, bool replay = false)

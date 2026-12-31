@@ -105,11 +105,15 @@ export function createSessionMetadata({ runtime }) {
 
   function installMetadataRow(session, provider, kind, metadataIdValue, metadata, seasons) {
     const title = text(metadata?.title ?? metadata?.name) || session.identity.fallbackTitle;
+    const titleSeason = Number.isSafeInteger(metadata?.titleSeason) && metadata.titleSeason > 0
+      ? metadata.titleSeason
+      : null;
     const row = {
       provider,
       kind,
       metadataId: String(metadataIdValue),
       title,
+      titleSeason,
       metadata,
       ...(seasons?.length ? { seasons } : Array.isArray(metadata?.doubanSeasons) ? { seasons: metadata.doubanSeasons } : {}),
     };
@@ -168,7 +172,9 @@ export function createSessionMetadata({ runtime }) {
       episode: chosen.episode,
       ...(chosen.globalEpisode !== undefined ? { globalEpisode: chosen.globalEpisode } : {}),
     };
-    if (session.browsing.season === null || session.browsing.season === undefined) {
+    const availableSeasons = new Set(positiveEpisodes.map(row => row.season));
+    if (session.browsing.season === null || session.browsing.season === undefined ||
+        !availableSeasons.has(session.browsing.season)) {
       session.browsing.season = chosen.season;
     }
     if (previousHistory?.episode &&
@@ -266,6 +272,8 @@ export function createSessionMetadata({ runtime }) {
     const doubanRow = session.metadata.sources.find(row => row.provider === 'douban') ?? null;
     return catalog.formatWorkInfo({
       fallbackTitle: session.identity.fallbackTitle,
+      fallbackTitleSeason: session.identity.fallbackTitleSeason ?? null,
+      requestedSeason: session.identity.requestedSeason ?? null,
       fallbackPoster: session.identity.fallbackPoster,
       fallbackKind: session.identity.kind,
       keyword: session.identity.keyword,
@@ -278,6 +286,7 @@ export function createSessionMetadata({ runtime }) {
         ...doubanRow,
         metadata: session.metadata.views.get(doubanRow.id)?.display ?? doubanRow.metadata,
       } : null,
+      doubanTitleSeason: doubanRow?.titleSeason ?? null,
     });
   }
 

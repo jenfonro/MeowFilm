@@ -19,7 +19,8 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | operation | 输入与结果 |
 | --- | --- |
 | `session.open` | `{entrySurface?,entry,searchReference?,restoreOnly?,hydrate?}` → 初始展示 snapshot，并返回本次打开的 `attachmentId`；同关键词热会话在无新入参覆写时直接复用其快照 |
-| `session.command` | `{sessionId,action,...}` → snapshot；动作包括 `browse.source/line/season/refresh`、`select.item`、`episodes.more`、`search.more(manual?)`、`stop`、`preview`、`shortvideo` |
+| `session.command` | `{sessionId,action,...}` → snapshot；动作包括 `browse.source(sourceId,lineId?,season?)`、`browse.line(lineId)`、`browse.season`、`browse.refresh`、`select.item`、`episodes.more`、`search.more(manual?)`、`stop`、`preview`、`shortvideo`；接受调用方 `signal` |
+| `browse.inspect` | `{sessionId,sourceId,refresh?}` → `{sessionId,sourceId,kind,lines:[{id,label,provider,isPan,requiresPanExpand,episodeCount}],autoSelectLineId}`；仅探测具体站点或人工源线路清单，不触发 `data.expand`，不修改 `session.browsing`；接受调用方 `signal` |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
 | `session.release` | `{sessionId,keepMedia?,forceDestroy?,attachmentId?}` → `{released:true}`、`{retained:true}` 或携带旧 `attachmentId` 时 `{released:false,superseded:true}` |
 | `play.resolve` | `{sessionId,mode?:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,paused?,prewarm?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}`；请求中止时立即撤销当前解析令牌 |
@@ -52,7 +53,7 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 
 猫源的进程内代次只约束活跃会话。持久查询按脚本内容、可搜索站点及顺序、已同步账号版本等计算来源指纹，恢复时绑定当前代次。启动期间来源分批就绪、账号初次同步和临时不完整的站点集合不清除其他指纹的缓存。只有匹配当前指纹且未过期的查询可恢复；真实路由或账号变更仍撤销旧查询。
 
-搜索 snapshot 包含 `sessionId/query/queryKey/rulesRevision/round/sequence/siteState/sitesCompleted/sitesTotal/metadataState/metadataError/error/loading/hasMore/noSources/invalidated/cards/rawCards`。`query` 保留会话展示词，`queryKey` 为稳定归一键。每卡仅带纯展示字段、轻量 entry 和 selectionId，不暴露来源配置或 raw。原生选数组与转发动作，聚合和排序遵循[搜索契约](../common/film/search.md)。仅改封面来源时原位投影；其他来源资格变化使旧搜索失效。有效 `searchReference` 在 `session.open` 内部交接规则、详情、游标和组成员；失效引用按输入 entry 打开。
+搜索 snapshot 包含 `sessionId/query/queryKey/rulesRevision/round/sequence/siteState/sitesCompleted/sitesTotal/metadataState/metadataError/error/loading/hasMore/noSources/sourcesPending/sourcesFingerprint/invalidated/cards/rawCards`。`query` 保留会话展示词，`queryKey` 为稳定归一键，`sourcesPending` 表达是否仍有已启用猫源处于启动中，`sourcesFingerprint` 为本会话绑定可搜索来源指纹。每卡仅带纯展示字段、轻量 entry 和 selectionId，不暴露来源配置或 raw。原生选数组与转发动作，聚合和排序遵循[搜索契约](../common/film/search.md)。仅改封面来源时原位投影；其他来源资格变化使旧搜索失效。有效 `searchReference` 在 `session.open` 内部交接规则、详情、游标和组成员；失效引用按输入 entry 打开。
 
 ## 数据与目录读取
 
@@ -60,7 +61,9 @@ data owner 统一合并相同请求，在 32 MiB 有界内存缓存中管理成�
 
 元数据组件区分 `ready/empty/missing/failed`，摘要不能冒充详情，季概要不能冒充逐集响应；正常空值是成功。`cache.status` 为 `fresh/stale`，可带 `error:{code}` 和 components，各组件保留自己的 fetchedAt。刷新失败保留旧展示与真实错误，不把旧值续期。电影稳定详情十四天，TV 按状态、排期及所需组件判断；搜索六小时，豆瓣热门列表一小时。`refresh:true` 仅绕过准确请求的有效期。
 
-`browse.source` 选择站点或已证明关联的 `meta:<provider/id>`；`browse.line` 仅展开所选线路；`browse.season` 按真实资料读取季集；`browse.refresh` 刷新当前目录，`refresh:false` 只检查缺失／过期。目录读取不改变正在播放的 occurrence。已成功目录刷新期间以 `refreshing:true` 保留条目，失败保留展示，成功删除的文件不因后续展开失败复活。
+猫源单条目详情锚定调用方的 typed `detailId`，正常空列表、缺失或空播放字段以及尾随空分段归一化为空线路，不归类为 `UPSTREAM_FORMAT`；非对象响应、多条目列表无法匹配或播放结构损坏仍以 `UPSTREAM_FORMAT` 拒绝。
+
+`browse.inspect` 仅针对具体站点或人工源拉取并缓存详情线路清单，绝不触发 `data.expand` 或修改 `session.browsing`；命中内存缓存或并发单飞时零重复上游请求。`browse.source`（支持具体站点／人工源的可选 `lineId`）与 `browse.line` 采用阶段化等待原子提交：先复用或读取详情、仅对选定目标线路按需列盘并完成识别，确认存在可播条目后再一次性更新 `session.browsing` 并返回最新 snapshot；目标线路或智能列表无有效可播内容时返回 `EMPTY_DIRECTORY`，任何失败、空目录或调用方取消均保持原 `session.browsing` 与已展示目录不变，并释放未提交切换令牌。`browse.season` 按真实资料读取季集；`browse.refresh` 刷新当前目录，`refresh:false` 只检查缺失／过期。目录读取不改变正在播放的 occurrence。已成功目录刷新期间以 `refreshing:true` 保留条目，失败保留展示，成功删除的文件不因后续展开失败复活。
 
 智能目录自动补季时，符合条件的结果并发读取。目标季首次识别出剧集即返回，不再发起本轮后续详情或分享请求；已发出的短请求自然结算并按原规则入缓存。选择指定站点和主动加载更多独立于自动补季。详情缺失、当前详情尚未完成识别或仍有可展开分享的结果可继续处理；已展开的线路不因其他线路待展开而重新读取。播放与浏览共享详情和识别结果，各自保留操作错误，只有当前详情读取者能结束该结果的加载状态。
 
@@ -87,7 +90,7 @@ SSE 只消费单值整数 `after >= -1`，未知查询项不改变观察位置�
 | snapshot 字段 | 所有权与含义 |
 | --- | --- |
 | `sessionId/sequence/rulesRevision` | 业务会话身份、快照顺序与规则执行身份；仅 `session.open` 响应另带 `attachmentId`，SSE snapshot 不含该字段 |
-| `targetId/keyword/stage/error/errorStage/reportError/noSources` | 作品归属、业务阶段、播放错误及其反馈阶段、观看上报错误与来源可用性 |
+| `targetId/keyword/stage/error/errorStage/reportError/noSources/sourcesPending` | 作品归属、业务阶段、播放错误及其反馈阶段、观看上报错误、来源可用性与已启用猫源启动中标记 |
 | `entryResolution/initializationError/metadataError` | 入口解析状态、业务初始化错误与元数据读取错误 |
 | `work` | 稳定主作品及完整 metadata，不随目录浏览替换身份；真实 TMDB 优先，可靠豆瓣可填空简介 |
 | `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择；站点选项含 `sourceKey/detailId`。`sourceMenu.options[]` 同时给出展开态 `label` 与收起态 `triggerLabel`：站点／手动来源按站源分组，同站源多于 1 条时按展示顺序追加 `①..⑳`（超出 20 用 `(n)`），`triggerLabel` 仅保留站源名与序号，`tmdb`／`douban`／`smart` 两者相同。`lineMenu.visible` 仅在可选线路多于 1 条时为真，单线路仍返回 `selectedId` 与 `options` |
@@ -116,7 +119,7 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 | `SESSION_NOT_FOUND` | 会话不存在或对应搜索附着已释放 |
 | `NOT_FOUND` | 指定站点或其他目标资源不存在 |
 | `STALE_SESSION` | 旧 occurrence 或已失效的搜索配置 |
-| `NO_VIDEO_SOURCES/NO_MATCH/MEDIA_UNAVAILABLE` | 无有效来源、无匹配候选或无可用播放地址 |
+| `NO_VIDEO_SOURCES/NO_MATCH/EMPTY_DIRECTORY/MEDIA_UNAVAILABLE` | 无有效来源、无匹配候选、目标线路／目录无有效可播内容或无可用播放地址 |
 | `PERMISSION_DENIED` | native 配置所有权拒绝 HTTP 写入 |
 | `CLOSED/CANCELLED/TIMEOUT/RESOURCE_LIMIT` | 关闭、取消、计算截止或资源预算失败 |
 | `CAPABILITY_UNAVAILABLE/UNSUPPORTED_OPERATION` | 缺能力或来源不支持该动作，搜索游标可结束 |

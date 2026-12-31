@@ -67,6 +67,8 @@ public struct FilmSearchSnapshot: Equatable, Sendable {
     public var loading = false
     public var hasMore = false
     public var noSources = false
+    public var sourcesPending = false
+    public var sourcesFingerprint = ""
     public var invalidated = false
     public var cards: [FilmSearchCard] = []
     public var rawCards: [FilmSearchCard] = []
@@ -88,8 +90,9 @@ extension FilmSearchSnapshot {
 
     func retainingLoadingDisplay(_ previous: Self) -> Self {
         guard cards.isEmpty, rawCards.isEmpty,
-              [.idle, .loading, .failed, .unavailable].contains(siteState),
-              [.idle, .loading, .failed, .unavailable].contains(metadataState) else { return self }
+              loading || sourcesPending ||
+              ([.idle, .loading, .failed, .unavailable].contains(siteState) &&
+               [.idle, .loading, .failed, .unavailable].contains(metadataState)) else { return self }
         return retainingDisplay(previous)
     }
 
@@ -109,6 +112,8 @@ extension FilmSearchSnapshot {
         loading = try fields.filmBool("loading")
         hasMore = try fields.filmBool("hasMore")
         noSources = try fields.filmBool("noSources")
+        sourcesPending = (fields["sourcesPending"] == .bool(true))
+        sourcesFingerprint = fields["sourcesFingerprint"]?.filmText ?? ""
         invalidated = (fields["invalidated"] == .bool(true))
 
         let rawCardArray = try fields.filmArray("cards")

@@ -64,6 +64,11 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     private var cardWidth: CGFloat = 152
     private var cardHeight: CGFloat = 0
     private var theme: PageTheme
+    private var lastVisibleAnchorID: String?
+
+    var onVisibleAnchorChanged: ((String) -> Void)?
+    var onUserBeginDragging: (() -> Void)?
+    var onProgrammaticScrollEnded: (() -> Void)?
 
     var currentItems: [FilmEpisodeListItem] { projection.items }
     var contentOffset: CGPoint { collectionView.contentOffset }
@@ -132,6 +137,7 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
             }
         )
         dataSource.applyIfNeeded(update, animatingDifferences: false)
+        if items.isEmpty { lastVisibleAnchorID = nil }
         updateCardSize()
     }
 
@@ -211,6 +217,35 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
                         forItemAt indexPath: IndexPath) {
         (cell as? FilmEpisodeCell)?.resumePendingLoad()
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        onUserBeginDragging?()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        reportVisibleAnchorIfChanged()
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        onProgrammaticScrollEnded?()
+        reportVisibleAnchorIfChanged()
+    }
+
+    private func reportVisibleAnchorIfChanged() {
+        let visiblePaths = collectionView.indexPathsForVisibleItems
+        guard !visiblePaths.isEmpty else { return }
+        let sorted = visiblePaths.sorted()
+        let threshold = collectionView.contentOffset.x + layout.sectionInset.left + cardWidth * 0.35
+        let anchorPath = sorted.first { path in
+            guard let attrs = collectionView.layoutAttributesForItem(at: path) else { return false }
+            return attrs.frame.maxX > threshold
+        } ?? sorted.first
+        guard let anchorPath,
+              let id = dataSource.itemIdentifier(for: anchorPath),
+              id != lastVisibleAnchorID else { return }
+        lastVisibleAnchorID = id
+        onVisibleAnchorChanged?(id)
     }
 
 }

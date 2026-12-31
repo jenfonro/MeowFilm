@@ -100,6 +100,17 @@ public struct FilmSourceProbeStep: Codable, Equatable, Sendable {
     public init(_ operation: String, _ state: String, _ error: String? = nil) {
         self.operation = operation; self.state = state; self.error = error
     }
+
+    public static func localizedOperationTitle(_ op: String) -> String {
+        switch op {
+        case "home": return "首页"
+        case "category": return "分类"
+        case "search": return "搜索"
+        case "detail": return "详情"
+        case "play": return "播放"
+        default: return "检测"
+        }
+    }
 }
 
 public struct FilmSourceDetection: Codable, Equatable, Sendable {
@@ -111,7 +122,9 @@ public struct FilmSourceDetection: Codable, Equatable, Sendable {
         self.result = result; self.checkedAt = checkedAt; self.playbackResolved = playbackResolved; self.steps = steps
     }
     public var error: String? {
-        let text = steps.compactMap { step in step.error.map { "\(step.operation): \($0)" } }.joined(separator: "  ")
+        let text = steps.compactMap { step in
+            step.error.map { "\(FilmSourceProbeStep.localizedOperationTitle(step.operation))：\(FilmSourceError.localizedMessage(for: $0))" }
+        }.joined(separator: "  ")
         return text.isEmpty ? nil : text
     }
 }
@@ -161,16 +174,17 @@ public struct FilmSourceError: Error, Equatable, Sendable, LocalizedError, Cance
     public var isCancellationError: Bool { code == "CANCELLED" }
     public static func localizedMessage(for code: String) -> String {
         let messages = [
-            "CANCELLED": "操作已取消", "TIMEOUT": "请求超时", "HOST_CLOSED": "本地运行器已关闭",
+            "CANCELLED": "操作已取消", "TIMEOUT": "请求超时，请重试", "HOST_CLOSED": "本地运行器已关闭",
             "HOST_UNAVAILABLE": "本地运行器不可用", "RUNTIME_CONNECTION_FAILED": "本地运行器连接中断",
-            "RUNTIME_LAUNCH_FAILED": "本地运行器启动失败", "CLOSED": "操作已关闭", "SHUTTING_DOWN": "正在关闭",
-            "BUSY": "操作尚未完成", "DISABLED": "功能已禁用", "NOT_FOUND": "未找到请求的内容",
-            "NOT_READY": "尚未准备就绪", "INVALID_ARGUMENT": "参数无效", "INVALID_REQUEST": "请求无效",
-            "INVALID_RESPONSE": "返回数据格式错误", "INVALID_SOURCE": "数据源无效",
-            "STORAGE_ERROR": "本地存储失败", "STORAGE_CONFLICT": "本地数据已被其他操作修改",
-            "NETWORK_ERROR": "网络连接失败", "AUTH_FAILED": "认证失败，请检查凭据",
+            "RUNTIME_LAUNCH_FAILED": "本地运行器启动失败", "CLOSED": "本地运行器已关闭", "SHUTTING_DOWN": "正在关闭",
+            "BUSY": "操作尚未完成", "DISABLED": "功能已停用", "NOT_FOUND": "请求的内容不存在",
+            "NOT_READY": "来源尚未就绪", "INVALID_ARGUMENT": "请求参数无效", "INVALID_REQUEST": "请求参数无效",
+            "INVALID_RESPONSE": "返回数据格式错误", "INVALID_SOURCE": "数据源无效", "INVALID_DOCUMENT": "配置文件格式无效",
+            "RECOVERING": "运行器正在恢复",
+            "STORAGE_ERROR": "本地存储读写失败，请重试", "STORAGE_CONFLICT": "本地存储读写失败，请重试",
+            "NETWORK_ERROR": "网络连接失败，请重试", "AUTH_FAILED": "认证失败，请检查凭据",
         ]
-        return messages[code] ?? code
+        return messages[code] ?? FilmPlaybackError.knownMessage(for: code) ?? "操作失败"
     }
     public static func localizedMessage(for error: Error) -> String {
         if let e = error as? FilmSourceError, e.message != e.code { return e.message }

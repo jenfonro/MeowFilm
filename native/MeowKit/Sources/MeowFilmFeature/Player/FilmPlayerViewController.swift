@@ -135,8 +135,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     public var filmPlaybackModel: FilmPlaybackModel? { model }
     public var debugActivePanel: String {
         guard isViewLoaded else { return "none" }
-        if !settingsPanel.isHidden { return drawerDanmaku.isHidden ? "settings" : "danmaku" }
-        if !infoPanel.isHidden { return "info" }
+        if interaction.panel == .settings { return drawerDanmaku.isHidden ? "settings" : "danmaku" }
+        if interaction.showsInfo { return "info" }
         if rateButton.isSelected || shortVideoRateButton.isSelected { return "rate" }
         if pan.isSelected { return "pan" }
         if quality.isSelected { return "quality" }
@@ -251,8 +251,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let pan = FilmPlayerMenuButton(type: .system), quality = FilmPlayerMenuButton(type: .system)
     private let change = FilmPlayerButton(type: .system)
     let block = FilmPlayerButton(type: .system)
+    let settingsDrawerContainer = UIView()
+    let settingsDrawerGradient = CAGradientLayer()
+    var settingsDrawerOpen = false
     let settingsPanel = UIScrollView()
-    let settingsFade = CAGradientLayer()
     let scaleGrid = UIStackView()
     var scaleGridButtons: [UIButton] = []
     let danmaku = FilmDanmakuOverlayView()
@@ -503,10 +505,15 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         titles.axis = .vertical; titles.spacing = 3
         for child in [backButton, titles] { top.addArrangedSubview(child) }
         configure(exitShortVideoButton, title: "退出短视频", id: "exit-short-video",
-                  image: PageIcon.image(.shortVideoExit, size: 18)) { [weak self] in
+                  image: PageIcon.image(.shortVideoExit, size: 22)) { [weak self] in
             guard let self else { return }; self.dispatch(.setShortVideo(enabled: false))
         }
         configureFramelessButton(exitShortVideoButton)
+        configure(settings, title: "设置", id: "settings", image: PageIcon.image(.settings, size: 22)) { [weak self] in
+            guard let self else { return }
+            self.dispatch(.openPanel(.settings))
+        }
+        configureFramelessButton(settings)
         top.addArrangedSubview(exitShortVideoButton)
         top.addArrangedSubview(settings)
         top.spacing = 8
@@ -536,15 +543,23 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         for gradient in [topGradientView, bottomGradientView] {
             gradient.isUserInteractionEnabled = false
             gradient.translatesAutoresizingMaskIntoConstraints = false
-            view.insertSubview(gradient, at: 1)
+            view.insertSubview(gradient, aboveSubview: danmaku)
         }
         topGradientView.accessibilityIdentifier = "film.player.top-gradient"
         bottomGradientView.accessibilityIdentifier = "film.player.bottom-gradient"
-        topGradientLayer.colors = [UIColor.black.withAlphaComponent(0.84).cgColor, UIColor.black.withAlphaComponent(0.54).cgColor, UIColor.clear.cgColor]
-        topGradientLayer.locations = [0, 0.58, 1]
+        topGradientLayer.colors = [
+            UIColor.black.withAlphaComponent(0.86).cgColor,
+            UIColor.black.withAlphaComponent(0.52).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        topGradientLayer.locations = [0, 0.56, 1]
         topGradientLayer.startPoint = CGPoint(x: 0.5, y: 0); topGradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
-        bottomGradientLayer.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.58).cgColor, UIColor.black.withAlphaComponent(0.88).cgColor]
-        bottomGradientLayer.locations = [0, 0.48, 1]
+        bottomGradientLayer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.54).cgColor,
+            UIColor.black.withAlphaComponent(0.88).cgColor,
+        ]
+        bottomGradientLayer.locations = [0, 0.46, 1]
         bottomGradientLayer.startPoint = CGPoint(x: 0.5, y: 0); bottomGradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
         topGradientView.layer.addSublayer(topGradientLayer); bottomGradientView.layer.addSublayer(bottomGradientLayer)
         topGradientBottom = topGradientView.bottomAnchor.constraint(equalTo: top.bottomAnchor, constant: 36)
@@ -759,10 +774,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             if model.mediaState.pictureInPicture { model.stopPictureInPicture() }
             else { model.startPictureInPicture() }
         }
-        configure(settings, title: "设置", id: "settings", image: PageIcon.image(.settings, size: 15)) { [weak self] in
-            guard let self else { return }
-            dispatch(.openPanel(.settings))
-        }
         for child in [pan, quality, change, rateButton, pip] { sourceControls.addArrangedSubview(child) }
                 sourceControls.backgroundColor = .clear; sourceControls.layer.cornerRadius = 0
         sourceControls.alignment = .center; sourceControls.spacing = 4
@@ -796,7 +807,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         super.viewWillLayoutSubviews()
         updateEdgeInsets()
         let landscape = view.bounds.width > view.bounds.height
-        let paired = !settingsPanel.isHidden && !infoPanel.isHidden
+        let paired = interaction.panel == .settings && interaction.showsInfo
         let layout = paired ? (landscape ? horizontalPanels : verticalPanels) : standalonePanels
         if layout.first?.isActive == false {
             for group in [standalonePanels, horizontalPanels, verticalPanels] where group.first?.isActive == true {
@@ -827,9 +838,12 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         topGradientLayer.frame = topGradientView.bounds
         bottomGradientLayer.frame = bottomGradientView.bounds
-        settingsFade.frame = view.bounds
+        settingsDrawerGradient.frame = settingsDrawerContainer.bounds
+        CATransaction.commit()
     }
 
     private func measureControlGroups() {
@@ -919,11 +933,11 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         if sourceLabel.text != nextSource { sourceLabel.text = nextSource }
         let drawerOpen = interaction.panel == .settings
-        if settingsPanel.isHidden == drawerOpen || infoPanel.isHidden == interaction.showsInfo {
-            settingsPanel.isHidden = !drawerOpen
+        if settingsDrawerOpen != drawerOpen {
+            setSettingsDrawerOpen(drawerOpen, animated: isPageVisible && !dismissing)
+        }
+        if infoPanel.isHidden == interaction.showsInfo {
             infoPanel.isHidden = !interaction.showsInfo
-            settingsFade.isHidden = !drawerOpen
-            if !drawerOpen { showDanmakuPage(false) }
             view.setNeedsLayout()
         }
         updateInfoPanel()
@@ -1095,10 +1109,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         } else if !isInteractionLocked, lockButton.alpha != controlsAlpha {
             lockButton.alpha = controlsAlpha
         }
-        for overlay in [top, bottom, skipChapter, topGradientView, bottomGradientView, rotateButton] {
+        for overlay in [top, bottom, skipChapter, rotateButton] {
             overlay.isUserInteractionEnabled = visible
             overlay.accessibilityElementsHidden = !visible
         }
+        topGradientView.isUserInteractionEnabled = false
+        bottomGradientView.isUserInteractionEnabled = false
+        topGradientView.accessibilityElementsHidden = true
+        bottomGradientView.accessibilityElementsHidden = true
         if !isInteractionLocked {
             lockButton.isUserInteractionEnabled = visible
             lockButton.accessibilityElementsHidden = !visible
@@ -1179,7 +1197,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func updateSettingsGrids(state: FilmMediaState) {
-        if !settingsPanel.isHidden { updateDrawerValues.forEach { $0() } }
+        if interaction.panel == .settings { updateDrawerValues.forEach { $0() } }
         applyOptionPanel(FilmVideoScale.allCases, buttons: &scaleGridButtons, rows: [scaleGrid], columns: 3,
                          title: { $0.title }, id: { "scale-\($0.rawValue)" }, selected: { scaleMode == $0 }) { [weak self] mode in
             guard let self else { return }

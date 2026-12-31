@@ -61,12 +61,56 @@ public struct MusicLyricsResult: Sendable {
     }
 }
 public enum MusicQualityPolicy {
-    public static func canonical(_ value: String) -> String { ["standard": "128k", "higher": "192k", "exhigh": "320k", "lossless": "flac", "hires": "flac24bit"][value] ?? value }
+    public static func canonical(_ value: String) -> String {
+        [
+            "standard": "128k",
+            "higher": "192k",
+            "exhigh": "320k",
+            "lossless": "flac",
+            "hires": "flac24bit",
+            "jymaster": "master",
+            "qq_master": "master",
+            "viper_tape": "master",
+            "qq_enhanced": "enhanced",
+            "viper_clear": "enhanced"
+        ][value] ?? value
+    }
     public static let qualities = ["128k", "192k", "320k", "flac", "flac24bit", "master", "jyeffect", "dolby", "sky", "vivid"]
     public static let inspectionQualities = ["master", "dolby", "sky", "vivid", "jyeffect",
                                              "flac24bit", "flac", "320k", "192k", "128k"]
     public static let groups = ["master", "spatial", "enhanced", "hires", "lossless", "high", "standard"]
     public static let spatialTypes = ["dolby", "dts_x", "sony360", "sky", "vivid", "qq_atmos", "viper_atmos"]
+
+    public static func isCacheQualityEnabled(requested: String, measured: String?, preferences: MusicPlaybackPreferences) -> Bool {
+        cacheRank(requested: requested, measured: measured, preferences: preferences) != nil
+    }
+
+    public static func cacheRank(requested: String, measured: String?, preferences: MusicPlaybackPreferences) -> Int? {
+        let raw = (measured.flatMap { $0.isEmpty ? nil : $0 }) ?? requested
+        let quality = canonical(raw)
+        guard !quality.isEmpty else { return nil }
+        let tier = group(quality)
+        guard preferences.qualityEnabled.contains(tier) else { return nil }
+        let order = preferences.qualityOrder + groups.filter { !preferences.qualityOrder.contains($0) }
+        let groupIndex = order.firstIndex(of: tier) ?? order.count
+        let subIndex: Int
+        switch tier {
+        case "spatial":
+            if spatialTypes.contains(quality) {
+                guard preferences.spatialEnabled.contains(quality) else { return nil }
+                let spatialOrder = preferences.spatialOrder + spatialTypes.filter { !preferences.spatialOrder.contains($0) }
+                subIndex = spatialOrder.firstIndex(of: quality) ?? spatialOrder.count
+            } else {
+                guard !preferences.spatialEnabled.isEmpty else { return nil }
+                subIndex = spatialTypes.count
+            }
+        case "high":
+            subIndex = quality == "192k" ? 1 : 0
+        default:
+            subIndex = 0
+        }
+        return groupIndex * 100 + subIndex
+    }
 
     public static func group(_ quality: String) -> String {
         switch quality {

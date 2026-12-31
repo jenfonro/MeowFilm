@@ -45,8 +45,9 @@ public actor MusicPlaybackSessionService {
     }
     private struct Prepared: Sendable {
         let source: MusicPlaybackCandidate
+        let occurrenceID: String
+        let songID: String
         var song: MusicSong
-        let queueRevision: Int
         let settings: MusicPlaybackPreferences
         let authorization: MusicQueueAuthorization
         let captureAuthorization: MusicQueueAuthorization?
@@ -178,9 +179,19 @@ public actor MusicPlaybackSessionService {
         guard state.currentID == occurrenceID, let entry = state.entries.first(where: { $0.id == occurrenceID }) else { throw MusicServiceError.targetChanged }
         return (state, try songs.readSongSync(entry.songID))
     }
+    private func verifyCurrent(occurrenceID: String, songID: String, settings: MusicPlaybackPreferences) async throws {
+        guard !closed else { throw MusicServiceError.closed }
+        let latest = try await queue.state()
+        guard latest.currentID == occurrenceID,
+              let latestEntry = latest.entries.first(where: { $0.id == occurrenceID }),
+              latestEntry.songID == songID else { throw MusicServiceError.targetChanged }
+        guard try preferences.playbackPreferencesSync().sourcePolicyMatches(settings) else {
+            throw MusicServiceError.staleRevision
+        }
+    }
     public func prepareSource(occurrenceID: String, selection: MusicPlaybackSelection,
                               audio: MusicAudioDeliveryResult) async throws -> MusicPlaybackCandidate {
-        let (state, song) = try await current(occurrenceID)
+        let (_, song) = try await current(occurrenceID)
         let settings = try preferences.playbackPreferencesSync()
         guard let source = song.sources.first(where: { $0.sourceKey == selection.sourceKey && $0.platform == selection.siteId }) else { throw MusicServiceError.sourceUnavailable }
         try admit(song, selection: selection)
@@ -204,8 +215,7 @@ public actor MusicPlaybackSessionService {
                     expectedDuration: song.baselineDuration ?? song.durationSeconds, authorization: captureAuthorization,
                     playbackAuthorization: authorization))
             }
-            let latest = try await current(occurrenceID).0
-            guard latest.revision == state.revision, try preferences.playbackPreferencesSync().sourcePolicyMatches(settings) else { throw MusicServiceError.staleRevision }
+            try await verifyCurrent(occurrenceID: occurrenceID, songID: song.songID, settings: settings)
             try authorization.check()
             let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
                 url: audio.url, headers: audio.headers, title: song.title,
@@ -213,8 +223,9 @@ public actor MusicPlaybackSessionService {
                 resolvedSelection: selection, expiresAt: audio.expiresAt.map { $0.timeIntervalSince1970 * 1000 },
                 delivery: audio.delivery, playbackAuthorization: authorization, byteSource: sink)
             let value = candidate
-            prepared[id] = .init(source: value, song: song, queueRevision: state.revision, settings: settings,
-                authorization: authorization, captureAuthorization: captureAuthorization, sink: sink, file: nil, identity: identity)
+            prepared[id] = .init(source: value, occurrenceID: occurrenceID, songID: song.songID, song: song,
+                settings: settings, authorization: authorization, captureAuthorization: captureAuthorization,
+                sink: sink, file: nil, identity: identity)
             observeCapture(sink, attemptID: id, authorization: captureAuthorization)
             return value
         } catch {
@@ -227,7 +238,7 @@ public actor MusicPlaybackSessionService {
     public func prepareCachedSource(occurrenceID: String, quality: String,
                                     selection: MusicPlaybackSelection? = nil) async throws -> MusicPlaybackCandidate? {
         guard let audioFileCache else { return nil }
-        let (state, song) = try await current(occurrenceID)
+        let (_, song) = try await current(occurrenceID)
         let settings = try preferences.playbackPreferencesSync()
         let excluded = try exclusions.recordingExclusionsSync(for: song)
         let providerExclusions = try exclusions.sourceExclusionsSync().filter { $0.songID == song.songID && $0.sourceKey == nil }
@@ -236,10 +247,13 @@ public actor MusicPlaybackSessionService {
             let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
             scopes.append(account.scope ?? "guest:" + platform.rawValue)
         }
+        let targetQuality = MusicQualityPolicy.canonical(quality)
         for scope in scopes {
             let authorization = MusicQueueAuthorization()
             let accepts: @Sendable (MusicAudioFileCacheIdentity, String?) -> Bool = { identity, measuredQuality in
-                (identity.requestedQuality == quality || measuredQuality.map(MusicQualityPolicy.canonical) == quality) && !excluded.contains(identity.sourceKey) &&
+                (MusicQualityPolicy.canonical(identity.requestedQuality) == targetQuality ||
+                    measuredQuality.map(MusicQualityPolicy.canonical) == targetQuality) &&
+                    !excluded.contains(identity.sourceKey) &&
                     song.sources.contains { $0.sourceKey == identity.sourceKey && $0.platform == identity.platform } &&
                     !providerExclusions.contains { $0.platform == identity.platform && $0.provider == MusicSourceExclusion.providerID(identity.provider, platform: identity.platform) } &&
                     (selection == nil || selection!.sourceKey == identity.sourceKey && selection!.installationId == identity.provider)
@@ -249,8 +263,7 @@ public actor MusicPlaybackSessionService {
             if let pending = try await audioFileCache.pendingPlayback(scope: scope, songID: song.songID,
                 authorization: authorization, accepts: accepts) {
                 do {
-                    let latest = try await current(occurrenceID).0
-                    guard latest.revision == state.revision, try preferences.playbackPreferencesSync().sourcePolicyMatches(settings) else { throw MusicServiceError.staleRevision }
+                    try await verifyCurrent(occurrenceID: occurrenceID, songID: song.songID, settings: settings)
                     let id = UUID().uuidString.lowercased()
                     let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
                         url: pending.url, headers: pending.headers, title: song.title,
@@ -259,8 +272,8 @@ public actor MusicPlaybackSessionService {
                         delivery: pending.delivery, playbackAuthorization: pending.playbackAuthorization,
                         byteSource: pending.reader)
                     let value = candidate
-                    prepared[id] = .init(source: value, song: song, queueRevision: state.revision, settings: settings,
-                        authorization: authorization, captureAuthorization: nil, sink: nil,
+                    prepared[id] = .init(source: value, occurrenceID: occurrenceID, songID: song.songID, song: song,
+                        settings: settings, authorization: authorization, captureAuthorization: nil, sink: nil,
                         file: nil, identity: pending.identity)
                     return value
                 } catch {
@@ -271,8 +284,7 @@ public actor MusicPlaybackSessionService {
             let hit = try await audioFileCache.lookup(scope: scope, songID: song.songID, authorization: authorization, accepts: accepts)
             guard let hit else { continue }
             do {
-                let latest = try await current(occurrenceID).0
-                guard latest.revision == state.revision, try preferences.playbackPreferencesSync().sourcePolicyMatches(settings) else { throw MusicServiceError.staleRevision }
+                try await verifyCurrent(occurrenceID: occurrenceID, songID: song.songID, settings: settings)
                 let id = UUID().uuidString.lowercased()
                 let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
                     url: hit.fileURL, title: song.title,
@@ -280,8 +292,9 @@ public actor MusicPlaybackSessionService {
                     expiresAt: hit.expiresAt.timeIntervalSince1970 * 1000, fileAuthorization: authorization,
                     delivery: .init(quality: hit.measuredQuality, evidence: .decodedFile, duration: hit.duration))
                 let value = candidate
-                prepared[id] = .init(source: value, song: song, queueRevision: state.revision, settings: settings,
-                    authorization: authorization, captureAuthorization: nil, sink: nil, file: hit, identity: hit.identity)
+                prepared[id] = .init(source: value, occurrenceID: occurrenceID, songID: song.songID, song: song,
+                    settings: settings, authorization: authorization, captureAuthorization: nil, sink: nil,
+                    file: hit, identity: hit.identity)
                 return value
             } catch {
                 hit.readLease?.release()
@@ -292,18 +305,100 @@ public actor MusicPlaybackSessionService {
         return nil
     }
     public func prepareAnyCachedSource(occurrenceID: String) async throws -> MusicPlaybackCandidate? {
-        for quality in MusicQualityPolicy.inspectionQualities {
-            if let candidate = try await prepareCachedSource(occurrenceID: occurrenceID, quality: quality) { return candidate }
+        guard let audioFileCache else { return nil }
+        let (_, song) = try await current(occurrenceID)
+        let settings = try preferences.playbackPreferencesSync()
+        let excluded = try exclusions.recordingExclusionsSync(for: song)
+        let providerExclusions = try exclusions.sourceExclusionsSync().filter { $0.songID == song.songID && $0.sourceKey == nil }
+        var scopes = ["script-history"]
+        for platform in settings.officialSources {
+            let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
+            scopes.append(account.scope ?? "guest:" + platform.rawValue)
         }
-        return nil
+        let allowedIdentity: @Sendable (MusicAudioFileCacheIdentity) -> Bool = { identity in
+            !excluded.contains(identity.sourceKey) &&
+                song.sources.contains { $0.sourceKey == identity.sourceKey && $0.platform == identity.platform } &&
+                !providerExclusions.contains {
+                    $0.platform == identity.platform &&
+                        $0.provider == MusicSourceExclusion.providerID(identity.provider, platform: identity.platform)
+                } &&
+                (!identity.isOfficial || MusicAccountPlatform(rawValue: identity.platform).map { settings.officialSources.contains($0) } == true)
+        }
+        let pendingAuthorization = MusicQueueAuthorization()
+        if let pending = try await audioFileCache.pendingPlayback(
+            scopes: scopes,
+            songID: song.songID,
+            authorization: pendingAuthorization,
+            rank: { identity, measuredQuality in
+                guard allowedIdentity(identity) else { return nil }
+                return MusicQualityPolicy.cacheRank(requested: identity.requestedQuality, measured: measuredQuality, preferences: settings)
+            }
+        ) {
+            do {
+                try await verifyCurrent(occurrenceID: occurrenceID, songID: song.songID, settings: settings)
+                let id = UUID().uuidString.lowercased()
+                let effectiveQuality = pending.delivery.flatMap { $0.quality.isEmpty ? nil : $0.quality } ?? pending.identity.requestedQuality
+                let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
+                    url: pending.url, headers: pending.headers, title: song.title,
+                    requestedQuality: effectiveQuality, resolvedSelection: pending.identity.selection,
+                    expiresAt: pending.expiresAt.map { $0.timeIntervalSince1970 * 1000 },
+                    delivery: pending.delivery, playbackAuthorization: pending.playbackAuthorization,
+                    byteSource: pending.reader)
+                prepared[id] = .init(source: candidate, occurrenceID: occurrenceID, songID: song.songID, song: song,
+                    settings: settings, authorization: pendingAuthorization, captureAuthorization: nil, sink: nil,
+                    file: nil, identity: pending.identity)
+                return candidate
+            } catch {
+                pendingAuthorization.revoke()
+                throw error
+            }
+        }
+        let fileAuthorization = MusicQueueAuthorization()
+        let hit = try await audioFileCache.lookupBest(
+            scopes: scopes,
+            songID: song.songID,
+            authorization: fileAuthorization,
+            rank: { identity, measuredQuality in
+                guard allowedIdentity(identity) else { return nil }
+                return MusicQualityPolicy.cacheRank(requested: identity.requestedQuality, measured: measuredQuality, preferences: settings)
+            }
+        )
+        guard let hit else { return nil }
+        do {
+            try await verifyCurrent(occurrenceID: occurrenceID, songID: song.songID, settings: settings)
+            let id = UUID().uuidString.lowercased()
+            let effectiveQuality = hit.measuredQuality.isEmpty ? hit.identity.requestedQuality : hit.measuredQuality
+            let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
+                url: hit.fileURL, title: song.title,
+                requestedQuality: effectiveQuality, resolvedSelection: hit.identity.selection,
+                expiresAt: hit.expiresAt.timeIntervalSince1970 * 1000, fileAuthorization: fileAuthorization,
+                delivery: .init(quality: hit.measuredQuality, evidence: .decodedFile, bitrate: hit.bitrate, sampleRate: hit.sampleRate, duration: hit.duration))
+            prepared[id] = .init(source: candidate, occurrenceID: occurrenceID, songID: song.songID, song: song,
+                settings: settings, authorization: fileAuthorization, captureAuthorization: nil, sink: nil,
+                file: hit, identity: hit.identity)
+            return candidate
+        } catch {
+            hit.readLease?.release()
+            fileAuthorization.revoke()
+            throw error
+        }
     }
     public func activateSource(attemptID: String) async throws {
         guard let value = prepared[attemptID] else { throw MusicServiceError.staleResult }
-        let state = try await current(value.source.occurrenceId).0
-        guard state.revision == value.queueRevision, try preferences.playbackPreferencesSync().sourcePolicyMatches(value.settings) else { throw MusicServiceError.staleRevision }
+        try await verifyCurrent(occurrenceID: value.occurrenceID, songID: value.songID, settings: value.settings)
         try value.authorization.check()
         try admit(value.song, selection: value.source.resolvedSelection)
         prepared[attemptID]?.armed = true
+    }
+    public func retireActive(attemptID: String) {
+        guard let currentActive = active, currentActive.source.attemptId == attemptID else { return }
+        active = nil
+        release(currentActive)
+        if var currentAttempt = attempt, currentAttempt.id == attemptID {
+            currentAttempt.terminal = true
+            retiredAttempts[attemptID] = currentAttempt
+            attempt = nil
+        }
     }
     func discardUnarmedSources() {
         for (id, value) in prepared where !value.armed { discardSource(attemptID: id) }
@@ -354,21 +449,25 @@ public actor MusicPlaybackSessionService {
         let lateTerminal = (fact.kind == .ended || fact.kind == .stopped) && state.currentID != fact.occurrenceId
         guard state.currentID == fact.occurrenceId || lateTerminal else { throw MusicServiceError.targetChanged }
         guard !attempt.terminal else { return false }
-        if fact.kind == .playing { _ = try await queue.clearFailed(fact.occurrenceId) }
         attempt.position = fact.kind == .ended ? 0 : fact.position
         self.attempt = attempt
         if fact.kind == .playing, !attempt.started {
+            let now = Date()
+            active.sink?.confirmPlayback(at: now)
             attempt.started = true
-            let state = try await queue.state()
-            guard let entry = state.entries.first(where: { $0.id == fact.occurrenceId }) else { throw MusicServiceError.targetChanged }
             self.attempt = attempt
+            _ = try await queue.clearFailed(fact.occurrenceId)
+            let latestState = try await queue.state()
+            guard self.attempt?.id == attempt.id,
+                  let entry = latestState.entries.first(where: { $0.id == fact.occurrenceId }) else { throw MusicServiceError.targetChanged }
             try await history.recordPlayedSong(songID: attempt.songID, context: entry.context)
             guard self.attempt?.id == attempt.id else { throw MusicServiceError.targetChanged }
-            try await presentationCache.played(songID: attempt.songID, confirmedAt: Date())
-            active.sink?.confirmPlayback(at: Date())
+            try await presentationCache.played(songID: attempt.songID, confirmedAt: now)
             if let file = active.file, let cache = audioFileCache {
-                try await cache.touch(file.identity, version: file.version, confirmedAt: Date(), authorization: active.authorization)
+                try await cache.touch(file.identity, version: file.version, confirmedAt: now, authorization: active.authorization)
             }
+        } else if fact.kind == .playing {
+            _ = try await queue.clearFailed(fact.occurrenceId)
         }
         if [.ready, .playing].contains(fact.kind),
            let measured = fact.duration, measured.isFinite, measured > 0,

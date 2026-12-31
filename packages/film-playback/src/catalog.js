@@ -198,12 +198,32 @@ export function createFilmCatalog() {
     return result;
   }
 
-  function formatWorkInfo({ fallbackTitle, fallbackPoster = '', fallbackKind = 'tv', keyword, targetId, tmdbRow, doubanRow }) {
+  function formatWorkInfo({
+    fallbackTitle,
+    fallbackTitleSeason = null,
+    requestedSeason = null,
+    fallbackPoster = '',
+    fallbackKind = 'tv',
+    keyword,
+    targetId,
+    tmdbRow,
+    doubanRow,
+    doubanTitleSeason = null,
+  }) {
     const primary = tmdbRow ?? doubanRow;
     const raw = primary?.metadata ?? null;
     const doubanRaw = doubanRow?.metadata ?? null;
     const kind = primary?.kind ?? fallbackKind ?? 'tv';
-    const title = text(raw?.title ?? raw?.name) || text(doubanRaw?.title ?? doubanRaw?.name) || text(fallbackTitle);
+    const resolvedDoubanTitleSeason = Number.isSafeInteger(doubanTitleSeason) && doubanTitleSeason > 0
+      ? doubanTitleSeason
+      : (Number.isSafeInteger(doubanRow?.titleSeason) && doubanRow.titleSeason > 0 ? doubanRow.titleSeason : null);
+    const protectFallbackTitle = !tmdbRow && Boolean(doubanRow) && kind === 'tv' &&
+      resolvedDoubanTitleSeason !== null && resolvedDoubanTitleSeason > 1 &&
+      resolvedDoubanTitleSeason !== (requestedSeason ?? 1) &&
+      fallbackTitleSeason !== resolvedDoubanTitleSeason;
+    const title = protectFallbackTitle
+      ? (text(fallbackTitle) || text(keyword) || text(doubanRaw?.title ?? doubanRaw?.name))
+      : (text(raw?.title ?? raw?.name) || text(doubanRaw?.title ?? doubanRaw?.name) || text(fallbackTitle));
     const poster = (tmdbRow ? text(tmdbRow.metadata?.poster_path) : '') ||
       (doubanRow ? normalizeDoubanImageURL(pickDoubanPoster(doubanRow.metadata)) : '') ||
       text(fallbackPoster);

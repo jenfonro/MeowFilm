@@ -45,14 +45,46 @@ internal static class FilmSettingsLogic
         new("custom", "自定义代理", FilmMetadataSettingsStore.DoubanDefaults.ImageBase)
     ];
 
-    internal static string FormatPanLabel(string value) => value.Trim().ToLowerInvariant() switch
+    internal static string FormatPanLabel(string value)
     {
-        "yidong" => "移动云盘",
-        "tianyi" => "天翼云盘",
-        "quark" => "夸克网盘",
-        "uc" => "UC 网盘",
-        "baidu" => "百度网盘",
-        _ => value
+        string trimmed = value.Trim();
+        if (trimmed.Length == 0) return "未知";
+        return trimmed.ToLowerInvariant() switch
+        {
+            "yidong" => "移动云盘",
+            "tianyi" => "天翼云盘",
+            "quark" => "夸克网盘",
+            "uc" => "UC 网盘",
+            "baidu" => "百度网盘",
+            _ => ContainsCjk(trimmed) ? trimmed : "未知"
+        };
+    }
+
+    internal static bool ContainsCjk(string text)
+    {
+        foreach (char ch in text)
+            if (ch is >= '\u4e00' and <= '\u9fff') return true;
+        return false;
+    }
+
+    internal static string? LocalizeSourceError(string? raw, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string trimmed = raw.Trim();
+        if (FilmPlaybackError.IsCancelled(trimmed)) return null;
+        string mapped = FilmPlaybackError.Message(trimmed, "");
+        if (mapped.Length > 0) return mapped;
+        return ContainsCjk(trimmed) ? trimmed : fallback;
+    }
+
+    internal static string FormatProbeOperation(string operation) => operation.Trim().ToLowerInvariant() switch
+    {
+        "home" => "首页",
+        "category" => "分类",
+        "search" => "搜索",
+        "detail" => "详情",
+        "play" => "播放",
+        _ => "检测"
     };
 
     internal static string FormatOptionLabel(string id) => id switch
@@ -178,12 +210,12 @@ public sealed class FilmSettingsCatRow(FilmCatSource source) : FilmSettingsSourc
     public string Name => Source.Name;
     public bool Enabled => Source.Enabled;
     public bool CanRestart => Source.CanRestart;
-    public string TypeText => Source.SourceType switch { "local" => "本地", "network" => "网络", _ => Source.SourceType };
+    public string TypeText => Source.SourceType switch { "local" => "本地", "network" => "网络", _ => "未知" };
     public string StateText => Source.State switch
     {
         "ready" => "正常", "starting" => "启动中", "stopping" => "停止中",
         "error" or "failed" => "运行失败", "stopped" or "idle" => Source.Enabled ? "未运行" : "已停用",
-        "disabled" => "已停用", _ => Source.State
+        "disabled" => "已停用", _ => "未知状态"
     };
     public ManagementStatusTone StateTone => Source.State switch
     {
@@ -198,7 +230,7 @@ public sealed class FilmSettingsCatRow(FilmCatSource source) : FilmSettingsSourc
     {
         "updated" or "success" => "成功", "unchanged" or "current" => "无变化",
         "checking" or "updating" => "更新中", "failed" or "error" => "失败",
-        "" or "idle" or "none" or "never" => "—", _ => Source.UpdateState
+        "" or "idle" or "none" or "never" => "—", _ => "未知状态"
     };
     public ManagementStatusTone UpdateTone => Source.UpdateState switch
     {
@@ -207,8 +239,8 @@ public sealed class FilmSettingsCatRow(FilmCatSource source) : FilmSettingsSourc
         "failed" or "error" => ManagementStatusTone.Failure,
         _ => ManagementStatusTone.Neutral
     };
-    public string? ErrorText => Source.Error;
-    public string? UpdateErrorText => Source.UpdateError;
+    public string? ErrorText => FilmSettingsLogic.LocalizeSourceError(Source.Error, "操作失败");
+    public string? UpdateErrorText => FilmSettingsLogic.LocalizeSourceError(Source.UpdateError, "更新失败");
     public string ErrorHelpText => ErrorText ?? "";
     public string UpdateErrorHelpText => UpdateErrorText ?? "";
     public string StateAccessibleName => $"猫源状态 {Name}";
@@ -241,7 +273,7 @@ public sealed class FilmSettingsVideoRow(FilmVideoSource source, bool canDetect)
     public string StateText => IsBuiltin ? "内置" : Detecting ? "检测中" : Source.Detection?.Result switch
     {
         "valid" => "通过", "search_error" => "搜索异常", "category_error" => "分类异常",
-        "invalid" => "失效", "skipped" => "跳过", null => "未检测", var state => state
+        "invalid" => "失效", "skipped" => "跳过", null => "未检测", _ => "未知状态"
     };
     public ManagementStatusTone StateTone => IsBuiltin ? ManagementStatusTone.Neutral : Detecting ? ManagementStatusTone.Info : Source.Detection?.Result switch
     {
@@ -249,8 +281,13 @@ public sealed class FilmSettingsVideoRow(FilmVideoSource source, bool canDetect)
         "invalid" or "search_error" or "category_error" => ManagementStatusTone.Failure,
         _ => ManagementStatusTone.Neutral
     };
-    public bool HasDiagnostics => !Detecting && !string.IsNullOrWhiteSpace(Source.Detection?.Error);
-    public string Diagnostics => HasDiagnostics ? Source.Detection!.Error! : "";
+    public bool HasDiagnostics => !Detecting && Source.Detection?.Steps.Any(step =>
+        !string.IsNullOrWhiteSpace(step.Error) && !FilmPlaybackError.IsCancelled(step.Error.Trim())) == true;
+    public string Diagnostics => HasDiagnostics
+        ? string.Join("  ", Source.Detection!.Steps
+            .Where(step => !string.IsNullOrWhiteSpace(step.Error) && !FilmPlaybackError.IsCancelled(step.Error.Trim()))
+            .Select(step => $"{FilmSettingsLogic.FormatProbeOperation(step.Operation)}：{FilmSettingsLogic.LocalizeSourceError(step.Error, "检测失败")}"))
+        : "";
     public string StateAccessibleName => $"检测状态 {Name}";
     public string EnabledAccessibleName => $"启用视频源 {Name}";
     public string HomeAccessibleName => $"首页显示 {Name}";

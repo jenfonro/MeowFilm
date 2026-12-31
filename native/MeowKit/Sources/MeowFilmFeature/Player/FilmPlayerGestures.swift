@@ -29,7 +29,17 @@ extension FilmPlayerViewController {
 
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard canUseVideoGestures else { return false }
-        if interaction.panel == .settings { return gestureRecognizer === singleTap }
+        if interaction.panel == .settings {
+            guard gestureRecognizer === singleTap else { return false }
+            let location = touch.location(in: view)
+            if !settingsDrawerContainer.isHidden, settingsDrawerContainer.frame.contains(location) {
+                return false
+            }
+            if !infoPanel.isHidden, infoPanel.frame.contains(location) {
+                return false
+            }
+            return true
+        }
         let point = touch.location(in: video)
         let leftEdgeInset = max(20, video.safeAreaInsets.left)
         let rightEdgeInset = isShortVideo ? 0 : max(20, video.safeAreaInsets.right)

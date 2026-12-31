@@ -81,7 +81,8 @@ public partial class FilmSettingsView
                 if (Active)
                 {
                     if (loading && !sourcesLoaded) sourcesFailed = true;
-                    Notify("来源操作失败：" + error.Message);
+                    if (!FilmPlaybackError.IsCancelled(error))
+                        Notify(FilmPlaybackError.Message(error, "来源操作失败"));
                 }
             }
             finally
@@ -223,7 +224,11 @@ public partial class FilmSettingsView
                 try { await SaveVideoOrderAsync(keys); }
                 catch (OperationCanceledException) { }
                 catch (ObjectDisposedException) { }
-                catch (Exception error) { if (Active) Notify("排序保存失败：" + error.Message); }
+                catch (Exception error)
+                {
+                    if (Active && !FilmPlaybackError.IsCancelled(error))
+                        Notify(FilmPlaybackError.Message(error, "排序保存失败"));
+                }
             };
         }
 

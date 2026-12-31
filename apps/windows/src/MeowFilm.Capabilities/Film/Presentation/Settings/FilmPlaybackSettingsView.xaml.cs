@@ -190,12 +190,26 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
                 catch (Exception error)
                 {
                     DebugLog.Warn(DebugCategories.FilmPlayback, "film.playback", "library.read.error", error: error);
-                    if (active && !stopping) { LibraryFailed = true; Notify("匹配记录读取失败：" + error.Message); }
+                    if (active && !stopping)
+                    {
+                        LibraryFailed = true;
+                        if (!FilmPlaybackError.IsCancelled(error))
+                            Notify(FilmPlaybackError.Message(error, "匹配记录读取失败"));
+                    }
                 }
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception error) { DebugLog.Warn(DebugCategories.FilmPlayback, "film.playback", "preferences.read.error", error: error); if (active && !stopping) { ReadFailed = true; Notify("影视设置读取失败：" + error.Message); } }
+        catch (Exception error)
+        {
+            DebugLog.Warn(DebugCategories.FilmPlayback, "film.playback", "preferences.read.error", error: error);
+            if (active && !stopping)
+            {
+                ReadFailed = true;
+                if (!FilmPlaybackError.IsCancelled(error))
+                    Notify(FilmPlaybackError.Message(error, "影视设置读取失败"));
+            }
+        }
         finally
         {
             readBusy = libraryBusy = false; Changed();

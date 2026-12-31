@@ -196,17 +196,37 @@ public enum NovelReaderLayout {
     }
 }
 
+struct NovelReaderScrollSection {
+    let chapterIndex: Int
+    let chapterUrl: String
+    let originY: CGFloat
+    let height: CGFloat
+    let page: NovelReaderPage
+    let images: [Int: UIImage]
+}
+
+struct NovelReaderRasterSection: @unchecked Sendable {
+    let originY: CGFloat
+    let height: CGFloat
+    let page: NovelReaderPage
+    let images: [Int: CGImage]
+}
+
 @MainActor
 final class NovelReaderTileView: UIView {
     static let tileHeight: CGFloat = 384
+    private enum DrawContent {
+        case empty
+        case single(page: NovelReaderPage, originY: CGFloat, images: [Int: UIImage])
+        case sections([NovelReaderScrollSection], originY: CGFloat)
+    }
     private let edgeShadow = CAGradientLayer()
-    private var page = NovelReaderPage(elements: [], height: 0)
-    private var images: [Int: UIImage] = [:]
-    private var originY: CGFloat = 0
+    private var content: DrawContent = .empty
     private var ink = UIColor.label
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        clipsToBounds = true
         edgeShadow.colors = [UIColor.black.withAlphaComponent(0.18).cgColor, UIColor.clear.cgColor]
         edgeShadow.locations = [0, 1]
         edgeShadow.startPoint = CGPoint(x: 1, y: 0.5)
@@ -224,48 +244,113 @@ final class NovelReaderTileView: UIView {
     func clear() {
         isHidden = true
         layer.contents = nil
-        page = NovelReaderPage(elements: [], height: 0); images = [:]
+        content = .empty
     }
     func configure(page: NovelReaderPage, originY: CGFloat, images: [Int: UIImage], ink: UIColor) {
         layer.contents = nil
-        self.page = page; self.originY = originY; self.images = images; self.ink = ink
+        content = .single(page: page, originY: originY, images: images)
+        self.ink = ink
+        setNeedsDisplay()
+    }
+    func configure(sections: [NovelReaderScrollSection], originY: CGFloat, ink: UIColor) {
+        layer.contents = nil
+        content = .sections(sections, originY: originY)
+        self.ink = ink
         setNeedsDisplay()
     }
     nonisolated static func rasterize(page: NovelReaderPage, originY: CGFloat, size: CGSize, scale: CGFloat, images: [Int: CGImage], ink: CGColor) -> CGImage? {
+        rasterize(sections: [NovelReaderRasterSection(originY: 0, height: page.height, page: page, images: images)],
+                  originY: originY, size: size, scale: scale, ink: ink)
+    }
+    nonisolated static func rasterize(sections: [NovelReaderRasterSection], originY: CGFloat, size: CGSize, scale: CGFloat, ink: CGColor) -> CGImage? {
         let width = max(1, Int((size.width * scale).rounded(.up))), height = max(1, Int((size.height * scale).rounded(.up)))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.scaleBy(x: scale, y: scale); context.translateBy(x: 0, y: size.height); context.scaleBy(x: 1, y: -1); context.translateBy(x: 0, y: -originY)
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: 0, y: size.height)
+        context.scaleBy(x: 1, y: -1)
         context.setFillColor(ink)
-        for item in page.slice(originY, originY + size.height) {
-            if let line = item.line {
-                context.saveGState(); context.translateBy(x: item.frame.minX, y: item.frame.minY + item.ascent)
-                context.scaleBy(x: 1, y: -1); context.textMatrix = .identity; context.textPosition = .zero
-                CTLineDraw(line, context); context.restoreGState()
-            } else if let image = images[item.blockIndex] {
-                context.saveGState(); context.clip(to: item.frame)
-                context.draw(image, in: CGRect(x: item.frame.minX, y: item.frame.minY - item.imageOffset,
-                    width: item.frame.width, height: item.imageHeight)); context.restoreGState()
+        let sliceTop = originY
+        let sliceBottom = originY + size.height
+        for section in sections {
+            let sectionBottom = section.originY + section.height
+            guard sectionBottom > sliceTop && section.originY < sliceBottom else { continue }
+            let localTop = max(0, sliceTop - section.originY)
+            let localBottom = min(section.height, sliceBottom - section.originY)
+            guard localBottom > localTop else { continue }
+            context.saveGState()
+            context.translateBy(x: 0, y: section.originY - originY)
+            for item in section.page.slice(localTop, localBottom) {
+                if let line = item.line {
+                    context.saveGState()
+                    context.translateBy(x: item.frame.minX, y: item.frame.minY + item.ascent)
+                    context.scaleBy(x: 1, y: -1)
+                    context.textMatrix = .identity; context.textPosition = .zero
+                    CTLineDraw(line, context)
+                    context.restoreGState()
+                } else if let image = section.images[item.blockIndex] {
+                    context.saveGState(); context.clip(to: item.frame)
+                    context.draw(image, in: CGRect(x: item.frame.minX, y: item.frame.minY - item.imageOffset,
+                        width: item.frame.width, height: item.imageHeight))
+                    context.restoreGState()
+                }
             }
+            context.restoreGState()
         }
         return context.makeImage()
     }
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
-        context.translateBy(x: 0, y: -originY)
         context.setFillColor(ink.cgColor)
-        for item in page.slice(rect.minY + originY, rect.maxY + originY) {
-            if let line = item.line {
+        switch content {
+        case .empty:
+            return
+        case .single(let page, let originY, let images):
+            context.saveGState()
+            context.translateBy(x: 0, y: -originY)
+            for item in page.slice(rect.minY + originY, rect.maxY + originY) {
+                if let line = item.line {
+                    context.saveGState()
+                    context.translateBy(x: item.frame.minX, y: item.frame.minY + item.ascent)
+                    context.scaleBy(x: 1, y: -1)
+                    context.textMatrix = .identity; context.textPosition = .zero
+                    CTLineDraw(line, context)
+                    context.restoreGState()
+                } else if let image = images[item.blockIndex] {
+                    context.saveGState(); context.clip(to: item.frame)
+                    image.draw(in: CGRect(x: item.frame.minX, y: item.frame.minY - item.imageOffset,
+                        width: item.frame.width, height: item.imageHeight))
+                    context.restoreGState()
+                }
+            }
+            context.restoreGState()
+        case .sections(let sections, let tileOriginY):
+            let sliceTop = rect.minY + tileOriginY
+            let sliceBottom = rect.maxY + tileOriginY
+            for section in sections {
+                let sectionBottom = section.originY + section.height
+                guard sectionBottom > sliceTop && section.originY < sliceBottom else { continue }
+                let localTop = max(0, sliceTop - section.originY)
+                let localBottom = min(section.height, sliceBottom - section.originY)
+                guard localBottom > localTop else { continue }
                 context.saveGState()
-                context.translateBy(x: item.frame.minX, y: item.frame.minY + item.ascent)
-                context.scaleBy(x: 1, y: -1)
-                context.textMatrix = .identity; context.textPosition = .zero
-                CTLineDraw(line, context)
+                context.translateBy(x: 0, y: section.originY - tileOriginY)
+                for item in section.page.slice(localTop, localBottom) {
+                    if let line = item.line {
+                        context.saveGState()
+                        context.translateBy(x: item.frame.minX, y: item.frame.minY + item.ascent)
+                        context.scaleBy(x: 1, y: -1)
+                        context.textMatrix = .identity; context.textPosition = .zero
+                        CTLineDraw(line, context)
+                        context.restoreGState()
+                    } else if let image = section.images[item.blockIndex] {
+                        context.saveGState(); context.clip(to: item.frame)
+                        image.draw(in: CGRect(x: item.frame.minX, y: item.frame.minY - item.imageOffset,
+                            width: item.frame.width, height: item.imageHeight))
+                        context.restoreGState()
+                    }
+                }
                 context.restoreGState()
-            } else if let image = images[item.blockIndex] {
-                context.saveGState(); context.clip(to: item.frame)
-                image.draw(in: CGRect(x: item.frame.minX, y: item.frame.minY - item.imageOffset,
-                    width: item.frame.width, height: item.imageHeight)); context.restoreGState()
             }
         }
     }

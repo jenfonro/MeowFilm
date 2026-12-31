@@ -111,6 +111,7 @@ export function createPlaybackService({
       for (const listener of [...session.sse.listeners]) listener();
     },
     recognized(session) {
+      session.browsing.pendingBrowse?.onRecognized?.();
       if (session.browsing.sourceId !== 'smart') return;
       if (browsing.reconcileSource(session)) runtime.publish(session);
       else session.browsing.activeBrowse?.onRecognized?.();
@@ -120,6 +121,7 @@ export function createPlaybackService({
       if (closed || session.playback.released) return false;
       if (domain === 'playback') return !session.playback.stopped && session.playback.activeResolution === token;
       if (domain === 'browsing') return session.browsing.activeBrowse === token;
+      if (domain === 'pendingBrowse') return session.browsing.pendingBrowse === token;
       if (domain === 'search') return session.candidates.activeSearch === token;
       if (domain === 'metadata') return session.metadata.activeTask === token;
       if (domain === 'init') return session.entry.activeInit === token;
@@ -185,7 +187,8 @@ export function createPlaybackService({
 
   return {
     open: (...args) => tracked(lifecycle.open(...args)),
-    command: commands.command,
+    command: (input, options) => commands.command(input, options),
+    inspectBrowse: (input, options) => commands.inspectBrowse(input, options),
     async resolvePlay(input, options) { const res = await selection.resolvePlay(input, options); return { ...res, snapshot: snapshot.build(get(res.sessionId)) }; },
     release: input => lifecycle.releaseSession(get(input.sessionId), input),
     reportProgress: (input, options) => commands.reportProgress(input, options),

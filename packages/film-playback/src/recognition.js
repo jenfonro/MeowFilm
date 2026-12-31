@@ -46,16 +46,38 @@ function normalizeEpisode(item, index, { provider, source, panSettings, media } 
 
 export function normalizeDetail(raw, { source, panSettings = { providers: {} } } = {}) {
   if (!object(raw)) invalidDetail();
+  const requested = source?.detailId;
+  if (requested !== undefined && !isIdentifier(requested)) invalidDetail();
   let detail = raw;
-  let vodIndex = 0;
-  if (Array.isArray(raw.list)) {
-    const requested = source?.detailId;
-    vodIndex = requested === undefined ? (raw.list.length === 1 ? 0 : -1)
-      : raw.list.findIndex(item => resultDetailId(item) === requested);
-    if (vodIndex < 0 || !object(raw.list[vodIndex])) invalidDetail();
-    detail = raw.list[vodIndex];
+  if (raw.list !== undefined) {
+    if (!Array.isArray(raw.list)) invalidDetail();
+    if (raw.list.length === 0) {
+      const rawTitle = text(source?.rawTitle ?? source?.title);
+      const remark = text(source?.remark);
+      return {
+        lines: [], raw, source,
+        ...(requested === undefined ? {} : { detailId: requested }),
+        ...(rawTitle ? { rawTitle } : {}),
+        ...(remark ? { remark } : {}),
+      };
+    }
+    if (raw.list.length === 1) {
+      if (!object(raw.list[0])) invalidDetail();
+      detail = raw.list[0];
+    } else {
+      let vodIndex = requested === undefined ? -1
+        : raw.list.findIndex(item => resultDetailId(item) === requested);
+      if (vodIndex < 0 && requested !== undefined) {
+        vodIndex = raw.list.findIndex(item => {
+          const itemId = resultDetailId(item);
+          return itemId !== undefined && String(itemId) === String(requested);
+        });
+      }
+      if (vodIndex < 0 || !object(raw.list[vodIndex])) invalidDetail();
+      detail = raw.list[vodIndex];
+    }
   }
-  const detailId = resultDetailId(detail) ?? source?.detailId;
+  const detailId = requested !== undefined ? requested : resultDetailId(detail);
   if (detailId !== undefined && !isIdentifier(detailId)) invalidDetail();
   const rawTitle = text(detail.vod_name ?? detail.title ?? detail.name) || text(source?.rawTitle ?? source?.title);
   const remark = text(detail.vod_remarks ?? detail.remark) || text(source?.remark);
@@ -75,25 +97,50 @@ export function normalizeDetail(raw, { source, panSettings = { providers: {} } }
     const id = detail.lineId ?? provider ?? detail.provider;
     if (!scalar(id)) invalidDetail();
     lines = [{ id, label: detail.label ?? String(id), ...(provider === undefined ? {} : { provider }), episodes }];
-  } else if (detail.vod_play_from === '' && detail.vod_play_url === '') {
-    lines = [];
-  } else if (typeof detail.vod_play_from === 'string' && typeof detail.vod_play_url === 'string') {
-    const flags = detail.vod_play_from.split('$$$');
-    const urls = detail.vod_play_url.split('$$$');
-    if (flags.length !== urls.length || flags.some(flag => !isIdentifier(flag))) invalidDetail();
-    const occurrences = new Map();
-    lines = flags.map((flag, lineIndex) => {
-      const occurrence = occurrences.get(flag) ?? 0;
-      occurrences.set(flag, occurrence + 1);
-      const id = occurrence === 0 ? flag : `line:${identity([flag, occurrence])}`;
-      const episodes = urls[lineIndex] === '' ? [] : urls[lineIndex].split(/#(?!\/(?:m|w|p)\/i\/)/).map((item, index) =>
-        normalizeEpisode(item, index, { source, panSettings }));
-      const firstProvider = episodes[0]?.provider;
-      const provider = providerFamily(firstProvider) && episodes.every(item => item.provider === firstProvider)
-        ? firstProvider : undefined;
-      return { id, flag, label: flag, ...(provider === undefined ? {} : { provider }), episodes };
-    });
-  } else invalidDetail();
+  } else {
+    const playFrom = detail.vod_play_from;
+    const playUrl = detail.vod_play_url;
+    if ((playFrom !== undefined && playFrom !== null && typeof playFrom !== 'string') ||
+        (playUrl !== undefined && playUrl !== null && typeof playUrl !== 'string')) {
+      invalidDetail();
+    }
+    const fromText = typeof playFrom === 'string' ? playFrom : '';
+    const urlText = typeof playUrl === 'string' ? playUrl : '';
+    if (urlText.trim() === '') {
+      lines = [];
+    } else if (fromText.trim() === '') {
+      invalidDetail();
+    } else {
+      const flags = fromText.split('$$$');
+      const urls = urlText.split('$$$');
+      while (flags.length > 0 && urls.length > 0 &&
+          flags[flags.length - 1].trim() === '' && urls[urls.length - 1].trim() === '') {
+        flags.pop();
+        urls.pop();
+      }
+      if (flags.length !== urls.length) invalidDetail();
+      const occurrences = new Map();
+      lines = [];
+      for (let lineIndex = 0; lineIndex < flags.length; lineIndex++) {
+        const flag = flags[lineIndex];
+        const urlSegment = urls[lineIndex];
+        if (!isIdentifier(flag)) {
+          if (urlSegment.trim() === '') continue;
+          invalidDetail();
+        }
+        const occurrence = occurrences.get(flag) ?? 0;
+        occurrences.set(flag, occurrence + 1);
+        const id = occurrence === 0 ? flag : `line:${identity([flag, occurrence])}`;
+        const rawParts = urlSegment === '' ? []
+          : urlSegment.split(/#(?!\/(?:m|w|p)\/i\/)/).filter(part => part.trim() !== '');
+        const episodes = rawParts.map((item, index) => normalizeEpisode(item, index, { source, panSettings }));
+        const firstProvider = episodes[0]?.provider;
+        const provider = providerFamily(firstProvider) && episodes.every(item => item.provider === firstProvider)
+          ? firstProvider : undefined;
+        lines.push({ id, flag, label: flag, ...(provider === undefined ? {} : { provider }), episodes });
+      }
+    }
+  }
   return {
     lines, raw, source,
     ...(detailId === undefined ? {} : { detailId }),

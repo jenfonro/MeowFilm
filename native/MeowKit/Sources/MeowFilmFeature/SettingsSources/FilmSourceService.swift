@@ -515,10 +515,10 @@ public actor FilmSourceService {
     private func setVideosEnabledCore(installationId: String?, onlySiteKeys: Set<String>?, enableSiteKeys: Set<String>?, disableSiteKeys: Set<String>?) async throws -> [FilmVideoSource] {
         let videos = snapshot.videos
         let scopedVideos = installationId.map { id in videos.filter { $0.key.installationId == id } } ?? videos
-        guard !scopedVideos.isEmpty else { throw FilmSourceError(code: "NOT_FOUND", message: "No film video sources found for installation.") }
+        guard !scopedVideos.isEmpty else { throw FilmSourceError(code: "NOT_FOUND", message: "未找到该猫源对应的视频源") }
         let scopedKeys = Set(scopedVideos.map(\.key.siteKey))
         for keys in [onlySiteKeys, enableSiteKeys, disableSiteKeys].compactMap({ $0 }) {
-            for key in keys where !scopedKeys.contains(key) { throw FilmSourceError(code: "NOT_FOUND", message: "Unknown siteKey: \(key)") }
+            for key in keys where !scopedKeys.contains(key) { throw FilmSourceError(code: "NOT_FOUND", message: "未找到对应视频源") }
         }
         let updated = videos.map { original -> FilmVideoSource in
             var video = original

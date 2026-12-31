@@ -99,13 +99,13 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     }
     public bool IsCurrent(NovelSource source) => sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal).TryGetValue(source.InstallationId, out var current) && current.Revision == source.Revision && current.Enabled;
 
-    public Task<JsonElement> InvokeAsync(NovelSource source, string action, object payload, CancellationToken token = default) => work.Run(async ct =>
+    public Task<JsonElement> InvokeAsync(NovelSource source, string action, object payload, CancellationToken token = default, bool allowInteractive = true) => work.Run(async ct =>
     {
         await EnsureReadyAsync(ct);
         if (!IsCurrent(source)) throw new BridgeException("STALE_SOURCE");
         await ReadSourceAsync(source, ct);
         ct.ThrowIfCancellationRequested();
-        var result = await InvokePhysicalAsync(source, action, payload, ct);
+        var result = await InvokePhysicalAsync(source, action, payload, ct, allowInteractive);
         ct.ThrowIfCancellationRequested();
         return result;
     }, token).WaitAsync(token);
@@ -116,16 +116,16 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         if (!IsCurrent(source)) throw new BridgeException("STALE_SOURCE");
         await ReadSourceAsync(source, ct);
         admissionAndWebToken.ThrowIfCancellationRequested();
-        return await InvokePhysicalAsync(source, "search", new { keyword = query, page }, admissionAndWebToken);
+        return await InvokePhysicalAsync(source, "search", new { keyword = query, page }, admissionAndWebToken, allowInteractive: false);
     }, CancellationToken.None);
 
-    private async Task<JsonElement> InvokePhysicalAsync(NovelSource source, string action, object payload, CancellationToken webToken)
+    private async Task<JsonElement> InvokePhysicalAsync(NovelSource source, string action, object payload, CancellationToken webToken, bool allowInteractive = true)
     {
         webToken.ThrowIfCancellationRequested();
         string callId = Guid.NewGuid().ToString("D");
         lock (gate)
         {
-            invoking.Add(callId, (source, webToken, action != "search"));
+            invoking.Add(callId, (source, webToken, allowInteractive && action != "search"));
             EnsureWebObservation();
         }
         using var detached = webToken.Register(StopIdleWebObservation);
@@ -180,46 +180,79 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     {
         var token = observation.Token;
         await Task.Yield();
+        int[] backoffMs = [300, 1000, 2000];
+        int attempt = 0;
         try
         {
-            await foreach (var snapshot in runtime.EventsAsync("source", webSessionId, -1, token))
+            while (!token.IsCancellationRequested)
             {
-                var requests = snapshot.GetProperty("requests").EnumerateArray().ToArray();
-                lock (gate)
+                try
                 {
-                    if (token.IsCancellationRequested) return;
-                    var ids = requests.Select(r => NovelJson.Text(r, "id")).ToHashSet();
-                    foreach (var item in webRequests) if (!ids.Contains(item.Key)) item.Value.Cancel();
-                    foreach (var request in requests)
+                    await foreach (var snapshot in runtime.EventsAsync("source", webSessionId, -1, token))
                     {
-                        string id = NovelJson.Text(request, "id");
-                        if (webRequests.ContainsKey(id) || cancellingWebRequestIds.Contains(id)) continue;
-                        if (!invoking.TryGetValue(NovelJson.Text(request, "callId"), out var caller) ||
-                            caller.Source.InstallationId != NovelJson.Text(request, "installationId")) continue;
-                        bool automatic = NovelJson.Text(request, "mode").ToLowerInvariant() is "request" or "rule" or "webview" or "webviewajax" or "webviewgetsource" or "webviewgetoverrideurl";
-                        if (!automatic && !caller.AllowInteractive)
+                        attempt = 0;
+                        var requests = snapshot.GetProperty("requests").EnumerateArray().ToArray();
+                        lock (gate)
                         {
-                            cancellingWebRequestIds.Add(id);
-                            var rejected = CancelWebRequestAsync(id);
-                            interactions.Add(rejected);
-                            _ = ObserveAsync(rejected);
-                            continue;
+                            if (token.IsCancellationRequested) return;
+                            var ids = requests.Select(r => NovelJson.Text(r, "id")).ToHashSet();
+                            foreach (var item in webRequests) if (!ids.Contains(item.Key)) item.Value.Cancel();
+                            foreach (var request in requests)
+                            {
+                                string id = NovelJson.Text(request, "id");
+                                if (webRequests.ContainsKey(id) || cancellingWebRequestIds.Contains(id)) continue;
+                                if (!invoking.TryGetValue(NovelJson.Text(request, "callId"), out var caller) ||
+                                    caller.Source.InstallationId != NovelJson.Text(request, "installationId")) continue;
+                                bool automatic = NovelJson.Text(request, "mode").ToLowerInvariant() is "request" or "rule" or "webview" or "webviewajax" or "webviewgetsource" or "webviewgetoverrideurl";
+                                if (!automatic && !caller.AllowInteractive)
+                                {
+                                    cancellingWebRequestIds.Add(id);
+                                    var rejected = CancelWebRequestAsync(id);
+                                    interactions.Add(rejected);
+                                    _ = ObserveAsync(rejected);
+                                    continue;
+                                }
+                                Task operation;
+                                if (caller.Token.IsCancellationRequested)
+                                {
+                                    cancellingWebRequestIds.Add(id);
+                                    operation = CancelWebRequestAsync(id);
+                                }
+                                else
+                                {
+                                    var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, caller.Token);
+                                    webRequests.Add(id, cancellation);
+                                    operation = InteractAsyncCore(request.Clone(), id, cancellation);
+                                }
+                                interactions.Add(operation);
+                                _ = ObserveAsync(operation);
+                            }
                         }
-                        Task operation;
-                        if (caller.Token.IsCancellationRequested)
-                        {
-                            cancellingWebRequestIds.Add(id);
-                            operation = CancelWebRequestAsync(id);
-                        }
-                        else
-                        {
-                            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token, caller.Token);
-                            webRequests.Add(id, cancellation);
-                            operation = InteractAsyncCore(request.Clone(), id, cancellation);
-                        }
-                        interactions.Add(operation);
-                        _ = ObserveAsync(operation);
                     }
+                    bool keepAlive;
+                    lock (gate) keepAlive = !token.IsCancellationRequested && invoking.Values.Any(call => !call.Token.IsCancellationRequested);
+                    if (!keepAlive) return;
+                    int delay = backoffMs[Math.Min(attempt, backoffMs.Length - 1)];
+                    attempt++;
+                    await Task.Delay(delay, token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (BridgeException error) when (error.Code == "DISCONNECTED" && !token.IsCancellationRequested)
+                {
+                    bool keepAlive;
+                    lock (gate)
+                    {
+                        foreach (var request in webRequests.Values) request.Cancel();
+                        keepAlive = !token.IsCancellationRequested && invoking.Values.Any(call => !call.Token.IsCancellationRequested);
+                    }
+                    DebugLog.Warn(DebugCategories.Novel, "web", "events.disconnected", new { attempt, keepAlive }, error: error);
+                    if (!keepAlive) return;
+                    int delay = backoffMs[Math.Min(attempt, backoffMs.Length - 1)];
+                    attempt++;
+                    await Task.Delay(delay, token);
                 }
             }
         }
@@ -383,6 +416,15 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     }
     public Task<byte[]> ReadImageAsync(string reference, CancellationToken token) => runtime is IRuntimeImageClient images
         ? images.ReadImageAsync(reference, token) : throw new BridgeException("CAPABILITY_UNAVAILABLE");
+    internal static bool IsTransportEndedReleaseError(Exception error) => error switch
+    {
+        OperationCanceledException => true,
+        ObjectDisposedException => true,
+        InvalidOperationException { Message: "SHUTTING_DOWN" } => true,
+        BridgeException { Code: "CLOSED" or "CANCELLED" or "DISCONNECTED" or "STALE_SESSION" } => true,
+        _ => false
+    };
+
     public async Task ReleaseImageAsync(string reference) => await CallAsync("library.releaseImage", new { reference }, CancellationToken.None);
     internal Task VisualAsync(Func<CancellationToken, Task> action, CancellationToken token = default) => work.Run(async ct =>
     { await action(ct); return true; }, token);
@@ -409,14 +451,39 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
             throw new BridgeException("STALE_SOURCE");
         if (!source.Enabled) throw new BridgeException("SOURCE_DISABLED");
         string? reference = null;
+        bool readSucceeded = false;
         try
         {
             var image = await CallAsync("library.image", new { installationId = source.InstallationId, revision = source.Revision,
                 url = query["coverUrl"], bookUrl = query.GetValueOrDefault("bookUrl", ""), kind = "cover" }, CancellationToken.None);
             reference = NovelJson.Text(image, "reference");
-            return await ReadImageAsync(reference, cancellationToken);
+            byte[] bytes = await ReadImageAsync(reference, cancellationToken);
+            readSucceeded = true;
+            return bytes;
         }
-        finally { if (reference is not null) await ReleaseImageAsync(reference); }
+        finally
+        {
+            if (reference is not null)
+            {
+                try { await ReleaseImageAsync(reference); }
+                catch (Exception releaseError)
+                {
+                    if (!readSucceeded)
+                    {
+                        DebugLog.Warn(DebugCategories.Novel, "cover", "release.after_read_error", new { reference }, error: releaseError);
+                    }
+                    else if (IsTransportEndedReleaseError(releaseError))
+                    {
+                        DebugLog.Warn(DebugCategories.Novel, "cover", "release.transport_ended", new { reference }, error: releaseError);
+                    }
+                    else
+                    {
+                        DebugLog.Warn(DebugCategories.Novel, "cover", "release.failed", new { reference }, error: releaseError);
+                        throw;
+                    }
+                }
+            }
+        }
     }, cancellationToken);
     public async Task PrepareShutdownAsync()
     {

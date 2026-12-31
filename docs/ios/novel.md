@@ -74,8 +74,8 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
   Node 的共享串行队列可先执行其他合法批次，客户端不计算预算或增加批次总时限；
   逐条执行预算仍由 Node 控制。调用方离页或切换仅退休前端接纳、不取消已在途短请求，客户端关闭立即撤权、
   取消并等待专用 session 的真实 invalidation；不延长其他 source 方法。
-- 首页、分类、搜索、书架和历史的书卡统一直达 `NovelReaderViewController`。首次打开从导读页（`index = -1`）开始，展示书籍资料和入架、开始阅读等操作；已有进度按锚点恢复。仅浏览导读页不写正文历史。目录、换源、排版与背景设置、自动阅读和点击区域编辑均在阅读器内呈现。三段式与九宫格分别保存每个区域的菜单、前翻、后翻或无动作设置。
-- 连续滚动按可见区域复用分块绘制层，自动滚屏在支持的设备上请求最高 120Hz 刷新。覆盖（`.cover`）和平移（`.slide`）使用前页、当前页、后页三帧跟手切换。向前跨章落在上一章末页；`ios_novel_progress_extras` 记录行内偏移比例与标题区位置，重排或再次打开时与正文锚点共同恢复视口。
+- 首页、分类、搜索、书架和历史的书卡统一直达 `NovelReaderViewController`。首次打开从导读页（`index = -1`）开始，展示书籍资料和入架、开始阅读等操作；已有进度按锚点恢复。仅浏览导读页不写正文历史。`NovelReadingSession` 维护章节流窗口（`streamChapters: [NovelStreamChapter]`）、按来源身份与 revision 绑定的会话章节缓存、单飞 `prefetchTasks` 及按预载任务登记的非交互 `prefetchOwners`（向 `NovelWebBroker` 注册 `allowInteractive: false`）：无历史目录就绪后立即触发 `preloadChapter(0)`，前后翻页或连续滚动按需触发相邻章预载，通过 `commitChapter`、`activateStreamChapter` 与 `pruneStreamWindow` 协同提交、基准线切章及窗口裁剪；`sourcesChanged`、`leave` 与 `close` 立即停止新预载准入并释放全部 `prefetchOwners`，退出／关闭在 `closeTask` 中物理排空全部在途 `prefetchTasks` 后再释放阅读会话。目录、换源、排版与背景设置、自动阅读和点击区域编辑均在阅读器内呈现。三段式与九宫格分别保存每个区域的菜单、前翻、后翻或无动作设置。
+- 连续滚动（`.scroll`）在单一 `UIScrollView` 内串联流窗口章节（封面页 `index = -1` 置于流首），由多 section `NovelReaderTileRenderer`（接收 `[NovelReaderScrollSection]`，各段按自身 `originY`、`height` 与独立图片字典合入分块瓦片并支持后台预光栅化）复用分块绘制层，自动滚屏在支持的设备上请求最高 120Hz 刷新。覆盖（`.cover`）、平移（`.slide`）与无动画（`.instant`）分页使用三个 `NovelReaderPageSlotView` 容器（`prevSlot`／`curSlot`／`nextSlot`）承载正文瓦片、嵌入封面页（仅 `curSlot` 承载封面时开启交互）或加载占位指示器，支持跨封面与跨章跟手切换及覆盖模式动态边缘阴影。交互手势边界由 `shouldBeginInteractiveBack`（仅左缘 `x <= 28` 或 `.scroll` 模式允许系统返回，保证分页模式下第 1 章第 1 页右滑可平滑回到封面页）与 `gestureRecognizerShouldBegin`（`.scroll` 模式下即便处于封面页也禁用水平 `pan`）共同约束。向前跨章落在上一章末页；`ios_novel_progress_extras` 记录行内偏移比例与标题区位置，重排或再次打开时与正文锚点共同恢复视口。
 - 阅读器提供覆盖／平移／无动画分页／连续滚动。页号是派生状态，文字 UTF-16／组合
   字形与图片相对锚点才是重排事实；字体、字重、边距、Safe Area 和高清图片晚到
   不代表用户移动。正文变化重新解析锚点，必要时按章内比例回退。
@@ -94,13 +94,13 @@ helper ABI 见[书源仓库](../runtime/source-library.md)。本页记录端侧�
   阅读时隐藏 dock 和音乐控件，不停止音乐；退出恢复。
 - 同进程数据重置与装配关闭等待同一 `NovelFeature.close()`，排空发现、搜索、阅读、存储和 Web owner。
   普通系统终止不依赖析构或终止回调补存进度，已确认保存以运行中的 COMMIT 为准。
-- `NovelRuntime` 借用 App 唯一 HTTP client。`NovelImageStore` 持有独立 `cover`／`content` 单飞池，
+- `NovelRuntime` 借用 App 唯一 HTTP client，将 `rules.process` 与 `library.releaseImage` 一并纳入幂等断连重放范围（与只读 `library.invoke` 动作一致），并以 `after: -1` 订阅 source 事件流。在底层共享连接层，`RuntimeHTTPEvents` 对未终止客户端上的单条 SSE 正常 EOF 仅向该流返回 `.connectionFailed(NSURLErrorNetworkConnectionLost)` 而不置 `connectionLost` 或触发 `onConnectionLost`（避免影响共享 `RuntimeHTTPClient`），`RuntimeEmbeddedLauncher` 在内嵌执行器仍存活且可恢复时若 `rebindSession` 返回 `.closed` 则回退 `startSession` 重建会话。`NovelImageStore` 持有独立 `cover`／`content` 单飞池，
   共用 `SQLiteArtworkByteCache` 的 `cached_images` 与资源目录；封面按缩略需求解码，正文保留原尺寸。
-  图片只走受信 opaque reference，传输不设总字节配额；正文插图展示槽位绑定书源版本、书籍、章节与正文块位置，跨章或切源的迟到回执不得覆盖当前章节槽位。插图读取在章节分页布局落定及可见视口变化后准入；滚出或隐藏不取消已在途读取，当前页面／章节内保留已准入资源，卸载、身份变化、来源退休或关闭按 owner 边界释放。
-  HTTP 成功获取收据不因晚取消被丢弃；消费者与 owner close 共用实际释放收据，
+  图片只走受信 opaque reference，传输不设总字节配额；正文插图展示槽位绑定书源版本、书籍、章节与正文块位置，跨章或切源的迟到回执不得覆盖当前章节槽位。插图读取在章节分页布局落定及可见视口变化后准入；滚出或隐藏不取消已在途读取，当前页面／流窗口内保留已准入资源，卸载、窗口裁剪、身份变化、来源退休或关闭按 owner 边界释放。
+  `NovelSourceClient.readImage` 在读图完成后通过独立非取消任务执行 `library.releaseImage`：读图本身失败时仅记诊断日志并原样抛出读图错误；读图成功但释放遇 `CancellationError`、`.closed`、`.cancelled` 或 `.connectionFailed` 时仅记诊断日志并返回图片数据；仅运行器在线且释放返回非预期协议故障时抛出 `imageReleaseFailed`。封面与正文插图的释放故障不写入全局 `feature.error`，避免跨页滞后或双弹窗。HTTP 成功获取收据不因晚取消被丢弃；消费者与 owner close 共用实际释放收据，
   释放失败可观测，关闭等待真实完成。
-- `NovelWebBroker` 通过 `/v1/source/events/{sessionId}` SSE 接收当前 Web 交互快照，
-  以 `web.respond` 完成或取消当前待办，不轮询；隐藏、切源或断开立即关闭流并释放交互。
+- `NovelWebBroker` 通过 `/v1/source/events/{sessionId}`（`after = -1`）SSE 接收当前 Web 交互快照，
+  以 `web.respond` 完成或取消当前待办，不轮询；隐藏、切源或断开立即关闭流并释放交互。SSE 传输错误（`.connectionFailed`／`.timeout`／`.closed`）仅记诊断日志并取消当前挂起交互，不推给全局 `onError`；其中仅瞬态 `.connectionFailed` 与 `.timeout` 在仍存在订阅 owner 与活跃调用时于观察任务内执行可取消的指数退避重连（300ms／1s／2s 上限），遇 `.closed` 直接结束观察而不循环重连。`web.respond` 回执对 `.closed`、`.cancelled`、`STALE_SOURCE`、`STALE_SESSION` 静默忽略。
   每次受控 Web 使用全新 nonpersistent `WKWebsiteDataStore`，以 owner 的 cookies
   精确播种，不拆 Cookie header 或扩大 Path／Domain。基线与最终 WK store 比较，
   按 Cookie origin 回传新增／修改／删除；取消、源退休不回传完成结果。
@@ -150,13 +150,13 @@ HTTP 路由要求 `library.releaseImage` 以原大小写进入受信 source HTTP
 
 ## Reader 移动端布局契约
 
-`NovelReaderViewController` 的移动端 Reader 由 22 屏 UIKit 布局组成。主题索引为 8 套独立色阶，其中 `6` 是夜间、`7` 是纯白；正文 `bodyColor` 表示页面背景，主题前景、卡片和控件颜色分别保存，不以一色覆盖全树。正文页仅在左上角显示章节小页眉，不设底部状态栏；导读页与正文共用返回、加入书架、换源顶栏和目录、自动阅读、设置底栏，无额外分隔线或返回按钮。导读时隐藏简介侧钮，简介以居中浮窗呈现。
+`NovelReaderViewController` 的移动端 Reader 由 22 屏 UIKit 布局组成。主题索引为 8 套独立色阶，其中 `6` 是夜间、`7` 是纯白；正文 `bodyColor` 表示页面背景，主题前景、卡片和控件颜色分别保存，不以一色覆盖全树。正文页仅在左上角显示章节小页眉，不设底部状态栏；导读页铺满画布并隐藏章名小页眉，未展开工具栏且无面板时仅通过 `NovelReaderChromeOverlayView.introBackButton` 在左上角呈现轻量独立返回键，点击空白呼出完整工具栏时隐藏 `introBackButton` 并共用返回、加入书架、换源顶栏与目录、设置底栏，无额外分隔线或重复返回按钮。`NovelReaderChromeOverlayView` 以显式存储属性 `isCollapsedForBottomSheet` 区分底栏抽屉收起态，避免导读页隐藏 `chapterRow` 时误隐藏侧栏按钮；导读页呼出工具栏时隐藏简介侧钮、章首／章尾钮、进度行与自动阅读入口，正文简介以居中浮窗呈现。`NovelReaderIntroView` 的「开始阅读」按钮在加载态居中显示转圈并清空按钮标题，作为封面页嵌入连续滚动流时关闭自身内层滚动。
 
 首次打开先读取当前书源的书籍详情与目录。允许自动换源时，当前源读取失败才并发尝试候选，每批最多三项，十五秒内采用首个确认同书且目录有效的结果。手动换源可接管后续调度，旧请求不能覆盖新选择。
 
 阅读器的左右悬浮圆钮分别提供 `i`、`↑`、`↓` 与 `↻`、`☾`；全宽贴顶、无圆框的实体顶栏向下滑出／向上滑回，目录与设置面板紧贴底部三栏顶部呈现为全宽无缝抽屉（书源与简介保持独立浮卡）。四个常驻二级设置页（字体、背景、间距、更多）在阅读器内保活，颜色选择使用 `UIColorPickerViewController`；默认面板底色跟随当前阅读器纸张背景色，并支持「浮窗背景」显式自定义。正文行高 `lineSpacing` 按跨端倍率归一到 `1.2...4.0`；全屏点击区编辑器支持三等分／九宫格区域，动作弹窗覆盖在编辑层之上；点击区域编辑与自动阅读为独立浮层。自动阅读控制为底部悬浮胶囊，设置抽屉出现时不缩小正文视口高度。
 
-阅读器覆盖、平移、无动画和上下滚屏四模式共享三槽环形复用；后台 Tile 预光栅化只更新即将可见页。模式切换保存 `capturedAnchor` 与 `inkHeight`，以正文锚点定位而非页号跳转；排版变更经防抖后持久化，实时重排保持句子锚点。
+阅读器水平分页（`.cover`／`.slide`／`.instant`）通过三个 `NovelReaderPageSlotView` 槽位实现封面↔正文与跨章跟手翻页，上下滚屏（`.scroll`）通过多 section `NovelReaderTileRenderer` 在单滚动流内分块复用并后台预光栅化临近瓦片。模式切换保存 `capturedAnchor` 与 `inkHeight`，以正文锚点定位而非页号跳转；排版变更经防抖后持久化，实时重排保持句子锚点。
 
 书源管理支持多行 URL 并发网络导入，批量预览合并后提交；QYSG HTML 书源的 `origin` URL 在预览与保存中保留。`NovelHomeViewController` 直继 `PosterHomeViewController`，不再通过独立 discovery 内容控制器承载首页。
 

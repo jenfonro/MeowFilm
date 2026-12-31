@@ -96,7 +96,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 
 底部迷你播放器在各主栏与子页面共用渐隐背景，不在非首页显示不透明底板；底部导航及安全区仍由不透明底色承托。胶囊播放器背景与页面内容平滑衔接。
 
-`PageViewController` 的系统文档选择器属于页面模态覆盖：关闭或选择完成后统一重新核对窗口模态覆盖状态，使系统自行关闭的 picker 不会遗留页面不可见状态。居中浮卡由 `FloatingCardDialogController` 提供；固定高度列表通过自定义主体容器承载虚拟列表，避免嵌套滚动。管理输入弹窗采用无贯穿分隔线的 Reader 式卡片，输入使用圆角描边字段；居中胶囊菜单可对齐触发锚点。动态播放指示统一由 `MeowUI.Appearance.PlayingBarsView` 提供，并在播放队列、歌单详情与搜索结果等播放场景复用。
+`PageViewController` 的 `modalCovered` 仅表达底层页面被不透明模态页（全屏不透明转场、`.fullScreen`、`.pageSheet`、`.formSheet` 与系统文档／照片选择器等）视觉遮挡并可安全停用渲染，在呈现与退场过渡态不提前置位，并沿 `presentedViewController` 链完整核对；系统文档选择器关闭或选择完成后统一重新核对窗口模态覆盖状态，避免遗留不可见状态。半透明浮层（`FloatingCardDialogController`、`UIAlertController`、`.overFullScreen`／`.overCurrentContext` 与 `FixedSheetTransition` 局部遮罩抽屉）不改变底层页面的 `modalCovered` 与可见渲染生命周期，防重复弹窗继续由 `presentedViewController` 门禁承担。居中浮卡由 `FloatingCardDialogController` 提供；固定高度列表通过自定义主体容器承载虚拟列表，避免嵌套滚动。管理输入弹窗采用无贯穿分隔线的 Reader 式卡片，输入使用圆角描边字段；居中胶囊菜单可对齐触发锚点。动态播放指示统一由 `MeowUI.Appearance.PlayingBarsView` 提供，并在播放队列、歌单详情与搜索结果等播放场景复用。
 
 ### 模块目录分层
 

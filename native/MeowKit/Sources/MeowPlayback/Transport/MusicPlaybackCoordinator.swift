@@ -430,15 +430,20 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         if let preservedOwnershipAttempt {
             self.preservedOwnershipAttempt = nil
             core.systemMetadata.end()
+            let session = activeMedia?.session
             Task { [ownership = core.ownership] in
+                await session?.pauseOutputIfIdle()
+                await self.teardownTail?.value
                 await ownership.releaseOwnership(attempt: preservedOwnershipAttempt, deactivateAudio: true)
             }
             return
         }
         guard core.state.snapshot.phase == .ended || core.state.snapshot.phase == .failed,
               let current = core.state.attempt else { return }
+        let session = activeMedia?.session
         audioDeactivated = true
         Task { [ownership = core.ownership] in
+            await session?.pauseOutputIfIdle()
             await ownership.deactivateAudioIfOwned(attempt: current)
         }
     }
@@ -640,7 +645,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         let owner = core.state.attempt?.owner ?? "music"
         Task { [weak self] in
             do {
-                if let self, self.audioDeactivated {
+                if let self, self.audioDeactivated || !self.core.ownership.isAudioSessionActiveOnMain {
                     try await self.core.ownership.prepareAudioAdmission(for: owner)
                     guard self.core.activeToken == token, self.core.state.shouldPlay else { return }
                     self.audioDeactivated = false
@@ -670,8 +675,13 @@ public final class MusicPlaybackCoordinator: ObservableObject {
                     self.publish(forceTimeSync: true)
                 }
             } catch {
+                let atEnd = await session.isAtEnd
                 await MainActor.run {
                     guard let self, self.core.activeToken == token, self.core.state.acceptsSeek(seek) else { return }
+                    if atEnd {
+                        self.handleFailure(self.audioFailure(error), token: token)
+                        return
+                    }
                     self.core.state.failSeek(seek)
                     self.progressSubject.send(PlaybackProgress(position: self.core.state.position, duration: self.core.state.snapshot.duration))
                     self.drivePlayback(token: token)

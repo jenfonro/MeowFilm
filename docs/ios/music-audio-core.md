@@ -33,9 +33,9 @@
 
 decoder 操作与输入撤权由同一锁核对：取消尚未执行的请求不打断当前执行者，旧取消不能晚到下一次已恢复读取。临时取消实际退出后清除 AVIO 的 error／eof，不丢弃已保留字节。seek 先撤销旧输出 callback、取消并等待 read pump，再定位及准备新 PCM。
 
-输出 callback、准备、seek、配置重建和交接均受当前播放身份与 `attempt` 围栏保护；旧完成不能发布新曲状态，暂停态不会由已排缓冲误报自然结束，失败不再先发伪 buffering。已消费但取消未交付的 PCM 至多保留一块，普通 read 连续恢复，seek／close 清除。EOF 要求主 AVIO 与 HLS 嵌套分片 AVIO 均无传输错误，且 codec、重采样器及输出队列都排空，自然结束只交付一次，失败不会伪装为自然结束。
+输出 callback、准备、seek、配置重建和交接均受当前播放身份与 `attempt` 围栏保护；旧完成不能发布新曲状态，暂停态不会由已排缓冲误报自然结束，失败不再先发伪 buffering。已消费但取消未交付的 PCM 至多保留一块，普通 read 连续恢复，seek／close 清除。EOF 要求主 AVIO 与 HLS 嵌套分片 AVIO 均无传输错误，且 codec、重采样器及输出队列都排空，自然结束只交付一次，失败不会伪装为自然结束。自然播完排空后停止进度采样并由渲染回调输出纯零静音（不推进渲染帧计数），在自动切歌过渡期内保持 `AVAudioEngine` 静默待命以消除后台无引擎真空窗口；收到显式暂停、系统中断或释放保留音频会话时即暂停静默引擎，释放会话前先暂停静默引擎再停用 `AVAudioSession`。
 
-输出配置重建经 100 ms 去抖，跳过中断态并从实际渲染位置保留并重排尚未消费的 PCM，不重开非 Range 输入；`setPreferredRate` 经 `drivePlayback()` 统一遵守音频激活与输出准入，`cancelSeek` 标记解码器位置脏态以便恢复时重同步。系统中断与媒体服务重置不再调用 `setActive(false)`，由系统会话仅标记失活并决定是否恢复。
+输出配置重建经 100 ms 去抖，跳过中断态并从实际渲染位置保留并重排尚未消费的 PCM，不重开非 Range 输入；`setPreferredRate` 经 `drivePlayback()` 统一遵守音频激活与输出准入（启动输出前同时核查本地失活标记与系统音频会话实际激活态），`cancelSeek` 标记解码器位置脏态以便恢复时重同步。系统中断与媒体服务重置不再调用 `setActive(false)`，由系统会话仅标记失活并决定是否恢复。
 
 输出节点的 sample clock 按每块实际调度的 PCM 区间映射回媒体时间；欠载期间的静音空转不计入音乐进度，也不能令恢复后的 PCM 被误认为已经渲染。
 
@@ -50,4 +50,4 @@ Stop 先同步撤销输入及输出；`AudioDecoder.close()` 严格串行化为 
 
 ### 定位与交接实时状态
 
-定位完成后以内核最新的恢复意图和速率决定是否恢复输出；定位等待可被调用方取消并中断 decoder。替换媒体定位在返回和提交前复核同步 deadline，过期准备不得提交；提交时由播放 owner 显式提供最新 autoplay 意图。ownership actor 等待旧 owner teardown 后重新核对当前 owner 与 attempt，只有仍持有的请求才可开始系统媒体会话。
+定位完成后以内核最新的恢复意图和速率决定是否恢复输出；定位等待可被调用方取消并中断 decoder。`AudioPlaybackSession` 暴露纯派生只读属性 `isAtEnd`（`EOF` 且环形缓冲已排空）；处于 `isAtEnd` 状态的回零或定位失败按既有失败及释放路径终结当前播放，不再回退调用输出启动以避免重复触发自然结束。替换媒体定位在返回和提交前复核同步 deadline，过期准备不得提交；提交时由播放 owner 显式提供最新 autoplay 意图。ownership actor 等待旧 owner teardown 后重新核对当前 owner 与 attempt，只有仍持有的请求才可开始系统媒体会话。
