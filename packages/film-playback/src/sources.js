@@ -17,21 +17,27 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
   requireValue(object(providerPorts));
   const db = openDatabase(dataRoot);
   let videoSources = null;
+  let deletedSources = new Set();
   let catEnabled = new Map();
   let panMappings = [];
   let panProviders = { baidu: true, quark: true, uc: true, tianyi: true, yidong: true };
   async function reloadVideoSources() {
-    const [videoRevision, catRevision, scripts, rows] = await db.snapshot([
+    const [videoRevision, catRevision, scripts, rows, deletions] = await db.snapshot([
       readOwnerRevision('film.video-sources'), readOwnerRevision('cat.sources'),
       { sql: 'SELECT installation_id,enabled FROM cat_scripts', rows: true },
       { sql: 'SELECT installation_id,site_key,name,enabled,home_visible,search_enabled,aggregate_images,sort_order,position FROM film_video_sources ORDER BY sort_order ASC, position ASC, installation_id ASC, site_key ASC', rows: true },
+      { sql: 'SELECT installation_id,site_key FROM film_source_deletions', rows: true },
     ]);
     catEnabled = new Map((catRevision?.[0]?.revision ?? 0) > 0 ? scripts.map(row => [row.installation_id, row.enabled === 1]) : []);
-    videoSources = (videoRevision?.[0]?.revision ?? 0) === 0 ? null : rows.map(row => ({
+    const hasVideoConfig = (videoRevision?.[0]?.revision ?? 0) > 0;
+    videoSources = !hasVideoConfig ? null : rows.map(row => ({
       installationId: row.installation_id, siteKey: row.site_key, name: row.name, enabled: row.enabled === 1,
       homeVisible: row.home_visible === 1, searchEnabled: row.search_enabled === 1,
       aggregateImages: row.aggregate_images === 1, sortOrder: row.sort_order, position: row.position,
     }));
+    deletedSources = !hasVideoConfig ? new Set() : new Set(deletions
+      .filter(row => text(row.installation_id) && text(row.site_key))
+      .map(row => sourceIdentity({ engine: 'cat', installationId: row.installation_id, siteId: row.site_key })));
   }
   async function reloadCatRouting() {
     const [revision, scripts, providers, mappings, aliases] = await db.snapshot([
@@ -133,6 +139,34 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
         if (seenKeys.has(source.key)) continue;
         seenKeys.add(source.key);
         resolved.push(source);
+      }
+      for (const inst of catInstances) {
+        if (inst?.state !== 'ready' || !Number.isSafeInteger(inst.generation) || inst.generation <= 0) continue;
+        const instEnabled = catEnabled.size > 0
+          ? catEnabled.get(inst.installationId) === true
+          : inst.enabled !== false;
+        if (!instEnabled) continue;
+        for (const site of inst.sites ?? []) {
+          if (!text(site?.key)) continue;
+          const key = sourceIdentity({ engine: 'cat', installationId: inst.installationId, siteId: site.key });
+          if (seenKeys.has(key) || deletedSources.has(key)) continue;
+          const siteHasSearch = Array.isArray(site.actions) ? site.actions.includes('search') : site.searchable !== false;
+          const source = checkSource({
+            engine: 'cat',
+            installationId: inst.installationId,
+            siteId: site.key,
+            generation: inst.generation,
+            sourceHash: inst.sourceHash,
+            accountFingerprint: accountFingerprint(inst),
+            name: text(site.name) || site.key,
+            enabled: true,
+            searchable: siteHasSearch,
+            aggregateImages: false,
+            order: resolved.length,
+          });
+          seenKeys.add(source.key);
+          resolved.push(source);
+        }
       }
     } else {
       // Uninitialized `film.video-sources` uses live defaults.

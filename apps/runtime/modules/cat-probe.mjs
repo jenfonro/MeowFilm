@@ -34,16 +34,24 @@ function pageNumber(value, key) {
 }
 
 function listOf(value) {
-  if (Array.isArray(value)) return value;
+  if (Array.isArray(value)) return value.filter(isObject);
   const data = prop(value, 'data');
   for (const candidate of [
     prop(value, 'list'),
+    prop(value, 'items'),
+    prop(value, 'vod_list'),
     data,
     prop(data, 'list'),
     prop(data, 'vod_list'),
     prop(data, 'items'),
   ]) {
-    if (Array.isArray(candidate)) return candidate;
+    if (Array.isArray(candidate)) return candidate.filter(isObject);
+  }
+  if (isObject(data) && (pick(data, 'vod_id', 'vod_play_url', 'play_url', 'playUrl').length > 0 || Array.isArray(prop(data, 'lines')))) {
+    return [data];
+  }
+  if (isObject(value) && (pick(value, 'vod_id', 'vod_play_url', 'play_url', 'playUrl').length > 0 || Array.isArray(prop(value, 'lines')))) {
+    return [value];
   }
   return [];
 }
@@ -63,7 +71,41 @@ function classesOf(value) {
   return [];
 }
 
+function extractEpisodeId(rawSegment) {
+  const trimmed = rawSegment.trim();
+  if (!trimmed) return '';
+  const separator = trimmed.indexOf('$');
+  if (separator < 0) return trimmed;
+  const rest = trimmed.slice(separator + 1).trim();
+  if (!rest) return '';
+  const nextSep = rest.indexOf('$');
+  if (nextSep >= 0) {
+    const firstPart = rest.slice(0, nextSep).trim();
+    if (/^https?:\/\//i.test(firstPart)) return firstPart;
+    if (!firstPart) return rest.split('$').map(part => part.trim()).find(Boolean) ?? '';
+  }
+  return rest;
+}
+
 function playCandidates(value) {
+  if (Array.isArray(prop(value, 'lines'))) {
+    const result = [];
+    const seen = new Set();
+    for (const line of value.lines) {
+      if (!isObject(line) || !Array.isArray(line.episodes)) continue;
+      const flag = pick(line, 'flag', 'label', 'id') || '线路1';
+      for (const ep of line.episodes) {
+        const id = isObject(ep) ? pick(ep, 'playId', 'url', 'id') : typeof ep === 'string' ? extractEpisodeId(ep) : '';
+        if (!id) continue;
+        const key = `${flag}\0${id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push({ flag, id });
+        break;
+      }
+    }
+    return result;
+  }
   const from = pick(value, 'vod_play_from', 'play_from', 'playFrom');
   const urls = pick(value, 'vod_play_url', 'play_url', 'playUrl');
   const flags = from.length === 0 ? [] : from.split('$$$');
@@ -71,17 +113,21 @@ function playCandidates(value) {
   const result = [];
   const seen = new Set();
   for (let i = 0; i < Math.max(flags.length, blocks.length); i++) {
-    const flag = i < flags.length && flags[i].trim().length > 0 ? flags[i].trim() : `源${i + 1}`;
+    const rawFlag = i < flags.length ? flags[i].trim() : '';
+    const flag = rawFlag.length > 0 ? rawFlag : `线路${i + 1}`;
     const block = i < blocks.length ? blocks[i].trim() : '';
     if (block.length === 0) continue;
-    const split = flag.includes('|||');
-    const subFlags = split ? flag.split('|||') : [flag];
-    const subBlocks = split && block.includes('|||') ? block.split('|||') : [block];
+    const hasSubFlags = rawFlag.includes('|||');
+    const hasSubBlocks = block.includes('|||');
+    const subFlags = hasSubFlags ? rawFlag.split('|||') : [flag];
+    const subBlocks = hasSubBlocks ? block.split('|||') : [block];
     for (let j = 0; j < Math.max(subFlags.length, subBlocks.length); j++) {
-      const label = j < subFlags.length && subFlags[j].trim().length > 0 ? subFlags[j].trim() : flag;
-      const line = j < subBlocks.length ? subBlocks[j].split(/#(?!\/(?:m|w|p)\/i\/)/)[0].trim() : '';
-      const separator = line.indexOf('$');
-      const id = (separator < 0 ? line : line.slice(separator + 1)).trim();
+      const subFlagRaw = j < subFlags.length ? subFlags[j].trim() : '';
+      const label = subFlagRaw.length > 0 ? subFlagRaw : (hasSubFlags ? `线路${i + 1}-${j + 1}` : flag);
+      const subBlock = j < subBlocks.length ? subBlocks[j].trim() : '';
+      if (!subBlock) continue;
+      const parts = subBlock.split(/#(?!\/(?:m|w|p)\/i\/)/).map(part => part.trim()).filter(Boolean);
+      const id = parts.map(extractEpisodeId).find(Boolean) ?? '';
       if (id.length === 0) continue;
       const key = `${label}\0${id}`;
       if (seen.has(key)) continue;
@@ -93,33 +139,94 @@ function playCandidates(value) {
 }
 
 function playUrl(value) {
+  if (typeof value === 'string' && /^https?:\/\//i.test(value.trim())) return value.trim();
   const data = prop(value, 'data');
-  for (const item of [prop(value, 'url'), prop(value, 'playUrl'), prop(data, 'url')]) {
-    if (typeof item === 'string' && item.trim().length > 0) return item.trim();
-    if (!Array.isArray(item)) continue;
-    for (let i = 1; i < item.length; i += 2) {
-      if (typeof item[i] === 'string' && /^https?:\/\//i.test(item[i].trim())) return item[i].trim();
+  for (const item of [
+    prop(value, 'url'), prop(value, 'playUrl'), prop(value, 'play_url'),
+    data, prop(data, 'url'), prop(data, 'playUrl'), prop(data, 'play_url'),
+  ]) {
+    if (typeof item === 'string' && /^https?:\/\//i.test(item.trim())) return item.trim();
+    if (Array.isArray(item)) {
+      for (const entry of item) {
+        if (isObject(entry)) {
+          const nested = pick(entry, 'url', 'playUrl', 'play_url');
+          if (/^https?:\/\//i.test(nested)) return nested;
+        }
+      }
+      for (let i = 1; i < item.length; i += 2) {
+        if (typeof item[i] === 'string' && /^https?:\/\//i.test(item[i].trim())) return item[i].trim();
+      }
+      const strings = item.filter(part => typeof part === 'string').map(part => part.trim()).filter(s => /^https?:\/\//i.test(s));
+      if (strings.length) return strings[0];
+    } else if (isObject(item)) {
+      const single = pick(item, 'url', 'playUrl', 'play_url');
+      if (/^https?:\/\//i.test(single)) return single;
+      for (const entry of Object.values(item)) {
+        if (typeof entry === 'string' && /^https?:\/\//i.test(entry.trim())) return entry.trim();
+        if (isObject(entry)) {
+          const nested = pick(entry, 'url', 'playUrl', 'play_url');
+          if (/^https?:\/\//i.test(nested)) return nested;
+        }
+      }
     }
-    const strings = item.filter(part => typeof part === 'string').map(part => part.trim()).filter(Boolean);
-    if (strings.length) return strings[0];
   }
   return '';
 }
 
-function navigationOf(item) {
-  if (!isObject(item) || pick(item, 'vod_id').length === 0 ||
-      textOf(item, 'vod_play_from').length > 0 || textOf(item, 'vod_play_url').length > 0) {
-    return null;
-  }
+const PROBE_PAN_PATTERN = /夸克|夸父|\bquark\b|\buc\b|uc网盘|优夕|百度|\bbaidu\b|天翼|天意|\btianyi\b|\b189\b|移动|和彩云|逸动|云空间|\bcaiyun\b|\byun139\b|\b139\b|迅雷|xunlei|thunder|光鸭|guangya|123网盘|123pan|阿里|aliyun|alipan|pikpak|蓝奏|lanzou|115网盘|磁力|magnet|torrent/i;
+
+function probeGroupPriority(item) {
+  const hint = `${pick(item, 'vod_name', 'title', 'name')} ${pick(item, 'vod_remarks', 'remark')}`.trim();
+  return PROBE_PAN_PATTERN.test(hint) ? 1 : 0;
+}
+
+function navigationOf(item, currentId = '') {
+  if (!isObject(item)) return null;
+  const hasPlayable = playCandidates(item).length > 0;
+  const itemId = pick(item, 'vod_id', 'vodId', 'id');
+  const rawId = prop(item, 'vod_id') ?? prop(item, 'vodId') ?? prop(item, 'id');
+  const tag = textOf(item, 'vod_tag').toLowerCase();
   const nav = prop(item, 'vod_navigation');
-  let action = textOf(nav, 'action');
-  if (action.length === 0 && textOf(item, 'vod_tag') === 'folder') action = 'category';
-  if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(action)) return null;
-  let payload = prop(nav, 'payload');
-  if (!isObject(payload)) {
-    payload = action === 'category' ? { id: item.vod_id, page: 1 } : { id: item.vod_id };
+
+  if (isObject(nav)) {
+    let action = textOf(nav, 'action');
+    if (action.length === 0) action = tag === 'folder' ? 'category' : 'detail';
+    if (/^[A-Za-z][A-Za-z0-9_-]*$/.test(action)) {
+      let payload = prop(nav, 'payload');
+      if (!isObject(payload)) {
+        const navId = prop(nav, 'id') ?? rawId;
+        if (navId !== undefined && navId !== null && String(navId).trim().length > 0) {
+          payload = action === 'category' ? { id: navId, page: 1, filter: true, filters: {} } : { id: navId };
+        }
+      }
+      if (isObject(payload)) return { kind: 'navigation', action, payload, itemId };
+    }
   }
-  return { action, payload };
+
+  if (hasPlayable || itemId.length === 0) return null;
+
+  if (tag === 'folder') {
+    return {
+      kind: 'folder',
+      action: 'category',
+      payload: { id: rawId, page: 1, filter: true, filters: {} },
+      fallbackAction: 'detail',
+      fallbackPayload: { id: rawId, vod_id: rawId },
+      itemId,
+    };
+  }
+
+  if (!Array.isArray(prop(item, 'lines')) && !Array.isArray(prop(item, 'files')) &&
+      (currentId.length === 0 || itemId !== currentId)) {
+    return {
+      kind: 'intermediate',
+      action: 'detail',
+      payload: { id: rawId, vod_id: rawId },
+      itemId,
+    };
+  }
+
+  return null;
 }
 
 function deduplicateCandidates(candidates) {
@@ -169,12 +276,29 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
     try {
       let value = await invoke(operation, payload, signal);
       checkAborted();
+      if (value === null || value === undefined) {
+        addStep(operation, 'success');
+        return {};
+      }
       if (typeof value === 'string') {
-        try { value = parseJSONText(value); }
+        const cleaned = value.replace(/^\uFEFF/, '');
+        if (cleaned.trim().length === 0) {
+          addStep(operation, 'success');
+          return {};
+        }
+        try { value = parseJSONText(cleaned); }
         catch {
+          if (operation === 'play' && /^https?:\/\//i.test(cleaned.trim())) {
+            addStep(operation, 'success');
+            return { url: cleaned.trim() };
+          }
           addStep(operation, 'failed', 'INVALID_RESPONSE');
           return null;
         }
+      }
+      if (value === null || value === undefined) {
+        addStep(operation, 'success');
+        return {};
       }
       if (!isObject(value) && !Array.isArray(value)) {
         addStep(operation, 'failed', 'INVALID_RESPONSE');
@@ -214,19 +338,30 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
     }
   }
 
-  async function detailCandidates(detail) {
+  async function detailCandidates(detail, requestedId = '') {
     const firstList = listOf(detail);
-    const hasNavigation = firstList.some(item => navigationOf(item) !== null || isObject(prop(item, 'vod_navigation')));
-    if (!hasNavigation) return firstList.length > 0 ? playCandidates(firstList[0]) : [];
+    const hasNavigation = firstList.some(item => navigationOf(item, requestedId) !== null || isObject(prop(item, 'vod_navigation')));
+    if (!hasNavigation) {
+      return deduplicateCandidates(firstList.flatMap(item => playCandidates(item)));
+    }
 
     const candidates = [];
     const seen = new Set();
+    const initialAncestors = new Set();
+    if (requestedId) {
+      const rootKey = `detail:${canonicalJSON({ id: requestedId, vod_id: requestedId })}`;
+      seen.add(rootKey);
+      initialAncestors.add(rootKey);
+      seen.add(`detail:${canonicalJSON({ id: requestedId })}`);
+      initialAncestors.add(`detail:${canonicalJSON({ id: requestedId })}`);
+    }
     const queue = [{
       document: detail,
       action: null,
       payload: null,
+      currentId: requestedId,
       previousPage: 0,
-      ancestors: new Set(),
+      ancestors: initialAncestors,
       pageLists: new Set(),
     }];
     let cursor = 0;
@@ -239,11 +374,7 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
       // Initial detail errors remain available for search fallback,
       // but the navigation walker never traverses an ok:false document.
       if (prop(page.document, 'ok') === false) continue;
-      const list = prop(page.document, 'list');
-      if (!Array.isArray(list)) {
-        addStep('detail', 'failed', 'INVALID_NAVIGATION');
-        continue;
-      }
+      const list = listOf(page.document);
       const current = pageNumber(page.document, 'page');
       const count = pageNumber(page.document, 'pagecount');
       if (page.action !== null && (page.previousPage > 0 || (current > 0 && count > current))) {
@@ -260,15 +391,20 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
           page.pageLists.add(signature);
         }
       }
+      const navEntries = [];
       for (const item of list) {
-        const nav = navigationOf(item);
-        if (nav === null) {
-          candidates.push(...playCandidates(item));
-          continue;
-        }
-        const key = `${nav.action}:${canonicalJSON(nav.payload)}`;
+        const itemCandidates = playCandidates(item);
+        if (itemCandidates.length > 0) candidates.push(...itemCandidates);
+        const nav = navigationOf(item, page.currentId);
+        if (nav !== null) navEntries.push({ item, nav, priority: probeGroupPriority(item) });
+      }
+      navEntries.sort((a, b) => a.priority - b.priority);
+      for (const { nav } of navEntries) {
+        let action = nav.action;
+        let payload = nav.payload;
+        let key = `${action}:${canonicalJSON(payload)}`;
         if (page.ancestors.has(key)) {
-          addStep(nav.action, 'failed', 'NAVIGATION_CYCLE');
+          addStep(action, 'failed', 'NAVIGATION_CYCLE');
           continue;
         }
         if (seen.has(key)) continue;
@@ -276,19 +412,31 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
         if (scheduledPages >= MAX_NAVIGATION_PAGES) {
           if (!limitReached) {
             limitReached = true;
-            addStep(nav.action, 'failed', 'NAVIGATION_LIMIT');
+            addStep(action, 'failed', 'NAVIGATION_LIMIT');
           }
           break;
         }
         scheduledPages++;
-        const child = await call(nav.action, nav.payload);
+        let child = await call(action, payload);
+        if (nav.kind === 'folder' && (child === null || listOf(child).length === 0) && nav.fallbackAction) {
+          const fallbackKey = `${nav.fallbackAction}:${canonicalJSON(nav.fallbackPayload)}`;
+          if (!page.ancestors.has(fallbackKey) && !seen.has(fallbackKey) && scheduledPages < MAX_NAVIGATION_PAGES) {
+            seen.add(fallbackKey);
+            scheduledPages++;
+            action = nav.fallbackAction;
+            payload = nav.fallbackPayload;
+            key = fallbackKey;
+            child = await call(action, payload);
+          }
+        }
         if (child !== null) {
           const ancestors = new Set(page.ancestors);
           ancestors.add(key);
           queue.push({
             document: child,
-            action: nav.action,
-            payload: nav.payload,
+            action,
+            payload,
+            currentId: nav.itemId || page.currentId,
             previousPage: 0,
             ancestors,
             pageLists: new Set(),
@@ -337,7 +485,7 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
         }
         const detail = await call('detail', { id, vod_id: id }, { initialDetail: true });
         if (detail === null) continue;
-        candidates = await detailCandidates(detail);
+        candidates = await detailCandidates(detail, id);
         if (candidates.length === 0) {
           missing = true;
           addStep('detail', 'empty', 'MISSING_PLAY_METADATA');

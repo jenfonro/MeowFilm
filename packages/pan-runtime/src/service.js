@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { cloneJSONValue, stringifyJSONValue, isRawJSON } from '@meowfilm/runtime-bridge/json';
-import { PanError, requireValue } from './errors.js';
+import { PanError, isAccountAuthError, requireValue } from './errors.js';
 import { createTransport } from '@meowfilm/runtime-bridge/transport';
 import { PanStore } from './store.js';
 import { object } from './values.js';
@@ -80,7 +80,11 @@ function accountRevision(account) {
   requireValue(integer(account.rowRevision), 'CORRUPT_STORAGE');
 }
 
-const NON_FALLBACK_ERRORS = new Set(['CANCELLED', 'CLOSED', 'INVALID_REQUEST', 'STORAGE_ERROR', 'CORRUPT_STORAGE']);
+const NON_FALLBACK_ERRORS = new Set([
+  'CANCELLED', 'CLOSED', 'INVALID_REQUEST', 'STORAGE_ERROR', 'CORRUPT_STORAGE',
+  'SHARE_EXPIRED', 'SHARE_NOT_FOUND', 'SHARE_PASSWORD_REQUIRED', 'SHARE_PASSWORD_INVALID',
+  'PERMISSION_DENIED', 'CHALLENGE_REQUIRED', 'RATE_LIMITED', 'NOT_FOUND',
+]);
 
 /** One in-process owner. Neither script engines nor platform credential bridges are required. */
 export function createPanService({ dataRoot, openDatabase, debug, syncContext = null } = {}) {
@@ -291,7 +295,7 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
             if (accounts.get(id).rowRevision === beforeRowRevision) accountChanged(id, 'credentials-rotated');
           } catch (error) {
             assertCurrent(id, account, ctx.signal);
-            if (error?.code === 'AUTH_REQUIRED' || error?.code === 'AUTH_FAILED') {
+            if (isAccountAuthError(error?.code)) {
               accounts.set(id, freezeAccount({ ...accounts.get(id), status: 'expired' }));
               accountChanged(id, 'status-expired');
             }
@@ -577,7 +581,7 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
           try {
             result = await runOwnList();
           } catch (ownError) {
-            if (ownError?.code === 'AUTH_REQUIRED' || ownError?.code === 'AUTH_FAILED') {
+            if (isAccountAuthError(ownError?.code)) {
               markExpired(provider.id, account);
             }
             const sharedAccount = !NON_FALLBACK_ERRORS.has(ownError?.code)
@@ -617,7 +621,7 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
           try {
             result = await runOwnPlay();
           } catch (ownError) {
-            if (ownError?.code === 'AUTH_REQUIRED' || ownError?.code === 'AUTH_FAILED') {
+            if (isAccountAuthError(ownError?.code)) {
               markExpired(provider.id, account);
             }
             const sharedAccount = !NON_FALLBACK_ERRORS.has(ownError?.code)

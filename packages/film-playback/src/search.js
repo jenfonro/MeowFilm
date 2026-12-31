@@ -670,6 +670,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           (domain.installationId === undefined || source.installationId === domain.installationId) &&
           (domain.generation === undefined || source.generation === domain.generation)));
     for (const session of affected) invalidateSession(session);
+    const newlyInvalidated = new Set(affected);
     if (affected.length || ['source', 'film.video-sources', 'film.rules', 'tmdb'].includes(domain) ||
         ['source', 'script-account'].includes(domain?.kind)) {
       opening.clear();
@@ -677,7 +678,15 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       // already key on script contents, searchable sites and saved accounts.
       if (domain?.kind === 'source' ? domain.routingChanged : !domain?.initialSync) await cache.clear();
     }
-    await Promise.allSettled(affected.map(session => session.work));
+    if ((domain === 'source' || domain?.kind === 'source') &&
+        [...sessions.values()].some(session => !session.released && !session.invalidated)) {
+      const liveBefore = [...sessions.values()].filter(session => !session.released && !session.invalidated);
+      await videoSourcesChanged();
+      for (const session of liveBefore) {
+        if (session.invalidated) newlyInvalidated.add(session);
+      }
+    }
+    await Promise.allSettled([...newlyInvalidated].map(session => session.work));
   }
 
   const sameSearchSource = (before, after) => {
