@@ -32,6 +32,7 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     public string DetailIdentity => detailPage ? Detail.Target?.Params.Id ?? "" : Library.CurrentCollection?.Id ?? "";
     private readonly MusicCatalogSectionDisplayCollection detailDisplay = new();
     private readonly Action onPageLoaded;
+    private readonly Action<FrameworkElement>? animateQueueAdd;
     private void OptionalReadError(Exception error) => (route == "catalog-home" ? (MusicContentController)Home : Explore).ReportUiError(error);
     private readonly DesktopHeaderAction refreshAction;
     private bool refreshing;
@@ -56,16 +57,17 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     internal MusicView(MusicLibraryController library, MusicHomeController home, MusicExploreController explore,
         MusicPlaylistDetailController detail, MusicDiscoveryController discovery, MusicNativeCatalogOwner catalog,
         MusicCatalogOptionalReadService optionalReads, MusicSearchController search, MusicPlaybackCoordinator playback,
-        MusicQueueProjection queue, MusicPreferencesService preferences, DesktopNavigationGroupAction createPlaylistAction, Action onPageLoaded)
+        MusicQueueProjection queue, MusicPreferencesService preferences, DesktopNavigationGroupAction createPlaylistAction, Action onPageLoaded,
+        Action<FrameworkElement>? animateQueueAdd = null)
     {
-        (Library, Home, Explore, Detail, Discovery, Search, Playback, Queue, Preferences, this.optionalReads, CreatePlaylistAction, this.onPageLoaded) =
-            (library, home, explore, detail, discovery, search, playback, queue, preferences, optionalReads, createPlaylistAction, onPageLoaded);
+        (Library, Home, Explore, Detail, Discovery, Search, Playback, Queue, Preferences, this.optionalReads, CreatePlaylistAction, this.onPageLoaded, this.animateQueueAdd) =
+            (library, home, explore, detail, discovery, search, playback, queue, preferences, optionalReads, createPlaylistAction, onPageLoaded, animateQueueAdd);
         refreshAction = new("music.refresh", "刷新", _ => RefreshAsync(), automationName: "刷新首页", glyph: "\uE72C");
         InitializeComponent();
         detailDisplay.SetContext(new(library, detail.OpenCardAsync, detail.PlayCardAsync, detail.AppendCardAsync,
-            detail.ReportUiError, detail.SelectSectionTab, PlaybackState: detail.CatalogPlayback));
+            detail.ReportUiError, detail.SelectSectionTab, PlaybackState: detail.CatalogPlayback, AnimateQueueAdd: animateQueueAdd));
         detailDisplay.Observe(detail.CatalogSections); DetailCards.ItemsSource = detailDisplay.Items;
-        CatalogView.Bind(home, explore, library, catalog, optionalReads); DiscoveryView.Bind(discovery, playback);
+        CatalogView.Bind(home, explore, library, catalog, optionalReads, animateQueueAdd: animateQueueAdd); DiscoveryView.Bind(discovery, playback, animateQueueAdd);
         ArtworkItemsScope.SetItemKeySelector(SongsList, item => ((SongRow)item).SelectionKey);
         ArtworkItemsScope.SetItemResourcesSelector(SongsList, item => { var song = (SongRow)item; return [new ArtworkItemResource("cover", song.Cover, song.Id)]; });
         SongsList.ContainerContentChanging += (_, args) =>
@@ -225,7 +227,14 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     private void UpdateFavorite(ListViewItem item, SongRow song, FavoriteButton fav)
     { bool favorited = Library.IsSongFavorited(song); if (item.IsLoaded && ReferenceEquals(item.Content, song) && fav.IsFavorited != favorited) { fav.IsFavorited = favorited; AutomationProperties.SetName(fav, favorited ? "取消收藏" : "收藏"); } }
     private void Favorite_Click(object sender, RoutedEventArgs e) { if (sender is FrameworkElement { Tag: SongRow song } host) RunUiAction(async () => { await Library.ToggleSongFavoriteAsync(song); if (FindRow(host) is { } item && ReferenceEquals(item.Content, song)) UpdateFavorite(item, song, (FavoriteButton)host); }); }
-    private void NextInQueue_Click(object sender, RoutedEventArgs e) { if (sender is FrameworkElement { Tag: SongRow song }) RunUiAction(() => Library.AppendSongNextAsync(song)); }
+    private void NextInQueue_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: SongRow song } host)
+        {
+            animateQueueAdd?.Invoke(host);
+            RunUiAction(() => Library.AppendSongNextAsync(song));
+        }
+    }
     private void SongMore_Click(object sender, RoutedEventArgs e) { if (sender is FrameworkElement { Tag: SongRow song } host) OpenSongMenu(host, song); }
     private void Song_DoubleTapped(object sender, DoubleTappedRoutedEventArgs args)
     {
@@ -502,7 +511,12 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
     {
         if (sender is FrameworkElement { Tag: SongRow song }) Detail.ToggleSongSelection(song);
     }
-    private void AppendSelected_Click(object sender, RoutedEventArgs args) => RunUiAction(Detail.AppendSelectedAsync);
+    private void AppendSelected_Click(object sender, RoutedEventArgs args)
+    {
+        if (!Detail.HasBatchSelection) return;
+        animateQueueAdd?.Invoke(sender as FrameworkElement ?? AppendSelectedButton);
+        RunUiAction(Detail.AppendSelectedAsync);
+    }
     private void AddSelected_Click(object sender, RoutedEventArgs args)
     {
         if (Detail.SelectedSongs.Count == 0 || Library.Playlists.Count == 0) return;
@@ -553,7 +567,8 @@ public partial class MusicView : UserControl, IDesktopHeaderSource
         MenuFlyout activeMenu = menu;
         activeMenu.Closed += (_, _) => { if (!ReferenceEquals(menu, activeMenu)) return; menu = null; menuFavoriteItem = null; menuFavoriteSong = null; var previous = menuSongItem; menuSongItem = null; if (previous is { IsLoaded: true }) UpdateSongRowHighlight(previous); };
         menuFavoriteSong = song;
-        menuFavoriteItem = MusicContentMenus.PopulateSongMenu(menu, Library, song, () => PlayAsync(song), () => Library.AppendSongNextAsync(song),
+        menuFavoriteItem = MusicContentMenus.PopulateSongMenu(menu, Library, song, () => PlayAsync(song),
+            () => { animateQueueAdd?.Invoke(host); return Library.AppendSongNextAsync(song); },
             () => IsLoaded && ReferenceEquals(host.DataContext, song), !detailPage && Library.IsCollectionPage ? () => { Library.SelectedSong = song; return Library.RemoveSongAsync(); } : null,
             () => Library.PlaySimilarSongsAsync(song), () => Library.OpenSongAlbumAsync(song));
         MusicContentMenus.ApplyStyles(host, menu);

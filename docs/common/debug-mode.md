@@ -466,7 +466,7 @@ Windows 会话文件顶层包含 `sessionToken`；Control API 请求必须发送
 | `section.item.invoke` | `{ sectionIndex?, sectionId?, itemIndex?, itemId?, verb?: "open"\|"play"\|"favorite"\|"more" }` | 调用当前页指定栏目的指定项（索引从 `0` 开始，支持按索引或稳定 ID 定位） |
 | `section.more` | `{ sectionIndex?, sectionId? }` | 触发指定栏目的「更多 / 查看全部」 |
 | `tab.select` | `{ group: "channel"\|"category"\|"search-tab"\|"settings-section"\|"filter", index?, id? }` | 切换频道 Tab、分类 Tab、搜索子 Tab、设置分组或筛选标签 |
-| `list.item.invoke` | `{ index?, id?, verb?: "open"\|"play"\|"select"\|"favorite"\|"delete"\|"toggle"\|"edit" }` | 调用当前列表页的第 `index` 项或指定 `id` 项 |
+| `list.item.invoke` | `{ index?, id?, verb?: "open"\|"play"\|"select"\|"favorite"\|"delete"\|"move"\|"toggle"\|"edit", toIndex? }` | 调用当前列表页的第 `index` 项或指定 `id` 项；支持排序的列表在 `verb: "move"` 时按 `toIndex` 移动到目标位置 |
 | `list.load_more` | `{}` | 触发当前列表/搜索/发现页加载更多 |
 | `search.submit` | `{ query, target?: "music"\|"film"\|"novel", tab? }` | 打开或复用搜索页并提交查询 |
 | `dialog.action` | `{ action: "confirm"\|"cancel"\|"dismiss"\|"button", index?, label? }` | 操作当前活动弹窗/Dialog/Sheet |

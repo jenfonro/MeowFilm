@@ -53,11 +53,11 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 | 模块 | 职责 | 依赖 |
 | --- | --- | --- |
-| `MeowContracts` | 通用请求、生命周期、错误、`ArtworkBytes`／`ArtworkByteCaching` 与 `AudioFileValidating` 契约 | 无 |
+| `MeowContracts` | 通用请求、生命周期、错误、`ArtworkBytes`／`ArtworkByteCaching` 与 `AudioMeasuredStreamInfo` 契约 | 无 |
 | `MeowJSON` | Codable DTO 值、JSON 语法解析、UTF-8 成员与数字原文转发 | 无 |
 | `MeowDebug` | `--debug` 配置解析、分类日志、Blob 外置、HTTP Control Server、诊断采集与 `DebugDialogControllable`／`DebugAlertActionRegistry` 契约 | MeowJSON |
 | `MeowStorage` | 共享 SQLite（`Engine`/`Schema`/`Files`/`Values`/`Debug`，WAL 读写分离与语句 LRU 缓存）、原始资源目录与 `SQLiteArtworkByteCache` | Contracts、Debug、MeowSQLite |
-| `MeowAudio` | 独立音频解码、有界 PCM、原生保音高变速与 AVAudioEngine 输出；`AudioFileValidator` 实现音频完整性校验端口 | Contracts、Debug、CMeowAudioKernel |
+| `MeowAudio` | 独立音频解码、有界 PCM、原生保音高变速与 AVAudioEngine 输出 | Contracts、Debug、CMeowAudioKernel |
 | `MeowPlayback` | 受控媒体输入、音乐播放、唯一系统媒体会话与播放所有权 | Contracts、Debug、MeowAudio |
 | `MeowPlaybackVideo` | 显式注入共享协调器的视频解码／原生视图输出、候选内核选择与有界能力回退 | Contracts、Debug、Playback、KSPlayer、MeowAetherKernel |
 | `MeowUI` | 纯 UIKit 中性主题、窗口渐变、页面生命周期、自绘页头、导航栈与转场、统一设置底座、三层弹层、搜索页与图片加载基建 | Contracts、Debug |
@@ -74,7 +74,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 共享模块不依赖音乐模块。业务差异通过显式参数、契约或注入实现表达；模块边界由 `scripts/ios/check-source-scope.py` 检查。源码按 target 的实际输入和工程成员核对，未使用的 App 职责目录不必存在或非空，整个 target 仍须有有效源码。系统模块按 SwiftPM 声明类型、接口成员和实际 import 核对依赖；`CSQLite` 保留 SDK sqlite3 头及链接要求，不限制系统模块名称、消费者或接口文件的完整文本形状。
 
-`MeowUI` 的图片加载器只消费 `MeowContracts.ArtworkByteCaching`，不依赖 `MeowStorage`；装配根注入 `MeowStorage.SQLiteArtworkByteCache`。搜索历史的状态与仓储归 `MeowMusicFeature.SearchHistoryStore`／`SearchHistoryRepository`。`MeowMusicPlatform` 内的 `MusicAccountSessionService` 与 `MusicAccountTransferService` 分别拥有账号授权会话和账号交换；反馈归原生业务层 `MusicFeedbackService`。该模块不依赖 `MeowAudio` 或 `MeowUI`。音频缓存只消费 `MeowContracts.AudioFileValidating`，装配根注入 `MeowAudio.AudioFileValidator`，平台层不接触解码器实现。
+`MeowUI` 的图片加载器只消费 `MeowContracts.ArtworkByteCaching`，不依赖 `MeowStorage`；装配根注入 `MeowStorage.SQLiteArtworkByteCache`。搜索历史的状态与仓储归 `MeowMusicFeature.SearchHistoryStore`／`SearchHistoryRepository`。`MeowMusicPlatform` 内的 `MusicAccountSessionService` 与 `MusicAccountTransferService` 分别拥有账号授权会话和账号交换；反馈归原生业务层 `MusicFeedbackService`。该模块不依赖 `MeowAudio` 或 `MeowUI`；音频缓存直接复用播放期解析的 `MeowContracts.AudioMeasuredStreamInfo` 纯内存归一化并原子落盘，不接触解码器实现。
 
 音乐依赖闭包不包含视频目标；应用装配共享一个 `FilmPlayerPreferencesStore` 给设置、播放模型与媒体桥接，候选工厂通过 `makePlaybackVideoDecoder(engine:)` 读取首选内核。出厂默认 `KSPlayer`（`ksplayer`），设置变更只对下一媒体候选生效，当前实例不热切；播放页消费事件里的实际内核，不用首选值代替运行事实。选择、能力过滤及控制生效时机见[播放器设置](film-settings.md#播放器设置)，候选回退见[影视](film.md#内核选择与候选回退)。音乐 PCM／输出与取消排空边界见[独立音乐核心](music-audio-core.md)，系统会话仍由[系统媒体控制](system-media.md)说明。
 
@@ -198,7 +198,7 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 - 三个分类共用尺寸稳定的左侧头栏，当前播放的数量显示为标题右上角角标；底层滑块、选中文字的轻微缩放及 `ink`／`muted` 文字色共用分页位置连续更新，不等待分页结束，也不因选择重排容器。右侧清空操作对应当前分类。
 - 已播歌曲与已播歌单分别在原历史文档中事务清空，不停止播放、不修改队列或另一类历史；本地回读按分类区分请求目标身份，旧读取不能覆盖已完成的删除。
 - 当前队列与已播歌曲使用原生可复用文本行；历史歌单在同一横向 strip 中以窄卡片展示，仅可见卡片读取本地详情，离开分类不丢弃已读详情和滚动位置。
-- 排序柄及行长按进入同一 `UICollectionView` 交互式移动，由 UIKit 处理提升、邻行让位和边缘滚动。原生移动结束后按 occurrence 顺序提交一次，取消或队列／访问目标身份改变时废弃预览；已接受的落点由共享模型完成，关闭面板不撤销该事务。收藏、删除和播放不复用排序手势。
+- 排序柄及行长按进入同一 `UICollectionView` 交互式移动，由 UIKit 处理提升、邻行让位和边缘滚动。原生移动结束后按 occurrence 顺序提交一次并清空残留历史插队 `priority`（以用户排定顺序为权威播放顺序），取消或队列／访问目标身份改变时废弃预览；已接受的落点由共享模型完成，关闭面板不撤销该事务。收藏、删除和播放不复用排序手势。
 - 历史详情行只用于展示；删除和继续播放使用服务签发的完整详情令牌，不把历史 occurrence ID 伪装成播放引用。
 
 ## 背景与配色

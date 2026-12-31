@@ -127,6 +127,7 @@ struct MusicSearchFooterState: Equatable {
     let action: Action?
     let showsSkeleton: Bool
     let query: String
+    let reservedHeight: CGFloat?
 }
 
 
@@ -170,6 +171,14 @@ final class MusicSearchResultsTableView: UITableView {
 }
 
 @MainActor
+private func makeSearchAppendButton(accessibilityLabel: String) -> MusicSearchHitButton {
+    let button = MusicSearchHitButton(type: .system)
+    button.setImage(PageIcon.image(.append, size: 20), for: .normal)
+    button.accessibilityLabel = accessibilityLabel
+    return button
+}
+
+@MainActor
 final class MusicSearchSongCell: UITableViewCell, PageThemeable {
     static let reuseIdentifier = "MusicSearchSongCell"
     private let info = MusicSearchHitButton(type: .custom)
@@ -177,15 +186,16 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
     private let subtitleLabel = UILabel()
     private let playingBars = PlayingBarsView()
     private let favorite = MusicSearchHitButton(type: .system)
-    private let append = MusicSearchHitButton(type: .system)
+    private let append = makeSearchAppendButton(accessibilityLabel: "添加到播放队列")
     private let more = MusicSearchHitButton(type: .system)
+    var moreButton: UIButton { more }
     private var song: MusicSearchSong?
     private var active = false
     private var theme = PageTheme()
     private var liked = false
     private var onPlay: (() -> Void)?
     private var onFavorite: (() -> Void)?
-    private var onAppend: (() -> Void)?
+    private var onAppend: ((UIView) -> Void)?
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear; selectionStyle = .none
@@ -198,14 +208,17 @@ final class MusicSearchSongCell: UITableViewCell, PageThemeable {
         for view in [titleLabel, playingBars, subtitleLabel] { info.addSubview(view) }
         playingBars.isHidden = true
         favorite.addAction(UIAction { [weak self] _ in self?.onFavorite?() }, for: .touchUpInside)
-        append.addAction(UIAction { [weak self] _ in self?.onAppend?() }, for: .touchUpInside)
+        append.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.onAppend?(self.append)
+        }, for: .touchUpInside)
         for view in [info, favorite, append, more] { contentView.addSubview(view) }
         info.addAction(UIAction { [weak self] _ in self?.onPlay?() }, for: .touchUpInside)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func configure(song: MusicSearchSong, active: Bool, favorite: Bool, enabled: Bool, theme: PageTheme,
                    playing: Bool = false, onPlay: @escaping () -> Void,
-                   onFavorite: @escaping () -> Void, onAppend: @escaping () -> Void, menu: PageMenu) {
+                   onFavorite: @escaping () -> Void, onAppend: @escaping (UIView) -> Void, menu: PageMenu) {
         self.song = song; self.active = active; self.theme = theme; liked = favorite
         self.onPlay = onPlay; self.onFavorite = onFavorite; self.onAppend = onAppend
         titleLabel.text = song.track.title
@@ -270,8 +283,8 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
     static let reuseIdentifier = "MusicSearchSectionHeaderCell"
     private let titleLabel = UILabel()
     private let play = CircularPlayButton(diameter: 30, iconSize: 13)
-    private let append = UIButton(type: .system)
-    private var addSongs: (() -> Void)?
+    private let append = makeSearchAppendButton(accessibilityLabel: "添加到播放列表")
+    private var addSongs: ((UIView) -> Void)?
     private var action: (() -> Void)?
     private var title = ""
     private var showsPlay = false
@@ -288,10 +301,11 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
         titleLabel.accessibilityIdentifier = "music.search.results.section.title"
         play.accessibilityLabel = "播放全部"
         play.accessibilityIdentifier = "music.search.results.section.play"
-        append.setImage(UIImage(systemName: "text.badge.plus"), for: .normal)
-        append.accessibilityLabel = "添加到播放列表"
         append.accessibilityIdentifier = "music.search.results.section.append"
-        append.addAction(UIAction { [weak self] _ in self?.addSongs?() }, for: .touchUpInside)
+        append.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.addSongs?(self.append)
+        }, for: .touchUpInside)
         contentView.addSubview(append)
         play.addAction(UIAction { [weak self] _ in self?.action?() }, for: .touchUpInside)
         contentView.addSubview(titleLabel); contentView.addSubview(play)
@@ -299,7 +313,7 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(title: String, showsPlay: Bool, isPlaying: Bool = false, theme: PageTheme, add: @escaping () -> Void, action: @escaping () -> Void) {
+    func configure(title: String, showsPlay: Bool, isPlaying: Bool = false, theme: PageTheme, add: @escaping (UIView) -> Void, action: @escaping () -> Void) {
         self.title = title
         self.showsPlay = showsPlay
         self.addSongs = add
@@ -311,12 +325,13 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
         isPlaying = playing
         play.setPlaying(playing, accessibilityLabel: playing ? "暂停" : "播放")
     }
-    override func prepareForReuse() { super.prepareForReuse(); setPlaying(false); action = nil }
+    override func prepareForReuse() { super.prepareForReuse(); setPlaying(false); addSongs = nil; action = nil }
     func applyTheme(_ theme: PageTheme) {
         self.theme = theme
         titleLabel.text = title
         titleLabel.textColor = UIColor(theme.ink)
-        append.tintColor = UIColor(theme.accent)
+        append.setImage(PageIcon.image(.append, size: 20), for: .normal)
+        append.tintColor = UIColor(theme.muted)
         append.isHidden = !showsPlay
         play.isHidden = !showsPlay
         play.configure(playing: isPlaying, accessibilityLabel: isPlaying ? "暂停" : "播放", theme: theme)
@@ -327,7 +342,8 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
         append.frame = CGRect(x: bounds.width - 50, y: (bounds.height - 44) / 2, width: 44, height: 44)
         let size: CGFloat = play.isHidden ? 0 : 30
         let gap: CGFloat = play.isHidden ? 0 : 10
-        let width = min(max(0, bounds.width - 32 - size - gap), ceil(titleLabel.intrinsicContentSize.width))
+        let trailingAllowance: CGFloat = append.isHidden ? 0 : 56
+        let width = min(max(0, bounds.width - 32 - size - gap - trailingAllowance), ceil(titleLabel.intrinsicContentSize.width))
         titleLabel.frame = CGRect(x: 16, y: 0, width: width, height: bounds.height)
         play.frame = play.isHidden ? .zero : CGRect(x: titleLabel.frame.maxX + gap, y: (bounds.height - 30) / 2, width: 30, height: 30)
     }

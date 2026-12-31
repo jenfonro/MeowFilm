@@ -43,7 +43,8 @@ public partial class MusicCatalogView : UserControl
         Unloaded += (_, _) => { if (!IsLoaded) Detach(); };
     }
     internal void Bind(MusicHomeController home, MusicExploreController explore, MusicLibraryController library,
-        MusicNativeCatalogOwner catalog, MusicCatalogOptionalReadService optionalReads, bool playlistListView = false)
+        MusicNativeCatalogOwner catalog, MusicCatalogOptionalReadService optionalReads, bool playlistListView = false,
+        Action<FrameworkElement>? animateQueueAdd = null)
     {
         Detach(); Home = home; Explore = explore;
         bool initialListView = playlistListView || home.PlaylistListView;
@@ -51,10 +52,10 @@ public partial class MusicCatalogView : UserControl
         home.PlaylistListViewChanged += PlaylistListViewChanged;
         homeContext = new(library, home.OpenCardAsync, home.PlayCardAsync,
             card => MusicCatalogActions.PlayAsync(catalog, optionalReads.Actions, card, append: true), home.ReportUiError,
-            home.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot, PlaylistListView: initialListView, PlaybackState: home.CatalogPlayback);
+            home.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot, PlaylistListView: initialListView, PlaybackState: home.CatalogPlayback, AnimateQueueAdd: animateQueueAdd);
         exploreContext = new(library, explore.OpenCardAsync, explore.PlayCardAsync,
             card => MusicCatalogActions.PlayAsync(catalog, optionalReads.Actions, card, append: true), explore.ReportUiError,
-            explore.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot, PlaylistListView: initialListView, PlaybackState: explore.CatalogPlayback);
+            explore.SelectSectionTab, Visible: optionalReads.UpdateVisibleSlot, PlaylistListView: initialListView, PlaybackState: explore.CatalogPlayback, AnimateQueueAdd: animateQueueAdd);
         homeDisplay.SetContext(homeContext); homeDisplay.Observe(home.HomeSections);
         Bindings.Update(); if (IsLoaded) Attach(); Refresh();
     }

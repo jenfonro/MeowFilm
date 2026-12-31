@@ -50,7 +50,16 @@ internal sealed partial class MusicAudioFileCache
         private Exception? failure;
         internal double BufferedFraction
         {
-            get { lock (bytesGate) return published || bodyComplete ? 1 : length > 0 ? Math.Clamp((double)visiblePrefix / length, 0, 1) : 0; }
+            get
+            {
+                lock (bytesGate)
+                {
+                    if (published) return 1;
+                    if (workFinished) return 0;
+                    if (bodyComplete) return 0.99;
+                    return length > 0 ? Math.Clamp((double)visiblePrefix / length, 0, 0.99) : 0;
+                }
+            }
         }
         internal event Action? ProgressChanged;
         private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -125,7 +134,7 @@ internal sealed partial class MusicAudioFileCache
                 if (releaseRequested || detached || owner.closed) disposed = 1;
                 if (transferStarted && !bodyComplete && !SourceToken.IsCancellationRequested)
                     failure ??= new IOException(PlaybackError.HttpTruncated);
-                Available.TrySetResult(null); Ready.TrySetResult(null);
+                Available.TrySetResult(null);
             }
             Pulse();
             CleanupRetiredFile();

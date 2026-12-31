@@ -167,12 +167,16 @@ extension MusicBrowseViewController {
         guard let indexPath = collection.indexPathForItem(at: point),
               let page, let row = row(at: indexPath), case .track(let track) = row.item.content else { return nil }
         let request = page.actionPageID
+        let sourceCell = collection.cellForItem(at: indexPath)
         var items: [PageMenuItem] = [
             PageMenuItem(title: "下一首播放", icon: PageIcon.system(.textLineFirstArrowtriangleForward, pointSize: 16)) {
-                [weak self] in
-                guard self?.page?.actionPageID == request else { return }
-                self?.perform(operation: "下一首播放", kind: .queue) {
+                [weak self, weak sourceCell] in
+                guard let self, self.page?.actionPageID == request else { return }
+                self.perform(operation: "下一首播放", kind: .queue) { [weak self] in
                     try await self?.queue.insertNext([track])
+                }
+                if self.isPageVisible, let sourceCell {
+                    self.router?.animateAddToQueue(from: sourceCell)
                 }
             },
             PageMenuItem(title: "音源", icon: PageIcon.system(.sliderHorizontal3, pointSize: 16)) { [weak self] in
@@ -180,10 +184,13 @@ extension MusicBrowseViewController {
                 self?.showSources(track)
             },
             PageMenuItem(title: "添加到播放队列", icon: PageIcon.image(.append, size: PageIconMetrics.Size.menu)) {
-                [weak self] in
-                guard self?.page?.actionPageID == request else { return }
-                self?.perform(operation: "添加到播放队列", kind: .queue) {
+                [weak self, weak sourceCell] in
+                guard let self, self.page?.actionPageID == request else { return }
+                self.perform(operation: "添加到播放队列", kind: .queue) { [weak self] in
                     try await self?.queue.append([track])
+                }
+                if self.isPageVisible, let sourceCell {
+                    self.router?.animateAddToQueue(from: sourceCell)
                 }
             },
         ]

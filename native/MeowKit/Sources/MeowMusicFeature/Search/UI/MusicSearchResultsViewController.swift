@@ -78,6 +78,9 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     private var emptyStateLabels: [Kind: UILabel] = [:]
     private var emptyStateContainers: [Kind: UIView] = [:]
     private var emptyStateSpinners: [Kind: UIActivityIndicatorView] = [:]
+    private static let overviewSongSlots = 5
+    private static let songRowHeight: CGFloat = 72
+    private static let overviewSongFooterHeight: CGFloat = 64
     private struct FooterKey: Hashable { let kind: Kind; let section: Int }
     private var footerSpinnerViews: [FooterKey: (footer: UIView, spinner: UIActivityIndicatorView)] = [:]
     var kinds: [Kind] {
@@ -413,7 +416,9 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             page.columns = columns
             page.dataSource.applyIfNeeded(page.projection.update(sections: sections, id: \.id), animatingDifferences: false)
             for (key, entry) in footerSpinnerViews where key.kind == kind {
-                let loading = key.section == 0 ? results.songsLoading : results.playlistsLoading
+                let loading = key.section == 0
+                    ? (key.kind == .all ? isOverviewSongsPending() : results.songsLoading)
+                    : results.playlistsLoading
                 if !loading { entry.spinner.stopAnimating() }
             }
         }
@@ -531,7 +536,9 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             let songCell = cell as! MusicSearchSongCell
             let song = songRows[key]!.song
             configure(songCell, song: song)
-            songCell.setPageLongPressMenu { [weak self] _ in self?.songMenu(song) }
+            songCell.setPageLongPressMenu { [weak self, weak songCell] _ in
+                self?.songMenu(song, sourceView: songCell?.moreButton)
+            }
         case .playlists(let key):
             (cell as! MusicSearchPlaylistCell).configure(page.playlistRows[key]!, columns: page.columns,
                 displayVisible: isPageVisible && selected == kind, theme: theme, images: artworkImages,
@@ -546,13 +553,16 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         case .heading(let section):
             (cell as! MusicSearchSectionHeaderCell).configure(title: section == 0 ? "单曲" : "歌单",
                 showsPlay: section == 0 && !results.songs.isEmpty,
-                isPlaying: section == 0 && MusicPlaybackMatch.matchesSearchBatch(query: results.query, queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase), theme: theme, add: { [weak self] in
-                    guard let self else { return }
-                    self.perform {
+                isPlaying: section == 0 && MusicPlaybackMatch.matchesSearchBatch(query: results.query, queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase), theme: theme, add: { [weak self] sourceView in
+                    guard let self, !self.results.songs.isEmpty else { return }
+                    let task = self.perform {
                         let request = self.results.query
                         let songs = try await self.results.batchSongs()
                         guard self.results.isCurrentQuery(request), self.isPageVisible else { return }
                         try await self.queue.append(songs)
+                    }
+                    if task != nil {
+                        self.router?.animateAddToQueue(from: sourceView)
                     }
                 }) { [weak self] in self?.playAll() }
         case .status(let section): (cell as! MusicSearchStatusCell).setFooter(statusView(kind: kind, section: section))
@@ -571,10 +581,10 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             }, onFavorite: { [weak self] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
                 self.toggleFavorite(song)
-            }, onAppend: { [weak self] in
+            }, onAppend: { [weak self] sourceView in
                 guard let self, self.results.isCurrentQuery(request) else { return }
-                self.append(song)
-            }, menu: songMenu(song))
+                self.append(song, sourceView: sourceView)
+            }, menu: songMenu(song, sourceView: cell.moreButton))
     }
     func updateVisibleSongs() {
         for page in pages.values {
@@ -670,13 +680,16 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             try await self.library.toggleFavorite(track)
         }
     }
-    func append(_ song: MusicSearchSong) {
-        perform {
+    func append(_ song: MusicSearchSong, sourceView: UIView? = nil) {
+        let task = perform {
             let track = try await self.results.refreshTrack(song)
             try await self.queue.append([track])
         }
+        if task != nil, let sourceView {
+            router?.animateAddToQueue(from: sourceView)
+        }
     }
-    private func songMenu(_ song: MusicSearchSong) -> PageMenu {
+    private func songMenu(_ song: MusicSearchSong, sourceView: UIView? = nil) -> PageMenu {
         let request = results.query
         var items: [PageMenuItem] = [
             PageMenuItem(title: library.isFavorite(song.track) ? "取消收藏" : "收藏") { [weak self] in
@@ -689,16 +702,19 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         }) }
         if let album = song.track.neteaseAlbumCollection { items.append(PageMenuItem(title: "专辑") { [weak self] in self?.router?.showPublicCollection(album) }) }
         items += [
-            PageMenuItem(title: "下一首播放") { [weak self] in
+            PageMenuItem(title: "下一首播放") { [weak self, weak sourceView] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
-                self.perform {
+                let task = self.perform {
                     let track = try await self.results.refreshTrack(song)
                     try await self.queue.insertNext([track])
                 }
+                if task != nil, let sourceView {
+                    self.router?.animateAddToQueue(from: sourceView)
+                }
             },
-            PageMenuItem(title: "添加到播放队列") { [weak self] in
+            PageMenuItem(title: "添加到播放队列") { [weak self, weak sourceView] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
-                self.append(song)
+                self.append(song, sourceView: sourceView)
             },
             PageMenuItem(title: "音源") { [weak self] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
@@ -727,12 +743,15 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     }
 
     public func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        switch pages[Kind.music[tableView.tag]]?.dataSource.itemIdentifier(for: indexPath) {
-        case .song: return 72
+        let kind = Kind.music[tableView.tag]
+        switch pages[kind]?.dataSource.itemIdentifier(for: indexPath) {
+        case .song: return Self.songRowHeight
         case .heading: return 44
         case .status(let section):
-            if section == 0, Kind.music[tableView.tag] == .all, results.songsLoading { return 66 }
-            if section == 1, Kind.music[tableView.tag] == .all, results.playlistsLoading { return 176 }
+            if kind == .all, section == 0 {
+                return pages[kind]?.projection[.status(section)]?.footer?.reservedHeight ?? UITableView.automaticDimension
+            }
+            if section == 1, kind == .all, results.playlistsLoading { return 176 }
             return UITableView.automaticDimension
         case .playlists:
             let columns = playlistColumns(tableView)
@@ -807,7 +826,9 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
                 if !visible { cell.resetPressFeedback() }
             }
             for (key, entry) in footerSpinnerViews where key.kind == kind {
-                let loading = key.section == 0 ? results.songsLoading : results.playlistsLoading
+                let loading = key.section == 0
+                    ? (key.kind == .all ? isOverviewSongsPending() : results.songsLoading)
+                    : results.playlistsLoading
                 if active, loading { entry.spinner.startAnimating() } else { entry.spinner.stopAnimating() }
             }
             if let spinner = emptyStateSpinners[kind] {
@@ -892,18 +913,51 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         spinner.color = UIColor(theme.muted)
         footer.addSubview(spinner)
         spinner.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
+        var constraints = [
             spinner.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            footer.heightAnchor.constraint(equalToConstant: kind == .all ? (section == 0 ? 66 : 176) : 32),
-        ])
+        ]
+        if !(kind == .all && section == 0) {
+            constraints.append(footer.heightAnchor.constraint(equalToConstant: kind == .all ? 176 : 32))
+        }
+        NSLayoutConstraint.activate(constraints)
         if isPageVisible, selected == kind { spinner.startAnimating() }
         footerSpinnerViews[key] = (footer, spinner)
         return footer
     }
 
+    private func isOverviewSongsPending() -> Bool {
+        !results.songPlatformsEmpty && (
+            results.songsLoading || (!results.songsLoaded && results.songs.isEmpty && results.songFailures.isEmpty)
+        )
+    }
+
+    private func overviewSongsStatusHeight() -> CGFloat {
+        let remainingSlots = max(0, Self.overviewSongSlots - min(Self.overviewSongSlots, results.songs.count))
+        return CGFloat(remainingSlots) * Self.songRowHeight + Self.overviewSongFooterHeight
+    }
+
     func footerState(kind: Kind, section: Int) -> MusicSearchFooterState? {
         guard section == 0 ? kind != .playlists : kind != .songs else { return nil }
+        if kind == .all, section == 0 {
+            if results.songPlatformsEmpty {
+                return .init(message: "尚未启用搜索平台", label: nil, action: nil, showsSkeleton: false, query: results.query, reservedHeight: nil)
+            }
+            if isOverviewSongsPending() {
+                if results.songs.count > Self.overviewSongSlots {
+                    return .init(message: nil, label: "查看更多", action: .category, showsSkeleton: false, query: results.query, reservedHeight: Self.overviewSongFooterHeight)
+                }
+                return .init(message: nil, label: nil, action: nil, showsSkeleton: true, query: results.query, reservedHeight: overviewSongsStatusHeight())
+            }
+            if results.songs.count > Self.overviewSongSlots || (results.moreSongs && !results.songs.isEmpty) {
+                return .init(message: nil, label: "查看更多", action: .category, showsSkeleton: false, query: results.query, reservedHeight: Self.overviewSongFooterHeight)
+            }
+            if !results.songs.isEmpty {
+                return nil
+            }
+            let message = results.songFailures.first?.error.localizedDescription ?? "未找到歌曲"
+            return .init(message: message, label: nil, action: nil, showsSkeleton: false, query: results.query, reservedHeight: nil)
+        }
         let loading = section == 0 ? results.songsLoading : results.playlistsLoading
         let noPlatforms = section == 0 ? results.songPlatformsEmpty : results.playlistPlatformsEmpty
         let loaded = section == 0 ? results.songsLoaded : results.playlistsLoaded
@@ -920,7 +974,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             showsLoading = true
         } else if loaded && empty { message = section == 0 ? "未找到歌曲" : "未找到歌单" }
         guard message != nil || label != nil || showsLoading else { return nil }
-        return .init(message: message, label: label, action: action, showsSkeleton: showsLoading, query: results.query)
+        return .init(message: message, label: label, action: action, showsSkeleton: showsLoading, query: results.query, reservedHeight: nil)
     }
 }
 #endif

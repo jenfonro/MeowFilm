@@ -22,6 +22,7 @@ final class MusicPlaybackControlsView: UIView {
         }
     }
 
+    private static let queueReceiveAnimationKey = "music.queue.receive"
     var onPresent: ((MusicPlaybackDestination) -> Void)?
     var onMore: (() -> Void)?
     var onFMSettings: (() -> Void)?
@@ -147,6 +148,7 @@ final class MusicPlaybackControlsView: UIView {
             button.setImage(PageIcon.image(kind, size: PageIconMetrics.Size.list), for: .normal)
             button.accessibilityLabel = label
         }
+        compactQueue.setImage(PageIcon.image(.queue, size: 24), for: .normal)
         mode.accessibilityLabel = "播放模式"
         let prefix = layout == .full ? "music.player" : "music.miniPlayer"
         play.accessibilityIdentifier = layout == .full ? "\(prefix).play" : "\(prefix).card.play"
@@ -299,7 +301,8 @@ final class MusicPlaybackControlsView: UIView {
         for (button, kind, size) in [
             (previous, PageIcon.Kind.previous, layout == .full ? CGFloat(25) : 26),
             (nextButton, PageIcon.Kind.next, layout == .full ? CGFloat(25) : 26),
-            (queue, PageIcon.Kind.queue, layout == .full ? CGFloat(24) : 26)
+            (queue, PageIcon.Kind.queue, layout == .full ? CGFloat(24) : 26),
+            (compactQueue, PageIcon.Kind.queue, CGFloat(24))
         ] {
             button.setImage(PageIcon.image(kind, size: size), for: .normal)
         }
@@ -309,6 +312,43 @@ final class MusicPlaybackControlsView: UIView {
         setNeedsLayout()
     }
 
+    var activeQueueButton: UIButton? {
+        guard rendering, layout != .full else { return nil }
+        let button = layout == .compact ? compactQueue : queue
+        guard button.window != nil, !button.isHidden, button.alpha > 0.01,
+              button.bounds.width > 0, button.bounds.height > 0 else { return nil }
+        return button
+    }
+
+    func playQueueReceiveFeedback() {
+        guard let button = activeQueueButton else { return }
+        button.layer.removeAnimation(forKey: Self.queueReceiveAnimationKey)
+        if UIAccessibility.isReduceMotionEnabled {
+            let pulse = CAKeyframeAnimation(keyPath: "opacity")
+            pulse.values = [1.0, 0.45, 1.0]
+            pulse.keyTimes = [0.0, 0.5, 1.0]
+            pulse.duration = 0.22
+            pulse.isRemovedOnCompletion = true
+            pulse.fillMode = .removed
+            button.layer.add(pulse, forKey: Self.queueReceiveAnimationKey)
+            return
+        }
+        let keyTimes: [NSNumber] = [0.0, 0.22, 0.48, 0.72, 0.88, 1.0]
+        let scale = CAKeyframeAnimation(keyPath: "transform.scale")
+        scale.values = [1.0, 1.24, 0.90, 1.07, 0.98, 1.0]
+        scale.keyTimes = keyTimes
+        let rotation = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        rotation.values = [0.0, -0.14, 0.11, -0.05, 0.02, 0.0]
+        rotation.keyTimes = keyTimes
+        let group = CAAnimationGroup()
+        group.animations = [scale, rotation]
+        group.duration = 0.34
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        group.isRemovedOnCompletion = true
+        group.fillMode = .removed
+        button.layer.add(group, forKey: Self.queueReceiveAnimationKey)
+    }
+
     func setRendering(_ rendering: Bool) {
         guard self.rendering != rendering else { return }
         self.rendering = rendering
@@ -316,6 +356,8 @@ final class MusicPlaybackControlsView: UIView {
         if !rendering {
             cancelSeek()
             PagePopupMenu.dismissActive(animated: false)
+            compactQueue.layer.removeAnimation(forKey: Self.queueReceiveAnimationKey)
+            queue.layer.removeAnimation(forKey: Self.queueReceiveAnimationKey)
         }
         configureTitle()
         updateClock()
@@ -449,8 +491,11 @@ final class MusicPlaybackControlsView: UIView {
     private var isPlaybackLoading: Bool {
         let playback = presentation.playback
         if presentation.sourceSession.isResolving { return true }
-        return playback.wantsPlayback && (presentation.queue.isChangingQueue ||
-            playback.phase == .preparing || playback.phase == .buffering)
+        guard playback.wantsPlayback else { return false }
+        return playback.phase == .preparing
+            || playback.phase == .buffering
+            || playback.isNavigating
+            || (playback.phase == .idle && presentation.queue.isChangingQueue)
     }
 
     private func updatePlayback() {
