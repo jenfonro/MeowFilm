@@ -20,7 +20,7 @@ final class FilmDanmakuOverlayView: UIView {
         var count = 1
     }
     private struct Track {
-        let label: CATextLayer
+        let label: UILabel
         let start: Double
         let lane: Int
         let scrolling: Bool
@@ -31,13 +31,18 @@ final class FilmDanmakuOverlayView: UIView {
     private var nextIndex = 0
     private var lastTime: Double?
     private var tracks: [Track] = []
-    private var pool: [CATextLayer] = []
+    private var pool: [UILabel] = []
     private var clock: CADisplayLink?
     private let maskEngine = FilmDanmakuPersonMaskEngine()
     private var preferences = FilmDanmakuPreferences()
     private var basePosition = 0.0
     private var baseTime = 0.0
     private var lastSize = CGSize.zero
+    var contentInsets: UIEdgeInsets = .zero {
+        didSet {
+            if abs(oldValue.top - contentInsets.top) > 0.5 || abs(oldValue.bottom - contentInsets.bottom) > 0.5 { reset() }
+        }
+    }
 
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil { stop() }
@@ -100,8 +105,8 @@ final class FilmDanmakuOverlayView: UIView {
         lastTime = nil
     }
     private func recycle(_ track: Track) {
-        track.label.removeFromSuperlayer()
-        pool.append(track.label)
+        track.label.removeFromSuperview()
+        if pool.count < 64 { pool.append(track.label) }
     }
     private func load(_ identity: FilmPlayerControlIdentity, transport: FilmPlaybackTransport) {
         Task { [weak self] in
@@ -169,9 +174,12 @@ final class FilmDanmakuOverlayView: UIView {
         }
         lastTime = time
         let p = preferences
-        let font = UIFont.systemFont(ofSize: 19 * CGFloat(p.fontScale) / 100)
+        let font = UIFont.systemFont(ofSize: 19 * CGFloat(p.fontScale) / 100, weight: .regular)
         let height = ceil(font.lineHeight) + 6
-        let lanes = max(1, Int(bounds.height * CGFloat(p.displayArea) / 100 / height))
+        let effectiveTop = max(0, contentInsets.top)
+        let effectiveBottom = max(effectiveTop + height, bounds.height - max(0, contentInsets.bottom))
+        let effectiveHeight = max(height, effectiveBottom - effectiveTop)
+        let lanes = max(1, Int(effectiveHeight * CGFloat(p.displayArea) / 100 / height))
         for i in tracks.indices.reversed() where time - tracks[i].start >= 6 {
             recycle(tracks.remove(at: i))
         }
@@ -188,22 +196,24 @@ final class FilmDanmakuOverlayView: UIView {
             }) else { continue }
             let lane = bottom ? lanes - offset - 1 : offset
             let text = message.text + (!p.blockRepeatCount && message.count > 1 ? " ×\(message.count)" : "")
-            let label = pool.popLast() ?? CATextLayer()
-            label.contentsScale = traitCollection.displayScale
-            let c = message.color
-            let color = UIColor(red: CGFloat((c >> 16) & 255)/255, green: CGFloat((c >> 8) & 255)/255,
-                                blue: CGFloat(c & 255)/255, alpha: 1)
-            let string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color,
-                .strokeColor: UIColor.black, .strokeWidth: -2])
-            label.string = string
-            label.bounds.size = CGSize(width: ceil(string.size().width) + 4, height: height)
-            layer.addSublayer(label)
+            let label = pool.popLast() ?? UILabel()
+            label.font = font
+            let color = UIColor(red: CGFloat((message.color >> 16) & 255)/255, green: CGFloat((message.color >> 8) & 255)/255,
+                                blue: CGFloat(message.color & 255)/255, alpha: 1)
+            let shadow = NSShadow()
+            shadow.shadowColor = UIColor.black.withAlphaComponent(0.80)
+            shadow.shadowOffset = CGSize(width: 0, height: 1)
+            shadow.shadowBlurRadius = 2
+            label.attributedText = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .shadow: shadow])
+            label.sizeToFit()
+            label.frame.size.height = height
+            addSubview(label)
             tracks.append(Track(label: label, start: message.start, lane: lane, scrolling: scrolling))
         }
         for track in tracks {
             let width = track.label.bounds.width
             let x = track.scrolling ? bounds.width - (bounds.width + width) * CGFloat((time - track.start) / 6) : (bounds.width - width) / 2
-            track.label.frame.origin = CGPoint(x: x, y: CGFloat(track.lane) * height)
+            track.label.frame.origin = CGPoint(x: x, y: effectiveTop + CGFloat(track.lane) * height)
         }
     }
 }
