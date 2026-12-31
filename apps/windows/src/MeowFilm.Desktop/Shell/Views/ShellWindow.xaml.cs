@@ -123,6 +123,7 @@ public sealed partial class ShellWindow : DesktopWindow
         NoticeOutlet.SetReceiver(Root, notice =>
             Notices.Show(notice.Identity, notice.Message, notice.Persistent, notice.Level));
         NoticeOutlet.SetClearReceiver(Root, identity => Notices.Clear(identity));
+        DesktopVisual.SetOverlayCanvas(Root, TransientOverlay);
         SystemAppearance.Changed += OnSystemAppearanceChanged;
         _modules.SubscribeModules();
         _sidebar.Initialize(pages);
@@ -479,6 +480,8 @@ public sealed partial class ShellWindow : DesktopWindow
     protected override void OnClosed(EventArgs e)
     {
         DesktopTheme.SetIsHighContrast(Root, false);
+        DesktopVisual.SetOverlayCanvas(Root, null);
+        TransientOverlay.Children.Clear();
         _isClosed = true; _isClosing = true;
         _search.CloseHistory();
         QueueSurface.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, _queueVisibilityToken);

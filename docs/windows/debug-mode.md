@@ -48,7 +48,7 @@ Windows 支持 `GET /debug/v1/ui/tree?window=<name>` 检查主窗口以及桌面
 - **与 Node 侧 `/v1/debug/*` 的协同与降级**：Windows 原生宿主在握手 JSON 中透传完整 `debug` 配置并在 RPC/SSE 请求附带 `X-Meow-Debug-Op` / `X-Meow-Debug-Trace`。当连接的 Node 运行时尚未注册 `/v1/debug/*` 路由时，`/debug/v1/diag/summary`、`/debug/v1/diag/threads`、`/debug/v1/diag/gc`、`/debug/v1/config` 自动保留完整原生数据并将 `node` 段标为 `available: false`；`/debug/v1/diag/node/heapsnapshot` 与 `/debug/v1/diag/node/cpu-profile` 返回 `503 RUNTIME_UNAVAILABLE`。
 
 
-音乐搜索的「综合」与「单曲」页在 `content.sectionActions` 中公开单曲标题行的「添加到播放列表」按钮。通过 `section.action.invoke`（`sectionId=search-songs`、`id=append`）调用同一追加动作，返回本次请求的已加载歌曲数 `requested`、操作后队列总数 `queueCount`、不同歌曲数 `distinctSongCount` 和当前条目 `currentEntryId`。
+音乐搜索的「综合」与「单曲」页在 `content.sectionActions` 中公开单曲标题行的「添加到播放列表」按钮，单曲行在 `actions` 中同时公开 `append` 动作。`list.item.invoke`（`verb="append"`）与 `section.action.invoke`（`sectionId=search-songs`、`id=append`）均复用 `MusicSearchResultsView` 的真实追加交互通路（含队列添加视觉反馈），其中批量追加返回本次请求的已加载歌曲数 `requested`、操作后队列总数 `queueCount`、不同歌曲数 `distinctSongCount` 和当前条目 `currentEntryId`。
 
 搜索结果 Debug 与页面共用 `CatalogCard` 呈现和 `NovelSearchConsumer` 实际会话；RawList 动作只调用页面的同一项模式动作一次。
 

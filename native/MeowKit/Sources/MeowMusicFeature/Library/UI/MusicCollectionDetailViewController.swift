@@ -126,7 +126,8 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
             guard let self,
                   let indexPath = self.table.indexPathForRow(at: point),
                   let row = self.row(at: indexPath) else { return nil }
-            return self.trackMenu(row)
+            let sourceView = (self.table.cellForRow(at: indexPath) as? MusicCollectionTrackCell)?.moreButton
+            return self.trackMenu(row, sourceView: sourceView)
         }
         table.register(MusicCollectionTrackCell.self, forCellReuseIdentifier: MusicCollectionTrackCell.reuseIdentifier)
         dataSource = UITableViewDiffableDataSource(tableView: table) { [weak self] view, path, id in
@@ -542,10 +543,15 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
             isFavorite: model.library.isFavorite(track),
             favoriteEnabled: enabled && !model.library.isChangingLibrary, actionsEnabled: enabled,
             theme: theme, images: model.artworkImages, actionRevision: rowActionsRevision,
-            menu: trackMenu(row), row: row,
+            menu: trackMenu(row, sourceView: cell.moreButton), row: row,
             onPlay: { [weak self] in self?.play(row) },
             onFavorite: { [weak self] in self?.performTrack(row) { [weak self] in try await self?.model.library.toggleFavorite(track) } },
-            onAppend: { [weak self] in self?.performTrack(row) { [weak self] in try await self?.model.queue.append([track]) } })
+            onAppend: { [weak self] sourceView in
+                guard let self else { return }
+                if self.performTrack(row, { [weak self] in try await self?.model.queue.append([track]) }) {
+                    self.router?.animateAddToQueue(from: sourceView)
+                }
+            })
     }
 
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {

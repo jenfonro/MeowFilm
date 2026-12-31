@@ -5,6 +5,7 @@ public enum MusicPlaybackDestination: Equatable, Sendable {
 #if os(iOS)
 import MeowContracts
 import MeowMusicPlatform
+import UIKit
 
 /// Typed UI actions supplied by product composition. There is no navigation
 /// singleton, second product stack, event bus or reverse access to App internals.
@@ -18,5 +19,6 @@ public protocol MusicUIRouting: AnyObject {
     func showLocalCollection(_ collection: MusicCollection)
     func showPlayer(_ destination: MusicPlaybackDestination)
     func selectChannel(_ channel: MusicPublicBrowseChannel)
+    func animateAddToQueue(from sourceView: UIView)
 }
 #endif

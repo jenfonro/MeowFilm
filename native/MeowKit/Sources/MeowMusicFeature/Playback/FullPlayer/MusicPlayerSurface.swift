@@ -43,6 +43,20 @@ public final class MusicPlayerSurface: UIView, UIGestureRecognizerDelegate, Page
     private var foreground = false
     private var outsideInteraction: MusicDockInteractionObserver?
     public var moreAnchor: UIView { controls.moreAnchor }
+    public var queueFeedbackTargetView: UIView? {
+        guard window != nil, foreground, !isHidden, alpha > 0.01, !presentation.isFullPlayerPresented else {
+            return nil
+        }
+        return controls.activeQueueButton
+    }
+    public var queueFeedbackIconColor: UIColor {
+        UIColor(presentation.controlTheme(dark: traitCollection.userInterfaceStyle == .dark).muted)
+    }
+
+    public func playQueueReceiveFeedback() {
+        guard queueFeedbackTargetView != nil else { return }
+        controls.playQueueReceiveFeedback()
+    }
 
     public init(presentation: MusicPlayerPresentationController) {
         self.presentation = presentation

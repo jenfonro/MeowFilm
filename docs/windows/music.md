@@ -19,7 +19,7 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 | `MusicLyricCoordinator` | 歌词需求、时间轴及多消费者呈现 |
 | `MusicRecommendationCoordinator` | 当前推荐会话、批次、候选与反馈证明 |
 
-服务直接使用数据库异步快照和串行写事务，不建立全局曲库门锁。`MusicPresentation` 懒建页面、设置、底栏、详情和队列，借用 App 唯一 `ArtworkService`。`MusicView` 直接承载当前内容页面与 `BodyPages` 导航；搜索结果常驻独立 `MusicSearchResultsView`。`MusicPlayerView` 在底栏与完整播放器表面之间复用，高频位置由 `MusicPlaybackClock` 发布，低频元信息独立通知。
+服务直接使用数据库异步快照和串行写事务，不建立全局曲库门锁。`MusicPresentation` 懒建页面、设置、底栏、详情、队列与瞬态飞入动效协调器 `MusicQueueFlyAnimator`，借用 App 唯一 `ArtworkService`。`MusicView` 直接承载当前内容页面与 `BodyPages` 导航；搜索结果常驻独立 `MusicSearchResultsView`。`MusicPlayerView` 在底栏与完整播放器表面之间复用，高频位置由 `MusicPlaybackClock` 发布，低频元信息独立通知；底栏模式下对外暴露可见队列按钮作为入队视觉反馈落点并承载到达弹性反馈，完整播放器详情态下屏蔽该反馈。`MusicCapability` 通过 `AnimateQueueAdd` 将飞入动效回调显式注入歌曲行、批量添加、发现页与卡片上下文菜单等有效入队入口，在壳层中性覆盖层 `TransientOverlay` 中绘制弧线轨迹，遵守系统动画开关与高对比度设置，并在源／目标不可见、进入全屏详情态、卸载或模块关闭时即时清理。
 
 ## 平台目录、频道与个人内容
 
@@ -40,7 +40,7 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 ## 首页展示快照
 
-频道页面整体随内容滚动，不固定页头或频道导航；VIP 三卡 `VipCards` 使用 `MaxWidth="1490"`。搜索「综合」空加载时分别呈现两个居中单行进度区，行高 68 DIP、内边距 180 DIP；加载结束前不显示空结果文字。`PlaylistsList` 左对齐。歌曲行采用 `SelectionMode="None"` 的 `SharedSongRow`。暂停播放按钮与同组播放控制保持相同宽度。歌单详情标题提供铅笔编辑和垃圾桶删除图标，管理入口在侧栏项目右键菜单，不在页头右上角重复放置动作。当前歌词行使用强调色高亮。
+频道页面整体随内容滚动，不固定页头或频道导航；VIP 三卡 `VipCards` 使用 `MaxWidth="1490"`。搜索「综合」加载期间单曲区按当前可用宽度的列数（双列 214 DIP、单列 362 DIP）固定预留 5 首满排占位与网格最小高度，栏头通过固定最小高度宿主包裹圆形「添加到播放列表」图标按钮（空态下隐藏并禁用）以对齐「查看更多」按钮高度，加载完成后释放最小高度；歌单区空加载维持 180 DIP 居中进度，加载结束前不显示空结果文字。`PlaylistsList` 左对齐。歌曲行采用 `SelectionMode="None"` 的 `SharedSongRow`。暂停播放按钮与同组播放控制保持相同宽度。歌单详情标题提供铅笔编辑和垃圾桶删除图标，管理入口在侧栏项目右键菜单，不在页头右上角重复放置动作。当前歌词行使用强调色高亮。
 
 `MusicHomeSnapshotStore` 在缓存库维护唯一 `music.home.v1` 展示快照，覆盖最近成功的 `wy` 或 `kg` 首页，不按账号另建仓库。持久关系为 `windows_music_home_state`、`windows_music_home_pages`、`windows_music_home_locators`、`windows_music_home_actions`、`windows_music_home_action_items`、`windows_music_home_sections`、`windows_music_home_tabs`、`windows_music_home_cards` 和 `windows_music_home_card_previews`。
 
@@ -60,7 +60,7 @@ Windows 音乐由 WinUI 3 页面、原生领域服务和独立音频核心组成
 
 搜索历史统一由壳层 `IDesktopSearchHistory`／`AppSearchHistory` 持有，三域共用表 `windows_app_search_history`，关键词去重置顶、不按数量截断；音乐发现页复用全局历史且不提供清空或取消操作，音乐设置页不保留独立的「清空搜索历史」按钮。布局、控件重绑及歌单卡重排不启动搜索，滚动只在明确分页需求时调用 `NextAsync`。
 
-搜索结果由 `MusicSearchResultsView` 呈现。单曲／歌单滚动视口占满内容宽度，滚动条贴右边缘，内部边距维持 1490 DIP 内容宽度；增量结果与分页回执不恢复滚动位置，仅首次挂载、切换标签或关键词变化时恢复对应偏移。歌单网格按可用宽度计算列数、间距与行高，末列不折行。空结果加载态在歌曲、歌单与综合三个标签下统一显示唯一居中 `ProgressRing`，综合空加载时折叠空栏目标题，空态文字只在加载结束后出现；分页中仅在底部显示「加载中」，不以按钮触发分页。单曲列表移除默认选中底纹，歌曲操作列图标常态可见；右键菜单开启期间目标行持续保持高亮，其余行仍独立响应鼠标悬停高亮；在播行以强调色标题与三竖条动态音柱标识，暂停时音柱静止，双击当前在播行切换暂停／继续。搜索、目录卡片、歌单详情行与音源选择的右键菜单均以实际指针坐标作为 `FlyoutShowOptions.Position` 唤出。
+搜索结果由 `MusicSearchResultsView` 呈现。单曲／歌单滚动视口占满内容宽度，滚动条贴右边缘，内部边距维持 1490 DIP 内容宽度；增量结果与分页回执不恢复滚动位置，仅首次挂载、切换标签或关键词变化时恢复对应偏移。「综合」单曲区与「单曲」页栏头「添加到播放列表」按钮统一复用单曲行同款圆形 `MeowFilm.GhostButton` 与 `DesktopIcon Kind="Add"` 样式。歌单网格按可用宽度计算列数、间距与行高，末列不折行。空结果加载态在歌曲、歌单与综合三个标签下统一显示唯一居中 `ProgressRing`，综合空加载时折叠空栏目标题，空态文字只在加载结束后出现；分页中仅在底部显示「加载中」，不以按钮触发分页。单曲列表移除默认选中底纹，歌曲操作列图标常态可见；右键菜单开启期间目标行持续保持高亮，其余行仍独立响应鼠标悬停高亮；在播行以强调色标题与三竖条动态音柱标识，暂停时音柱静止，双击当前在播行切换暂停／继续。搜索、目录卡片、歌单详情行与音源选择的右键菜单均以实际指针坐标作为 `FlyoutShowOptions.Position` 唤出。
 
 ## 曲库、歌单与歌曲持久化
 

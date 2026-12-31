@@ -20,6 +20,7 @@ public partial class MusicSearchResultsView : UserControl
     public MusicSearchController Search { get; }
     private readonly MusicLibraryController library;
     private readonly MusicPlaybackCoordinator playback;
+    private readonly Action<FrameworkElement>? animateQueueAdd;
     private readonly MusicCatalogSectionDisplayCollection overview = new(), playlists = new();
     private readonly MusicCatalogContext context;
     private bool loadingMore;
@@ -36,12 +37,13 @@ public partial class MusicSearchResultsView : UserControl
     private readonly Dictionary<ListViewItem, string> realizedSongKeys = new();
     private Brush? rowHoverBrush, rowTextBrush, rowAccentBrush;
     private IDisposable? rowThemeObserver;
-    internal MusicSearchResultsView(MusicSearchController search, MusicLibraryController library, MusicPlaybackCoordinator playback)
+    internal MusicSearchResultsView(MusicSearchController search, MusicLibraryController library, MusicPlaybackCoordinator playback,
+        Action<FrameworkElement>? animateQueueAdd = null)
     {
-        Search = search; this.library = library; this.playback = playback;
+        Search = search; this.library = library; this.playback = playback; this.animateQueueAdd = animateQueueAdd;
         context = new(library, search.OpenCardAsync, search.PlayCardAsync, search.AppendCardAsync,
             search.ReportUiError, _ => { }, More: section => search.OpenSearchTabAsync(section.Id == "search-playlists" ? "playlists" : "songs"),
-            AppendSongs: search.AppendLoadedSongsAsync, PlaybackState: search.CatalogPlayback);
+            AppendSongs: search.AppendLoadedSongsAsync, PlaybackState: search.CatalogPlayback, AnimateQueueAdd: animateQueueAdd);
         InitializeComponent();
         overview.SetContext(context); overview.Observe(search.OverviewSections); OverviewItems.ItemsSource = overview.Items;
         playlists.SetContext(context); playlists.Observe(search.PlaylistSections);
@@ -196,9 +198,50 @@ public partial class MusicSearchResultsView : UserControl
     { bool favorited = library.IsSongFavorited(song); if (item.IsLoaded && ReferenceEquals(item.Content, song) && fav.IsFavorited != favorited) { fav.IsFavorited = favorited; AutomationProperties.SetName(fav, favorited ? "取消收藏" : "收藏"); } }
     private void Favorite_Click(object sender, RoutedEventArgs args)
     { if (sender is FrameworkElement { Tag: SongRow song } host) Run(async () => { await library.ToggleSongFavoriteAsync(song); if (FindRow(host) is { } item && ReferenceEquals(item.Content, song)) UpdateFavorite(item, song, (FavoriteButton)host); }); }
-    private void AppendSongs_Click(object sender, RoutedEventArgs args) => Run(Search.AppendLoadedSongsAsync);
+    internal Task InvokeAppendSongAsync(SongRow song)
+    {
+        FrameworkElement? source = null;
+        if (!string.IsNullOrEmpty(song.SelectionKey) && realizedSongKeyItems.TryGetValue(song.SelectionKey, out var item) && item.IsLoaded)
+            source = (item.ContentTemplateRoot as FrameworkElement)?.FindName("SongNextButton") as FrameworkElement ?? item;
+        else if (SongsList.ContainerFromItem(song) is ListViewItem container && container.IsLoaded)
+            source = (container.ContentTemplateRoot as FrameworkElement)?.FindName("SongNextButton") as FrameworkElement ?? container;
+        if (source is not null) animateQueueAdd?.Invoke(source);
+        return Search.AppendSongAsync(song);
+    }
+    internal Task InvokeAppendLoadedSongsAsync()
+    {
+        if (Search.SearchSongsSource.Count == 0) return Task.CompletedTask;
+        FrameworkElement? source = Search.IsSearchSongs ? AppendSongsButton : FindOverviewAppendButton();
+        if (source is not null) animateQueueAdd?.Invoke(source);
+        return Search.AppendLoadedSongsAsync();
+    }
+    private FrameworkElement? FindOverviewAppendButton()
+    {
+        for (int index = 0; index < OverviewItems.Items.Count; index++)
+        {
+            var container = OverviewItems.ContainerFromIndex(index);
+            var sectionView = container as MusicCatalogSectionView;
+            if (container is ContentPresenter presenter && VisualTreeHelper.GetChildrenCount(presenter) > 0)
+                sectionView = VisualTreeHelper.GetChild(presenter, 0) as MusicCatalogSectionView;
+            if (sectionView?.BoundSection?.Id == "search-songs")
+                return sectionView.AppendButton;
+        }
+        return null;
+    }
+    private void AppendSongs_Click(object sender, RoutedEventArgs args)
+    {
+        if (Search.SearchSongsSource.Count == 0) return;
+        animateQueueAdd?.Invoke(sender as FrameworkElement ?? AppendSongsButton);
+        Run(Search.AppendLoadedSongsAsync);
+    }
     private void NextInQueue_Click(object sender, RoutedEventArgs args)
-    { if (sender is FrameworkElement { Tag: SongRow song }) Run(() => Search.AppendSongAsync(song)); }
+    {
+        if (sender is FrameworkElement { Tag: SongRow song } host)
+        {
+            animateQueueAdd?.Invoke(host);
+            Run(() => Search.AppendSongAsync(song));
+        }
+    }
     private void SongMore_Click(object sender, RoutedEventArgs args)
     { if (sender is FrameworkElement { Tag: SongRow song } host) OpenSongMenu(host, song); }
     private void OpenSongMenu(FrameworkElement host, SongRow song, Point? position = null)
@@ -208,7 +251,9 @@ public partial class MusicSearchResultsView : UserControl
         MenuFlyout activeMenu = menu;
         activeMenu.Closed += (_, _) => { if (!ReferenceEquals(menu, activeMenu)) return; menu = null; menuFavoriteItem = null; menuFavoriteSong = null; var previous = menuSongItem; menuSongItem = null; if (previous is { IsLoaded: true }) UpdateSongRowHighlight(previous); };
         menuFavoriteSong = song;
-        menuFavoriteItem = MusicContentMenus.PopulateSongMenu(menu, library, song, () => Search.PlaySongAsync(song), () => Search.AppendSongAsync(song), () => IsLoaded && ReferenceEquals(host.DataContext, song), similar: () => library.PlaySimilarSongsAsync(song), album: () => library.OpenSongAlbumAsync(song));
+        menuFavoriteItem = MusicContentMenus.PopulateSongMenu(menu, library, song, () => Search.PlaySongAsync(song),
+            () => { animateQueueAdd?.Invoke(host); return Search.AppendSongAsync(song); },
+            () => IsLoaded && ReferenceEquals(host.DataContext, song), similar: () => library.PlaySimilarSongsAsync(song), album: () => library.OpenSongAlbumAsync(song));
         MusicContentMenus.ApplyStyles(host, menu);
         if (position is { } point) menu.ShowAt(host, new FlyoutShowOptions { Position = point });
         else menu.ShowAt(host);
