@@ -110,6 +110,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     public MusicDiscoveryController Discovery { get; }
     public MusicSearchController Search { get; }
     internal MusicPresentation Presentation { get; }
+    internal Action<FrameworkElement> AnimateQueueAdd => Presentation.QueueFly.AnimateFrom;
     internal ArtworkService ArtworkLoader { get; }
     internal NativeAudioPlayback PlaybackDevice { get; }
     internal DesktopLyricsController DesktopLyrics => desktopLyrics;
@@ -319,6 +320,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     private async Task PrepareCoreAsync()
     {
         stopping = true; DeactivateContent();
+        Presentation.Dispose();
         CatalogPlayback.Dispose();
         Settings.Dispose();
         Application.AccountSessionChanged -= AccountChanged; Application.Scripts.SourcesChanged -= ScriptChanged;
@@ -337,7 +339,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     public Task AbortAsync() => disposal ??= DisposeCoreAsync();
     public ValueTask DisposeAsync() => new(AbortAsync());
     private Task DisposeCoreAsync() => MusicErrors.ReleaseAllAsync(PrepareShutdownAsync,
-        () => { cacheRegistration?.Dispose(); Queue.Dispose(); return Task.CompletedTask; },
+        () => { Presentation.Dispose(); cacheRegistration?.Dispose(); Queue.Dispose(); return Task.CompletedTask; },
         () => recommendations.DisposeAsync().AsTask(), () => audioFiles.DisposeAsync().AsTask(),
         () => homeSnapshots.DisposeAsync().AsTask(), () => Application.DisposeAsync().AsTask());
 }

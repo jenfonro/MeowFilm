@@ -108,7 +108,7 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
             duration = song.Duration,
             selected = ReferenceEquals(song, page.Music.Search.SearchSelectedSong),
             state = "song",
-            actions = new[] { "play", "select", "favorite" }
+            actions = new[] { "play", "append", "select", "favorite" }
         }).ToArray();
         object[] sectionActions = HasSongHeader
             ? [new { sectionId = "search-songs", id = "append", label = "添加到播放列表", enabled = page.Music.Search.SearchSongsSource.Count > 0 }]
@@ -182,6 +182,13 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
                 search.SearchSelectedSong = musicSong;
                 string musicVerb = DebugParams.GetString(parameters, "verb") ?? "play";
                 if (musicVerb == "favorite") await page.Music.Library.FavoriteSongAsync(musicSong);
+                else if (musicVerb == "append")
+                {
+                    if (page.View is SearchResultsView { MusicResultsView: { } musicResults })
+                        await musicResults.InvokeAppendSongAsync(musicSong);
+                    else
+                        await search.AppendSongAsync(musicSong);
+                }
                 else if (musicVerb != "select") await search.PlaySongAsync(musicSong);
                 return new { invoked = true, id = musicSong.Id };
             }
@@ -193,7 +200,10 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
                 if (!HasSongHeader || page.Music.Search.SearchSongsSource.Count == 0)
                     throw DebugApiException.InvalidState("No loaded songs on the current search tab.");
                 int requested = page.Music.Search.SearchSongsSource.Count;
-                await page.Music.Search.AppendLoadedSongsAsync();
+                if (page.View is SearchResultsView { MusicResultsView: { } musicResults })
+                    await musicResults.InvokeAppendLoadedSongsAsync();
+                else
+                    await page.Music.Search.AppendLoadedSongsAsync();
                 var queue = await page.Music.Application.Queue.ReadQueueAsync();
                 return new { invoked = true, requested, queueCount = queue.Entries.Length,
                     distinctSongCount = queue.Entries.Select(entry => entry.SongId).Distinct().Count(), currentEntryId = queue.CurrentId };

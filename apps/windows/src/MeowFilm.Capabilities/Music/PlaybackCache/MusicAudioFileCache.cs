@@ -89,6 +89,8 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         internal AudioFileInfoRecord Info { get; } = info;
     }
 
+    internal readonly record struct PlaybackConfirmation(long ConfirmedAt, AudioStreamInfo Stream, double DurationSeconds);
+
     internal sealed partial class PreparedFile : IDisposable
     {
         internal readonly string Scope, Song, Signature, ResourceKey;
@@ -115,8 +117,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         internal void AcceptReceipt(AudioFileInfoRecord value) => VerifiedReceipt = value;
         internal readonly CancellationTokenSource Cancellation;
         internal readonly CancellationToken SourceToken;
-        internal readonly TaskCompletionSource<string?> Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal readonly TaskCompletionSource<long?> Played = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource<PlaybackConfirmation?> Played = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Task Work => Completion.Task;
         private int disposed;
@@ -135,11 +136,11 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             }
         }
 
-        internal async Task<long?> WaitForPlaybackConfirmationAsync(CancellationToken token)
+        internal async Task<PlaybackConfirmation?> WaitForPlaybackConfirmationAsync(CancellationToken token)
         {
             while (true)
             {
-                Task<long?> played;
+                Task<PlaybackConfirmation?> played;
                 Task? release = null;
                 lock (bytesGate)
                 {
@@ -159,9 +160,13 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             }
         }
 
-        internal void ConfirmPlayed(long timestamp)
+        internal void ConfirmPlayed(long timestamp, AudioStreamInfo? stream, double durationSeconds)
         {
-            lock (bytesGate) Played.TrySetResult(timestamp);
+            if (timestamp <= 0 || stream is not { } s || string.IsNullOrEmpty(s.Codec) ||
+                s.SampleRate <= 0 || s.Channels <= 0 ||
+                !double.IsFinite(durationSeconds) || durationSeconds <= 0)
+                return;
+            lock (bytesGate) Played.TrySetResult(new PlaybackConfirmation(timestamp, s, durationSeconds));
         }
 
         internal void CancelPlaybackConfirmation()
@@ -500,8 +505,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             var candidates = pending
                 .Select(item => (Item: item, Info: item.VerifiedReceipt ?? item.Receipt.Info))
                 .Select(x => (x.Item, x.Info, Quality: EffectiveQuality(x.Info)))
-                .Where(x => MusicQualityPolicy.Enabled(x.Quality, policy))
-                .OrderBy(x => MusicQualityPolicy.Priority(x.Quality, policy))
+                .OrderBy(x => MusicQualityPolicy.CachePriority(x.Quality, policy))
                 .ToArray();
             foreach (var candidate in candidates)
             {
@@ -544,8 +548,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             var rows = await database.ReadSnapshotAsync(db => AudioFileCacheStore.ReadBySong(db, song), token).ConfigureAwait(false);
             foreach (var candidate in rows
                          .Select(row => (Row: row, Quality: EffectiveQuality(row.Info)))
-                         .Where(x => MusicQualityPolicy.Enabled(x.Quality, policy))
-                         .OrderBy(x => MusicQualityPolicy.Priority(x.Quality, policy))
+                         .OrderBy(x => MusicQualityPolicy.CachePriority(x.Quality, policy))
                          .ThenByDescending(x => x.Row.ConfirmedAt))
             {
                 var row = candidate.Row;
@@ -570,9 +573,8 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             foreach (var entry in entries.Values
                          .Where(entry => Accepted(entry, entry.Signature, now) &&
                              entry.Info.QualityVerified == true &&
-                             entry.Info.ActualQuality is { Length: > 0 } actual &&
-                             MusicQualityPolicy.Enabled(actual, policy))
-                         .OrderBy(entry => MusicQualityPolicy.Priority(entry.Info.ActualQuality!, policy))
+                             entry.Info.ActualQuality is { Length: > 0 })
+                         .OrderBy(entry => MusicQualityPolicy.CachePriority(entry.Info.ActualQuality!, policy))
                          .ThenByDescending(entry => entry.ConfirmedAt))
             {
                 token.ThrowIfCancellationRequested();
@@ -763,27 +765,23 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             prepared.CompleteBody(size);
 
             if (!full || partPath is null || fileId is null || partFileName is null) return;
-            deadline.CancelAfter(TimeSpan.FromSeconds(120));
             if ((prepared.Speculative && !isCurrent()) || prepared.Detached) return;
 
             if (!prepared.IsComplete) throw new PlaybackException(PlaybackError.HttpTruncated);
             long length = prepared.TotalLength;
-            var probe = await NativeAudioCacheProbe.ValidateAsync(partPath,
-                info.Duration is > 0 && double.IsFinite(info.Duration.Value) ? info.Duration.Value : 0, ct).ConfigureAwait(false);
-            double duration = probe.DurationSeconds;
-            if (!double.IsFinite(duration) || duration <= 0) return;
-
-            var storedInfo = SafeInfo(MeowFilm.Capabilities.MusicAudioQualityClassifier.ApplyMeasured(info with { Duration = duration, Size = length }, probe.Stream, length, duration, "decoded_file"));
-            prepared.AcceptReceipt(storedInfo);
-            prepared.Ready.TrySetResult(partPath);
-            if (prepared.Detached) return;
 
             deadline.CancelAfter(prepared.Speculative ? TimeSpan.FromSeconds(120) : Timeout.InfiniteTimeSpan);
-            var playedAt = await prepared.WaitForPlaybackConfirmationAsync(ct).ConfigureAwait(false);
-            if (playedAt is null || playedAt <= 0) return;
-            confirmed = playedAt.Value;
+            var confirmation = await prepared.WaitForPlaybackConfirmationAsync(ct).ConfigureAwait(false);
+            if (confirmation is not { ConfirmedAt: > 0 } played) return;
+            confirmed = played.ConfirmedAt;
+            double duration = played.DurationSeconds;
+            if (!double.IsFinite(duration) || duration <= 0) return;
             ct.ThrowIfCancellationRequested();
             if ((prepared.Speculative && !isCurrent()) || prepared.Detached) return;
+
+            var storedInfo = SafeInfo(MeowFilm.Capabilities.MusicAudioQualityClassifier.ApplyMeasured(
+                info with { Duration = duration, Size = length }, played.Stream, length, duration, "decoded_stream"));
+            prepared.AcceptReceipt(storedInfo);
 
 
             {

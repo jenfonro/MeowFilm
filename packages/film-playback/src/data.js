@@ -1,7 +1,9 @@
 import { describeDanmaku } from './danmaku.js';
 import { randomUUID } from 'node:crypto';
+import { isRawJSON } from '@meowfilm/runtime-bridge/json';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { normalizeTitleKey as sharedNormalizeTitleKey } from '@meowfilm/film-rules/text';
+import { expandDetailNavigation } from './detail-navigation.js';
 import { normalizeDetail } from './recognition.js';
 import { createRecognitionRules } from './rules.js';
 import { createMetadataCache } from './metadata-cache.js';
@@ -56,18 +58,85 @@ function scopeOf(source) {
       sourceEngine: source.engine, sourceInstallationId: source.installationId, sourceGeneration: source.generation,
     }) };
 }
-function searchPage(raw, page) {
-  const rows = Array.isArray(raw.list) ? raw.list : Array.isArray(raw.items) ? raw.items : null;
-  requireValue(rows, 'UPSTREAM_FORMAT');
-  const items = rows.filter(object);
-  requireValue(!rows.length || items.length, 'UPSTREAM_FORMAT');
-  const pageCount = [raw.pagecount, raw.pageCount]
-    .filter(value => typeof value === 'number' || typeof value === 'string')
-    .map(Number).find(value => Number.isSafeInteger(value) && value > 0);
+function parsePositiveInt(...values) {
+  for (const raw of values) {
+    if (raw === undefined || raw === null || raw === '') continue;
+    const textValue = isRawJSON(raw) ? raw.rawJSON.trim()
+      : typeof raw === 'string' ? raw.trim()
+      : typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : '';
+    if (!/^[1-9]\d*$/.test(textValue)) continue;
+    const parsed = Number(textValue);
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
+  }
+  return undefined;
+}
+function extractPagedList(raw, page = 1) {
+  if (raw === null || raw === undefined || typeof raw !== 'object') {
+    return { items: [], page, hasMore: false, explicitPageCount: false, raw: { list: [] } };
+  }
+  const dataObj = object(raw) && object(raw.data) ? raw.data : null;
+  let rows = null;
+  if (Array.isArray(raw)) {
+    rows = raw;
+  } else {
+    for (const candidate of [raw.list, raw.items, raw.vod_list, raw.data, dataObj?.list, dataObj?.items, dataObj?.vod_list]) {
+      if (Array.isArray(candidate)) {
+        rows = candidate;
+        break;
+      }
+    }
+  }
+  const items = rows ? rows.filter(object) : [];
+  const pageCount = parsePositiveInt(
+    raw?.pagecount, raw?.pageCount, raw?.page_count,
+    dataObj?.pagecount, dataObj?.pageCount, dataObj?.page_count,
+  );
+  const limit = parsePositiveInt(raw?.limit, dataObj?.limit);
+  const total = parsePositiveInt(raw?.total, dataObj?.total);
   const explicitPageCount = pageCount !== undefined;
-  return { items, page, hasMore: explicitPageCount ? page < pageCount : items.length > 0,
-    explicitPageCount, ...(explicitPageCount ? { pageCount } : {}),
-    raw: items.length === rows.length ? raw : { ...raw, [Array.isArray(raw.list) ? 'list' : 'items']: items } };
+  const baseRaw = object(raw) ? { ...(dataObj ?? {}), ...raw } : {};
+  const normalizedRaw = {
+    ...baseRaw,
+    list: items,
+    ...(explicitPageCount ? { pagecount: pageCount, pageCount } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(total !== undefined ? { total } : {}),
+  };
+  return {
+    items,
+    page,
+    hasMore: explicitPageCount ? page < pageCount : items.length > 0,
+    explicitPageCount,
+    ...(explicitPageCount ? { pageCount } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(total !== undefined ? { total } : {}),
+    raw: normalizedRaw,
+  };
+}
+function extractHomeCatalog(raw) {
+  if (raw === null || raw === undefined || typeof raw !== 'object') {
+    return { class: [], filters: {}, list: [] };
+  }
+  const dataObj = object(raw) && object(raw.data) ? raw.data : null;
+  const paged = extractPagedList(raw, 1);
+  let classes = [];
+  if (!Array.isArray(raw)) {
+    for (const candidate of [raw.class, raw.classes, raw.types, dataObj?.class, dataObj?.classes, dataObj?.types]) {
+      if (Array.isArray(candidate)) {
+        classes = candidate.filter(object);
+        break;
+      }
+    }
+  }
+  const filtersCandidate = !Array.isArray(raw) ? (raw.filters ?? dataObj?.filters) : null;
+  const filters = object(filtersCandidate) ? filtersCandidate : {};
+  const baseRaw = object(raw) ? { ...(dataObj ?? {}), ...raw } : {};
+  return {
+    ...baseRaw,
+    class: classes,
+    filters,
+    list: paged.items,
+  };
 }
 function detailValue(raw, source, detailId, panSettings = { providers: {} }) {
   try {
@@ -125,22 +194,52 @@ async function doubanSeason(record, metadataId, recognition, signal) {
 }
 
 function mediaValue(value) {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    requireValue(trimmed.length > 0, 'MEDIA_UNAVAILABLE');
+    value = { url: trimmed };
+  } else if (Array.isArray(value)) {
+    value = { url: value };
+  }
   requireValue(object(value), 'UPSTREAM_FORMAT');
+  if (value.url === undefined && value.playUrl === undefined && value.play_url === undefined && value.data !== undefined) {
+    if (typeof value.data === 'string' || Array.isArray(value.data)) {
+      value = { ...value, url: value.data };
+    } else if (object(value.data)) {
+      value = { ...value, ...value.data };
+    }
+  }
   const omitUndefinedEntries = record => Object.fromEntries(
     Object.entries(record).filter(([, item]) => item !== undefined),
   );
   const normalizeHeader = input => {
     if (input === undefined || input === null || input === '') return {};
     if (typeof input === 'string') {
-      try { input = JSON.parse(input); } catch { requireValue(false, 'UPSTREAM_FORMAT'); }
+      const cleaned = input.replace(/^\uFEFF/, '').trim();
+      if (!cleaned) return {};
+      try { input = JSON.parse(cleaned); } catch { requireValue(false, 'UPSTREAM_FORMAT'); }
     }
+    if (input === null || input === undefined) return {};
     requireValue(object(input) && !Array.isArray(input), 'UPSTREAM_FORMAT');
     const proto = Object.getPrototypeOf(input);
     requireValue(proto === Object.prototype || proto === null, 'UPSTREAM_FORMAT');
-    return Object.fromEntries(Object.entries(input).map(([key, item]) => {
-      requireValue(typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean', 'UPSTREAM_FORMAT');
-      return [key, String(item)];
-    }));
+    const entries = [];
+    for (const [key, item] of Object.entries(input)) {
+      if (item === undefined || item === null) continue;
+      if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
+        if (typeof item === 'number' && !Number.isFinite(item)) continue;
+        entries.push([key, String(item)]);
+      } else if (Array.isArray(item)) {
+        const joined = item
+          .filter(part => typeof part === 'string' || typeof part === 'number' || typeof part === 'boolean')
+          .map(String)
+          .join(', ');
+        if (joined) entries.push([key, joined]);
+      } else {
+        requireValue(false, 'UPSTREAM_FORMAT');
+      }
+    }
+    return Object.fromEntries(entries);
   };
   const mergeHeaders = (...inputs) => {
     const merged = new Map();
@@ -149,33 +248,82 @@ function mediaValue(value) {
     }
     return Object.fromEntries(merged.values());
   };
-  const headers = mergeHeaders(value.header, value.headers);
+  let headers = mergeHeaders(value.header, value.headers);
+  const tryNormalizeAddress = item => {
+    if (typeof item !== 'string') return null;
+    const trimmed = item.trim();
+    if (!/^https?:\/\//i.test(trimmed) || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+    try { return new URL(trimmed).href; } catch { return null; }
+  };
   const normalizeAddress = item => {
-    item = typeof item === 'string' ? item.trim() : item;
-    requireValue(typeof item === 'string' && /^https?:\/\//i.test(item) &&
-      !/[\u0000-\u001f\u007f]/.test(item), 'MEDIA_UNAVAILABLE');
-    try { return new URL(item).href; } catch { throw fail('MEDIA_UNAVAILABLE'); }
+    const normalized = tryNormalizeAddress(item);
+    requireValue(normalized, 'MEDIA_UNAVAILABLE');
+    return normalized;
   };
   let url = value.url ?? value.playUrl ?? value.play_url;
   if (Array.isArray(url)) {
     if (url.some(object)) {
-      requireValue(url.every(item => object(item) && typeof (item.url ?? item.playUrl) === 'string'), 'UPSTREAM_FORMAT');
-      url = url.map(item => {
-        const normalized = { ...omitUndefinedEntries(item), url: normalizeAddress(item.url ?? item.playUrl) };
-        delete normalized.header;
-        normalized.headers = mergeHeaders(item.header, item.headers);
-        return normalized;
-      });
-    } else if (url.length > 0 && url.length % 2 === 0 &&
-      url.every((item, index) => typeof item === 'string' && (index % 2 === 0
-        ? !/^https?:\/\//i.test(item) : /^https?:\/\//i.test(item)))) {
-      url = url.flatMap((item, index) => index % 2 === 0 ? [item] : [normalizeAddress(item)]);
-    } else url = url.map(normalizeAddress);
-    requireValue(url.length > 0, 'MEDIA_UNAVAILABLE');
+      const normalized = [];
+      for (const item of url) {
+        if (object(item)) {
+          const addr = tryNormalizeAddress(item.url ?? item.playUrl ?? item.play_url);
+          if (!addr) continue;
+          const row = { ...omitUndefinedEntries(item), name: text(item.name ?? item.label), url: addr };
+          delete row.header;
+          row.headers = mergeHeaders(headers, item.header, item.headers);
+          normalized.push(row);
+        } else if (typeof item === 'string') {
+          const addr = tryNormalizeAddress(item);
+          if (addr) normalized.push({ name: '', url: addr, headers });
+        }
+      }
+      requireValue(normalized.length > 0, 'MEDIA_UNAVAILABLE');
+      url = normalized;
+    } else if (url.length >= 2 && url.length % 2 === 0 &&
+      url.every((item, index) => index % 2 !== 0 || (typeof item === 'string' && !/^https?:\/\//i.test(item.trim())))) {
+      const normalized = [];
+      for (let index = 0; index < url.length; index += 2) {
+        const label = typeof url[index] === 'string' ? url[index].trim() : '';
+        const addr = tryNormalizeAddress(url[index + 1]);
+        if (addr) normalized.push({ name: label, url: addr, headers });
+      }
+      requireValue(normalized.length > 0, 'MEDIA_UNAVAILABLE');
+      url = normalized;
+    } else {
+      const normalized = url.map(tryNormalizeAddress).filter(Boolean);
+      requireValue(normalized.length > 0, 'MEDIA_UNAVAILABLE');
+      url = normalized;
+    }
   } else if (object(url)) {
-    url = Object.entries(url).map(([name, address]) => ({ name, url: normalizeAddress(address) }));
-  } else url = normalizeAddress(url);
+    const singleRawUrl = url.url ?? url.playUrl ?? url.play_url;
+    if (typeof singleRawUrl === 'string') {
+      headers = mergeHeaders(headers, url.header, url.headers);
+      url = normalizeAddress(singleRawUrl);
+    } else {
+      const entries = [];
+      for (const [name, address] of Object.entries(url)) {
+        if (typeof address === 'string') {
+          const addr = tryNormalizeAddress(address);
+          if (addr) entries.push({ name, url: addr, headers });
+        } else if (object(address)) {
+          const addr = tryNormalizeAddress(address.url ?? address.playUrl ?? address.play_url);
+          if (addr) {
+            entries.push({
+              name: text(address.name ?? address.label) || name,
+              url: addr,
+              headers: mergeHeaders(headers, address.header, address.headers),
+            });
+          }
+        }
+      }
+      requireValue(entries.length > 0, 'MEDIA_UNAVAILABLE');
+      url = entries;
+    }
+  } else {
+    url = normalizeAddress(url);
+  }
   const format = value.format ?? value.type;
+  const subs = value.subs ?? value.subt ?? value.subtitles ?? value.subtitle;
   return {
     ...omitUndefinedEntries(value),
     danmaku: describeDanmaku(value),
@@ -183,6 +331,9 @@ function mediaValue(value) {
     header: headers,
     headers,
     ...(format === undefined ? {} : { format }),
+    ...(subs === undefined ? {} : { subs }),
+    ...(value.parse === undefined ? {} : { parse: value.parse }),
+    ...(value.jx === undefined ? {} : { jx: value.jx }),
   };
 }
 function addressTTL(value, at) {
@@ -337,7 +488,11 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     return execute(deps, { signal, canSchedule }, async (ownedSignal, checkSchedule) => {
       await liveSource(source, ownedSignal, checkSchedule);
       const entry = await load(sourceRequest(action, source, { payload: clone(payload) }),
-        producerSignal => invoke(source, action, payload, producerSignal),
+        async producerSignal => {
+          const raw = await invoke(source, action, payload, producerSignal);
+          if (action === 'home') return extractHomeCatalog(raw);
+          return extractPagedList(raw, parsePositiveInt(payload.page, payload.pg) ?? 1).raw;
+        },
         { ttl: HOUR, dependencies: deps, signal: ownedSignal, checkSchedule, refresh });
       return clone(entry.value);
     });
@@ -352,10 +507,9 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
         const raw = await invoke(source, 'search', {
           ...(source.engine === 'cat' ? { wd: query } : { keyword: query }), quick: false, page,
         }, producerSignal, undefined, timeoutMs);
-        searchPage(raw, page);
-        return raw;
+        return extractPagedList(raw, page).raw;
       }, { ttl: HOUR, dependencies: deps, signal: ownedSignal, checkSchedule, refresh });
-      return clone(searchPage(entry.value, page));
+      return clone(extractPagedList(entry.value, page));
     });
   }
   async function detailEntry(source, detailId, { signal, canSchedule, refresh = false, timeoutMs } = {}) {
@@ -366,8 +520,21 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     return execute(deps, { signal, canSchedule }, async (ownedSignal, checkSchedule) => {
       await liveSource(source, ownedSignal, checkSchedule);
       const entry = await load(sourceRequest('detail', source, { detailId, panInterception: panSettings.revision }), async producerSignal => {
-        const raw = await invoke(source, 'detail', { id: detailId }, producerSignal, undefined, timeoutMs);
-        detailValue(raw, source, detailId, panSettings);
+        const initialRaw = await invoke(source, 'detail', { id: detailId }, producerSignal, undefined, timeoutMs);
+        const initialNormalized = detailValue(initialRaw, source, detailId, panSettings);
+        let raw = initialRaw;
+        if (initialNormalized.navigationItems.length > 0) {
+          raw = await expandDetailNavigation({
+            source,
+            detailId,
+            initialRaw,
+            fetchAction: (action, payload, activeSignal) =>
+              invoke(source, action, payload, activeSignal, undefined, timeoutMs),
+            signal: producerSignal,
+            panSettings,
+          });
+          detailValue(raw, source, detailId, panSettings);
+        }
         return { raw, panSettings };
       }, { ttl: HOUR, dependencies: deps, signal: ownedSignal, checkSchedule, refresh });
       return { ...entry, value: entry.value.raw, panSettings: entry.value.panSettings };
@@ -384,7 +551,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     source = checkSource(source);
     requireValue(text(query) && Number.isSafeInteger(page) && page > 0);
     const entry = cache.read(cacheKey(sourceRequest('search', source, { query, page })));
-    return entry === undefined ? null : clone(searchPage(entry.value, page));
+    return entry === undefined ? null : clone(extractPagedList(entry.value, page));
   }
 
   /** Synchronous latest pan-interception revision for zero-await recognition cache checks. */
@@ -996,7 +1163,8 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     if (descriptor.routeCacheHit || descriptor.drm != null) return;
     const source = playbackSource(candidate.source);
     const rawValue = descriptor.url ?? descriptor.playUrl ?? descriptor.play_url;
-    const rawRows = Array.isArray(rawValue) ? rawValue.map(item => typeof item === 'string' ? { url: item } : item)
+    const rawRows = Array.isArray(rawValue)
+      ? rawValue.map(item => typeof item === 'string' ? { url: item, headers: descriptor.headers ?? descriptor.header ?? {} } : item)
       : typeof rawValue === 'string' ? [{ url: rawValue, headers: descriptor.headers ?? descriptor.header ?? {} }] : [];
     const urls = rawRows.filter(item => object(item) && typeof item.url === 'string' &&
       /^https?:\/\//i.test(item.url) && !item.url.startsWith('http://127.0.0.1:'))
@@ -1066,7 +1234,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       const value = await invoke(source, 'report', { id: candidate.playId, flag: candidate.flag,
         sessionId: payload.sessionId, positionSeconds: payload.positionSeconds,
         durationSeconds: payload.durationSeconds, event: payload.event }, ownedSignal, checkSchedule);
-      requireValue(value.ok === true, 'UPSTREAM_ERROR');
+      requireValue(value?.ok === true, 'UPSTREAM_ERROR');
       return value;
     });
   }

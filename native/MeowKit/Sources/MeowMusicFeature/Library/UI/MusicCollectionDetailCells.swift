@@ -89,6 +89,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
     private let favorite = UIButton(type: .system)
     private let append = UIButton(type: .system)
     private let more = UIButton(type: .system)
+    var moreButton: UIButton { more }
     private var currentTheme = PageTheme()
     private var favoriteSelected = false
     private var configuredTrack: MusicSong?
@@ -98,7 +99,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
 
     var onPlay: (() -> Void)?
     var onFavorite: (() -> Void)?
-    var onAppend: (() -> Void)?
+    var onAppend: ((UIView) -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -117,7 +118,10 @@ final class MusicCollectionTrackCell: UITableViewCell {
         append.setImage(PageIcon.image(.append, size: 20), for: .normal)
         more.setImage(PageIcon.image(.more, size: 20), for: .normal)
         favorite.addAction(UIAction { [weak self] _ in self?.onFavorite?() }, for: .touchUpInside)
-        append.addAction(UIAction { [weak self] _ in self?.onAppend?() }, for: .touchUpInside)
+        append.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.onAppend?(self.append)
+        }, for: .touchUpInside)
         for button in [favorite, append, more] { contentView.addSubview(button) }
     }
 
@@ -161,7 +165,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
         row: MusicCollectionViewController.Row,
         onPlay: @escaping () -> Void,
         onFavorite: @escaping () -> Void,
-        onAppend: @escaping () -> Void
+        onAppend: @escaping (UIView) -> Void
     ) {
         let contentChanged = configuredTrack != track
         let actionsChanged = configuredRow != row || configuredActionRevision != actionRevision

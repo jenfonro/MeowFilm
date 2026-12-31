@@ -13,6 +13,7 @@ public partial class MusicDiscoveryView : UserControl
     public MusicDiscoveryController? Discovery { get; private set; }
     private MusicDiscoveryController? observed;
     private MusicPlaybackCoordinator? playback;
+    private Action<FrameworkElement>? animateQueueAdd;
     private readonly Dictionary<FrameworkElement, MusicDiscoverySong> rows = [];
 
     public MusicDiscoveryView()
@@ -22,10 +23,11 @@ public partial class MusicDiscoveryView : UserControl
         Unloaded += (_, _) => { if (!IsLoaded) { Observe(null); Unsubscribe(); rows.Clear(); } };
     }
 
-    internal void Bind(MusicDiscoveryController discovery, MusicPlaybackCoordinator playback)
+    internal void Bind(MusicDiscoveryController discovery, MusicPlaybackCoordinator playback, Action<FrameworkElement>? animateQueueAdd = null)
     {
         Discovery = discovery;
         this.playback = playback;
+        this.animateQueueAdd = animateQueueAdd;
         if (IsLoaded) Observe(discovery);
         Subscribe();
         Bindings.Update();
@@ -138,7 +140,13 @@ public partial class MusicDiscoveryView : UserControl
     private void Play_Click(object sender, RoutedEventArgs e)
     { if (Discovery is { } d && sender is Button { Tag: MusicDiscoverySong song }) RunUiAction(() => d.UseDiscoverySongAsync(song, true)); }
     private void Queue_Click(object sender, RoutedEventArgs e)
-    { if (Discovery is { } d && sender is Button { Tag: MusicDiscoverySong song }) RunUiAction(() => d.UseDiscoverySongAsync(song, false)); }
+    {
+        if (Discovery is { } d && sender is Button { Tag: MusicDiscoverySong song } button)
+        {
+            animateQueueAdd?.Invoke(button);
+            RunUiAction(() => d.UseDiscoverySongAsync(song, false));
+        }
+    }
     private void History_Click(object sender, RoutedEventArgs e)
     { if (Discovery is { } d && sender is Button { Tag: string word }) RunUiAction(() => d.SearchKeywordAsync(word)); }
 

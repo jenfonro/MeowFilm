@@ -41,15 +41,23 @@ extension MusicCollectionViewController {
         if let page = localPage { page.playFiltered(at: row.filteredIndex) }
         else if let page = remotePage { playRemote(row.track, page: page) }
     }
-    func trackMenu(_ row: Row) -> PageMenu {
+    func trackMenu(_ row: Row, sourceView: UIView? = nil) -> PageMenu {
         let song = row.track
         var items: [PageMenuItem] = [
-            PageMenuItem(title: "下一首播放", icon: PageIcon.system(.textLineFirstArrowtriangleForward, pointSize: 16)) { [weak self] in
-                self?.performTrack(row) { [weak self] in try await self?.model.queue.insertNext([song]) }
+            PageMenuItem(title: "下一首播放", icon: PageIcon.system(.textLineFirstArrowtriangleForward, pointSize: 16)) { [weak self, weak sourceView] in
+                guard let self else { return }
+                if self.performTrack(row, { [weak self] in try await self?.model.queue.insertNext([song]) }),
+                   let sourceView {
+                    self.router?.animateAddToQueue(from: sourceView)
+                }
             },
             PageMenuItem(title: "音源", icon: PageIcon.system(.sliderHorizontal3, pointSize: 16)) { [weak self] in self?.showSources(song) },
-            PageMenuItem(title: "添加到播放队列", icon: PageIcon.image(.append, size: PageIconMetrics.Size.menu)) { [weak self] in
-                self?.performTrack(row) { [weak self] in try await self?.model.queue.append([song]) }
+            PageMenuItem(title: "添加到播放队列", icon: PageIcon.image(.append, size: PageIconMetrics.Size.menu)) { [weak self, weak sourceView] in
+                guard let self else { return }
+                if self.performTrack(row, { [weak self] in try await self?.model.queue.append([song]) }),
+                   let sourceView {
+                    self.router?.animateAddToQueue(from: sourceView)
+                }
             },
             PageMenuItem(title: model.library.isFavorite(song) ? "取消收藏" : "收藏") { [weak self] in
                 self?.performTrack(row) { [weak self] in try await self?.model.library.toggleFavorite(song) }
@@ -84,10 +92,17 @@ extension MusicCollectionViewController {
         }
         return PageMenu(items: items)
     }
-    func performTrack(_ row: Row, _ action: @escaping @MainActor () async throws -> Void) {
-        guard orderedRows.contains(where: { $0.row == row }) else { return }
-        if let page = remotePage { performRemote(page: page, operation: "歌曲操作", action) }
-        else if localPage?.canAct == true { runPageTask { try await action() } }
+    @discardableResult
+    func performTrack(_ row: Row, _ action: @escaping @MainActor () async throws -> Void) -> Bool {
+        guard orderedRows.contains(where: { $0.row == row }) else { return false }
+        if let page = remotePage {
+            performRemote(page: page, operation: "歌曲操作", action)
+            return true
+        } else if localPage?.canAct == true {
+            runPageTask { try await action() }
+            return true
+        }
+        return false
     }
     func confirmLocalRemoval(track: MusicSong, index: Int, page: MusicCollectionViewModel) {
         let collection = page.collection

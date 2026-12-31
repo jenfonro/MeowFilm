@@ -10,8 +10,12 @@ public struct PlaybackCacheProgress: Equatable, Sendable {
     public let received: Int64
     public let length: Int64
     public let complete: Bool
-    public init(received: Int64, length: Int64, complete: Bool = false) {
-        self.received = received; self.length = length; self.complete = complete
+    public let failed: Bool
+    public init(received: Int64, length: Int64, complete: Bool = false, failed: Bool = false) {
+        self.received = received
+        self.length = length
+        self.complete = complete
+        self.failed = failed
     }
 }
 

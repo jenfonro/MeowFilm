@@ -77,8 +77,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     private var failedReplacementAutoplay = false
     private var preparedReplacements: [ObjectIdentifier: PlaybackPreparedReplacement] = [:]
     private var audioStats: (bufferedFrames: Int, bufferedSeconds: Double, underruns: UInt64) = (0, 0, 0)
-    private var audioDeactivated = false
-    private var preservedOwnershipAttempt: PlayAttempt?
+    private var transitionOwnership: PlayAttempt?
     private var isClosed = false
     private var teardownTail: Task<Void, Never>?
 
@@ -186,6 +185,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
                     await self.core.ownership.releaseOwnership(attempt: attempt, deactivateAudio: false)
                     return
                 }
+                self.transitionOwnership = nil
                 await self.attachSession(session, media: media, token: token)
             } catch {
                 guard !Task.isCancelled, self.activeMedia === media, self.core.activeToken == token else { return }
@@ -358,7 +358,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
                     await self.core.ownership.releaseOwnership(attempt: attempt, deactivateAudio: false)
                     return
                 }
-                self.preservedOwnershipAttempt = nil
+                self.transitionOwnership = nil
                 self.syncNowPlaying(forceTimeSync: true)
                 await self.attachSession(session, media: media, token: token, initialPosition: position)
             } catch {
@@ -408,8 +408,14 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     public func stop(attempt: PlayAttempt? = nil, releaseSystemSession: Bool = true) {
         if let attempt, !isCurrent(attempt) { return }
         let stoppedAttempt = core.state.attempt
-        if !releaseSystemSession { preservedOwnershipAttempt = stoppedAttempt ?? preservedOwnershipAttempt }
-        else { preservedOwnershipAttempt = nil }
+        let releasingAttempt: PlayAttempt?
+        if releaseSystemSession {
+            releasingAttempt = stoppedAttempt ?? transitionOwnership
+            transitionOwnership = nil
+        } else {
+            transitionOwnership = stoppedAttempt ?? transitionOwnership
+            releasingAttempt = nil
+        }
         core.activeToken = nil
         core.state.stop()
         if releaseSystemSession { core.systemMetadata.end() }
@@ -417,33 +423,28 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         discardAllPreparedReplacements()
         tearDownActiveMedia(deactivateAudio: releaseSystemSession)
         activeAudioStreamInfo = nil
-        if releaseSystemSession, let stoppedAttempt {
+        if let releasingAttempt {
             Task { [ownership = core.ownership] in
                 await self.teardownTail?.value
-                await ownership.releaseOwnership(attempt: stoppedAttempt, deactivateAudio: true)
+                await ownership.releaseOwnership(attempt: releasingAttempt, deactivateAudio: true)
             }
         }
         publish()
     }
 
     public func releasePreservedSession() {
-        if let preservedOwnershipAttempt {
-            self.preservedOwnershipAttempt = nil
+        if let transitionOwnership {
+            self.transitionOwnership = nil
             core.systemMetadata.end()
-            let session = activeMedia?.session
             Task { [ownership = core.ownership] in
-                await session?.pauseOutputIfIdle()
                 await self.teardownTail?.value
-                await ownership.releaseOwnership(attempt: preservedOwnershipAttempt, deactivateAudio: true)
+                await ownership.releaseOwnership(attempt: transitionOwnership, deactivateAudio: true)
             }
             return
         }
         guard core.state.snapshot.phase == .ended || core.state.snapshot.phase == .failed,
               let current = core.state.attempt else { return }
-        let session = activeMedia?.session
-        audioDeactivated = true
         Task { [ownership = core.ownership] in
-            await session?.pauseOutputIfIdle()
             await ownership.deactivateAudioIfOwned(attempt: current)
         }
     }
@@ -520,7 +521,8 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     public func close() async throws {
         isClosed = true
         activeAudioStreamInfo = nil
-        let attempt = core.state.attempt
+        let attempt = core.state.attempt ?? transitionOwnership
+        transitionOwnership = nil
         core.activeToken = nil
         preparationTask?.cancel(); preparationTask = nil
         seekTask?.cancel(); seekTask = nil
@@ -645,10 +647,9 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         let owner = core.state.attempt?.owner ?? "music"
         Task { [weak self] in
             do {
-                if let self, self.audioDeactivated || !self.core.ownership.isAudioSessionActiveOnMain {
+                if let self, !self.core.ownership.isAudioSessionActiveOnMain {
                     try await self.core.ownership.prepareAudioAdmission(for: owner)
                     guard self.core.activeToken == token, self.core.state.shouldPlay else { return }
-                    self.audioDeactivated = false
                 }
                 try await session.play(rate: requestedRate)
             } catch {
@@ -679,7 +680,8 @@ public final class MusicPlaybackCoordinator: ObservableObject {
                 await MainActor.run {
                     guard let self, self.core.activeToken == token, self.core.state.acceptsSeek(seek) else { return }
                     if atEnd {
-                        self.handleFailure(self.audioFailure(error), token: token)
+                        let overridePosition: TimeInterval? = seek.position == 0 ? 0 : nil
+                        self.handleFailure(self.audioFailure(error), token: token, position: overridePosition)
                         return
                     }
                     self.core.state.failSeek(seek)
@@ -691,13 +693,12 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         }
     }
 
-    private func handleFailure(_ error: Error, token: UUID) {
+    private func handleFailure(_ error: Error, token: UUID, position overridePosition: TimeInterval? = nil) {
         guard core.activeToken == token else { return }
         isOutputPlaying = false; actualRate = 0
         activeAudioStreamInfo = nil
-        audioDeactivated = false
         failedReplacementAutoplay = core.state.wantsPlayback
-        core.state.fail(error, generation: token)
+        core.state.fail(error, generation: token, position: overridePosition)
         if let attempt = core.state.attempt {
             Task { [ownership = core.ownership] in
                 await ownership.releaseOwnership(attempt: attempt, deactivateAudio: true)
@@ -709,6 +710,7 @@ public final class MusicPlaybackCoordinator: ObservableObject {
     private func teardownFromOwnership(expectedAttempt: PlayAttempt) async {
         guard core.state.attempt == expectedAttempt else { return }
         core.activeToken = nil
+        transitionOwnership = nil
         core.state.stop()
         core.systemMetadata.end()
         core.owners.updateContext(core.state.commandContext)
@@ -717,7 +719,6 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         seekTask?.cancel(); seekTask = nil
         isOutputPlaying = false; actualRate = 0
         activeAudioStreamInfo = nil
-        audioDeactivated = false
         activeDriverToken = nil
         let media = activeMedia
         activeMedia = nil
@@ -735,7 +736,6 @@ public final class MusicPlaybackCoordinator: ObservableObject {
         seekTask?.cancel(); seekTask = nil
         isOutputPlaying = false; actualRate = 0
         activeAudioStreamInfo = nil
-        audioDeactivated = false
         if activeMedia != nil || activeDriverToken != nil {
             let oldMedia = activeMedia
             let oldToken = activeDriverToken
@@ -763,9 +763,13 @@ public final class MusicPlaybackCoordinator: ObservableObject {
 
     private func audioFailure(_ error: Error) -> Error {
         if error is CancellationError { return error }
+        if let error = error as? NativePlaybackError { return error }
         if let error = error as? PlaybackNetworkError { return error }
+        if error as? AudioCoreError == .cancelled { return CancellationError() }
         if error as? AudioCoreError == .seekFailed { return NativePlaybackError.seekFailed }
-        if error as? AudioCoreError == .outputFailed { return NativePlaybackError.outputFailed }
+        if error as? AudioCoreError == .outputFailed || error as? AudioCoreError == .allocationFailed {
+            return NativePlaybackError.outputFailed
+        }
         return core.state.isReady ? NativePlaybackError.playbackFailed : NativePlaybackError.preparationFailed
     }
 

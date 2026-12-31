@@ -47,6 +47,9 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
         return false
     }
     private var projection = IndexedDiffableProjection<Int, String, NovelSearchCard>()
+    private var hasAppliedInitialSnapshot = false
+    private var displayedRawMode: Bool?
+    private var offsets: [Bool: CGPoint] = [:]
     var rows: [NovelSearchCard] { session?.cards ?? [] }
 
     public init(feature: NovelFeature, themeProvider: any PageThemeProviding) {
@@ -81,8 +84,7 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
             guard let self, let card = projection[id] else { return cell }
             let posterOwner = card.candidates.first(where: { $0.coverUrl == card.poster }) ?? card.primaryBook
             let artwork = NovelHomeViewController.makePosterCard(posterOwner, feature: feature).artwork
-            let label = [card.subtitle, card.author].filter { !$0.isEmpty }.joined(separator: " · ")
-            cell.configure(card: .init(id: id, title: card.title, textBadge: card.badge, label: label,
+            cell.configure(card: .init(id: id, title: card.title, textBadge: card.badge, label: card.subtitle,
                 accessibilityIdentifier: "novel.poster." + id, artwork: artwork), theme: theme,
                 loadArtwork: session != nil && view.window != nil)
             return cell
@@ -157,6 +159,9 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     public func cancel() {
         subscription = nil; stateSubscription = nil; queryTask?.cancel(); queryTask = nil
         session?.detach(); session = nil; paginationHeld = true
+        hasAppliedInitialSnapshot = false
+        displayedRawMode = nil
+        offsets.removeAll()
     }
     public func close() { cancel(); keyword = "" }
     public override func applyTheme() { super.applyTheme(); applyTheme(theme) }
@@ -189,10 +194,30 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
             }
             layout.footerReferenceSize = footer ? CGSize(width: 1, height: 44) : .zero
         }
-        dataSource.applyIfNeeded(projection.update(section: 0, items: rows, id: \.id)) { [weak self] in
-            guard let self, self.isPageVisible else { return }
-            for case let cell as PosterCatalogCell in self.collection.visibleCells { cell.resumePendingLoad() }
+        let session = self.session
+        let mode = session?.displayedRawMode
+        let modeChanged = displayedRawMode != nil && mode != displayedRawMode
+        if modeChanged, let displayedRawMode, mode != nil {
+            offsets[displayedRawMode] = collection.contentOffset
         }
+        displayedRawMode = mode
+        let restoreOffset = modeChanged ? mode.map { offsets[$0] ?? .zero } : nil
+        let update = projection.update(section: 0, items: rows, id: \.id) { old, new in
+            old.title != new.title || old.author != new.author || old.poster != new.poster ||
+            old.badge != new.badge || old.subtitle != new.subtitle
+        }
+        dataSource.applyIfNeeded(update, animatingDifferences: hasAppliedInitialSnapshot && !rows.isEmpty && !modeChanged) { [weak self, weak session] in
+            guard let self, self.session === session, self.displayedRawMode == mode else { return }
+            if let restoreOffset {
+                collection.layoutIfNeeded()
+                let inset = collection.adjustedContentInset
+                let maxY = max(-inset.top, collection.contentSize.height - collection.bounds.height + inset.bottom)
+                collection.setContentOffset(CGPoint(x: restoreOffset.x, y: min(restoreOffset.y, maxY)), animated: false)
+            }
+            guard isPageVisible else { return }
+            for case let cell as PosterCatalogCell in collection.visibleCells { cell.resumePendingLoad() }
+        }
+        hasAppliedInitialSnapshot = !rows.isEmpty
         if let error = session?.error {
             session?.error = nil
             (parent as? PageViewController ?? self).enqueueError(error)

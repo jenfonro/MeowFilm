@@ -162,16 +162,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     if (session.playback.shortVideo) prefetchNextShortVideo(session);
     session.playback.error = null;
     session.playback.feedbackFailure = null;
-    if (session.metadata.sources.length === 0 && session.browsing.sourceId === null) {
-      const matched = session.candidates.results.find(r => !r.attachedDisplayOnly &&
-        r.source?.key === candidate.source.key && r.source?.detailId === (candidate.detailId ?? candidate.source.detailId));
-      if (matched) {
-        session.browsing.sourceId = matched.id;
-        session.browsing.lineId = candidate.lineId ?? null;
-        session.browsing.loading = false;
-        session.browsing.error = null;
-      }
-    }
     debug?.emit({
       level: 'info', cat: 'film-playback', sub: 'film.playback', event: 'playback.resolved',
       data: {
@@ -598,7 +588,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           const nextSeason = orderedSeasons[0];
           const eps = [...(seasonEpisodes.get(nextSeason)?.keys() ?? [])].sort((a, b) => a - b);
           const nextEpisode = eps.length && !eps.includes(targetEpisode) ? eps[0] : (targetEpisode || 1);
-          session.browsing.season = nextSeason;
           session.playback.playIntent = { ...session.playback.playIntent, season: nextSeason, episode: nextEpisode };
           targetSeason = nextSeason;
           targetEpisode = nextEpisode;
@@ -658,16 +647,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             session, source, { canSchedule: siteAdmitted, maxPages: 3 }));
           const pageResult = await raceBudget(pageWork, remainingMs, runtime.closeSignal);
           if (pageResult.timedOut || !pageResult.value || !siteAdmitted()) return;
-          if (session.metadata.sources.length === 0 && session.browsing.sourceId === null) {
-            const smart = browsing.hasSmartList(session);
-            const site = smart ? null : browsing.initialSite(session);
-            if (smart || site) {
-              session.browsing.sourceId = smart ? 'smart' : site.result.id;
-              session.browsing.lineId = site?.line?.id ?? null;
-              session.browsing.error = null;
-              runtime.publish(session);
-            }
-          }
           const siteResults = candidates.sortResultsForSmartSearch(session,
             session.candidates.results.filter(r => r.source.key === source.key), targetSeason, targetEpisode);
           for (const result of await candidates.smartResults(session, siteResults, targetSeason)) {
@@ -1107,7 +1086,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     }
     playback.userSelected = true;
     playback.playIntent = nextIntent;
-    if (nextIntent.mode === 'smart') session.browsing.season = row.season;
     const matched = matchesHistory(history, nextIntent, row, globalEpisode);
     const rowCandidateId = nextIntent.candidateId ?? row.candidateId ?? null;
     playback.resumePosition = matched ? historyPosition(history) : 0;
@@ -1122,7 +1100,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     session.playback.resumePosition = 0;
     session.playback.resumeCandidateId = null;
     session.playback.playIntent = next.intent;
-    if (next.intent.season) session.browsing.season = next.intent.season;
     await start(session, { explicitCandidateId: next.candidateId ?? null });
   }
 
@@ -1432,7 +1409,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             [-1, 1].some(direction => { const value = adjacent(session, direction); return value && samePlayIntent(value.intent, targetIntent); }));
           if (targetIntent) {
             session.playback.playIntent = targetIntent;
-            if (targetIntent.season) session.browsing.season = targetIntent.season;
           }
           if (isTargetSwitch) {
             const shortSwitch = session.playback.shortVideo && !input.refresh && input.failedCandidateId === undefined &&

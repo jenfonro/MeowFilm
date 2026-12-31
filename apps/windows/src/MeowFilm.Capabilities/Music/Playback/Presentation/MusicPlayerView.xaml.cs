@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Windows.System;
 
 namespace MeowFilm.Capabilities;
@@ -25,7 +26,8 @@ public partial class MusicPlayerView : UserControl
     private PlayerSurfaceInput? surfaceInput;
     private FlyoutBase? activeFlyout;
     private Task flyoutRetired = Task.CompletedTask;
-    private bool openingOverlay;
+    private bool openingOverlay, inDetailMode;
+    private Storyboard? queueBounceStoryboard;
     private readonly List<IDisposable> registrations = [];
     private IDisposable? themeObserver;
     private DesktopModalHost? sourceHost, fmHost;
@@ -67,11 +69,56 @@ public partial class MusicPlayerView : UserControl
     }
     public void SetDetailMode(bool inFullscreen)
     {
+        inDetailMode = inFullscreen;
         Deactivate();
         RequestedTheme = inFullscreen ? ElementTheme.Dark : ElementTheme.Light;
         ArtworkButton.Visibility = inFullscreen ? Visibility.Collapsed : Visibility.Visible;
         RefreshFooterPalette();
         if (IsLoaded) Activate();
+    }
+    internal FrameworkElement? ActiveQueueButton =>
+        !inDetailMode && IsLoaded && DesktopVisual.IsVisible(QueueButton) &&
+        QueueButton.ActualWidth > 0 && QueueButton.ActualHeight > 0
+            ? QueueButton
+            : null;
+    internal void PlayQueueReceiveFeedback()
+    {
+        ResetQueueReceiveFeedback();
+        if (inDetailMode || !IsLoaded || !DesktopVisual.IsVisible(QueueButton) || !DesktopVisual.CanAnimate(QueueButton)) return;
+        var storyboard = new Storyboard();
+        static DoubleAnimationUsingKeyFrames KeyFrames(DependencyObject target, string property, params (int Ms, double Value)[] frames)
+        {
+            var anim = new DoubleAnimationUsingKeyFrames { EnableDependentAnimation = true };
+            foreach (var (ms, value) in frames)
+                anim.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms)), Value = value });
+            Storyboard.SetTarget(anim, target);
+            Storyboard.SetTargetProperty(anim, property);
+            return anim;
+        }
+        (int, double)[] scaleFrames = [(0, 1.0), (75, 1.24), (165, 0.90), (245, 1.07), (300, 0.98), (340, 1.0)];
+        (int, double)[] rotationFrames = [(0, 0.0), (75, -8.0), (165, 6.0), (245, -3.0), (300, 1.0), (340, 0.0)];
+        storyboard.Children.Add(KeyFrames(QueueButtonTransform, nameof(CompositeTransform.ScaleX), scaleFrames));
+        storyboard.Children.Add(KeyFrames(QueueButtonTransform, nameof(CompositeTransform.ScaleY), scaleFrames));
+        storyboard.Children.Add(KeyFrames(QueueButtonTransform, nameof(CompositeTransform.Rotation), rotationFrames));
+        storyboard.Completed += (_, _) =>
+        {
+            if (ReferenceEquals(queueBounceStoryboard, storyboard))
+                ResetQueueReceiveFeedback();
+        };
+        queueBounceStoryboard = storyboard;
+        storyboard.Begin();
+    }
+    private void ResetQueueReceiveFeedback()
+    {
+        if (queueBounceStoryboard is { } current)
+        {
+            queueBounceStoryboard = null;
+            current.Stop();
+        }
+        QueueButtonTransform.ScaleX = 1;
+        QueueButtonTransform.ScaleY = 1;
+        QueueButtonTransform.Rotation = 0;
+        QueueButton.Opacity = 1;
     }
     private void Activate()
     {
@@ -95,6 +142,7 @@ public partial class MusicPlayerView : UserControl
     }
     internal void Deactivate()
     {
+        ResetQueueReceiveFeedback();
         Playback.PropertyChanged -= PlaybackChanged; Clock.PropertyChanged -= ClockChanged;
         Playback.SetVisible(false); CloseFlyout(); sourceHost?.RequestClose(); lyricsHost?.RequestClose(); fmHost?.RequestClose();
         themeObserver?.Dispose(); themeObserver = null;

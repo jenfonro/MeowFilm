@@ -5,32 +5,11 @@ import { formatShareUrl, parseShare, providerForHost, shareIdentity } from '@meo
 
 const names = { baidu: '百度', quark: '夸克', uc: 'UC', tianyi: '天翼', yidong: '移动' };
 export const panProviders = Object.freeze(Object.keys(names));
-const defaults = {
-  baidu: ['百度', '百度网盘', 'baidu'],
-  quark: ['夸克', '夸父', 'quark'],
-  uc: ['UC', 'UC网盘', '优夕'],
-  tianyi: ['天翼', '天意', 'tianyi', '189'],
-  yidong: ['移动', '逸动', '和彩云', '云空间', 'caiyun', 'yun139', '139'],
-};
 
 export function providerEnabled(settings, provider) {
   const value = settings.providers?.[provider];
   requireValue(value === undefined || typeof value === 'boolean', 'INVALID_ARGUMENT');
   return value === true;
-}
-
-function panProvider(flag, settings) {
-  const label = String(flag).trim().toLowerCase();
-  requireValue(Array.isArray(settings.mappings), 'INVALID_ARGUMENT');
-  const matches = alias => alias.trim().length > 0 && label.includes(alias.trim().toLowerCase());
-  const configured = settings.mappings.find(item => item.aliases.some(matches));
-  if (configured) {
-    requireValue(Object.hasOwn(defaults, configured.provider), 'INVALID_ARGUMENT');
-    return configured.provider;
-  }
-  return Object.keys(defaults).find(provider =>
-    [...defaults[provider], ...settings.mappings.filter(item => item.provider === provider)
-      .flatMap(item => item.aliases)].some(matches));
 }
 
 function decodeClearKeyBytesHex(value, { allowUuid = false } = {}) {
@@ -110,21 +89,23 @@ export function normalizeCatOutput(input, { shares = [], settings, mapUrl, opera
       return [key, nested || urlField ? rewriteShape(item, true) : item];
     }));
   };
-  let emittedShares = 0;
   for (const item of (Array.isArray(result.list) ? result.list : [])) {
     if (!item || typeof item !== 'object') continue;
     for (const field of ['vod_pic', 'pic', 'poster', 'logo']) {
       if (typeof item[field] === 'string') item[field] = map(item[field]);
     }
-    const hasPlayStrings = typeof item.vod_play_from === 'string' && typeof item.vod_play_url === 'string';
+    const isFolderItem = item.vod_tag === 'folder' || Boolean(item.vod_navigation);
+    const hasPlayFrom = typeof item.vod_play_from === 'string';
+    const hasPlayUrl = typeof item.vod_play_url === 'string';
+    const hasNonEmptyPlayUrl = hasPlayUrl && item.vod_play_url.trim().length > 0;
     const emptyPlay = !String(item.vod_play_from ?? '').trim() && !String(item.vod_play_url ?? '').trim();
-    const captureOnly = operation === 'detail' && result.list.length === 1 && capturedShares.length && emptyPlay;
-    if (!captureOnly && !hasPlayStrings) continue;
-    const flags = (hasPlayStrings ? item.vod_play_from : '').split('$$$');
-    const lines = (hasPlayStrings ? item.vod_play_url : '').split('$$$');
-    if (flags.length !== lines.length) continue;
+    const captureOnly = operation === 'detail' && result.list.length === 1 && !isFolderItem &&
+      capturedShares.length > 0 && emptyPlay;
+    if (!captureOnly && !(hasPlayUrl && (hasPlayFrom || hasNonEmptyPlayUrl))) continue;
+    const flags = hasPlayFrom && item.vod_play_from !== '' ? item.vod_play_from.split('$$$') : [];
+    const lines = hasPlayUrl && item.vod_play_url !== '' ? item.vod_play_url.split('$$$') : [];
+    const lineCount = Math.max(flags.length, lines.length);
     const normalized = [], seen = new Map(), opaqueProviders = new Set();
-    let opaque = false;
     const appendShare = share => {
       const key = shareIdentity(share);
       const previous = seen.get(key);
@@ -136,13 +117,13 @@ export function normalizeCatOutput(input, { shares = [], settings, mapUrl, opera
         normalized[previous.lineIndex].line = `${label}$${url}`;
       } else {
         seen.set(key, { share, lineIndex: normalized.length });
-        emittedShares++;
         normalized.push({ flag: label, line: `${label}$${url}` });
       }
     };
-    for (let lineIndex = 0; lineIndex < Math.min(flags.length, lines.length); lineIndex++) {
-      const namedProvider = panProvider(flags[lineIndex], settings);
-      const parts = lines[lineIndex] === '' ? [] : lines[lineIndex].split(/#(?!\/(?:m|w|p)\/i\/)/);
+    for (let lineIndex = 0; lineIndex < lineCount; lineIndex++) {
+      const flag = flags[lineIndex] ?? '';
+      const line = lines[lineIndex] ?? '';
+      const parts = line === '' ? [] : line.split(/#(?!\/(?:m|w|p)\/i\/)/);
       const remaining = [];
       for (const part of parts) {
         const separator = part.indexOf('$');
@@ -160,30 +141,22 @@ export function normalizeCatOutput(input, { shares = [], settings, mapUrl, opera
           let targetProvider;
           try { targetProvider = providerForHost(new URL(raw).hostname.toLowerCase().replace(/\.$/, '')); } catch {}
           if (targetProvider && providerEnabled(settings, targetProvider)) opaqueProviders.add(targetProvider);
-          if (!/^https?:\/\//i.test(raw)) {
-            opaque = true;
-            if (namedProvider && providerEnabled(settings, namedProvider)) opaqueProviders.add(namedProvider);
-          }
           remaining.push(original);
         }
       }
-      if (remaining.length || !parts.length && (flags[lineIndex] || !capturedShares.length))
-        normalized.push({ flag: flags[lineIndex], line: remaining.join('#') });
+      if (remaining.length || (!parts.length && flag))
+        normalized.push({ flag, line: remaining.join('#') });
     }
     if ([...opaqueProviders].some(provider => capturedShares.some(share => share.provider === provider) ||
       [...seen.values()].some(entry => entry.share.provider === provider)))
       throw fault('PAN_INTERCEPTION_UNSUPPORTED');
     // Invocation captures belong to a detail, never to every item of a batch.
-    if (result.list.length === 1 && (operation === 'detail' || operation === undefined)) {
-      if (opaque && capturedShares.some(share => !seen.has(shareIdentity(share))))
-        throw fault('PAN_INTERCEPTION_UNSUPPORTED');
+    if (result.list.length === 1 && !isFolderItem && (operation === 'detail' || operation === undefined)) {
       for (const share of capturedShares) appendShare(share);
     }
     item.vod_play_from = normalized.map(row => row.flag).join('$$$');
     item.vod_play_url = normalized.map(row => row.line).join('$$$');
   }
-  if (operation === 'detail' && capturedShares.length && emittedShares === 0)
-    throw fault('PAN_INTERCEPTION_UNSUPPORTED');
   for (const field of ['url', 'urls', 'playUrl', 'play_url', 'proxy', 'danmuSearchUrl',
     'danmu', 'danmaku', 'danmuku', 'subs', 'subtitle', 'subtitles', 'lrc', 'lyric', 'extra']) {
     if (Object.hasOwn(result, field)) result[field] = rewriteShape(result[field], true);

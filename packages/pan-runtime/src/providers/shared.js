@@ -59,10 +59,39 @@ export function requestOptions(ctx, options = {}) {
     ...(timeoutMs === undefined ? {} : { timeoutMs }) };
 }
 
+export function decodeBodyTextSafe(input) {
+  const raw = input && typeof input === 'object' && !Buffer.isBuffer(input)
+    ? (input.body ?? input.text)
+    : input;
+  if (raw === undefined || raw === null) return '';
+  try {
+    return decodeUTF8(raw);
+  } catch {
+    return '';
+  }
+}
+
+export function parseJsonBodySafe(input) {
+  const rawText = decodeBodyTextSafe(input).replace(/^\uFEFF/, '').trim();
+  if (!rawText) return null;
+  try {
+    return parseJSON(rawText);
+  } catch {
+    return null;
+  }
+}
+
+export function classifyHttpFallback(status, { isShareRequest = false, hasCredentials = false } = {}) {
+  if (status >= 200 && status < 300) return null;
+  if (status === 429) return 'RATE_LIMITED';
+  if (status === 401) return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
+  if (status === 404 && isShareRequest) return 'SHARE_NOT_FOUND';
+  return 'UPSTREAM_HTTP';
+}
+
 export async function requestJSON(ctx, url, options = {}) {
   const result = await ctx.http.request({ url, ...requestOptions(ctx, options) });
-  const { body, ...rest } = result;
-  return { ...rest, value: parseJSON(body) };
+  return { ...result, json: parseJsonBodySafe(result.body) };
 }
 export async function requestText(ctx, url, options = {}) {
   const result = await ctx.http.request({ url, ...requestOptions(ctx, options) });
@@ -88,7 +117,10 @@ export async function followRedirects(ctx, initialURL, options = {}) {
     if (ctx.signal?.aborted) throw new PanError('CANCELLED');
     if (expiresAt !== undefined) requireValue(ctx.now() < expiresAt, expiredCode ?? 'LOGIN_EXPIRED');
     if (validateStatus) validateStatus(result);
-    else if (result.status < 200 || result.status >= 300) throw new PanError('UPSTREAM_HTTP');
+    else {
+      const httpCode = classifyHttpFallback(result.status);
+      if (httpCode) throw new PanError(httpCode);
+    }
     return result;
   }
 }

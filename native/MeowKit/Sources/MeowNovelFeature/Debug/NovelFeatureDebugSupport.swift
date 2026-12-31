@@ -246,7 +246,7 @@ extension NovelSearchResultsContent: DebugPageInspectable, DebugPageActionable {
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let projected = rows.prefix(maxItems).enumerated().map { idx, row in
             DebugContentRow( index: idx, id: row.primaryBook.id, title: row.title,
-                subtitle: "\(row.author) · \(row.subtitle) · \(row.badge)", actions: ["open"]
+                subtitle: row.subtitle.isEmpty ? nil : row.subtitle, actions: ["open"]
             )
         }
         return DebugContentSnapshot( target: "search", kind: "search", loading: session?.loading ?? false, error: session?.error,

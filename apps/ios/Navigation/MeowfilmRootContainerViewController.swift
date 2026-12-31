@@ -9,6 +9,7 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     override var usesPageHeader: Bool { false }
     /// Pages inside the stack decide the status bar style.
     override var childForStatusBarStyle: UIViewController? { navigation }
+    override var childForStatusBarHidden: UIViewController? { navigation }
 
     let navigation: PageNavigationController
     private let noticeBanner = PageNoticeBannerView()

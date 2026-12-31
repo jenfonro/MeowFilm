@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { PanError, requireValue } from '../errors.js';
 import { CookieJar, mergeCookie } from '@meowfilm/runtime-bridge/cookies';
 import { decodeUTF8, object, parseJSON, text } from '../values.js';
-import { VIDEO_FILE_PATTERN, active, requireRecord, httpAddress, fileSize, delay, followRedirects, requestJSON, requestText, videoMetadata } from './shared.js';
+import {
+  VIDEO_FILE_PATTERN, active, requireRecord, httpAddress, fileSize, delay,
+  followRedirects, requestJSON, requestText, videoMetadata,
+  parseJsonBodySafe, classifyHttpFallback,
+} from './shared.js';
 
 const browserUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36 Edg/121.0.0.0';
 const htmlAccept = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
@@ -17,8 +21,21 @@ const ucConfig = {
   query: { pr: 'UCBrowser', fr: 'pc' }, referer: 'https://drive.uc.cn', ua: driveUA('uc'),
   sso: 'https://api.open.uc.cn', clientId: '381', qrURL: 'https://su.uc.cn/1_n0ZCv',
 };
-const apiAuthCodes = new Set(['401', '31001', '40100']);
-const authMessagePattern = /(?:not|need)\s*login|unauthoriz|未登录|请先?登录|登录已?(?:过期|失效)/i;
+const shareExpiredCodes = new Set(['41008', '41010', '41011', '41012']);
+const shareNotFoundCodes = new Set(['41004', '41009', '41013']);
+const sharePasswordRequiredCodes = new Set(['41002', '41006']);
+const sharePasswordInvalidCodes = new Set(['41003']);
+const permissionDeniedCodes = new Set(['41005', '41007']);
+const rateLimitCodes = new Set(['31002']);
+const apiAuthCodes = new Set(['401', '31001', '40100', 'UNLOGIN', 'NOT_LOGIN']);
+const authMessagePattern = /(?:not|need)\s*login|unauthoriz|未登录|请先?登录|登录(?:态)?已?(?:过期|失效)/i;
+const challengeMessagePattern = /captcha|安全验证|滑块|人机|风控验证|验证码/i;
+const rateLimitMessagePattern = /频繁|限流|too\s*many|rate\s*limit/i;
+const sharePasswordInvalidPattern = /提取码错误|密码错误|访问码错误|提取码不正确|提取码无效/i;
+const sharePasswordRequiredPattern = /需要提取码|请输入提取码|提取码不能为空|缺少提取码/i;
+const permissionDeniedPattern = /无权限|没有权限|禁止访问|无权访问/i;
+const shareExpiredPattern = /取消|过期|失效|违规|和谐|违禁/i;
+const shareNotFoundPattern = /不存在|已删除/i;
 
 function stringField(value) {
   return text(value).trim();
@@ -47,25 +64,50 @@ function pickText(containers, names) {
   return '';
 }
 
-function httpOK(response) {
-  requireValue(response.status >= 200 && response.status < 300,
-    response.status === 401 ? 'AUTH_REQUIRED' : 'UPSTREAM_HTTP');
+function classifyQuarkBusinessError(value, { isShareRequest = false, hasCredentials = false } = {}) {
+  const code = stringField(value.code);
+  const upperCode = code.toUpperCase();
+  const status = stringField(value.status);
+  const msg = stringField(value.message ?? value.msg);
+  if (shareExpiredCodes.has(code)) return 'SHARE_EXPIRED';
+  if (shareNotFoundCodes.has(code)) return 'SHARE_NOT_FOUND';
+  if (sharePasswordRequiredCodes.has(code)) return 'SHARE_PASSWORD_REQUIRED';
+  if (sharePasswordInvalidCodes.has(code)) return 'SHARE_PASSWORD_INVALID';
+  if (permissionDeniedCodes.has(code)) return 'PERMISSION_DENIED';
+  if (rateLimitCodes.has(code)) return 'RATE_LIMITED';
+  if (status === '401' || apiAuthCodes.has(upperCode)) {
+    return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
+  }
+  if (authMessagePattern.test(msg)) return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
+  if (challengeMessagePattern.test(msg)) return 'CHALLENGE_REQUIRED';
+  if (rateLimitMessagePattern.test(msg)) return 'RATE_LIMITED';
+  if (sharePasswordInvalidPattern.test(msg)) return 'SHARE_PASSWORD_INVALID';
+  if (sharePasswordRequiredPattern.test(msg)) return 'SHARE_PASSWORD_REQUIRED';
+  if (permissionDeniedPattern.test(msg)) return 'PERMISSION_DENIED';
+  if (shareExpiredPattern.test(msg)) return 'SHARE_EXPIRED';
+  if (shareNotFoundPattern.test(msg)) return isShareRequest ? 'SHARE_NOT_FOUND' : 'NOT_FOUND';
+  return null;
 }
 
-function apiOK(value) {
-  requireRecord(value);
-  if (value.code !== undefined) {
-    const code = stringField(value.code);
-    requireValue(code !== '', 'UPSTREAM_FORMAT');
-    if (code !== '0' && code !== '200') {
-      if (stringField(value.status) === '401' || apiAuthCodes.has(code) ||
-          authMessagePattern.test(stringField(value.message ?? value.msg))) {
-        throw new PanError('AUTH_REQUIRED');
-      }
+function assertApiResponse(response, { isShareRequest = false, hasCredentials = false } = {}) {
+  const value = response.json;
+  const httpOk = response.status >= 200 && response.status < 300;
+  if (object(value)) {
+    const code = value.code === undefined ? '' : stringField(value.code);
+    if (httpOk && value.code !== undefined) requireValue(code !== '', 'UPSTREAM_FORMAT');
+    const businessError = (value.code !== undefined && code !== '0' && code !== '200') || !httpOk;
+    if (businessError) {
+      const mapped = classifyQuarkBusinessError(value, { isShareRequest, hasCredentials });
+      if (mapped) throw new PanError(mapped);
+      const httpCode = classifyHttpFallback(response.status, { isShareRequest, hasCredentials });
+      if (httpCode) throw new PanError(httpCode);
       throw new PanError('UPSTREAM_ERROR');
     }
+    return value;
   }
-  return value;
+  const httpCode = classifyHttpFallback(response.status, { isShareRequest, hasCredentials });
+  if (httpCode) throw new PanError(httpCode);
+  throw new PanError('UPSTREAM_FORMAT');
 }
 
 function apiURL(config, pathname, query = {}) {
@@ -99,13 +141,14 @@ function jarCookies(jar, urls) {
   return cookie;
 }
 
-async function webJSON(config, ctx, url, options = {}) {
+async function webJSON(config, ctx, url, { isShareRequest = false, ...options } = {}) {
   active(ctx);
+  const cookie = ctx.credentials.cookie;
+  const hasCredentials = typeof cookie === 'string' && cookie.trim().length > 0;
   const response = await requestJSON(ctx, url, {
-    ...options, headers: webHeaders(config, ctx.credentials.cookie),
+    ...options, headers: webHeaders(config, cookie),
   });
-  httpOK(response);
-  const value = apiOK(response.value);
+  const value = assertApiResponse(response, { isShareRequest, hasCredentials });
   await persistCookie(ctx, response.headers);
   return value;
 }
@@ -141,19 +184,22 @@ async function refresh(config, ctx) {
     url: url.href, method: 'GET', signal: ctx.signal, headers: webHeaders(config, ctx.credentials.cookie),
   });
   active(ctx);
-  httpOK(response);
-  const value = parseJSON(response.body);
-  requireValue(object(value) && typeof value.code === 'string' && typeof value.success === 'boolean', 'UPSTREAM_FORMAT');
-  if (value.code !== 'OK' || !value.success) {
-    const upper = value.code.toUpperCase();
-    if (stringField(value.status) === '401' || apiAuthCodes.has(upper) || upper === 'UNLOGIN' || upper === 'NOT_LOGIN' ||
-        authMessagePattern.test(stringField(value.message ?? value.msg))) {
-      throw new PanError('AUTH_REQUIRED');
-    }
+  const httpOk = response.status >= 200 && response.status < 300;
+  const value = parseJsonBodySafe(response);
+  if (!object(value)) {
+    const httpCode = classifyHttpFallback(response.status, { isShareRequest: false, hasCredentials: true });
+    throw new PanError(httpCode ?? 'UPSTREAM_FORMAT');
+  }
+  if (!httpOk || value.code !== 'OK' || value.success !== true) {
+    const mapped = classifyQuarkBusinessError(value, { isShareRequest: false, hasCredentials: true });
+    if (mapped) throw new PanError(mapped);
+    const httpCode = classifyHttpFallback(response.status, { isShareRequest: false, hasCredentials: true });
+    if (httpCode) throw new PanError(httpCode);
+    requireValue(typeof value.code === 'string' && typeof value.success === 'boolean', 'UPSTREAM_FORMAT');
     throw new PanError('UPSTREAM_ERROR');
   }
   requireRecord(value.data);
-  requireValue(Object.keys(value.data).length > 0, 'AUTH_REQUIRED');
+  requireValue(Object.keys(value.data).length > 0, 'AUTH_FAILED');
   await persistCookie(ctx, response.headers);
   await webJSON(config, ctx, apiURL(config, 'file/sort', {
     pdir_fid: '0', _fetch_total: '1', _size: '1', _sort: 'file_type:asc,file_name:asc',
@@ -163,7 +209,9 @@ async function refresh(config, ctx) {
 
 async function shareToken(config, share, ctx) {
   const body = { pwd_id: share.id, ...(share.password ? { passcode: share.password } : {}) };
-  const response = await webJSON(config, ctx, apiURL(config, 'share/sharepage/token'), { method: 'POST', json: body });
+  const response = await webJSON(config, ctx, apiURL(config, 'share/sharepage/token'), {
+    method: 'POST', json: body, isShareRequest: true,
+  });
   const token = pickText([response.data, response], ['stoken']);
   requireValue(token, 'UPSTREAM_FORMAT');
   return token;
@@ -205,7 +253,9 @@ async function directory(config, ctx, { share, token, parent = '0' } = {}) {
     const query = { pdir_fid: parent, _page: String(page), _size: String(size), _sort: 'file_type:asc,file_name:asc' };
     if (share) Object.assign(query, { pwd_id: share.id, stoken: token, force: '0' });
     else query._fetch_total = '1';
-    const result = await webJSON(config, ctx, apiURL(config, share ? 'share/sharepage/detail' : 'file/sort', query));
+    const result = await webJSON(config, ctx, apiURL(config, share ? 'share/sharepage/detail' : 'file/sort', query), {
+      isShareRequest: Boolean(share),
+    });
     const data = result.data;
     requireValue(object(data) && Array.isArray(data.list), 'UPSTREAM_FORMAT');
     let added = 0;
@@ -313,7 +363,11 @@ async function transferCookie(config, file, ctx) {
   const response = await requestText(ctx, `https://drive.uc.cn/s/${encodeURIComponent(file.shareId)}?platform=pc`, {
     headers: { ...webHeaders(config, ctx.credentials.cookie), Accept: htmlAccept },
   });
-  httpOK(response);
+  const httpCode = classifyHttpFallback(response.status, {
+    isShareRequest: true,
+    hasCredentials: typeof ctx.credentials.cookie === 'string' && ctx.credentials.cookie.trim().length > 0,
+  });
+  if (httpCode) throw new PanError(httpCode);
   await persistCookie(ctx, response.headers);
   await webJSON(config, ctx, apiURL(config, 'transfer/upload/pdir'), { method: 'POST', json: {} });
 }
@@ -342,7 +396,7 @@ async function transferShare(config, file, ctx) {
   requireValue(parent && parent !== '0', 'UPSTREAM_FORMAT');
   await transferCookie(config, file, ctx);
   let result = await webJSON(config, ctx, apiURL(config, 'share/sharepage/save'), {
-    method: 'POST', json: {
+    method: 'POST', isShareRequest: true, json: {
       fid_list: [file.fileId], fid_token_list: [file.fileToken], to_pdir_fid: parent,
       pwd_id: file.shareId, stoken: file.stoken, pdir_fid: '0', scene: 'link', share_id: file.shareId,
     },
@@ -359,7 +413,7 @@ async function transferShare(config, file, ctx) {
     const remaining = expiresAt - ctx.now();
     requireValue(remaining > 0, 'TIMEOUT');
     result = await webJSON(config, ctx, apiURL(config, 'task', { task_id: taskId }), {
-      timeoutMs: remaining,
+      timeoutMs: remaining, isShareRequest: true,
     });
     const data = result.data;
     requireRecord(data);
@@ -431,7 +485,10 @@ async function qrRequest(config, session, ctx, input, options = {}) {
     timeoutMs: 30_000,
     expiresAt: session.expiresAt,
     isCancelled: () => requireValue(!session.cancelled, 'LOGIN_EXPIRED'),
-    validateStatus: httpOK,
+    validateStatus: response => {
+      const httpCode = classifyHttpFallback(response.status, { isShareRequest: false, hasCredentials: false });
+      if (httpCode) throw new PanError(httpCode);
+    },
     persistentHeaders: {
       'User-Agent': browserUA,
       Accept: options.accept || 'application/json, text/plain, */*',

@@ -72,6 +72,21 @@ internal static class MusicQualityPolicy
         return category * (Spatial.Length + 1) + spatial;
     }
 
+    internal static int CachePriority(string level, MusicQualityPolicyRecord policy)
+    {
+        if (Enabled(level, policy)) return Priority(level, policy);
+        string categoryName = Category(level);
+        if (categoryName.Length == 0) return 2000;
+        int category = Array.IndexOf(policy.QualityOrder, categoryName);
+        if (category < 0) category = Array.IndexOf(Categories, categoryName);
+        if (category < 0) return 2000;
+        int spatial = categoryName == "spatial" && !IsGenericSpatialAlias(level)
+            ? Array.IndexOf(policy.SpatialOrder, level) : 0;
+        if (spatial < 0) spatial = Array.IndexOf(Spatial, level);
+        if (spatial < 0) spatial = Spatial.Length;
+        return 1000 + category * (Spatial.Length + 1) + spatial;
+    }
+
     /// <summary>Exact official request levels; spatial and enhanced are platform effects, not LX types.</summary>
     internal static readonly string[] OfficialTypes = [.. RequestTypes, "jyeffect", "dolby", "sky", "vivid"];
     private static readonly string[] TxOfficialTypes = ["128k", "320k", "flac", "master"];
