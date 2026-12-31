@@ -39,7 +39,7 @@
 实现与边界见[音源管理与选源](music-sources.md)。
 
 - 设置 → 音乐 →「音源管理」使用同一个列表：网易云、QQ、酷狗三个内置官方源及已安装脚本，每行独立启停，不设全局当前源，不拆两套管理页。支持多选检测/删除、名称/版本、类型、独立健康与五平台状态，以及检测/编辑/更新/删除；详情含来源地址与回退，删除需确认。
-- 官方开关由原生音乐 owner 的 `MusicSettingsChange.officialSources`／`settingsRevision` CAS 持久化到 playback；新建文档显式写入三平台全开，已有文档必须包含该字段，空数组表示全关；读取不补值或迁移写入。关闭平台只阻止其官方音频自动候选、手动选择、直接取链、恢复与完整文件缓存复用，不改变账号、搜索、歌词、封面，亦不阻止同平台已启用脚本。
+- 官方开关由原生音乐 owner 的 `MusicSettingsChange.officialSources`／`settingsRevision` CAS 持久化到 playback；新建文档显式写入三平台全开，已有文档必须包含该字段，空数组表示全关；读取不补值或迁移写入。关闭平台只阻止其官方音频新的在线自动候选、手动选择、直接取链与续链，不否定已落盘或已接管的本地缓存音频，不改变账号、搜索、歌词、封面，亦不阻止同平台已启用脚本。
 - 本地可多选 `.js`；网络接收用户输入的 HTTP(S) `.js` 地址，允许最多 5 次重定向（重定向目标同样按 `sourceURL` 校验），拒绝凭据 URL、fragment 及非 200。两者均检查严格 UTF-8（允许前导 BOM）及非空，不设源码总字节上限。网络来源由公共模块保存完整更新地址，列表仅暴露主机。
 - `NativeMusicScriptService` 薄适配共享 `music.script.v3` 管理、完整源码 raw PUT、单档 resolve 与 lyric；不维护原生脚本目录、下载器或反向存储，不保留分片及旧信封。
   安装/源码/guest KV 落在运行器 dataRoot/music，旧原生音乐脚本库不读取、迁移或删除，运行器现存目录继续使用。导入保存停用安装，列表和 App 启动不执行脚本。
@@ -237,7 +237,7 @@ Node 保管匿名设备及 prepare；Swift 账号 owner 保留明文 SQLite type
 
 `NativeMusicAudioFileCache.preparePlayback` 继续提供从起点增长的顺序文件，受控音频字节输入的读取／seek 不改变下载位置，并通过 Active Read Lease 在播放持有期间延后回收删除，确保在播音频不被淘汰或清理打断。未完结的 `.part` 下载属于流式媒体长连接：暂停保持下载，仅切歌／换源／视频抢占／应用退出重置立即关闭并清理未完成流；账号登录／退出／刷新、设置导入、脚本启停／删除与用户清缓存不打断正在播放的音乐，进行中的活动 `.part` 流从待提交索引脱离并保留临时文件继续供流至读取方结束，不再写入 SQLite 索引。音频下载仅受实际磁盘容量与完整性边界约束，不以容器码率、上游 size/duration 或固定预留拒收 VBR／chunked 流；歌词仍保留 30 天 TTL 与单条 1 MiB 上限，由 `MeowfilmAssembly` 独占关闭生命周期；账号切换／登出同步清理官方音频索引、URL、高潮与首页快照缓存。实际播放调用展示资源续期；歌曲最后一份音频缓存淘汰时在同一事务联动删除同 `song_id` 在线歌词；无音频缓存的孤立歌词继续按 30 天 TTL 与单条 1 MiB 上限清理。显式音乐缓存清理覆盖在线歌词、音频等可重建音乐缓存，保留全局图片字节、索引与三域内存图片缓存。音乐业务文档不设人为字节配额，CAS 保留。
 
-播放与缓存完整解码共用[独立音乐核心](music-audio-core.md)。`NativeMusicAudioCacheInspector` 保留源结构、AudioFile 元数据及每个编码包的完整性核对，再通过注入的 `MeowContracts.AudioFileValidating` 消耗全部 PCM 至实际 EOF。装配根提供 `MeowAudio.AudioFileValidator`，内部使用 `AudioDecoder.validateToEOF()`；`MeowMusicPlatform` 不依赖 `MeowAudio`。`AudioFileValidationResult` 的真实 `decodedSourceFrames` 保存为 `ios_music_audio_files.decoded_frames`，损坏或截断文件拒绝转正为 `.audio`。校验不创建输出，不把重采样后的 float 精度冒充源位深。
+播放与解码共用[独立音乐核心](music-audio-core.md)。缓存入库直接复用播放期实时解码器已解析的 `MeowContracts.AudioMeasuredStreamInfo`（`codec`、`lossless`、`sampleRate`、`bitDepth`、`channels`、`bitrate`、`duration`），经 `NativeMusicAudioCacheInspection` 纯内存归一化容器、音质与 `decoded_frames` 后原子落盘，不二次打开文件或重解校验；`MeowMusicPlatform` 不依赖 `MeowAudio`。未确认播放即切走的临时下载不落盘并删除 `.part`；已落盘缓存播放中若遇真实解码／格式损坏，物理删除对应文件及索引行并自动回退重新选源。
 
 音频文件缓存与统一图片目录均位于应用数据根 `resources-v1/` 下（音频为 `resources-v1/music-audio`，统一图片为 `resources-v1/artwork`），目录与缓存文件均设置 `isExcludedFromBackup = true`（不进 iCloud 备份），采用同目录临时文件写入 `fsync` 后原子 `rename` 发布，启动时自动清扫未完成临时文件与孤立残留；HTTP 缓存传输接受合法 HTTP／HTTPS 媒体地址并在重定向中保留调用方请求头（不硬编码窄域名白名单或强制 HTTPS），缓存发布核对真实 EOF，超出音频缓存总预算的文件走在线播放。
 

@@ -178,12 +178,6 @@ public actor AudioPlaybackSession {
         progressContinuation.yield(current)
     }
 
-    public func pauseOutputIfIdle() {
-        guard !isPlaying, engine?.isRunning == true else { return }
-        ring.setPlaybackActive(false)
-        engine?.pause()
-    }
-
     public func setRate(_ requested: Float) throws {
         try check()
         guard requested.isFinite, (0.5...3).contains(requested) else {
@@ -403,6 +397,7 @@ public actor AudioPlaybackSession {
         rate = 0
         seekResumeRate = nil
         ring.setPlaybackActive(false)
+        engine?.pause()
         stopProgressLoop()
         DebugRuntime.log(.musicPlayback, sub: "audio.kernel", event: "ended", level: .info, data: .object([
             "position": .number(finalPosition),

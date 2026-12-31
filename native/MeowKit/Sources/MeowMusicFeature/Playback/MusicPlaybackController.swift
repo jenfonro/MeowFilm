@@ -235,7 +235,16 @@ public final class MusicPlaybackController: ObservableObject {
         byteUpdates = Task { [weak self] in
             for await progress in stream {
                 guard let self, !Task.isCancelled, self.candidate?.attemptId == value.attemptId else { return }
-                let fraction = progress.complete ? 1 : progress.length > 0 ? Double(progress.received) / Double(progress.length) : 0
+                let fraction: Double
+                if progress.failed {
+                    fraction = 0
+                } else if progress.complete {
+                    fraction = 1
+                } else if progress.length > 0 {
+                    fraction = min(0.99, Double(progress.received) / Double(progress.length))
+                } else {
+                    fraction = 0
+                }
                 self.clock.buffers = fraction > 0 ? [0..<fraction] : []
             }
         }
@@ -271,8 +280,6 @@ public final class MusicPlaybackController: ObservableObject {
         try candidate.fileAuthorization?.check()
         try candidate.playbackAuthorization?.check()
         let song = try await services.songs.readSong(current.songID)
-        guard song.sources.contains(where: { $0.sourceKey == candidate.resolvedSelection.sourceKey &&
-            $0.platform == candidate.resolvedSelection.siteId }) else { return false }
         if try await services.exclusions.recordingExclusions(for: song).contains(candidate.resolvedSelection.sourceKey) {
             return false
         }
@@ -280,21 +287,26 @@ public final class MusicPlaybackController: ObservableObject {
             provider: candidate.resolvedSelection.installationId, platform: candidate.resolvedSelection.siteId) {
             return false
         }
-        if candidate.resolvedSelection.installationId.hasPrefix("official:") {
-            let preferences = try await services.preferences.playbackPreferences()
-            guard let platform = MusicAccountPlatform(rawValue: candidate.resolvedSelection.siteId),
-                  preferences.officialSources.contains(platform) else { return false }
-        } else if !candidate.isCachedAudio {
-            let declarations = try await services.scripts.sources()
-            guard declarations.contains(where: { declaration in
-                declaration.item.id == candidate.resolvedSelection.installationId &&
-                declaration.generation == candidate.resolvedSelection.generation &&
-                declaration.item.enabled &&
-                [.idle, .starting, .ready].contains(declaration.item.state) &&
-                declaration.capabilities.contains(where: {
-                    $0.siteID == candidate.resolvedSelection.siteId && $0.actions.contains("musicUrl")
-                })
-            }) else { return false }
+        let isCachedOrLocal = candidate.isCachedAudio || candidate.byteSource != nil
+        if !isCachedOrLocal {
+            guard song.sources.contains(where: { $0.sourceKey == candidate.resolvedSelection.sourceKey &&
+                $0.platform == candidate.resolvedSelection.siteId }) else { return false }
+            if candidate.resolvedSelection.installationId.hasPrefix("official:") {
+                let preferences = try await services.preferences.playbackPreferences()
+                guard let platform = MusicAccountPlatform(rawValue: candidate.resolvedSelection.siteId),
+                      preferences.officialSources.contains(platform) else { return false }
+            } else {
+                let declarations = try await services.scripts.sources()
+                guard declarations.contains(where: { declaration in
+                    declaration.item.id == candidate.resolvedSelection.installationId &&
+                    declaration.generation == candidate.resolvedSelection.generation &&
+                    declaration.item.enabled &&
+                    [.idle, .starting, .ready].contains(declaration.item.state) &&
+                    declaration.capabilities.contains(where: {
+                        $0.siteID == candidate.resolvedSelection.siteId && $0.actions.contains("musicUrl")
+                    })
+                }) else { return false }
+            }
         }
         return self.nativeAttempt == nativeAttempt && self.candidate?.attemptId == candidate.attemptId &&
             self.queue.current?.id == current.id && !self.isClosed && !self.isClosing
@@ -534,8 +546,16 @@ public final class MusicPlaybackController: ObservableObject {
             if phase != event.snapshot.phase { phase = event.snapshot.phase }
             return
         }
+        let streamInfo: AudioMeasuredStreamInfo? = (kind == .playing || kind == .ready) ? transport.activeAudioStreamInfo : nil
+        let isCorruptMedia: Bool
+        if kind == .failed, let failureError = event.error ?? transport.lastError {
+            isCorruptMedia = MusicSourceSessionController.isCorruptMediaError(failureError)
+        } else {
+            isCorruptMedia = false
+        }
         let fact = MusicPlaybackFact(attemptId: candidate.attemptId, occurrenceId: candidate.occurrenceId,
-            resourceId: candidate.resourceId, kind: kind, position: event.position, duration: event.snapshot.duration)
+            resourceId: candidate.resourceId, kind: kind, position: event.position, duration: event.snapshot.duration,
+            streamInfo: streamInfo, isCorruptMedia: isCorruptMedia)
         if kind == .failed, sourceSession.recover(fact) {
             _ = feedback.consume(event, candidate: candidate, automatic: automatic, continuing: true)
             return

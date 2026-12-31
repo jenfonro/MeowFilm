@@ -45,6 +45,8 @@ struct MeowAudioDecoder {
     int64_t start_timestamp;
     double pcm_position, drop_before;
     int position_known, require_timestamp, packet_ready, drain_sent, codec_ended, ended;
+    int has_valid_frame, tail_eof_tolerated;
+    double last_decoded_end_seconds;
     float *pcm_left;
     float *pcm_right;
     int pcm_capacity, pcm_offset, pcm_count;
@@ -272,6 +274,7 @@ MeowAudioDecoder *meow_audio_decoder_create(MeowAudioInput input, int sample_rat
     d->input = input;
     atomic_init(&d->cancelled, 0);
     d->info = (MeowAudioInfo){ .duration = NAN, .sample_rate = sample_rate, .channels = 2 };
+    d->last_decoded_end_seconds = NAN;
     if (loopback_root && *loopback_root) {
         d->loopback_root = av_strdup(loopback_root);
         if (!d->loopback_root) { result = NO_MEMORY; goto fail; }
@@ -371,13 +374,106 @@ fail:
     return NULL;
 }
 
+static int try_tolerate_tail_eof(MeowAudioDecoder *d)
+{
+    if (interrupted(d) || d->input_error || nested_io_error(d) < 0) return 0;
+    if (d->io && d->io->error < 0 && d->io->error != AVERROR_EOF) return 0;
+    if (!d->has_valid_frame) return 0;
+
+    if (isfinite(d->info.duration) && d->info.duration > 0) {
+        double tol = d->info.duration <= 10.0
+            ? fmin(1.0, d->info.duration * 0.10)
+            : fmin(3.0, fmax(2.0, d->info.duration * 0.02));
+        if (!isfinite(d->last_decoded_end_seconds) ||
+            d->last_decoded_end_seconds < d->info.duration - tol) {
+            return 0;
+        }
+    } else {
+        if (!d->io) return 0;
+        int64_t total = avio_size(d->io);
+        int64_t pos = avio_tell(d->io);
+        int64_t limit = (total / 100 > 65536) ? (total / 100) : 65536;
+        if (total <= 0 || pos < 0 || total < pos || (total - pos) > limit) return 0;
+    }
+
+    const int64_t max_tail_bytes = 262144;
+    const int max_tail_packets = 16;
+    if (d->io) {
+        int64_t total = avio_size(d->io);
+        int64_t pos = avio_tell(d->io);
+        if (total > 0 && pos >= 0 && (total - pos) > max_tail_bytes) return 0;
+    }
+
+    int64_t probed_bytes = 0;
+    if (d->packet_ready) {
+        probed_bytes += d->packet->size > 0 ? d->packet->size : 0;
+        av_packet_unref(d->packet);
+        d->packet_ready = 0;
+        if (probed_bytes > max_tail_bytes) return 0;
+    }
+
+    for (int i = 0; i < max_tail_packets; ++i) {
+        if (interrupted(d) || d->input_error || nested_io_error(d) < 0) return 0;
+        if (d->io && d->io->error < 0 && d->io->error != AVERROR_EOF) return 0;
+        int rc = av_read_frame(d->format, d->packet);
+        if (rc == AVERROR_EOF) {
+            if (interrupted(d) || d->input_error || nested_io_error(d) < 0) return 0;
+            if (d->io && d->io->error < 0 && d->io->error != AVERROR_EOF) return 0;
+            d->tail_eof_tolerated = 1;
+            av_log(d->format, AV_LOG_INFO,
+                   "tolerated trailing non-audio bytes at EOF (decoded=%.3fs, duration=%.3fs, probed=%lld bytes)\n",
+                   d->last_decoded_end_seconds, d->info.duration, (long long)probed_bytes);
+            return 1;
+        }
+        if (rc < 0) return 0;
+        probed_bytes += d->packet->size > 0 ? d->packet->size : 0;
+        av_packet_unref(d->packet);
+        if (probed_bytes > max_tail_bytes) return 0;
+    }
+    return 0;
+}
+
 static int decode_frame(MeowAudioDecoder *d)
 {
     for (;;) {
         if (interrupted(d)) return CANCELLED;
         int rc = avcodec_receive_frame(d->codec, d->frame);
-        if (rc >= 0) return 1;
+        if (rc >= 0) {
+            if ((d->frame->flags & AV_FRAME_FLAG_CORRUPT) || d->frame->decode_error_flags) {
+                av_frame_unref(d->frame);
+                if (try_tolerate_tail_eof(d)) {
+                    if (!d->drain_sent) {
+                        d->drain_sent = 1;
+                        if (avcodec_send_packet(d->codec, NULL) < 0) {
+                            d->codec_ended = 1;
+                            return 0;
+                        }
+                        continue;
+                    }
+                    d->codec_ended = 1;
+                    return 0;
+                }
+                return INVALID_MEDIA;
+            }
+            return 1;
+        }
         if (rc == AVERROR_EOF) { d->codec_ended = 1; return 0; }
+        if (rc == AVERROR_INVALIDDATA) {
+            av_frame_unref(d->frame);
+            if (try_tolerate_tail_eof(d)) {
+                if (!d->drain_sent) {
+                    d->drain_sent = 1;
+                    if (avcodec_send_packet(d->codec, NULL) < 0) {
+                        d->codec_ended = 1;
+                        return 0;
+                    }
+                    continue;
+                }
+                d->codec_ended = 1;
+                return 0;
+            }
+            return INVALID_MEDIA;
+        }
         if (rc != AVERROR(EAGAIN)) return failure(d, rc);
         if (d->drain_sent) return INVALID_MEDIA;
         if (!d->packet_ready) {
@@ -394,6 +490,18 @@ static int decode_frame(MeowAudioDecoder *d)
                     if (rc < 0) return failure(d, rc);
                     d->drain_sent = 1;
                     break;
+                }
+                if (rc == AVERROR_INVALIDDATA && try_tolerate_tail_eof(d)) {
+                    if (!d->drain_sent) {
+                        d->drain_sent = 1;
+                        if (avcodec_send_packet(d->codec, NULL) < 0) {
+                            d->codec_ended = 1;
+                            return 0;
+                        }
+                        break;
+                    }
+                    d->codec_ended = 1;
+                    return 0;
                 }
                 if (rc < 0) return failure(d, rc);
                 if (d->packet->stream_index == d->stream) { d->packet_ready = 1; break; }
@@ -425,9 +533,23 @@ static int decode_frame(MeowAudioDecoder *d)
             }
         }
         rc = avcodec_send_packet(d->codec, d->packet);
-        if (rc < 0) return failure(d, rc);
         av_packet_unref(d->packet);
         d->packet_ready = 0;
+        if (rc < 0) {
+            if (rc == AVERROR_INVALIDDATA && try_tolerate_tail_eof(d)) {
+                if (!d->drain_sent) {
+                    d->drain_sent = 1;
+                    if (avcodec_send_packet(d->codec, NULL) < 0) {
+                        d->codec_ended = 1;
+                        return 0;
+                    }
+                    continue;
+                }
+                d->codec_ended = 1;
+                return 0;
+            }
+            return failure(d, rc);
+        }
     }
 }
 
@@ -491,6 +613,17 @@ static int convert_frame(MeowAudioDecoder *d, AVFrame *frame)
         d->info.source_sample_rate = frame->sample_rate;
         d->info.source_channels = frame->ch_layout.nb_channels;
         d->info.decoded_source_frames += frame->nb_samples;
+        int64_t end_ts = frame->best_effort_timestamp != AV_NOPTS_VALUE
+            ? frame->best_effort_timestamp : frame->pts;
+        double frame_end = NAN;
+        if (end_ts != AV_NOPTS_VALUE) {
+            frame_end = ((double)end_ts - (double)d->start_timestamp) * av_q2d(d->time_base) +
+                        (double)frame->nb_samples / (double)frame->sample_rate;
+        } else if (d->info.source_sample_rate > 0) {
+            frame_end = (double)d->info.decoded_source_frames / (double)d->info.source_sample_rate;
+        }
+        d->has_valid_frame = 1;
+        if (isfinite(frame_end)) d->last_decoded_end_seconds = frame_end;
     }
     double delta = d->drop_before - d->pcm_position;
     int skip = delta > 0 ? (delta >= rc ? rc : (int)ceil(delta)) : 0;
@@ -573,6 +706,9 @@ int meow_audio_decoder_seek(MeowAudioDecoder *d, double position)
     d->require_timestamp = sample > 0;
     d->drop_before = position * d->info.sample_rate;
     d->drain_sent = d->codec_ended = d->ended = 0;
+    d->has_valid_frame = 0;
+    d->tail_eof_tolerated = 0;
+    d->last_decoded_end_seconds = NAN;
     if (rc < 0) return failure(d, rc);
     return interrupted(d) ? CANCELLED : 0;
 }
