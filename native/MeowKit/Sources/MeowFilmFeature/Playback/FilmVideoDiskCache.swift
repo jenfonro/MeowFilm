@@ -142,7 +142,6 @@ public actor FilmVideoDiskCache {
         activePosition = position
         activeCenterBlock = center
         let previous = prefetchTask
-        previous?.cancel()
         let blockSize = Int64(Self.blockSize)
         let tail = Int((entity.totalBytes - 1) / blockSize)
         let slidingBudget = max(0, budget - blockSize * 4)
@@ -161,7 +160,6 @@ public actor FilmVideoDiskCache {
                !sliding || activeCenterBlock == center { activeCenterBlock = nil }
             throw error
         }
-        await previous?.value
         guard !closed, !clearing, activeEntity?.id == entity.id, limitBytes == budget,
               prefetchTask == previous, !sliding || activeCenterBlock == center else { return }
         prefetchTask = nil
@@ -169,8 +167,7 @@ public actor FilmVideoDiskCache {
         if sliding, prefetchSources[entity.id] != nil {
             prefetchTask = Task { [weak self] in
                 for index in center...last {
-                    guard !Task.isCancelled else { return }
-                    try? await self?.prefetch(entity, index: index)
+                    guard (try? await self?.prefetch(entity, index: index, center: center)) == true else { return }
                 }
             }
         }
@@ -181,22 +178,23 @@ public actor FilmVideoDiskCache {
     public func setUpstream(for entity: Entity, url: URL, headers: [String: String] = [:]) {
         prefetchSources[entity.id] = (url, headers)
     }
-    private func prefetch(_ entity: Entity, index: Int) async throws {
-        guard let (url, headers) = prefetchSources[entity.id] else { return }
+    private func prefetch(_ entity: Entity, index: Int, center: Int) async throws -> Bool {
+        guard !closed, !clearing, activeEntity?.id == entity.id, activeCenterBlock == center,
+              let (url, headers) = prefetchSources[entity.id] else { return false }
+        activeReads += 1
+        defer { finishRead() }
         try await ensureBlock(entity, url: url, headers: headers, index: index)
+        return true
     }
 
     public func endPlayback(entityID: String? = nil) async throws {
         guard !closed, !clearing else { return }
         if let entityID, activeEntity?.id != entityID { return }
-        let previous = prefetchTask
         activeEntity = nil
         activePosition = 0
         activeCenterBlock = nil
         windowBounds = nil
-        previous?.cancel()
         prefetchTask = nil
-        await previous?.value
         guard !closed, !clearing, activeEntity == nil else { return }
         try await database.transaction { db in
             _ = try db.execute("UPDATE film_video_cache_blocks SET pinned=0 WHERE pinned=1")
@@ -305,8 +303,9 @@ public actor FilmVideoDiskCache {
                       (failure.domain == NSPOSIXErrorDomain && failure.code == Int(ENOENT)) else { throw error }
             }
             try await database.transaction { db in
-                _ = try db.execute("DELETE FROM film_video_cache_blocks WHERE entity_id=? AND block_index=?", [.text(row.0), .integer(row.1)])
+                guard try db.execute("DELETE FROM film_video_cache_blocks WHERE entity_id=? AND block_index=?", [.text(row.0), .integer(row.1)]) > 0 else { return }
                 _ = try db.execute("UPDATE film_video_cache_entities SET stored_bytes=stored_bytes-? WHERE entity_id=?", [.integer(row.3), .text(row.0)])
+                _ = try db.execute("DELETE FROM film_video_cache_entities WHERE entity_id=? AND stored_bytes=0 AND NOT EXISTS (SELECT 1 FROM film_video_cache_blocks WHERE entity_id=?)", [.text(row.0), .text(row.0)])
             }
         }
     }

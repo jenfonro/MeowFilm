@@ -86,8 +86,17 @@ public struct PanAccountService: Sendable {
         settings = PanSettingsStore(repository: settingsRepository)
         self.notifySettingsChanged = notifySettingsChanged
         request = { operation, parameters, timeout in
-            let client = try await connection()
-            return try await client.call(module: .pan, operation: operation, parameters: parameters, timeout: timeout)
+            do {
+                return try await runtimeRead(idempotent: operation == "refresh") {
+                    let client = try await connection()
+                    return try await client.call(module: .pan, operation: operation, parameters: parameters, timeout: timeout)
+                }
+            } catch let error as RuntimeHTTPError where error.disconnected &&
+                        (operation == "login.start" || operation == "login.poll") {
+                // Confirm recovery without replaying a challenge against another binding.
+                _ = try await connection()
+                throw PanAccountError.challengeExpired
+            }
         }
     }
     public static func validateCredentials(_ provider: PanProviderID, _ credentials: RuntimeValue) throws {

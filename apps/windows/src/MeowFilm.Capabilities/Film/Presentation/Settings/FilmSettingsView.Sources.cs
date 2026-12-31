@@ -75,11 +75,7 @@ public partial class FilmSettingsView
                 await work(operation.Token);
                 if (!operation.IsCancellationRequested && Active && success is not null) Notify(success);
             }
-            catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
-            catch (OperationCanceledException)
-            {
-                if (Active) Notify("来源状态已变化，操作已取消");
-            }
+            catch (OperationCanceledException) { }
             catch (Exception error)
             {
                 if (Active)

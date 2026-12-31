@@ -8,9 +8,11 @@ public struct CatScriptTransport: Sendable {
 
     public init(connectionProvider: @escaping @Sendable () async throws -> RuntimeHTTPClient) {
         request = { operation, parameters in
-            let client = try await connectionProvider()
-            let timeout: RuntimeCallTimeout = operation == "probe" ? .seconds(Self.probeTimeout) : .standard
-            return try await client.call(module: .cat, operation: operation, parameters: parameters, timeout: timeout)
+            try await runtimeRead(idempotent: ["probe", "sources.list", "status"].contains(operation)) {
+                let client = try await connectionProvider()
+                let timeout: RuntimeCallTimeout = operation == "probe" ? .seconds(Self.probeTimeout) : .standard
+                return try await client.call(module: .cat, operation: operation, parameters: parameters, timeout: timeout)
+            }
         }
     }
 
@@ -47,7 +49,7 @@ public struct CatScriptTransport: Sendable {
 struct FilmSourceProbe {
     private static let validResults: Set<String> = ["valid", "search_error", "category_error", "invalid"]
     private static let staleCancellationCodes: Set<String> = [
-        "CANCELLED", "STALE_SESSION", "HOST_CLOSED", "CLOSED", "DISABLED", "STARTING",
+        "CANCELLED", "STALE_SESSION", "DISABLED", "STARTING",
     ]
 
     let transport: CatScriptTransport

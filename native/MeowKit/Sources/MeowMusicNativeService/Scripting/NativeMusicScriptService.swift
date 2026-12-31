@@ -144,7 +144,11 @@ public actor NativeMusicScriptService {
     }
 
     private func call(_ operation: String, _ parameters: RuntimeObject = [:]) async throws -> RuntimeValue {
-        do { return try await transport().call(operation, parameters) }
+        do {
+            return try await runtimeRead(idempotent: ["sources.list", "invoke", "resolve"].contains(operation)) {
+                try await self.transport().call(operation, parameters)
+            }
+        }
         catch { throw Self.failure(error) }
     }
 

@@ -13,7 +13,6 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
 
     internal event Action<FilmEpisodeItem>? EpisodeActivated;
     internal event Action<FilmCandidateItem>? CandidateActivated;
-    internal event Action? LoadMoreRequested;
     internal event Action? ToggleCurrentPlaybackRequested;
     private ScrollViewer? episodeScrollHost;
     private string activeScope = "";
@@ -26,7 +25,6 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         Directory = directory;
         InitializeComponent();
         EpisodeList.ScrollHostChanged += OnEpisodeScrollHostChanged;
-        EpisodeShelf.NearEndReached += OnEpisodeShelfNearEnd;
         object EpisodeKey(object item) => (directory, ((FilmEpisodeItem)item).SlotId);
         EpisodeShelf.SetArtworkItemKeySelector(EpisodeKey);
         EpisodeShelf.SetArtworkItemResourcesSelector(item =>
@@ -57,11 +55,6 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
     private void Directory_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(FilmEpisodeDirectory.Episodes) or "") SyncActiveEpisode();
-    }
-
-    private void OnEpisodeShelfNearEnd(object? sender, EventArgs e)
-    {
-        if (Page.CanLoadMoreEpisodes) LoadMoreRequested?.Invoke();
     }
 
     private void OnEpisodeScrollHostChanged(object? sender, EventArgs e)
@@ -104,10 +97,6 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         if (s is ScrollViewer sv)
         {
             Directory.VerticalOffset = sv.VerticalOffset;
-            if (!e.IsIntermediate && sv.ScrollableHeight > 0 &&
-                sv.ScrollableHeight - sv.VerticalOffset <= Math.Max(200, sv.ViewportHeight * 0.5) &&
-                Page.CanLoadMoreEpisodes)
-                LoadMoreRequested?.Invoke();
         }
     }
 

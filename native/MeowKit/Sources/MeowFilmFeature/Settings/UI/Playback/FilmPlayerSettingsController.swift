@@ -56,8 +56,6 @@ final class FilmPlayerSettingsController: SettingsListViewController {
                 SettingsListSection(id: "controls", title: "播放控制", rows: [
                     choiceRow("默认倍速", id: "defaultRate", keyPath: \.defaultRate,
                               options: { FilmPlayerPreferences.defaultRates(for: $0.engine) }, title: Self.rateTitle),
-                    choiceRow("长按倍速", id: "holdRate", keyPath: \.holdRate,
-                              options: { FilmPlayerPreferences.holdRates(for: $0.engine) }, title: Self.rateTitle),
                     choiceRow("快进/快退步长", id: "seekStep", keyPath: \.seekStep,
                               options: { _ in FilmPlayerPreferences.seekSteps }, title: { "\(Int($0)) 秒" }),
                     switchRow("控制中心显示", id: "showsControlCenter", keyPath: \.showsControlCenter),

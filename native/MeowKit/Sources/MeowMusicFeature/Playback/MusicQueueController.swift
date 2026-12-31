@@ -253,11 +253,13 @@ public final class MusicQueueController: ObservableObject {
 
     public func selectOccurrence(_ id: String) async throws {
         try await change(startPlayback: true, preservingRecommendations: true) { revision, _ in
-            let previous = try await self.services.queue.state()
             let state = try await self.services.queue.selectEntry(id, expectedRevision: revision)
-            if previous.currentID == id { return try await self.services.queue.resetDurablePosition(for: id) }
             return state
         }
+    }
+
+    public func setLyricTracks(_ change: MusicSettingsChange) async throws {
+        preferences = try await services.preferences.updatePlaybackPreferences(change)
     }
 
     public func append(_ songs: [MusicSong]) async throws {
@@ -384,7 +386,6 @@ public final class MusicQueueController: ObservableObject {
             value.currentID = selected
             value.priority.removeAll { $0 == selected }
             let state = try await self.services.queue.updateState(value, expectedRevision: revision)
-            if previous == selected { return try await self.services.queue.resetDurablePosition(for: selected) }
             return state
         }
     }

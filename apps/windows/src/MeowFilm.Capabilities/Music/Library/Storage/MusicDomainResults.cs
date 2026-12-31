@@ -78,4 +78,4 @@ public sealed record MusicLyricLookupResult(
     string? SourceKey = null,
     bool Available = false,
     string? ProviderLabel = null,
-    bool HasKaraoke = false);
+    bool HasKaraoke = false, string Platform = "", bool IsOfficial = false);

@@ -7,6 +7,11 @@ namespace MeowFilm.Capabilities;
 internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebugModuleAdapter
 {
     private static readonly IReadOnlyList<string> SearchTargets = ["search"];
+    private bool HasSongHeader => page.SelectedTab is "overview" or "songs" &&
+        page.Music.Search.IsActive && page.Music.Search.ActiveTab == page.SelectedTab &&
+        page.Query.Length > 0 && page.Music.Search.ActiveQuery == page.Query &&
+        (page.SelectedTab == "songs" || !page.Music.Search.ShowSearchEmpty &&
+            page.Music.Search.OverviewSections.Any(section => section.Id == "search-songs"));
 
     public string DebugModuleId => page.Id;
     public IReadOnlyList<string> SupportedDebugTargets => SearchTargets;
@@ -105,6 +110,9 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
             state = "song",
             actions = new[] { "play", "select", "favorite" }
         }).ToArray();
+        object[] sectionActions = HasSongHeader
+            ? [new { sectionId = "search-songs", id = "append", label = "添加到播放列表", enabled = page.Music.Search.SearchSongsSource.Count > 0 }]
+            : [];
         return Task.FromResult<object?>(new DebugContent(Target: "search",
                 Kind: "search",
                 Loading: page.Music.Search.IsLoading,
@@ -112,7 +120,7 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
                 Tabs: tabs,
                 Sections: musicSections,
                 Rows: musicRows,
-                HasMore: page.Music.Search.CanSearchMore).WithExtra(new { query = page.Query, searchTarget = "music", selectedTab = page.SelectedTab }));
+                HasMore: page.Music.Search.CanSearchMore).WithExtra(new { query = page.Query, searchTarget = "music", selectedTab = page.SelectedTab, sectionActions }));
     }
 
     public async Task<object?> TryHandleDebugActionAsync(string action, JsonElement? parameters, bool settingsOpen, CancellationToken cancellationToken)
@@ -176,6 +184,19 @@ internal sealed class SearchResultsDebugAdapter(SearchResultsPage page) : IDebug
                 if (musicVerb == "favorite") await page.Music.Library.FavoriteSongAsync(musicSong);
                 else if (musicVerb != "select") await search.PlaySongAsync(musicSong);
                 return new { invoked = true, id = musicSong.Id };
+            }
+
+            case "section.action.invoke":
+            {
+                if (DebugParams.GetString(parameters, "sectionId") != "search-songs" || DebugParams.GetString(parameters, "id") != "append")
+                    throw DebugApiException.NotFound("Unknown search section action.");
+                if (!HasSongHeader || page.Music.Search.SearchSongsSource.Count == 0)
+                    throw DebugApiException.InvalidState("No loaded songs on the current search tab.");
+                int requested = page.Music.Search.SearchSongsSource.Count;
+                await page.Music.Search.AppendLoadedSongsAsync();
+                var queue = await page.Music.Application.Queue.ReadQueueAsync();
+                return new { invoked = true, requested, queueCount = queue.Entries.Length,
+                    distinctSongCount = queue.Entries.Select(entry => entry.SongId).Distinct().Count(), currentEntryId = queue.CurrentId };
             }
 
             case "section.item.invoke":

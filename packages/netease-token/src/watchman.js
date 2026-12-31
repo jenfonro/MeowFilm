@@ -15,7 +15,7 @@ export function createWatchman() {
   async function initialize() {
     if (instance) return instance;
     let code;
-    const transport = createTransport({ error: code => failure(code), timeoutMs: 10_000, keepAlive: false });
+    const transport = createTransport({ error: code => failure(code), timeoutMs: 10_000, keepAlive: true });
     try {
       const response = await transport.request({ url: toolURL, follow: 5 });
       if (response.status < 200 || response.status >= 300) throw failure('UPSTREAM_HTTP');

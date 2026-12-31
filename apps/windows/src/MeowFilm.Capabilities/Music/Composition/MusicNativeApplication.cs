@@ -47,16 +47,16 @@ public sealed class MusicNativeApplication : IAsyncDisposable
         Platform = new(runtime);
         (runtime as IRuntimeRecovery)?.RegisterRecoveryScope(Platform);
         Accounts = new(dataStore, cacheStore, new MusicAccountProtocol(Platform), Platform.RevokePlatformAsync);
-        Platform.BindSessions(Accounts);
+        Platform.BindSessions(Accounts, Accounts.OnPlatformRequest);
         PlatformCatalog = new(Platform, Accounts);
         SourceCache = new(cacheStore); LyricsCache = new(cacheStore);
         Scripts = new(runtime);
         SongMatcher = new(Songs, new(cacheStore), PlatformCatalog);
         Catalog = new(PlatformCatalog, Songs, Collections);
         VipPage = new(Accounts, Platform);
-        Search = new(PlatformCatalog, Songs, Accounts);
+        Search = new(PlatformCatalog, Songs, Accounts, cacheStore);
         Discovery = new(Accounts, Platform, Songs);
-        Lyrics = new(Preferences, LocalLyrics, LyricsCache, Platform, Scripts);
+        Lyrics = new(Preferences, LocalLyrics, LyricsCache, Platform, Scripts, Songs);
         LibrarySync = new(Collections, Songs, Exclusions, Accounts, Platform);
         Feedback = new(Preferences, Accounts, Platform, dataStore);
         Accounts.SessionChanged += AccountChanged;
@@ -72,6 +72,7 @@ public sealed class MusicNativeApplication : IAsyncDisposable
     {
         try { await Feedback.InitializeAsync(token); }
         catch (Exception error) { System.Diagnostics.Trace.TraceError("Music feedback outbox initialization failed: {0}", error); }
+        await NativeSearchCache.Music.OpenAsync(cacheDatabase, token);
         await SongMatcher.InitializeAsync(token);
         await LibrarySync.StartAsync(token);
     }
@@ -79,6 +80,7 @@ public sealed class MusicNativeApplication : IAsyncDisposable
     internal async Task ClearCachesAsync(CancellationToken token = default)
     {
         ClearMemoryCaches();
+        await cacheDatabase.WriteAsync(db => db.Execute("DELETE FROM cached_music_search_queries"), token);
         await SourceCache.ClearAsync(null, token);
         await SongMatcher.ClearAsync(token);
         await Platform.ClearAsync(null, token);

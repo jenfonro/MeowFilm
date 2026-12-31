@@ -44,7 +44,7 @@
 
 `MusicHomeAction` 和当前 occurrence 提供本次实际种子；Node 执行 `heartbeat.seed/heartbeat`，返回真实喜欢歌单定位、成员和 context。原生不完整重读喜欢歌单或复核种子仍在旧成员快照中；展示 H 不因推荐变化被替成另一首。缺少真实请求定位仍按共同字段消费规则失败，不扩大普通歌单的来源资格。
 
-心动续批沿用共同返回 context 和原账号，以实际尾曲推进；不再验证旧喜欢成员证明。推荐／心动的返回由原生 owner 一次 CAS 恢复 checkpoint，并把当前实际 occurrence 插回原锚点之后且选中它：`ABC/B → E → ABEC`。同 occurrence 不重复插入，同录音不同 occurrence 不合并；保留原上下文、歌曲引用、音频实例、进度和暂停状态，不重新 resolve、play、pause 或 seek，不恢复旧循环值。来源标签读取唯一 `queue.source` 投影，不把 E 的条目上下文冒充队列来源。相似来源没有返回 checkpoint。
+心动续批沿用共同返回 context 和原账号，以实际尾曲推进；不再验证旧喜欢成员证明。推荐／心动的返回由原生 owner 一次 CAS 恢复 checkpoint，并把当前实际 occurrence 插回原锚点之后且选中它：`ABC/B → E → ABEC`。按 songID 移除原队列的重复条目，保留当前活跃 occurrence 并重映射优先与历史引用；保留原上下文、歌曲引用、音频实例、进度和暂停状态，不重新 resolve、play、pause 或 seek，不恢复旧循环值。来源标签读取唯一 `queue.source` 投影，不把 E 的条目上下文冒充队列来源。相似来源没有返回 checkpoint。
 
 `queue.similar` 的 schema 1 包含 provider、sourceIds、providerContext、continue、offset、exhausted、batches、attempted、scope 和可选 returnQueue；缺少必需状态拒绝读取，不保留旧格式 fallback。冷恢复重新获取同 scope lease，不恢复 live 推荐反馈资格。搜索推荐 runtime 不冷恢复，已追加歌曲仍按普通队列持久化。
 

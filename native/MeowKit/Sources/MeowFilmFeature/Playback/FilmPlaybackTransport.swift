@@ -22,13 +22,15 @@ public struct FilmPlaybackTransport: Sendable {
         producer = { try await connection.client() }
         borrowedProducer = { await connection.currentBorrowed() }
         request = { operation, parameters in
-            let client = try await connection.client()
-            let timeout: RuntimeCallTimeout = switch operation {
-            case "play.resolve", "play.prefetch": .seconds(75)
-            case "session.command", "play.block", "session.open": .seconds(45)
-            default: .standard
+            try await runtimeRead(idempotent: ["session.snapshot", "search.snapshot", "play.danmaku", "data.metadata.entry", "library.get", "history.get", "rules.group.preview", "rules.preview"].contains(operation)) {
+                let client = try await connection.client()
+                let timeout: RuntimeCallTimeout = switch operation {
+                case "play.resolve", "play.prefetch": .seconds(75)
+                case "session.command", "play.block", "session.open": .seconds(45)
+                default: .standard
+                }
+                return try await client.call(module: .film, operation: operation, parameters: parameters, timeout: timeout)
             }
-            return try await client.call(module: .film, operation: operation, parameters: parameters, timeout: timeout)
         }
         observation = { sessionID, after, receive in
             let client = try await connection.client()

@@ -253,7 +253,10 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         remotePage?.setDisplayVisible(false)
         localPage?.setDisplayVisible(false)
         if remotePage != nil { automaticPaginationHeld = true }
-        for cell in table.visibleCells.compactMap({ $0 as? MusicCollectionTrackCell }) { cell.pausePlaybackAnimation() }
+        for cell in table.visibleCells.compactMap({ $0 as? MusicCollectionTrackCell }) {
+            cell.artwork.setListVisible(false)
+            cell.pausePlaybackAnimation()
+        }
 
     }
 
@@ -439,6 +442,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         for path in table.indexPathsForVisibleRows ?? [] {
             guard let id = dataSource.itemIdentifier(for: path), let row = projection[id]?.row,
                   let cell = table.cellForRow(at: path) as? MusicCollectionTrackCell else { continue }
+            cell.artwork.setListVisible(isPageVisible)
             let active = model.queue.current?.songID == row.track.songID
             let playing = active && model.playback.phase == .playing
             if force || cell.representedActive != active || cell.representedPlaying != playing {
@@ -521,13 +525,16 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         dataSource.itemIdentifier(for: path).flatMap { projection[$0]?.row }
     }
 
+    private let thumbnails = ArtworkListImages()
     func applyRows(_ next: [(id: RowID, row: Row)]) {
+        thumbnails.retain(Set(next.compactMap { $0.row.track.coverURL }))
         let projected = next.map { ProjectedRow(id: $0.id, row: $0.row) }
         let update = projection.update(section: 0, items: projected, id: { $0.id })
         dataSource.applyIfNeeded(update, animatingDifferences: false)
     }
 
     func configure(_ cell: MusicCollectionTrackCell, row: Row) {
+        cell.artwork.listImages = thumbnails
         let track = row.track
         let enabled = localPage?.canAct ?? remotePage.map(canActRemotely) ?? false
         let active = model.queue.current?.songID == track.songID
@@ -569,9 +576,14 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         willDisplay cell: UITableViewCell,
         forRowAt indexPath: IndexPath
     ) {
+        (cell as? MusicCollectionTrackCell)?.artwork.setListVisible(isPageVisible)
         guard remotePage != nil, remoteFilter.isEmpty,
               indexPath.row >= max(0, orderedRows.count - 3) else { return }
         loadAutomaticRemoteNextPage()
+    }
+
+    public func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? MusicCollectionTrackCell)?.artwork.setListVisible(false)
     }
 
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {

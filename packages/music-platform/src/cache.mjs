@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { MusicPlatformError } from './errors.mjs';
 import { waitForFlight } from './flight.mjs';
 import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 
 export function createPlatformCache() {
   const values = new Map(), flights = new Map();
+  const pending = new Set();
   let bytes = 0;
   const sizeOf = value => Buffer.byteLength(JSON.stringify(value));
   const remove = key => { const row = values.get(key); if (row) { bytes -= row.bytes; values.delete(key); } };
@@ -27,12 +27,13 @@ export function createPlatformCache() {
         const expiresAt = Math.min(nowMs + ttlMs, explicitExpiry);
         if (Array.isArray(value?.sections) && value.expiresAt === undefined) value = { ...value, expiresAt };
         const bytesForValue = sizeOf(value);
-        if (flights.get(key) === flight && options.shouldCache?.(value) !== false && options.sessionCacheable !== false && expiresAt > nowMs && bytesForValue <= 4 * 1024 * 1024) {
+        if (!flight.discardMemory && flights.get(key) === flight && options.shouldCache?.(value) !== false && options.sessionCacheable !== false && expiresAt > nowMs && bytesForValue <= 4 * 1024 * 1024) {
           remove(key); values.set(key, { value: cloneJSONValue(value), bytes: bytesForValue, expiresAt }); bytes += bytesForValue;
           while (values.size > 128 || bytes > 4 * 1024 * 1024) remove(values.keys().next().value);
         }
         return value;
-      }).finally(() => { if (flights.get(key) === flight) flights.delete(key); });
+      }).finally(() => { pending.delete(flight.promise); if (flights.get(key) === flight) flights.delete(key); });
+      pending.add(flight.promise);
       flight.promise.catch(() => {});
     }
     return waitForFlight(flight, options.signal);
@@ -42,9 +43,9 @@ export function createPlatformCache() {
     for (const [key, row] of values) if (predicate(key, row.value)) {
       ++clearedEntries; clearedBytes += row.bytes; remove(key);
     }
-    for (const [key, flight] of flights) if (predicate(key)) { flights.delete(key); flight.controller.abort(new MusicPlatformError('CANCELLED')); }
+    for (const [key, flight] of flights) if (predicate(key)) { flights.delete(key); flight.discardMemory = true; }
     return { clearedEntries, clearedBytes };
   }
   return Object.freeze({ key: keyOf, run, clear, diagnostics,
-    async close() { clear(); } });
+    async close() { clear(); await Promise.allSettled([...pending]); } });
 }

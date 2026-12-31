@@ -11,6 +11,8 @@ public actor MusicPlatformClient {
     private var syncTask: Task<[String: String?], Error>?
     private var syncTaskConnectionID: ObjectIdentifier?
     private var sessionSyncHandler: (@Sendable (RuntimeHTTPClient) async throws -> [String: String?])?
+    private var requestHandler: (@Sendable (String) async -> Void)?
+    public func setRequestHandler(_ handler: @escaping @Sendable (String) async -> Void) { requestHandler = handler }
     private var publications: [String: Task<Void, Error>] = [:]
     private var scopes: [String: String] = [:]
     private var work: [UUID: (platform: String, writing: Bool, task: Task<RuntimeValue, Error>)] = [:]
@@ -100,7 +102,9 @@ public actor MusicPlatformClient {
         if candidate == nil {
             if let publication = publications[platform] { try await publication.value }
         }
-        let runtime = try await runtime()
+        if candidate == nil, !operation.hasPrefix("account."), let requestHandler {
+            Task { await requestHandler(platform) }
+        }
         var fields: RuntimeObject = ["platform": .string(platform), "operation": .string(operation), "params": .object(parameters)]
         if let candidate { fields["candidate"] = candidate }
         let payload = RuntimeValue.object(fields)
@@ -108,8 +112,16 @@ public actor MusicPlatformClient {
         if operation == "sync.read" { timeout = .seconds(120) }
         else if operation == "sync.write" { timeout = .seconds(60) }
         else { timeout = platform == "wy" && operation == "sync.prepare" ? .seconds(60) : .standard }
-        let task = Task { try await runtime.call(module: .musicPlatform, operation: "request", parameters: payload,
-            timeout: timeout, onDispatch: { try authorize?() }) }
+        let read = ["search", "home", "channels", "channel", "charts", "artistActivity", "playlist", "playlist.complete",
+                    "playlists", "song", "songs", "album", "artist", "chart", "searchDiscovery", "searchHotPlayback", "lyrics",
+                    "chorus", "audio.options", "audio", "account.profile", "sync.read", "similar", "recommendations",
+                    "daily", "fm", "heartbeat", "queueRecommendations", "personalPlaylists", "dailyStyle.get"].contains(operation)
+        let task = Task {
+            try await runtimeRead(idempotent: read) {
+                try await self.runtime().call(module: .musicPlatform, operation: "request", parameters: payload,
+                                              timeout: timeout, onDispatch: { try authorize?() })
+            }
+        }
         let id = UUID()
         work[id] = (platform, Self.writes.contains(operation), task)
         defer { work.removeValue(forKey: id) }

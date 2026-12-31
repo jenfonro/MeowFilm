@@ -12,6 +12,7 @@ func ensurePlaybackSettingsRow(_ db: SQLiteConnection, scope: String) throws {
     for (kind, values) in [("qualityOrder", MusicQualityPolicy.groups), ("qualityEnabled", MusicQualityPolicy.groups),
                            ("spatialOrder", MusicQualityPolicy.spatialTypes), ("spatialEnabled", MusicQualityPolicy.spatialTypes),
                            ("officialEnabled", MusicAccountPlatform.allCases.map(\.rawValue)),
+                           ("lyricPriorityOrder", MusicLyricPriority.allCases.map(\.rawValue)),
                            ("metadataPlatforms", MusicPlatformID.allCases.map(\.rawValue)), ("metadataEnabled", MusicPlatformID.allCases.map(\.rawValue))] {
         for (position, value) in values.enumerated() {
             try db.execute("INSERT INTO music_playback_lists(scope,list_kind,position,item_value) VALUES(?,?,?,?)",
@@ -139,16 +140,18 @@ public final class MusicPreferencesService: Sendable {
 
     private func readPlayback(_ db: SQLiteConnection) throws -> MusicPlaybackPreferences {
         var value = MusicPlaybackPreferences()
-        if let row = try db.queryOne("SELECT revision,mode,lyrics_enabled,quality_request FROM music_playback_settings WHERE scope=?", [.text(scope)], map: {
-            (try $0.integer(0), try $0.integer(1), try $0.bool(2), try $0.optionalText(3))
+        if let row = try db.queryOne("SELECT revision,mode,lyrics_enabled,show_main_lyric,show_translation,show_romanization,quality_request FROM music_playback_settings WHERE scope=?", [.text(scope)], map: {
+            (try $0.integer(0), try $0.integer(1), try $0.bool(2), try $0.bool(3), try $0.bool(4), try $0.bool(5), try $0.optionalText(6))
         }) {
             guard let mode = MusicPlaybackMode(rawValue: row.1) else { throw MusicServiceError.corruptStorage }
             value.revision = row.0
             value.mode = mode
             value.lyricsEnabled = row.2
-            value.requestQuality = row.3 ?? "auto"
+            value.showMainLyric = row.3
+            value.showTranslation = row.4
+            value.showRomanization = row.5
+            value.requestQuality = row.6 ?? "auto"
         }
-        value.showTranslation = try db.queryOne("SELECT show_translation FROM ios_music_playback_state WHERE scope=?", [.text(scope)]) { try $0.bool(0) } ?? true
         let lists = try Self.lists(db, scope: scope)
         value.qualityOrder = lists["qualityOrder"] ?? value.qualityOrder
         value.qualityEnabled = lists["qualityEnabled"] ?? (lists["qualityOrder"] == nil ? value.qualityEnabled : [])
@@ -217,9 +220,9 @@ public final class MusicPreferencesService: Sendable {
         if let mode = change.mode { try db.execute("UPDATE music_playback_settings SET mode=? WHERE scope=?", [.integer(mode.rawValue), .text(scope)]) }
         if let lyrics = change.lyricsEnabled { try db.execute("UPDATE music_playback_settings SET lyrics_enabled=? WHERE scope=?", [.bool(lyrics), .text(scope)]) }
         if let quality = change.requestQuality { try db.execute("UPDATE music_playback_settings SET quality_request=? WHERE scope=?", [.text(quality), .text(scope)]) }
-        if let translation = change.showTranslation {
-            try db.execute("INSERT INTO ios_music_playback_state(scope,show_translation) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET show_translation=excluded.show_translation",
-                [.text(scope), .bool(translation)])
+        for (column, setting) in [("show_main_lyric", change.showMainLyric), ("show_translation", change.showTranslation),
+                                  ("show_romanization", change.showRomanization)] {
+            if let setting { try db.execute("UPDATE music_playback_settings SET \(column)=? WHERE scope=?", [.bool(setting), .text(scope)]) }
         }
         for (kind, values) in [("qualityOrder", change.qualityOrder), ("qualityEnabled", change.qualityEnabled),
                                ("spatialOrder", change.spatialOrder), ("spatialEnabled", change.spatialEnabled),
@@ -227,39 +230,6 @@ public final class MusicPreferencesService: Sendable {
             if let values { try Self.writeList(db, scope: scope, kind: kind, values: values) }
         }
         return try readPlayback(db)
-    }
-
-    public func saveDurablePosition(occurrenceID: String?, seconds: Double) async throws {
-        try await dataDatabase.transaction { [self] db in
-            try saveDurablePosition(db, occurrenceID: occurrenceID, seconds: seconds)
-        }
-    }
-
-    func saveDurablePositionSync(occurrenceID: String?, seconds: Double) throws {
-        guard dataDatabase.isAvailable else { return }
-        try dataDatabase.transactionSync { db in
-            try saveDurablePosition(db, occurrenceID: occurrenceID, seconds: seconds)
-        }
-    }
-
-    func saveDurablePosition(_ db: SQLiteConnection, occurrenceID: String?, seconds: Double) throws {
-        try ensurePlaybackSettingsRow(db, scope: scope)
-        try db.execute("INSERT INTO ios_music_playback_state(scope,occurrence_id,position_seconds) VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET occurrence_id=excluded.occurrence_id,position_seconds=excluded.position_seconds",
-            [.text(scope), .optional(occurrenceID), .real(seconds)])
-    }
-
-    public func durablePosition() async throws -> (occurrenceID: String?, seconds: Double) {
-        try await dataDatabase.read { [self] db in try readDurablePosition(db) }
-    }
-
-    func durablePositionSync() throws -> (occurrenceID: String?, seconds: Double) {
-        try dataDatabase.readSync { db in try readDurablePosition(db) }
-    }
-
-    private func readDurablePosition(_ db: SQLiteConnection) throws -> (occurrenceID: String?, seconds: Double) {
-        try db.queryOne("SELECT occurrence_id,position_seconds FROM ios_music_playback_state WHERE scope=?", [.text(scope)]) {
-            (try $0.optionalText(0), try $0.double(1))
-        } ?? (nil, 0)
     }
 
     public func homeSourceSelection() async throws -> MusicHomeSourceSelection {
@@ -316,7 +286,11 @@ public final class MusicPreferencesService: Sendable {
         }
         return .init(revision: try db.queryOne("SELECT revision FROM music_playback_settings WHERE scope=?", [.text(scope)]) { try $0.integer(0) } ?? 0,
             platforms: try platforms(lists["metadataPlatforms"] ?? MusicPlatformID.allCases.map(\.rawValue)),
-            enabledPlatforms: Set(try platforms(lists["metadataEnabled"] ?? (lists["metadataPlatforms"] == nil ? MusicPlatformID.allCases.map(\.rawValue) : []))))
+            enabledPlatforms: Set(try platforms(lists["metadataEnabled"] ?? (lists["metadataPlatforms"] == nil ? MusicPlatformID.allCases.map(\.rawValue) : []))),
+            lyricPriorityOrder: try lists["lyricPriorityOrder"]?.map {
+                guard let item = MusicLyricPriority(rawValue: $0) else { throw MusicServiceError.corruptStorage }
+                return item
+            } ?? MusicLyricPriority.allCases)
     }
 
     public func metadataPreferences() async throws -> MusicMetadataPreferences {
@@ -334,7 +308,7 @@ public final class MusicPreferencesService: Sendable {
     public func updateMetadataPreferences(_ change: MusicMetadataPreferencesChange) async throws -> MusicMetadataPreferences {
         let result = try await dataDatabase.transaction { [self] db in try applyMetadataChange(db, change: change) }
         cache(result)
-        try await songs.reprojectArtwork(metadataPolicy: result)
+        if change.platforms != nil || change.enabledPlatforms != nil { try await songs.reprojectArtwork(metadataPolicy: result) }
         notifyChanged()
         return result
     }
@@ -345,6 +319,10 @@ public final class MusicPreferencesService: Sendable {
         }
 
         try advanceRevision(db, expected: change.ifRevision)
+        if let order = change.lyricPriorityOrder {
+            guard order.count == MusicLyricPriority.allCases.count, Set(order) == Set(MusicLyricPriority.allCases) else { throw MusicServiceError.invalidRequest }
+            try Self.writeList(db, scope: scope, kind: "lyricPriorityOrder", values: order.map(\.rawValue))
+        }
         if let platforms = change.platforms { try Self.writeList(db, scope: scope, kind: "metadataPlatforms", values: platforms.map(\.rawValue)) }
         if let enabled = change.enabledPlatforms {
             try Self.writeList(db, scope: scope, kind: "metadataEnabled", values: MusicPlatformID.allCases.filter(enabled.contains).map(\.rawValue))
@@ -480,7 +458,7 @@ public final class MusicPreferencesService: Sendable {
 
     public func exportPlaybackTransferFields() async throws -> (playback: [String: Any], online: [String: Any]) {
         let value = try await playbackPreferences()
-        return (["mode": value.mode.rawValue, "showTranslation": value.showTranslation, "qualityRequest": value.requestQuality,
+        return (["mode": value.mode.rawValue, "showTranslation": value.showTranslation, "showMainLyric": value.showMainLyric, "showRomanization": value.showRomanization, "qualityRequest": value.requestQuality,
             "qualityOrder": value.qualityOrder, "qualityEnabled": value.qualityEnabled, "spatialOrder": value.spatialOrder,
             "spatialEnabled": value.spatialEnabled, "officialPlatforms": MusicAccountPlatform.allCases.map(\.rawValue),
             "officialEnabled": value.officialSources.map(\.rawValue)], ["lyricsEnabled": value.lyricsEnabled])
@@ -500,7 +478,7 @@ public final class MusicPreferencesService: Sendable {
         if let values = fields.stringArray("spatialOrder"), values.contains(where: { !MusicQualityPolicy.spatialTypes.contains($0) }) { invalid += 1 }
         if let values = fields.stringArray("spatialEnabled"), values.contains(where: { !MusicQualityPolicy.spatialTypes.contains($0) }) { invalid += 1 }
         if let raw = online?["lyricsEnabled"], JSONObject.bool(raw) == nil { invalid += 1 }
-        if let raw = fields["showTranslation"], JSONObject.bool(raw) == nil { invalid += 1 }
+        for key in ["showTranslation", "showMainLyric", "showRomanization"] where fields[key] != nil && fields.bool(key) == nil { invalid += 1 }
         if fields["qualityRequest"] != nil && requestQuality == nil { invalid += 1 }
         var desired = current
         if let mode { desired.mode = mode }
@@ -509,6 +487,8 @@ public final class MusicPreferencesService: Sendable {
         if let spatial { desired.spatialOrder = spatial }
         if let values = fields.stringArray("spatialEnabled") { desired.spatialEnabled = JSONObject.normalizeSubset(values, allowed: spatial ?? current.spatialOrder, appendMissing: false) }
         if let enabled = online?.bool("lyricsEnabled") { desired.lyricsEnabled = enabled }
+        desired.showMainLyric = fields.bool("showMainLyric") ?? current.showMainLyric
+        desired.showRomanization = fields.bool("showRomanization") ?? current.showRomanization
         if let translated = fields.bool("showTranslation") { desired.showTranslation = translated }
         if let values = fields.stringArray("officialEnabled") {
             desired.officialSources = JSONObject.normalizeSubset(values, allowed: MusicAccountPlatform.allCases.map(\.rawValue), appendMissing: false).compactMap(MusicAccountPlatform.init(rawValue:))
@@ -519,12 +499,14 @@ public final class MusicPreferencesService: Sendable {
             desired.qualityOrder != current.qualityOrder || desired.qualityEnabled != current.qualityEnabled ||
             desired.spatialOrder != current.spatialOrder || desired.spatialEnabled != current.spatialEnabled ||
             desired.lyricsEnabled != current.lyricsEnabled || desired.showTranslation != current.showTranslation ||
+            desired.showMainLyric != current.showMainLyric || desired.showRomanization != current.showRomanization ||
             desired.officialSources != current.officialSources
         if businessChanged {
             _ = try await updatePlaybackPreferences(.init(ifRevision: current.revision, mode: mode,
             qualityEnabled: fields.stringArray("qualityEnabled").map { JSONObject.normalizeSubset($0, allowed: order ?? current.qualityOrder, appendMissing: false) }, qualityOrder: order,
             spatialEnabled: fields.stringArray("spatialEnabled").map { JSONObject.normalizeSubset($0, allowed: spatial ?? current.spatialOrder, appendMissing: false) }, spatialOrder: spatial,
             lyricsEnabled: online?.bool("lyricsEnabled"), showTranslation: fields.bool("showTranslation"),
+            showMainLyric: fields.bool("showMainLyric"), showRomanization: fields.bool("showRomanization"),
             officialSources: fields.stringArray("officialEnabled").map {
                 JSONObject.normalizeSubset($0, allowed: MusicAccountPlatform.allCases.map(\.rawValue), appendMissing: false).compactMap(MusicAccountPlatform.init(rawValue:))
             },
@@ -537,7 +519,7 @@ public final class MusicPreferencesService: Sendable {
 
     public func exportMetadataTransferFields() async throws -> [String: Any] {
         let value = try await metadataPreferences()
-        return ["metadataPlatforms": value.platforms.map(\.rawValue), "metadataEnabled": value.platforms.filter(value.enabledPlatforms.contains).map(\.rawValue)]
+        return ["lyricPriorityOrder": value.lyricPriorityOrder.map(\.rawValue), "metadataPlatforms": value.platforms.map(\.rawValue), "metadataEnabled": value.platforms.filter(value.enabledPlatforms.contains).map(\.rawValue)]
     }
 
     public func importMetadataTransferFields(_ fields: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
@@ -550,11 +532,18 @@ public final class MusicPreferencesService: Sendable {
         let enabled = fields.stringArray("metadataEnabled").map { Set($0.compactMap(MusicPlatformID.init(rawValue:))) }
         if let values = fields.stringArray("metadataPlatforms"), values.contains(where: { MusicPlatformID(rawValue: $0) == nil }) { invalid += 1 }
         if let values = fields.stringArray("metadataEnabled"), values.contains(where: { MusicPlatformID(rawValue: $0) == nil }) { invalid += 1 }
+        var priorities: [MusicLyricPriority]?
+        if fields["lyricPriorityOrder"] != nil {
+            if let raw = fields.stringArray("lyricPriorityOrder"), raw.count == MusicLyricPriority.allCases.count,
+               Set(raw) == Set(MusicLyricPriority.allCases.map(\.rawValue)) {
+                priorities = raw.compactMap(MusicLyricPriority.init(rawValue:))
+            } else { invalid += 1 }
+        }
         let platformsAfter = order ?? current.platforms
         let enabledAfter = enabled ?? current.enabledPlatforms
-        let businessChanged = platformsAfter != current.platforms || enabledAfter != current.enabledPlatforms
+        let businessChanged = (priorities ?? current.lyricPriorityOrder) != current.lyricPriorityOrder || platformsAfter != current.platforms || enabledAfter != current.enabledPlatforms
         if businessChanged {
-            _ = try await updateMetadataPreferences(.init(ifRevision: current.revision, platforms: order, enabledPlatforms: enabled))
+            _ = try await updateMetadataPreferences(.init(ifRevision: current.revision, platforms: order, enabledPlatforms: enabled, lyricPriorityOrder: priorities))
         }
         let after = try await metadataPreferences()
         return SettingsTransferGroupResult(domain: "music", group: "metadata", applied: after != current ? 1 : 0,

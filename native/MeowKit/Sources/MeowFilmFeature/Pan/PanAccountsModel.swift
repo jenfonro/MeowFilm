@@ -29,6 +29,7 @@ public final class PanAccountsModel: ObservableObject {
     private var accounts: [PanProviderID: PanAccount] = [:]
     private enum Operation { case refresh, logout }
     private var pending: [PanProviderID: Operation] = [:]
+    private var verifying: [PanProviderID: Int64] = [:]
     private var operations: [PanProviderID: Task<Void, Never>] = [:]
     private var loadID: UUID?
     private var active = false
@@ -60,8 +61,7 @@ public final class PanAccountsModel: ObservableObject {
         loaded = true
     }
 
-    /// Entry and foreground read the native owner off the main thread. They neither
-    /// wait for retired online operations nor validate credentials upstream.
+    /// An unverified native edit can be checked again on the next account visit.
     public func start() {
         active = true
         notice = nil
@@ -186,9 +186,38 @@ public final class PanAccountsModel: ObservableObject {
             guard let self else { return }
             accept(account)
             publish()
+            verifyIfNeeded(account.provider.rawValue)
         }
         login = model
         return model
+    }
+
+    func verifyIfNeeded(_ providerKey: String?) {
+        guard let providerKey, let provider = PanProviderID(rawValue: providerKey),
+              let account = accounts[provider], account.status == .unverified,
+              let revision = account.revision, verifying[provider] != revision, pending[provider] == nil else { return }
+        verifying[provider] = revision
+        publish()
+        _ = accountOperations.perform(provider) { [weak self, service] in
+            guard let self else { return }
+            defer {
+                if verifying[provider] == revision { verifying[provider] = nil; publish() }
+            }
+            guard accounts[provider]?.revision == revision, accounts[provider]?.status == .unverified else { return }
+            do { accept(try await service.refresh(provider)) }
+            catch {
+                DebugRuntime.logError(.storage, sub: "pan", event: "verify", error: error)
+                do {
+                    if let current = try await service.accounts().first(where: { $0.provider == provider }) { accept(current) }
+                } catch {
+                    if !panCancelled(error) { notice = PanAccountNotice(error) }
+                    return
+                }
+                if accounts[provider]?.revision == revision, !panCancelled(error), !panAuthenticationFailed(error) {
+                    notice = PanAccountNotice(error)
+                }
+            }
+        }
     }
 
     public func closeLogin() {
@@ -216,7 +245,7 @@ public final class PanAccountsModel: ObservableObject {
             .init(provider: provider,
                   account: accounts[provider.id],
                   busy: pending[provider.id] != nil,
-                  isVerifying: false,
+                  isVerifying: verifying[provider.id] != nil,
                   isRefreshing: refreshingProviders.contains(provider.id),
                   isLoggingOut: loggingOutProviders.contains(provider.id))
         }

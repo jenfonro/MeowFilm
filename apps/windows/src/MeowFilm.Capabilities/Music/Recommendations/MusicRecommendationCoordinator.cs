@@ -118,7 +118,9 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
         var candidate = active.Candidates.Single(item => item.Id == candidateId);
         await play.EnqueueAsync([candidate.Song], next: true);
         var snapshot = await queue.ReadQueueAsync();
-        if (ReferenceEquals(session, active) && active.Active && snapshot.Priority.FirstOrDefault() is { } entry) await play.SelectAsync(entry);
+        if (ReferenceEquals(session, active) && active.Active &&
+            snapshot.Entries.FirstOrDefault(item => item.SongId == candidate.Song.SongId) is { } entry &&
+            snapshot.CurrentId != entry.EntryId) await play.SelectAsync(entry.EntryId);
         if (Owns(active)) { active.Candidates = []; candidateResponse = null; Publish(); }
         return Snapshot();
     }
@@ -137,7 +139,11 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
             if (currentEntry is not null)
             {
                 int at = checkpoint.CurrentId is { } oldId ? Array.FindIndex(checkpoint.Entries, item => item.EntryId == oldId) + 1 : checkpoint.Entries.Length;
-                checkpoint = checkpoint with { Entries = checkpoint.Entries.Take(at).Concat([currentEntry]).Concat(checkpoint.Entries.Skip(at)).ToArray(), CurrentId = currentId, Serial = Math.Max(checkpoint.Serial, current.Serial) };
+                var entries = checkpoint.Entries.Take(at).Concat([currentEntry]).Concat(checkpoint.Entries.Skip(at))
+                    .Where(entry => entry.SongId != currentEntry.SongId || entry.EntryId == currentId).ToArray();
+                var ids = entries.Select(entry => entry.EntryId).ToHashSet();
+                checkpoint = checkpoint with { Entries = entries, Priority = checkpoint.Priority.Where(ids.Contains).ToArray(),
+                    CurrentId = currentId, Serial = Math.Max(checkpoint.Serial, current.Serial) };
             }
         }
         if (current.CurrentId is { } playing)
@@ -304,7 +310,7 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
         catch (Exception error) { if (Owns(active) && (initial || active.Active)) Failed?.Invoke(error); throw; }
         finally { active.Loading = false; if (Owns(active)) Publish(); }
     }
-    private async Task<string> CommitBatchAsync(MusicRecommendationSession active, MusicQueueStateRecord before,
+    private async Task<string?> CommitBatchAsync(MusicRecommendationSession active, MusicQueueStateRecord before,
         MusicSongRecord[] adopted, JsonElement response, bool initial, MusicQueueEntryRecord? seed)
     {
         var request = active.Request;
@@ -312,6 +318,10 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
         var playContext = MusicPlayContextRecord.Empty with { SourceTitle = request.Kind == "fm" ? "私人漫游" : "推荐",
             SourcePlatform = request.Platform, SourceType = request.Kind,
             SourceId = active.Heartbeat?.PlaylistId ?? request.SongId ?? active.Id };
+        var seen = initial ? new HashSet<string>() : before.Entries.Select(item => item.SongId).ToHashSet();
+        if (seed is not null) seen.Add(seed.SongId);
+        adopted = adopted.Where(song => seen.Add(song.SongId)).ToArray();
+        if (adopted.Length == 0 && !initial) return null;
         var added = adopted.Select(item => new MusicQueueEntryRecord("entry-" + checked(++serial), item.SongId, playContext)).ToArray();
         var source = new MusicQueueSourceRecord(active.Id, request.Kind == "fm" ? "私人 FM" : "推荐", request.Kind, request.Platform);
         var retained = seed is not null ? new[] { seed } : [];
@@ -340,7 +350,7 @@ public sealed class MusicRecommendationCoordinator(MusicPlatformCatalog catalog,
         active.Queue = saved;
         lock (owner)
             foreach (var item in feedback) active.Feedback[item.EntryId] = item;
-        return added[0].EntryId;
+        return added.FirstOrDefault()?.EntryId ?? seed!.EntryId;
     }
     /// <summary>Restores the durable session/checkpoint without starting transport or issuing new recommendations.</summary>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)

@@ -38,7 +38,7 @@ internal sealed class MusicCatalogSongs(MusicSongService songs)
 
     // Only adoption is conditional on a real recording identity. Display containers
     // are never rewritten or rejected by the permanent song repository.
-    private static MusicSongRecord? PlatformRecording(JsonElement song)
+    internal static MusicSongRecord? PlatformRecording(JsonElement song)
     {
         if (song.ValueKind != JsonValueKind.Object) return null;
         var validSources = new List<MusicSongSourceRecord>();
@@ -84,7 +84,7 @@ internal sealed class MusicCatalogSongs(MusicSongService songs)
         return NativeMusicSong.Normalize(record);
     }
 
-    private static void CollectPlatformRecordings(JsonElement root, MusicPlatformSongShape shape, List<MusicSongRecord> target)
+    internal static void CollectPlatformRecordings(JsonElement root, MusicPlatformSongShape shape, List<MusicSongRecord> target)
     {
         void VisitSong(JsonElement el)
         {

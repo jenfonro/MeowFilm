@@ -72,6 +72,8 @@ public final class FilmPlaybackMedia {
     public var models: [FilmPlaybackModel] { [pending, current].compactMap { $0?.model } }
     public var restoreUI: (@MainActor (UUID) async -> Bool)?
 
+    var videoOutput: (any PlaybackVideoOutput)? { playback.currentOutput }
+    var preferredRate: Double { playback.preferredRate }
     private let playback: VideoPlaybackCoordinator
     private let preferences: FilmPlayerPreferencesStore
     #if os(iOS)
@@ -263,11 +265,12 @@ public final class FilmPlaybackMedia {
             pending = record
             do {
                 _ = try await lease.play(media, paused: paused,
-                    preservePosition: preservePosition, initialRate: preferences.preferences.defaultRate,
+                    preservePosition: preservePosition, initialRate: model.hasCommittedMedia ? nil : preferences.preferences.defaultRate,
                     showsNowPlaying: preferences.preferences.showsControlCenter,
                     canCommit: { [weak self] in
                         self?.pending === record && model.hasActivePlaybackSession && model.sessionID == sessionID
                     })
+                model.hasCommittedMedia = true
                 return
             } catch {
                 lastError = error

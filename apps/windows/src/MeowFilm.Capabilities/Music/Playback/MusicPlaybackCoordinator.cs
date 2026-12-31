@@ -21,6 +21,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
     private readonly MusicSongService songs;
     private readonly MusicQueueService queue;
     private readonly MusicHistoryService history;
+    private readonly MusicNativeCatalogOwner catalog;
     private readonly MusicCollectionService collections;
     private readonly MusicPreferencesService preferences;
     private readonly MusicExclusionService exclusions;
@@ -90,16 +91,17 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
     internal MusicPlaybackCoordinator(NativeAudioPlayback audio, MusicSongService songs, MusicQueueService queue,
         MusicHistoryService history, MusicCollectionService collections, MusicPreferencesService preferences,
         MusicExclusionService exclusions, MusicSourceResolver resolver, PlaybackCache.MusicAudioFileCache files,
-        GrantedMediaFiles localFiles, ArtworkService artwork, OwnerDispatcher dispatcher, MusicChorusClient chorus)
+        GrantedMediaFiles localFiles, ArtworkService artwork, OwnerDispatcher dispatcher, MusicChorusClient chorus, MusicNativeCatalogOwner catalog)
     {
         this.audio = audio; this.songs = songs; this.queue = queue; this.history = history; this.collections = collections;
         this.preferences = preferences; this.exclusions = exclusions; this.resolver = resolver; this.files = files;
-        this.localFiles = localFiles; this.dispatcher = dispatcher; this.chorus = chorus;
+        this.localFiles = localFiles; this.dispatcher = dispatcher; this.chorus = chorus; this.catalog = catalog;
         appearance = new(artwork); appearance.PaletteChanged += palette => RefreshPlayerAppearance(palette); recovery = new(); preload = new(queue, songs, resolver, files);
         preferences.AppearanceChanged += AppearanceChanged;
         collections.LocalCollectionsChanged += CollectionsChanged;
         songs.SongMetadataChanged += MetadataChanged;
         audio.StateChanged += AudioChanged; audio.Started += AudioStarted; audio.Ended += AudioEnded; audio.Failed += AudioFailed;
+        queue.QueueChanged += QueueArtworkChanged;
         sampling = Task.Run(SampleAsync);
     }
     public MusicPlaybackClock Clock { get; } = new();
@@ -126,6 +128,9 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
     public string CurrentArtworkIdentity => CurrentSongId;
     public string CurrentTrackIdentity => current is null ? "" : current.EntryId + "\0" + current.Id;
     public string PlaybackPresentationKey => CurrentTrackIdentity;
+    internal string? ActiveSourceKey => media?.Candidate.SourceKey;
+    internal string? ActiveSourcePlatform => media?.Candidate.Platform;
+    public string? CurrentOfficialPlatform => media?.Candidate.Provider == "official" ? media.Candidate.Platform : null;
     public string CurrentSource => media?.Candidate.ProviderName ?? (current is { IsOnline: false } ? "本地音乐" : "");
     public string CurrentSourceDescription => media is null ? CurrentSource
         : media.Candidate.Provider == "official" ? CurrentSource
@@ -140,6 +145,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         return category.Length == 0 ? "音质未知" : MusicQualityLabels.Name(category == "spatial" ? quality : category);
     }
     public string CurrentSourceQuality => CurrentQualityLabel;
+    public bool CurrentBadge => CurrentOfficialPlatform is null;
     public string CurrentSourceSymbol => QualitySymbolFor(media?.Receipt.ActualQuality, media?.Receipt.QualityVerified == true);
     private static string QualitySymbolFor(string? actualQuality, bool verified)
     {
@@ -255,7 +261,9 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         if (appearanceSettings?.ColorMode == "fixed") { appearance.AcceptPalette(MusicAppearancePalette.Brush(appearanceSettings.ColorPalette)); Publish(); }
         Volume = checked((int)(await preferences.GetDeviceSettingsAsync()).Volume);
         mode = await queue.GetPlaybackModeAsync();
-        await ApplyQueueAsync(await queue.ReadQueueAsync());
+        var initial = await queue.ReadQueueAsync();
+        QueueArtworkChanged(initial);
+        await ApplyQueueAsync(initial);
     }
     public async Task RefreshPreferencesAfterImportAsync()
     {
@@ -647,7 +655,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
             if (cached is null)
             {
                 if (resolved.Uri is not { } uri) throw new PlaybackException(PlaybackError.ReadFailed);
-                if (System.IO.Path.GetExtension(uri.AbsolutePath).ToLowerInvariant() is not (".m3u" or ".m3u8") &&
+                if (resolved.Receipt.Size is not > MusicAudioFileCache.Capacity && System.IO.Path.GetExtension(uri.AbsolutePath).ToLowerInvariant() is not (".m3u" or ".m3u8") &&
                     source?.PreparedFile?.Matches(resolved.EffectiveFileScope, selected.Id, resolved.EffectiveFileSignature) != true)
                 {
                     nextPrepared = files.Prepare(resolved.EffectiveFileScope, selected.Id, resolved.EffectiveFileSignature,
@@ -940,7 +948,22 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
     {
         if (current is not { } selected || !ids.Contains(selected.Id)) return;
         var record = await songs.ReadSongAsync(selected.Id);
-        if (ReferenceEquals(current, selected) && record is not null) { selected.ApplyRepository(record); Publish(); }
+        if (ReferenceEquals(current, selected) && record is not null)
+        {
+            string previous = selected.Cover;
+            selected.ApplyRepository(record);
+            if (previous != selected.Cover)
+            {
+                Track(appearance.LoadAsync(selected.Cover));
+                if (neighbors.GetValueOrDefault(selected.Id) is { } old && old.Address != selected.Cover)
+                {
+                    old.Lease.Dispose();
+                    neighbors[selected.Id] = null;
+                    Track(WarmAsync(selected.Id));
+                }
+            }
+            Publish();
+        }
     }));
     public IReadOnlyList<MusicQualityChoice> QualityChoices() => source is null ? [] : MusicQualityPolicy.Categories
         .Where(category => category != "spatial" && MusicQualityPolicy.Exact(category, source.Policy.Settings) is not null)
@@ -1301,9 +1324,68 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         if (failures.Count == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
         if (failures.Count > 1) throw new AggregateException(failures);
     }
+    private sealed record Neighbor(IArtworkLease Lease, string Address, byte[]? Encoding);
+    private readonly Dictionary<string, Neighbor?> neighbors = [];
+    public byte[]? SystemArtwork => OwnsCurrent && neighbors.GetValueOrDefault(CurrentSongId) is { } item &&
+        item.Address == CurrentArtwork ? item.Encoding : null;
+    private void QueueArtworkChanged(MusicQueueStateRecord value) => Track(dispatcher.EnqueueAsync(async () =>
+    {
+        if (closed) return;
+        int index = Array.FindIndex(value.Entries, entry => entry.EntryId == value.CurrentId);
+        var wanted = new HashSet<string>();
+        if (index >= 0)
+        {
+            foreach (var offset in new[] { -1, 0, 1 })
+                wanted.Add(value.Entries[(index + offset + value.Entries.Length) % value.Entries.Length].SongId);
+            if (value.Priority.FirstOrDefault() is { } priority &&
+                value.Entries.FirstOrDefault(entry => entry.EntryId == priority) is { } next) wanted.Add(next.SongId);
+        }
+        foreach (var key in neighbors.Keys.Except(wanted).ToArray())
+        {
+            neighbors[key]?.Lease.Dispose();
+            neighbors.Remove(key);
+        }
+        await Task.WhenAll(wanted.Where(id => neighbors.TryAdd(id, null)).Select(WarmAsync));
+    }));
+
+    private async Task WarmAsync(string id)
+    {
+        try
+        {
+            var song = await songs.ReadSongAsync(id);
+            if (closed || !neighbors.ContainsKey(id) || song is null) return;
+            if (song.CoverUrl.Length == 0 && song.Sources.Length > 0)
+            {
+                var policy = await preferences.GetMetadataPolicyAsync();
+                var source = policy.Platforms.Where(policy.Enabled.Contains)
+                    .Select(platform => song.Sources.FirstOrDefault(item => item.Platform == platform)).FirstOrDefault(item => item is not null);
+                if (source is null || closed || !neighbors.ContainsKey(id)) return;
+                await catalog.SongAsync(source.Platform, NativeMusicSong.InfoId(source));
+                song = await songs.ReadSongAsync(id);
+            }
+            if (closed || !neighbors.ContainsKey(id) || song is null || song.CoverUrl.Length == 0) return;
+            var lease = await appearance.Artwork.AcquireAsync(song.CoverUrl);
+            if (closed || !neighbors.TryGetValue(id, out var prior) || prior is not null) lease.Dispose();
+            else
+            {
+                neighbors[id] = new(lease, song.CoverUrl, null);
+                var bytes = await appearance.Artwork.ReadCachedEncodingAsync(lease);
+                if (neighbors.GetValueOrDefault(id)?.Lease == lease)
+                {
+                    neighbors[id] = new(lease, song.CoverUrl, bytes);
+                    if (CurrentSongId == id) RaisePropertyChanged(nameof(SystemArtwork));
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            DebugLog.Warn(DebugCategories.MusicPlayback, "artwork", "preload.failed", error: error);
+        }
+    }
+
+    private readonly SemaphoreSlim clockStarted = new(0, 1);
     private async Task SampleAsync()
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
         int feedbackTicks = 0;
         string? lastEntry = null;
         double lastPosition = double.NaN;
@@ -1311,10 +1393,15 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         {
             while (true)
             {
+                if (!IsClockAdvancing)
+                {
+                    await clockStarted.WaitAsync(lifetime.Token);
+                    continue;
+                }
                 bool highFrequency = highFrequencyLyricsSampling;
                 var period = TimeSpan.FromMilliseconds(highFrequency ? 25 : 50);
-                if (timer.Period != period) timer.Period = period;
-                if (!await timer.WaitForNextTickAsync(lifetime.Token)) break;
+                await Task.Delay(period, lifetime.Token);
+                if (!IsClockAdvancing) continue;
                 if (current?.EntryId is not { } entry || !OwnsCurrent)
                 { lastEntry = null; lastPosition = double.NaN; feedbackTicks = 0; continue; }
                 double position = audio.PositionSeconds;
@@ -1393,6 +1480,8 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         internal readonly string CurrentArtworkIdentity = player.CurrentArtworkIdentity;
         internal readonly string CurrentTrackIdentity = player.CurrentTrackIdentity;
         internal readonly string PlaybackPresentationKey = player.PlaybackPresentationKey;
+        internal readonly string? CurrentOfficialPlatform = player.CurrentOfficialPlatform;
+        internal readonly string? ActiveSourceKey = player.ActiveSourceKey;
         internal readonly string CurrentSource = player.CurrentSource;
         internal readonly string CurrentSourceDescription = player.CurrentSourceDescription;
         internal readonly string CurrentQualityLabel = player.CurrentQualityLabel;
@@ -1445,6 +1534,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
     private void Publish()
     {
         if (closed) return;
+        if (IsClockAdvancing && clockStarted.CurrentCount == 0) clockStarted.Release();
         PublishClock();
         var previous = published;
         var before = previous.GetValueOrDefault();
@@ -1464,6 +1554,9 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         Notify(before.CurrentArtworkIdentity, next.CurrentArtworkIdentity, nameof(CurrentArtworkIdentity));
         Notify(before.CurrentTrackIdentity, next.CurrentTrackIdentity, nameof(CurrentTrackIdentity));
         Notify(before.PlaybackPresentationKey, next.PlaybackPresentationKey, nameof(PlaybackPresentationKey));
+        Notify(before.CurrentOfficialPlatform, next.CurrentOfficialPlatform, nameof(CurrentOfficialPlatform));
+        Notify(before.ActiveSourceKey, next.ActiveSourceKey, nameof(ActiveSourceKey));
+        Notify(before.CurrentOfficialPlatform is null, next.CurrentOfficialPlatform is null, nameof(CurrentBadge));
         Notify(before.CurrentSource, next.CurrentSource, nameof(CurrentSource));
         Notify(before.CurrentSourceDescription, next.CurrentSourceDescription, nameof(CurrentSourceDescription));
         Notify(before.CurrentQualityLabel, next.CurrentQualityLabel, nameof(CurrentQualityLabel));
@@ -1562,6 +1655,9 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         await Drain(lifetime.CancelAsync());
         await Drain(sampling);
         preferences.AppearanceChanged -= AppearanceChanged;
+        queue.QueueChanged -= QueueArtworkChanged;
+        foreach (var item in neighbors.Values) item?.Lease.Dispose();
+        neighbors.Clear();
         collections.LocalCollectionsChanged -= CollectionsChanged;
         songs.SongMetadataChanged -= MetadataChanged;
         audio.StateChanged -= AudioChanged; audio.Started -= AudioStarted; audio.Ended -= AudioEnded; audio.Failed -= AudioFailed;

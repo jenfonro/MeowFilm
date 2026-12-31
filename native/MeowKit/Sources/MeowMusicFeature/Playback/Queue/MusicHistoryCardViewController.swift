@@ -14,6 +14,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     var isSelectedPage: (() -> Bool)?
     private let queue: MusicQueueController
     private let playback: MusicPlaybackController
+    private let thumbnails = MusicSongListArtwork()
     private let artworkImages: MusicArtworkImages
     private var summary: MusicPlayedPlaylist
     private let table = UITableView(frame: .zero, style: .plain)
@@ -107,7 +108,14 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         updateVisiblePlayback(force: true)
     }
 
-    func selectionDidChange() { if isPageActive { renderState() } }
+    func selectionDidChange() { if isPageActive { renderState(); updateVisiblePlayback() } }
+
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? MusicQueueSongCell)?.row.artwork.setListVisible(isPageVisible && isSelectedPage?() == true)
+    }
+    func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? MusicQueueSongCell)?.row.artwork.setListVisible(false)
+    }
 
     override func pageDidBecomeInactive() {
         invalidateDetail()
@@ -147,7 +155,8 @@ final class MusicHistoryCardViewController: MusicPageViewController,
     private func configure(_ cell: MusicQueueSongCell, row: MusicSong) {
         let active = row.occurrenceID == queue.current?.id && row.songID == queue.current?.songID
         let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
-        cell.row.configure(title: row.title, artist: row.artistText, artworkURL: row.coverURL, images: artworkImages,
+        cell.row.artwork.songList = thumbnails
+        cell.row.configure(track: row, images: artworkImages,
                            active: active, playing: playing, favorite: nil, removable: false, reorderable: false, theme: theme)
         cell.accessibilityLabel = [row.title, row.artistText].filter { !$0.isEmpty }.joined(separator: "，")
         cell.accessibilityTraits = active ? [.staticText, .selected] : .staticText
@@ -223,6 +232,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
 
     private func renderRows() {
         guard dataSource != nil else { return }
+        thumbnails.retain(detail?.entries ?? [])
         let update = rowProjection.update(section: 0, items: detail?.entries ?? [], id: \.id)
         dataSource.applyIfNeeded(update, animatingDifferences: false)
     }
@@ -232,6 +242,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         for path in table.indexPathsForVisibleRows ?? [] {
             guard let id = dataSource.itemIdentifier(for: path), let row = rowProjection[id],
                   let cell = table.cellForRow(at: path) as? MusicQueueSongCell else { continue }
+            cell.row.artwork.setListVisible(isPageVisible && isSelectedPage?() == true)
             let active = row.occurrenceID == queue.current?.id && row.songID == queue.current?.songID
             let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
             if force || cell.row.isActiveRow != active || cell.row.isRowPlaying != playing {

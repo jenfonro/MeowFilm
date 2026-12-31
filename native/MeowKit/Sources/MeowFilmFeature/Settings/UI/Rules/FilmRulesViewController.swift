@@ -1,5 +1,6 @@
 #if os(iOS)
 import UIKit
+import Combine
 import MeowUI
 import Foundation
 
@@ -37,19 +38,65 @@ final class FilmRuleTestView: NSObject, UITextViewDelegate, PageThemeable {
 }
 
 @MainActor
-final class FilmRulePageViewController: SettingsFormViewController {
+private final class FilmRuleEditorCell: UITableViewCell {
+    var editor: FilmRuleEditorView?
+    var index: Int?
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        editor?.removeFromSuperview()
+        editor = nil
+        index = nil
+    }
+}
+
+@MainActor
+final class FilmRulePageViewController: PageViewController {
     let owner: FilmRulesDraft
     let group: FilmRuleGroup
     let testFields: FilmRuleTestView
-    var scrollView: UIScrollView { form }
-    override var formFooter: UIView? { actions }
-    override var usesFormCardSurface: Bool { false }
-    private let cards = UIStackView()
+    private struct Row: Equatable {
+        let index: Int
+        let rule: FilmMatchRule
+    }
+    private let cards = UITableView(frame: .zero, style: .plain)
+    private var projection = IndexedDiffableProjection<Int, Int, Row>()
+    private lazy var dataSource = UITableViewDiffableDataSource<Int, Int>(tableView: cards) { [weak self] table, path, index in
+        guard let self, renderedRules.indices.contains(index),
+              let cell = table.dequeueReusableCell(withIdentifier: "rule", for: path) as? FilmRuleEditorCell else { return nil }
+        cell.editor?.removeFromSuperview()
+        cell.backgroundColor = .clear; cell.selectionStyle = .none
+        let editor = FilmRuleEditorView(rule: renderedRules[index], group: group, index: index, theme: theme)
+        cell.index = index; cell.editor = editor
+        cell.contentView.addSubview(editor)
+        editor.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            editor.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 6),
+            editor.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -6),
+            editor.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+            editor.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16)
+        ])
+        editor.change = { [weak self, weak cell, weak editor] rule in
+            guard let self, !owner.busy, !writing, let editor, cell?.editor === editor else { return }
+            cancelTest(); owner.edit(group, index: index, rule: rule)
+            renderedRules = owner.rules(group)
+            _ = projection.update(section: 0, items: rows, id: \.index)
+        }
+        editor.delete = { [weak self, weak cell, weak editor] in
+            guard let self, !owner.busy, !writing, let editor, cell?.editor === editor else { return }
+            cancelTest(); owner.delete(group, index: index); render()
+        }
+        editor.setEnabled(owner.draft != nil && !owner.busy && !writing)
+        editor.showResult(testing ? .init(text: "测试中") : results[index], theme: theme)
+        return cell
+    }
+    private var rows: [Row] { renderedRules.enumerated().map { Row(index: $0.offset, rule: $0.element) } }
+    private var results: [Int: FilmRuleCardResult] = [:]
+    private var cells: [FilmRuleEditorCell] { cards.visibleCells.compactMap { $0 as? FilmRuleEditorCell } }
+    private var editors: [FilmRuleEditorView] { cells.compactMap(\.editor) }
     private let actions = UIStackView()
     private let actionLine = SettingsDividerView()
     private let loading = UILabel()
     private var actionHeights: [NSLayoutConstraint] = []
-    private(set) var editors: [FilmRuleEditorView] = []
     private(set) var writing = false
     private var writingButton: WritingButton?
     private(set) var testing = false
@@ -97,20 +144,34 @@ final class FilmRulePageViewController: SettingsFormViewController {
         actions.isLayoutMarginsRelativeArrangement = true
         actions.layoutMargins = .init(top: 8, left: SettingsVisualMetrics.cardHorizontalInset,
                                       bottom: 8, right: SettingsVisualMetrics.cardHorizontalInset)
-        form.fields.spacing = SettingsVisualMetrics.sectionSpacing
-        cards.axis = .vertical; cards.spacing = SettingsVisualMetrics.sectionSpacing
-        form.fields.addArrangedSubview(cards)
-        form.fields.addArrangedSubview(inlineSaveButton)
-        registerThemeable(inlineSaveButton)
-        loading.text = "加载中"; loading.font = .preferredFont(forTextStyle: .body)
-        loading.adjustsFontForContentSizeCategory = true
-        registerMutedLabel(loading)
-        form.fields.addArrangedSubview(loading)
-        registerThemeable(testFields)
-        registerThemeable(actionLine)
-        registerThemeable(addButton)
-        registerThemeable(restoreButton)
-        registerThemeable(testButton)
+        cards.backgroundColor = .clear
+        cards.keyboardDismissMode = .interactive
+        cards.separatorStyle = .none
+        cards.rowHeight = UITableView.automaticDimension
+        cards.estimatedRowHeight = 240
+        cards.register(FilmRuleEditorCell.self, forCellReuseIdentifier: "rule")
+        loading.text = "加载中"; loading.font = .systemFont(ofSize: 15)
+        loading.textAlignment = .center
+        cards.backgroundView = loading
+        let footer = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 60))
+        footer.addSubview(inlineSaveButton)
+        inlineSaveButton.translatesAutoresizingMaskIntoConstraints = false
+        cards.tableFooterView = footer
+        for section in [cards, actions] as [UIView] {
+            view.addSubview(section); section.translatesAutoresizingMaskIntoConstraints = false
+        }
+        NSLayoutConstraint.activate([
+            inlineSaveButton.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 16),
+            inlineSaveButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
+            inlineSaveButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            cards.topAnchor.constraint(equalTo: contentTopAnchor),
+            cards.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            cards.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            cards.bottomAnchor.constraint(equalTo: actions.topAnchor),
+            actions.leadingAnchor.constraint(equalTo: cards.leadingAnchor),
+            actions.trailingAnchor.constraint(equalTo: cards.trailingAnchor),
+            actions.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+        ])
         testFields.change = { [weak self] in self?.cancelTest() }
         actions.axis = .horizontal; actions.spacing = 12; actions.distribution = .fillEqually
         for button in [addButton, restoreButton, testButton] {
@@ -146,7 +207,7 @@ final class FilmRulePageViewController: SettingsFormViewController {
     override func pageDidBecomeActive() {
         Task { [weak self, owner] in
             do { try await owner.load(); self?.render() }
-            catch { self?.enqueueError(error.localizedDescription) }
+            catch { if !PageViewController.isCancellationError(error) { self?.enqueueError(error.localizedDescription) } }
         }
     }
     override func pageDidBecomeVisible() { render(); startPendingTest() }
@@ -154,6 +215,10 @@ final class FilmRulePageViewController: SettingsFormViewController {
     override func applyTheme() {
         super.applyTheme()
         guard isViewLoaded else { return }
+        for item in [testFields, actionLine, addButton, restoreButton, testButton, inlineSaveButton] as [any PageThemeable] {
+            item.applyTheme(theme)
+        }
+        loading.textColor = .secondaryLabel
         for editor in editors { editor.applyTheme(theme) }
         actions.backgroundColor = UIColor(theme.settings.surface)
         updateControls()
@@ -163,25 +228,9 @@ final class FilmRulePageViewController: SettingsFormViewController {
         let rules = owner.rules(group)
         if renderedRules != rules {
             cancelTest()
-            for editor in editors { editor.setEnabled(false); editor.removeFromSuperview() }
             renderedRules = rules
-            editors = rules.enumerated().map { index, rule in
-                let editor = FilmRuleEditorView(rule: rule, group: group, index: index, theme: theme)
-                editor.change = { [weak self, weak editor] rule in
-                    guard let self, !owner.busy, !writing, self.editors.indices.contains(index), self.editors[index] === editor else { return }
-                    cancelTest()
-                    owner.edit(group, index: index, rule: rule)
-                    renderedRules = owner.rules(group)
-                }
-                editor.delete = { [weak self, weak editor] in
-                    guard let self, !owner.busy, !writing, self.editors.indices.contains(index), self.editors[index] === editor else { return }
-                    cancelTest(); owner.delete(group, index: index); render()
-                }
-                cards.addArrangedSubview(editor)
-                return editor
-            }
+            dataSource.applyIfNeeded(projection.update(section: 0, items: rows, id: \.index))
         }
-        cards.isHidden = editors.isEmpty
         loading.isHidden = owner.draft != nil
         updateControls()
     }
@@ -215,7 +264,7 @@ final class FilmRulePageViewController: SettingsFormViewController {
     private func scrollFocusedField() {
         let fields: [UIView] = editors.flatMap { [$0.pattern as UIView] + [$0.replacement, $0.flags].compactMap { $0 } }
         guard let field = fields.first(where: \.isFirstResponder) else { return }
-        revealFocusedField(field, inset: 12)
+        cards.scrollRectToVisible(field.convert(field.bounds, to: cards).insetBy(dx: 0, dy: -12), animated: true)
     }
     func save() {
         guard isPageActive, !owner.busy, !writing else { return }
@@ -230,7 +279,7 @@ final class FilmRulePageViewController: SettingsFormViewController {
             } catch {
                 guard let self else { return }
                 writing = false; writingButton = nil; render()
-                if isPageActive { enqueueError(error.localizedDescription) }
+                if isPageActive { if !PageViewController.isCancellationError(error) { enqueueError(error.localizedDescription) } }
             }
         }
     }
@@ -306,18 +355,21 @@ final class FilmRulePageViewController: SettingsFormViewController {
                       self.testRequest == request, self.owner.rules(group) == rules else { return }
                 let results = try FilmRuleCardResult.values(value, group: group, count: rules.count)
                 self.result = value; self.testing = false
-                for (editor, row) in zip(self.editors, results) { editor.showResult(row, theme: self.theme) }
+                self.results = Dictionary(uniqueKeysWithValues: results.enumerated().map { ($0.offset, $0.element) })
+                for cell in self.cells {
+                    if let index = cell.index { cell.editor?.showResult(self.results[index], theme: self.theme) }
+                }
                 self.updateControls(); self.scrollFocusedField()
             } catch {
                 guard let self, self.testing, self.testRequest == request, self.owner.rules(group) == rules else { return }
                 self.cancelTest()
-                self.enqueueError(error.localizedDescription)
+                if !PageViewController.isCancellationError(error) { self.enqueueError(error.localizedDescription) }
             }
         }
     }
     func cancelTest() {
         pendingTest = nil
-        testing = false; result = nil
+        testing = false; result = nil; results.removeAll()
         for editor in editors { editor.showResult(nil, theme: theme) }
         if isViewLoaded { updateControls() }
     }

@@ -11,8 +11,9 @@ public final class FilmHTTP: @unchecked Sendable {
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 15
-        configuration.timeoutIntervalForResource = 30
+        configuration.httpMaximumConnectionsPerHost = 20
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 15
         session = URLSession(configuration: configuration)
     }
 
@@ -27,7 +28,7 @@ public final class FilmHTTP: @unchecked Sendable {
         }
         var request = URLRequest(url: target)
         request.httpShouldHandleCookies = false
-        request.timeoutInterval = 30
+        request.timeoutInterval = 10
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: request)

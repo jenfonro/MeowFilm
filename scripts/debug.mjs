@@ -141,7 +141,7 @@ function parseArgs(argv) {
   };
 
   const valueFlags = new Set([
-    'endpoint', 'token', 'target', 'debug-dir', 'udid', 'device', 'bundle-id', 'out',
+    'endpoint', 'token', 'target', 'debug-dir', 'udid', 'device', 'bundle-id', 'out', 'attachment',
     'section', 'param', 'timeout', 'max-items', 'max-depth', 'visible-only',
     'domain', 'tab', 'limit', 'since-seq', 'level', 'sub', 'event', 'op',
     'trace', 'q', 'interval', 'session', 'out', 'input', 'db', 'params', 'max-rows',
@@ -190,7 +190,7 @@ function parseArgs(argv) {
 
     if (valueFlags.has(key)) {
       if (value === undefined) {
-        if (i + 1 >= argv.length) throw new CliError(`Missing value for --${key}`);
+        if (i + 1 >= argv.length || (['session-id', 'attachment'].includes(key) && argv[i + 1].startsWith('--'))) throw new CliError(`Missing value for --${key}`);
         value = argv[++i];
       }
       if (key === 'endpoint') global.endpoint = value;
@@ -579,7 +579,9 @@ Commands:
   batch <steps.json|@file|->
   settings-export --out <settings.json> | settings-import <settings.json|@->
   cat-import (--url <url>|--file <path>) | cat-wait | film-sites --list|--only <csv>|--enable <csv>|--disable <csv>
-  wait-search [--session-id <id>] [--min-cards <n>] | wait-playback [--domain film|music] [--min-pictures <n>]
+  wait-search [--session-id <sessionId>] [--min-cards <n>]
+  wait-search --release --session-id <sessionId> --attachment <attachmentId> [--min-cards <n>]
+  wait-playback [--domain film|music] [--min-pictures <n>]
   status                                         Health + current UI state
   caps                                           Platform capabilities
   config [--modules <csv>] [--inline-limit <n>] [--event-limit <n>] [--first-chance <bool>]
@@ -655,11 +657,20 @@ export async function runCli(argv = process.argv.slice(2)) {
     printResult(result, { jsonOutput: global.jsonOutput, outputOptions: { ...outputOptions, out: undefined } }); return 0;
   }
   if (['cat-import', 'cat-wait', 'film-sites', 'wait-search', 'wait-playback'].includes(command)) {
+    const release = command === 'wait-search' && parseBoolFlag(getOpt('release') ?? false, '--release');
+    if (release && (!getOpt('session-id')?.trim() || !getOpt('attachment')?.trim())) {
+      throw new CliError('wait-search --release requires --session-id <sessionId> and --attachment <attachmentId> from the same film.search.open response');
+    }
     const endpoint = discoverEndpoint(global); let result;
     if (command === 'cat-wait') result = await catWait({ endpoint, token: global.token, id: getOpt('id'), accountSyncRev: getOpt('account-sync-rev') === undefined ? undefined : Number(getOpt('account-sync-rev')), timeout: Number(getOpt('timeout') ?? 45000) });
     else if (command === 'cat-import') result = await catImport({ endpoint, token: global.token, sourceUrl: getOpt('url'), file: getOpt('file'), name: getOpt('name'), id: getOpt('id'), replace: Boolean(getOpt('replace')), onlySites: getOpt('only-sites')?.split(',').filter(Boolean), timeout: Number(getOpt('timeout') ?? 45000), noWait: Boolean(getOpt('no-wait')) });
     else if (command === 'film-sites') { const mode = getOpt('list') ? 'list' : getOpt('only') ? 'only' : getOpt('enable') ? 'enable' : getOpt('disable') ? 'disable' : null; if (!mode) throw new CliError('film-sites requires one of --list, --only, --enable, or --disable'); const optionKey = mode === 'only' ? 'only' : mode; result = await filmSites({ endpoint, token: global.token, mode, keys: String(getOpt(optionKey) ?? '').split(',').filter(Boolean), installationId: getOpt('installation-id') }); }
-    else if (command === 'wait-search') result = await waitSearch({ endpoint, token: global.token, sessionId: getOpt('session-id'), minCards: Number(getOpt('min-cards') ?? 0), settled: getOpt('settled') !== false, timeout: Number(getOpt('timeout') ?? 90000), release: Boolean(getOpt('release')) });
+    else if (command === 'wait-search') result = await waitSearch({
+      request: (method, path, body) => requestJson(endpoint, method, path, body, global.token),
+      sessionId: getOpt('session-id'), minCards: Number(getOpt('min-cards') ?? 0),
+      settled: getOpt('settled') !== false, timeout: Number(getOpt('timeout') ?? 90000),
+      release, attachmentId: getOpt('attachment'),
+    });
     else result = await waitPlayback({ endpoint, token: global.token, options: { domain: getOpt('domain'), state: getOpt('state'), stage: getOpt('stage'), minPictures: Number(getOpt('min-pictures') ?? 0), minPosition: Number(getOpt('min-position') ?? 0), requireVideoSize: Boolean(getOpt('require-video-size')), requireCanSeek: Boolean(getOpt('require-can-seek')), minAudioTracks: Number(getOpt('min-audio-tracks') ?? 0), minSubtitleTracks: Number(getOpt('min-subtitle-tracks') ?? 0), timeout: Number(getOpt('timeout') ?? 45000), failFast: !getOpt('no-fail-fast') } });
     printResult({ ok: true, data: result }, { jsonOutput: global.jsonOutput }); return 0;
   }

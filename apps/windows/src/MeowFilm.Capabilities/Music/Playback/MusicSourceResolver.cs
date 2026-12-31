@@ -16,7 +16,9 @@ public sealed record MusicSourceChoice(string Key, string Provider, string Platf
     public bool Current { get; } = Current;
     public bool Selectable { get; } = Selectable;
 
+    public string? OfficialPlatform => ProviderId == "official" ? PlatformId : null;
     public string QualitySymbol { get; } = QualitySymbol;
+    public bool Badge => OfficialPlatform is null;
     public string Recording { get; } = Recording;
     public string Level { get; } = Level;
     public string PlatformId { get; } = PlatformId;
@@ -148,7 +150,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                                     "script", null, null, null, null, null, null);
                                 if (cached.QualityVerified != true)
                                 {
-                                    try { cachedReceipt = await MusicHeaderVerification.VerifyAsync(cachedReceipt, new Uri(cached.Url!), null, baseline, CancellationToken.None); }
+                                    try { cachedReceipt = await MusicHeaderVerification.VerifyAsync(cachedReceipt, new Uri(cached.Url!), cached.Headers, baseline, CancellationToken.None); }
                                     catch (Exception error) when (error is not OperationCanceledException)
                                     {
                                         await cache.InvalidateAsync(scope, targetSong.SongId, signature, CancellationToken.None);
@@ -159,7 +161,7 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                                             Duration = cachedReceipt.Duration, Size = cachedReceipt.Size },
                                         CancellationToken.None);
                                 }
-                                return new ResolvedMusic(new(cached.Url!), new Dictionary<string, string>(), candidate, scope,
+                                return new ResolvedMusic(new(cached.Url!), cached.Headers, candidate, scope,
                                     signature, cachedReceipt, cached.ExpiresAt, FileScope: fileScope, FileSignature: fileSignature);
                             }
                             var reply = await scripts.ResolveOnlineAsync(installation.InstallationId, row.Platform, targetSong,
@@ -172,12 +174,11 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                                     level, level, "", false, false, policy.Signature, fileSignature,
                                     ExpectedDuration(reply.Duration), 0L, true, "script", null, null, null, null, null, null),
                                 reply.Uri, reply.Headers, baseline, CancellationToken.None);
-                            if (reply.Headers.Count == 0)
-                                await cache.PutAsync(scope, targetSong.SongId, signature,
+                            await cache.PutAsync(scope, targetSong.SongId, signature,
                                     new(signature, 0, 0, 0, true, "script", row.Platform, row.SourceKey, scope, null,
                                         level, receipt.ActualQuality ?? "", receipt.QualityVerified == true, false, policy.Signature,
                                         reply.QualityCacheSignature, reply.Uri.AbsoluteUri, reply.ExpiresAt, receipt.Duration, receipt.Size,
-                                        null, "script", level, null),
+                                        null, "script", level, null) { Headers = reply.Headers },
                                     CancellationToken.None);
                             return new(reply.Uri, reply.Headers, candidate, scope, signature, receipt, reply.ExpiresAt,
                                 FileScope: fileScope, FileSignature: fileSignature);
@@ -197,16 +198,15 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
             discover = async (includeKnownPlatforms, canSchedule, session) =>
             {
                 var current = await songs.ReadSongAsync(song.SongId) ?? song;
-                bool completedAll = true;
-                foreach (string platform in platforms)
+                var pending = platforms.Where(platform => !session.IsPlatformExcluded(platform) &&
+                    (includeKnownPlatforms || !current.Sources.Any(row => row.Platform == platform))).ToArray();
+                foreach (var batch in pending.Chunk(4))
                 {
-                    if (!canSchedule()) { completedAll = false; break; }
-                    if (session.IsPlatformExcluded(platform)) continue;
-                    if (!includeKnownPlatforms && current.Sources.Any(row => row.Platform == platform)) continue;
-                    await matcher.MatchAsync(current, platform, "playback", contentFailed: includeKnownPlatforms);
+                    if (!canSchedule()) break;
+                    await Task.WhenAll(batch.Select(platform => matcher.MatchAsync(current, platform, "playback", contentFailed: includeKnownPlatforms)));
                     current = await songs.ReadSongAsync(song.SongId) ?? current;
                 }
-                completedAll &= canSchedule();
+                bool completedAll = canSchedule();
                 return (current, await BuildTiersAsync(current, playbackTiers),
                     await BuildTiersAsync(current, MusicQualityPolicy.SourceTiers), completedAll);
             };

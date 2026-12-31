@@ -171,7 +171,7 @@
  <Style x:Key="Film.PlayerSettingsPanel" TargetType="Border">
   <Setter Property="Background" Value="#EB121212" /><Setter Property="CornerRadius" Value="12" />
   <Setter Property="BorderBrush" Value="#1FFFFFFF" /><Setter Property="BorderThickness" Value="1" />
-  <Setter Property="Padding" Value="10" /><Setter Property="MinWidth" Value="240" /><Setter Property="MaxWidth" Value="300" />
+  <Setter Property="Padding" Value="10" /><Setter Property="MinWidth" Value="280" /><Setter Property="MaxWidth" Value="436" />
  </Style>
  <Style x:Key="Film.PlayerSettingsTitle" TargetType="TextBlock">
   <Setter Property="Foreground" Value="White" /><Setter Property="FontSize" Value="13" />

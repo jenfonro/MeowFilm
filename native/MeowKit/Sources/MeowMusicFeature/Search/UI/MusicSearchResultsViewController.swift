@@ -91,7 +91,6 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     private var categoryTitles: [String] = []
     private var isPagingDragging = false
     private var isAnimatingPager = false
-    private var laidOutWidth: CGFloat = -1
     private lazy var pager = RetainedPagesController(pageFactories: allKinds.map { kind in
         { [unowned self] in
             if case .additional(let id) = kind { return self.additionalContents[id]!.controller }
@@ -541,7 +540,15 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         case .heading(let section):
             (cell as! MusicSearchSectionHeaderCell).configure(title: section == 0 ? "单曲" : "歌单",
                 showsPlay: section == 0 && !results.songs.isEmpty,
-                isPlaying: section == 0 && MusicPlaybackMatch.matchesSearchBatch(query: results.query, queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase), theme: theme) { [weak self] in self?.playAll() }
+                isPlaying: section == 0 && MusicPlaybackMatch.matchesSearchBatch(query: results.query, queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase), theme: theme, add: { [weak self] in
+                    guard let self else { return }
+                    self.perform {
+                        let request = self.results.query
+                        let songs = try await self.results.batchSongs()
+                        guard self.results.isCurrentQuery(request), self.isPageVisible else { return }
+                        try await self.queue.append(songs)
+                    }
+                }) { [weak self] in self?.playAll() }
         case .status(let section): (cell as! MusicSearchStatusCell).setFooter(statusView(kind: kind, section: section))
         }
     }
@@ -592,7 +599,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
     @discardableResult
     func perform(_ operation: @escaping @MainActor () async throws -> Void) -> Task<Void, Never>? {
         guard isPageVisible, !playback.isClosed else { return nil }
-        actionTask?.cancel()
+        guard actionTask == nil else { return nil }
         let request = results.query
         let access = accounts.snapshots
         results.holdPagination()
@@ -607,7 +614,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
                 try await operation()
             } catch {
                 let failure = MusicServiceError.sanitized(error)
-                if failure != .cancelled { self.enqueueError(failure.localizedDescription) }
+                if !failure.isCancellationError, self.isPageVisible, self.results.isCurrentQuery(request) { self.enqueueError(failure.localizedDescription) }
             }
         }
         actionTask = work
@@ -628,13 +635,14 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         guard loadingPlaylistID == nil, isPageVisible, !playback.isClosed else { return }
         loadingPlaylistID = collection.id
         updateVisiblePlayback()
+        let request = results.query
         let task = perform {
             defer {
                 self.loadingPlaylistID = nil
                 self.updateVisiblePlayback()
             }
             let tracks = try await self.catalog.collectionTracks(collection)
-            guard !Task.isCancelled, self.actionTask?.isCancelled == false else { throw MusicServiceError.cancelled }
+            guard self.isPageVisible, self.results.isCurrentQuery(request), !Task.isCancelled else { throw MusicServiceError.cancelled }
             try await self.queue.playRemoteSongs(tracks, title: collection.title,
                 reference: .init(platform: collection.platform, remoteID: collection.nativeID), index: 0,
                 sourceType: collection.kind == .album ? "album" : "playlist")
@@ -725,15 +733,6 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             return columns == 1 ? 80 : (tableView.bounds.width - 32 - CGFloat(columns - 1) * 12) / CGFloat(columns) + 60
         case nil: return 0
         }
-    }
-    public override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let width = pager.view.bounds.width > 0 ? pager.view.bounds.width : view.bounds.width
-        if width != laidOutWidth {
-            laidOutWidth = width
-            render()
-        }
-        for page in pages.values { page.table.layoutIfNeeded() }
     }
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: false)

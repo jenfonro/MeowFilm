@@ -49,7 +49,7 @@ public final class MusicFeature {
         queue.bind(playback: playback, accounts: accounts)
         sourceSession.bind(playback: playback, accounts: accounts)
         playback.bind(metadata: metadata)
-        artworkImages.bind(songs: services.songs)
+        artworkImages.bind(services: services)
     }
 
     @MainActor public func preloadLocalSettings() async {

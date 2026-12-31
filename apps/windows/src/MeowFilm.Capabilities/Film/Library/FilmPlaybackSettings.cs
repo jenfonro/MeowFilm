@@ -60,6 +60,7 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
 {
     private readonly FilmPlaybackSession.Transport client = new(runtime);
     private readonly IRuntimeSettingsNotifications? notifications = runtime as IRuntimeSettingsNotifications;
+    internal FilmDanmakuSettingsStore Player { get; } = new(database);
     internal FilmPreferences? CachedPreferences { get; private set; }
     internal event EventHandler? LibraryChanged;
     internal void NotifyLibraryChanged() => LibraryChanged?.Invoke(this, EventArgs.Empty);

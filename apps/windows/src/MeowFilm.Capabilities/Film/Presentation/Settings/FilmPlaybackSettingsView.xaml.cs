@@ -30,6 +30,7 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
         this.dispatcher = dispatcher;
         this.service = service; this.targetId = targetId; this.section = section;
         InitializeComponent();
+        DefaultRateHost.Content = new FilmPlayerPreferencesView(service.Player, rateOnly: true);
         RuleOrder.ItemsSource = ruleItems; PanOrder.ItemsSource = panItems;
         PresentSection();
         if (section == "preferences") service.LibraryChanged += Service_LibraryChanged;

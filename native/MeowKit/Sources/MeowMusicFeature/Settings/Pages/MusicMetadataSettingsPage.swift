@@ -85,16 +85,32 @@ final class MusicMetadataSettingsViewController: SettingsListViewController {
 
     func render() {
         guard isViewLoaded, let value else { return }
-        applySections([SettingsListSection(id: "platforms", title: "平台优先级", rows: value.platforms.map { platform in
+        applySections([SettingsListSection(id: "platforms", title: "图片优先级", rows: value.platforms.map { platform in
             SettingsListRow(id: "music.metadata.platform.\(platform.rawValue)", title: platform.title,
                 leadingIcon: .asset(platform.settingsLogoName),
                 accessory: .toggle(isOn: value.enabledPlatforms.contains(platform), enabled: true) { [weak self] in
                     self?.setEnabled(platform, $0)
                 }, canMove: true)
+        }), SettingsListSection(id: "lyrics", title: "歌词优先级", rows: value.lyricPriorityOrder.map { item in
+            let title = switch item {
+            case .karaoke: "逐字"
+            case .translation: "翻译"
+            case .romanization: "音译"
+            case .origin: "原平台"
+            }
+            return SettingsListRow(id: "music.lyrics." + item.rawValue, title: title, canMove: true)
         })])
     }
 
     override func didMoveRow(from sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        guard sourceIndexPath.section == destinationIndexPath.section else { render(); return }
+        if sourceIndexPath.section == 1, let value {
+            var order = value.lyricPriorityOrder
+            let moved = order.remove(at: sourceIndexPath.row)
+            order.insert(moved, at: destinationIndexPath.row)
+            save(.init(ifRevision: value.revision, lyricPriorityOrder: order))
+            return
+        }
         guard var platforms = value?.platforms else { return }
         let moved = platforms.remove(at: sourceIndexPath.row)
         platforms.insert(moved, at: destinationIndexPath.row)

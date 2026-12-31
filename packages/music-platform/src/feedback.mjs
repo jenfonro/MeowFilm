@@ -137,6 +137,7 @@ export function createFeedbackOperations() {
     const now = Date.now();
     pruneSessions(now);
     const sessionId = randomUUID();
+    if (sessions.size >= 256) sessions.delete(sessions.keys().next().value);
     sessions.set(sessionId, { platform: c.platform, scope: c.account.scope ?? c.account.cookie,
       expiresAt: now + SESSION_TTL_MS, state });
     return sessionId;

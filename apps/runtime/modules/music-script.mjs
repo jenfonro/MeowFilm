@@ -26,7 +26,8 @@ export function createMusicScriptModule({ dataRoot, openDatabase, debug } = {}) 
   const failures = new Map(), observations = new Map();
   const adapterTasks = new Set(), proposals = new Map(), active = new Map(), retirements = new Map();
   const activeCalls = new Map(), callDrains = new Map();
-  const sources = new SourceCandidates({ module: 'music', fail: code => new Failure(code) });
+  const sources = new SourceCandidates({ module: 'music', fail: code => new Failure(code),
+    readPublished: record => catalogApi.readSource(record) });
   const operations = new InstallationOperations();
   const lifetime = new AbortController();
   let closed = false, closing;

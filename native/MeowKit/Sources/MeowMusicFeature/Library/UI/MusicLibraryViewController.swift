@@ -8,7 +8,12 @@ import MeowDebug
 import MeowUI
 
 @MainActor
-public final class MusicLibraryViewController: MusicPageViewController, UICollectionViewDelegateFlowLayout,
+public protocol MusicLibraryHeaderProviding: AnyObject {
+    func makeHeaderTrailingButtons(host: PageViewController) -> [UIView]
+}
+
+@MainActor
+public final class MusicLibraryViewController: MusicPageViewController, MusicLibraryHeaderProviding, UICollectionViewDelegateFlowLayout,
     PrimaryPageHeaderConfiguring
 {
     let model: MusicFeature

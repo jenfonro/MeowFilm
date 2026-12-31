@@ -21,8 +21,9 @@ internal sealed class MusicPlayerAppearance(ArtworkService artwork) : IDisposabl
     }
     internal async Task LoadAsync(string next)
     {
+        if (address == next && lease is not null) return;
         address = next;
-        if (next.Length == 0) { lease?.Dispose(); lease = null; PaletteChanged?.Invoke(DesktopVisual.Brush("#504D4C")); return; }
+        if (next.Length == 0) { lease?.Dispose(); lease = null; return; }
         var acquired = await artwork.AcquireAsync(next);
         if (address != next) { acquired.Dispose(); return; }
         lease?.Dispose(); lease = acquired;

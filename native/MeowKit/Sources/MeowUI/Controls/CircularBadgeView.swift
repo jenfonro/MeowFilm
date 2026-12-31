@@ -2,14 +2,17 @@
 #if os(iOS)
 import UIKit
 
-/// Shared 26×26pt circular quality/status badge used by music source cards and selection rows.
+/// A single 26pt slot for a provider logo or a circular text badge.
 @MainActor
 public final class CircularBadgeView: UIView, PageThemeable {
-    public var text: String? {
-        didSet {
-            label.text = text
-            isHidden = text?.isEmpty != false
-        }
+    private let logo = UIImageView()
+    public func configure(text: String?, logoName: String?) {
+        logo.image = logoName.flatMap { UIImage(named: $0) }
+        logo.isHidden = logo.image == nil
+        label.text = logo.isHidden ? text : nil
+        isHidden = logo.isHidden && label.text?.isEmpty != false
+        layer.cornerRadius = logo.isHidden ? 13 : 7
+        applyTheme(currentTheme)
     }
     private let label = UILabel()
     private var currentTheme = PageTheme()
@@ -24,11 +27,17 @@ public final class CircularBadgeView: UIView, PageThemeable {
         label.minimumScaleFactor = 0.7
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
+        logo.contentMode = .scaleAspectFill
+        logo.isHidden = true
+        addSubview(logo)
+        logo.pinEdges(to: self)
+        let width = widthAnchor.constraint(equalToConstant: 26)
+        width.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            label.centerXAnchor.constraint(equalTo: centerXAnchor),
+            label.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 22.0 / 26.0),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            widthAnchor.constraint(equalToConstant: 26),
+            width,
             heightAnchor.constraint(equalToConstant: 26),
         ])
         isHidden = true
@@ -40,7 +49,7 @@ public final class CircularBadgeView: UIView, PageThemeable {
 
     public func applyTheme(_ theme: PageTheme) {
         currentTheme = theme
-        backgroundColor = UIColor(theme.accent).withAlphaComponent(0.14)
+        backgroundColor = logo.isHidden ? UIColor(theme.accent).withAlphaComponent(0.14) : .clear
         label.textColor = UIColor(theme.accent)
     }
 }

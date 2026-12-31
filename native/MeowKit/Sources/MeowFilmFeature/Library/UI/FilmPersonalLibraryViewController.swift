@@ -137,14 +137,15 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
         guard isViewLoaded else { return }
         renderedFavorites = library.favoriteItems
         renderedHistory = history.items
-        let sections = [
+        let sections = (renderedFavorites.isEmpty ? [] : [
             PosterCatalogSection(
                 id: PersonalLibrarySectionKind.favorites.rawValue,
                 title: PersonalLibrarySectionKind.favorites.title,
                 hasMore: true,
                 statusText: PersonalLibrarySectionKind.favorites.emptyText,
                 items: renderedFavorites.map { Self.makeFavoriteCard($0, images: images) }
-            ),
+            )
+        ]) + [
             PosterCatalogSection(
                 id: PersonalLibrarySectionKind.history.rawValue,
                 title: PersonalLibrarySectionKind.history.title,

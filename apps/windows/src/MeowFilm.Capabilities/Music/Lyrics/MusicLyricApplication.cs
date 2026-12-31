@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using MeowFilm.Core.Debug;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Platforms;
 using MeowFilm.Capabilities.PlaybackCache;
@@ -7,145 +8,181 @@ using MeowFilm.Capabilities.Scripting;
 
 namespace MeowFilm.Capabilities;
 
-internal sealed record MusicLyricCandidateResult(string SourceKey, string ProviderLabel, bool HasKaraoke);
-
-/// <summary>Coalesces semantic lyric reads; caller visibility never cancels an admitted short request.</summary>
 internal sealed class MusicLyricApplication(MusicPreferencesService preferences, MusicLocalLyricsService local,
-    MusicLyricsCache cache, MusicPlatformClient platform, MusicScriptOwner scripts) : IAsyncDisposable
+    MusicLyricsCache cache, MusicPlatformClient platform, MusicScriptOwner scripts, MusicSongService songs) : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<(string Song, string Policy), Lazy<Task<MusicLyricLookupResult>>> reads = new();
+    private readonly SemaphoreSlim slots = new(4);
+    private readonly ConcurrentDictionary<Task, byte> candidates = [];
     private bool closed;
-    internal async Task<MusicLyricLookupResult> LookupAsync(MusicSongRecord song, string? sourceKey = null,
-        string? providerLabel = null, bool forceRead = false,
-        CancellationToken cancellationToken = default)
+
+    internal async Task<MusicLyricLookupResult> LookupAsync(MusicSongRecord song, string? sourceKey,
+        string? providerLabel, string? activeSourceKey, string? activePlatform, string[] priority, Func<bool> active)
     {
         MusicRules.Require(!closed, "CLOSED");
-        var online = await preferences.GetOnlineSettingsAsync(cancellationToken);
-        var policy = await preferences.GetMetadataPolicyAsync(cancellationToken);
-        if (!online.LyricsEnabled) return new("disabled", []);
         if (sourceKey is null)
         {
-            var imported = await local.GetLocalLyricsAsync(song, cancellationToken);
-            if (imported.State == "local") return imported;
+            var imported = await local.GetLocalLyricsAsync(song);
+            if (imported.State == "disabled") return imported;
+            if (imported.State == "local") return imported with { HasKaraoke = imported.Lines.Any(line => line.Words.Length > 0) };
         }
-        MusicScriptSourceSnapshot sources;
-        try { sources = await scripts.ListSourcesAsync(cancellationToken); }
-        catch (Exception error) when (error is not OperationCanceledException) { sources = new MusicScriptSourceSnapshot(0, []); }
-        string signature = MusicRules.CanonicalArray(MusicRules.CanonicalArray(policy.Platforms), MusicRules.CanonicalArray(policy.Enabled),
-            MusicRules.CanonicalArray(sources.Items.Where(item => item.Enabled)
-                .Select(item => MusicRules.CanonicalArray(item.InstallationId, item.ExecutionHash)).ToArray()),
-            sourceKey ?? "", providerLabel ?? "", forceRead ? "force" : "cache", MusicRules.CanonicalArray(song.Sources.Select(item => item.SourceKey).ToArray()));
-        var key = (song.SongId, signature);
-        var entry = reads.GetOrAdd(key, _ => new(() => ReadAsync(song, policy, sourceKey, providerLabel, forceRead, sources), LazyThreadSafetyMode.ExecutionAndPublication));
-        try { return await entry.Value.WaitAsync(cancellationToken); }
-        finally { if (entry.IsValueCreated && entry.Value.IsCompleted) reads.TryRemove(new KeyValuePair<(string, string), Lazy<Task<MusicLyricLookupResult>>>(key, entry)); }
+        if (activeSourceKey is not null && !song.Sources.Any(row => row.SourceKey == activeSourceKey) &&
+            await songs.ReadSongAsync(song.SongId) is { } resolved) song = resolved;
+        string policy = string.Join("-", priority) + "-" + (priority[0] == "origin" ? activePlatform : "");
+        var key = (song.SongId, MusicRules.CanonicalArray(policy, sourceKey ?? "", providerLabel ?? "",
+            activeSourceKey ?? "", MusicRules.CanonicalArray(song.Sources.Select(item => item.SourceKey).ToArray())));
+        var flight = reads.GetOrAdd(key, _ => new(() => LoadAsync(song, sourceKey, providerLabel, activePlatform, priority, policy, active)));
+        try { return await flight.Value; }
+        finally { reads.TryRemove(new KeyValuePair<(string, string), Lazy<Task<MusicLyricLookupResult>>>(key, flight)); }
     }
-    private async Task<MusicLyricLookupResult> ReadAsync(MusicSongRecord song, MusicMetadataPolicyRecord policy, string? selected,
-        string? selectedProviderLabel, bool forceRead, MusicScriptSourceSnapshot sources)
+
+    private async Task<MusicLyricLookupResult> LoadAsync(MusicSongRecord song, string? selected, string? label,
+        string? origin, string[] priority, string policy, Func<bool> active)
     {
-        var ordered = policy.Platforms.Concat(policy.Enabled.Except(policy.Platforms)).Where(policy.Enabled.Contains)
-            .SelectMany(name => song.Sources.Where(item => item.Platform == name && (selected is null || item.SourceKey == selected))).ToArray();
-        MusicLyricLookupResult? lineFallback = null;
-        if (!forceRead && await cache.ReadAsync(song.SongId) is { } cached &&
-            (selectedProviderLabel is null || selectedProviderLabel == cached.ProviderLabel))
+        if (await cache.ReadAsync(song.SongId) is { } cached)
         {
-            bool hasKaraoke = cached.Lines.Any(line => line.Words is { Count: > 0 });
-            return new MusicLyricLookupResult("ready", cached.Lines.Select(line => new MusicLyricLineRecord(line.TimeSec, line.Text, line.Translation,
-                line.Romanization, line.EndSec, line.Words?.Select(word => new MusicLyricWordRecord(word.TimeSec, word.Text, word.DurationSec, word.OffsetSec)).ToArray() ?? [])).ToArray(), cached.SourceKey,
-                ProviderLabel: cached.ProviderLabel, HasKaraoke: hasKaraoke);
-        }
-        var installations = sources;
-        foreach (var row in ordered)
-        {
-            MusicLyricLineRecord[] lines = [];
-            bool allowOfficial = selectedProviderLabel is null || !selectedProviderLabel.Contains("脚本", StringComparison.Ordinal);
-            bool allowScripts = selectedProviderLabel is null || selectedProviderLabel.Contains("脚本", StringComparison.Ordinal);
-            if (allowOfficial && row.Platform is ("wy" or "tx" or "kg" or "kw" or "mg"))
+            var key = cached.SourceKey.Split(':', 4);
+            if ((key[0] == "manual" || key[0] == policy && song.Sources.Any(row => row.SourceKey == key[3])) &&
+                (selected is null || selected == key[3]) &&
+                (label is null || label == cached.ProviderLabel))
             {
-                string id = row.Platform == "kg" ? row.Hash!.ToUpperInvariant() : row.Platform == "tx" ? row.SongMid! : NativeMusicSong.InfoId(row);
-                var album = StorageValueJson.Field(row.WireExtras, "albumAudioId");
-                try
-                {
-                    var value = await platform.ReadAsync(row.Platform, "lyrics", new { id, musicInfo = new
-                    { songmid = id, hash = row.Hash, albumAudioId = album is null ? null : StorageValueJson.ScalarText(album) } }, CancellationToken.None);
-                    lines = MusicLyricTiming.ParseLinesRecord(value.GetProperty("text").GetString()!, value.GetProperty("translation").GetString()!,
-                        row.Duration ?? song.Duration ?? 0, value.GetProperty("romanization").GetString()!);
-                }
-                catch (Exception) when (!closed) { lines = []; }
-            }
-            if (lines.Length > 0)
-            {
-                bool hasKaraoke = lines.Any(line => line.Words.Length > 0);
-                string providerLabel = MusicSourceRow.PlatformName(row.Platform) + (hasKaraoke ? " · 逐字" : " · 逐行");
-                if (hasKaraoke) return await SaveCandidateAsync(song, row.SourceKey, providerLabel, lines, true, !forceRead);
-                lineFallback ??= new("ready", lines, row.SourceKey, ProviderLabel: providerLabel);
-            }
-            if (!allowScripts) continue;
-            foreach (var installation in installations.Items.Where(item => item.Enabled))
-            {
-                if (selectedProviderLabel is not null && selectedProviderLabel.Contains("脚本", StringComparison.Ordinal) &&
-                    !selectedProviderLabel.Contains(" · " + installation.Name + " · ", StringComparison.Ordinal)) continue;
-                if (installation.Capabilities is { } caps && (!caps.TryGetValue(row.Platform, out var capability) || !capability.SupportsAction("lyric"))) continue;
-                JsonElement value;
-                try { value = await scripts.InvokeLyricsAsync(installation.InstallationId, row.Platform, song, row.SourceKey); }
-                catch (Exception) when (!closed) { continue; }
-                string Text(string field) => value.TryGetProperty(field, out var text) ? text.GetString()! : "";
-                var scriptLines = value.ValueKind == JsonValueKind.String
-                    ? MusicLyricTiming.ParseLinesRecord(value.GetString()!, duration: song.Duration ?? 0)
-                    : MusicLyricTiming.ParseLinesRecord(Text("lyric"), Text("tlyric"), song.Duration ?? 0, Text("rlyric"));
-                if (scriptLines.Length == 0) continue;
-                bool scriptKaraoke = scriptLines.Any(line => line.Words.Length > 0);
-                string scriptLabel = MusicSourceRow.PlatformName(row.Platform) + " · " + installation.Name + " · 脚本" + (scriptKaraoke ? " · 逐字" : " · 逐行");
-                if (scriptKaraoke) return await SaveCandidateAsync(song, row.SourceKey, scriptLabel, scriptLines, true, !forceRead);
-                lineFallback ??= new("ready", scriptLines, row.SourceKey, ProviderLabel: scriptLabel);
+                var lines = cached.Lines.Select(line => new MusicLyricLineRecord(line.TimeSec, line.Text, line.Translation,
+                    line.Romanization, line.EndSec, line.Words?.Select(word => new MusicLyricWordRecord(word.TimeSec,
+                    word.Text, word.DurationSec, word.OffsetSec)).ToArray() ?? [])).ToArray();
+                return Result(key[3], key[1], key[2] == "official", cached.ProviderLabel, lines);
             }
         }
-        if (lineFallback is { } fallback)
+        int Score(MusicLyricLookupResult value) => priority.Aggregate(0, (rank, feature) => rank * 2 + ((feature switch
         {
-            if (!forceRead)
-                await cache.SaveAsync(song.SongId, fallback.SourceKey!, fallback.ProviderLabel!, fallback.Lines.Select(line => new CachedLyricLine(line.TimeSec, line.Text,
-                    line.Translation, line.Romanization, line.EndSec, line.Words.Select(word => new CachedLyricWord(word.TimeSec, word.Text, word.DurationSec, word.OffsetSec)).ToArray())).ToArray());
-            return fallback;
+            "karaoke" => value.HasKaraoke,
+            "translation" => value.Lines.Any(line => !string.IsNullOrWhiteSpace(line.Translation)),
+            "romanization" => value.Lines.Any(line => !string.IsNullOrWhiteSpace(line.Romanization)),
+            "origin" => value.Platform == origin,
+            _ => throw new InvalidOperationException()
+        }) ? 1 : 0));
+        if (!active() || priority[0] == "origin" && origin is null && selected is null && song.LocalFileId is null)
+            return new("none", []);
+        var rows = song.Sources.Where(row => selected is null || row.SourceKey == selected);
+        var sources = await ScriptSourcesAsync();
+        foreach (var group in rows.GroupBy(row => priority[0] == "origin" && row.Platform == origin).OrderByDescending(g => g.Key))
+        {
+            var values = await FetchAsync(song, group, sources, active);
+            if (values.Where(v => label is null || v.ProviderLabel == label).MaxBy(Score) is { } best)
+            {
+                await SaveAsync(song.SongId, best, policy);
+                return best;
+            }
         }
         return new("none", []);
     }
-    internal async Task<IReadOnlyList<MusicLyricCandidateResult>> GetCandidatesAsync(MusicSongRecord song)
+
+    internal async Task<IReadOnlyList<MusicLyricLookupResult>> GetCandidatesAsync(MusicSongRecord song, string keyword, Func<bool> active)
     {
-        var policy = await preferences.GetMetadataPolicyAsync();
-        MusicScriptSourceSnapshot sources;
-        try { sources = await scripts.ListSourcesAsync(); }
-        catch (Exception error) when (error is not OperationCanceledException) { sources = new MusicScriptSourceSnapshot(0, []); }
-        var ordered = policy.Platforms.Concat(policy.Enabled.Except(policy.Platforms)).Where(policy.Enabled.Contains)
-            .SelectMany(name => song.Sources.Where(item => item.Platform == name)).ToArray();
-        var candidates = new List<MusicLyricCandidateResult>();
-        foreach (var row in ordered)
+        MusicRules.Require(!closed, "CLOSED");
+        var work = SearchAsync(song, keyword, active);
+        candidates.TryAdd(work, 0);
+        try { return await work; }
+        finally { candidates.TryRemove(work, out _); }
+    }
+
+    private async Task<IReadOnlyList<MusicLyricLookupResult>> SearchAsync(MusicSongRecord song, string keyword, Func<bool> active)
+    {
+        if (keyword.Length == 0) return await FetchAsync(song, song.Sources, await ScriptSourcesAsync(), active);
+        var policy = await preferences.GetSearchPolicyAsync(null);
+        var failures = new ConcurrentQueue<MusicPlatformException>();
+        var matches = await Task.WhenAll(policy.Songs.Enabled.Select(async name =>
         {
-            if (row.Platform is "wy" or "tx" or "kg" or "kw" or "mg")
+            var list = new List<MusicSongRecord>();
+            if (!active()) return list;
+            try
             {
-                var result = await LookupAsync(song, row.SourceKey,
-                    MusicSourceRow.PlatformName(row.Platform) + " · 逐行", forceRead: true);
-                if (result.State == "ready") candidates.Add(new(row.SourceKey, result.ProviderLabel!, result.HasKaraoke));
+                var page = await platform.ReadAsync(name, "search", new { keyword, kind = "songs", page = 1, limit = 5, pages = 1 }, CancellationToken.None);
+                MusicCatalogSongs.CollectPlatformRecordings(page, MusicPlatformSongShape.Page, list);
             }
+            catch (MusicPlatformException error) { failures.Enqueue(error); }
+            return list.Take(5).ToList();
+        }));
+        if (failures.Count == matches.Length && failures.TryPeek(out var failure)) throw failure;
+        var tasks = matches.SelectMany(list => list).SelectMany(match => match.Sources.Take(1)
+            .Select(row => FetchOneAsync(match, row, null, match.Title + " · " + match.Artist + " · " + MusicSourceRow.PlatformName(row.Platform), active)));
+        return (await Task.WhenAll(tasks)).OfType<MusicLyricLookupResult>().ToArray();
+    }
+
+    private async Task<MusicScriptSourceSnapshot> ScriptSourcesAsync()
+    {
+        try { return await scripts.ListSourcesAsync(); }
+        catch (MusicLibraryException error) when (!closed)
+        {
+            DebugLog.Warn(DebugCategories.MusicPlayback, "lyrics", "scripts.list.failed", error: error);
+            return new(0, []);
+        }
+    }
+
+    private async Task<MusicLyricLookupResult[]> FetchAsync(MusicSongRecord song, IEnumerable<MusicSongSourceRecord> rows,
+        MusicScriptSourceSnapshot sources, Func<bool>? active = null)
+    {
+        var tasks = new List<Task<MusicLyricLookupResult?>>();
+        foreach (var row in rows)
+        {
+            string name = MusicSourceRow.PlatformName(row.Platform);
+            if (row.Platform is "wy" or "tx" or "kg" or "kw" or "mg")
+                tasks.Add(FetchOneAsync(song, row, null, name, active));
             foreach (var installation in sources.Items.Where(item => item.Enabled))
             {
-                if (installation.Capabilities is { } capabilities &&
-                    (!capabilities.TryGetValue(row.Platform, out var capability) || !capability.SupportsAction("lyric"))) continue;
-                var result = await LookupAsync(song, row.SourceKey,
-                    MusicSourceRow.PlatformName(row.Platform) + " · " + installation.Name + " · 脚本", forceRead: true);
-                if (result.State == "ready") candidates.Add(new(row.SourceKey, result.ProviderLabel!, result.HasKaraoke));
+                if (installation.Capabilities is { } caps && (!caps.TryGetValue(row.Platform, out var capability) || !capability.SupportsAction("lyric"))) continue;
+                tasks.Add(FetchOneAsync(song, row, installation.InstallationId, name + " · " + installation.Name + " · 脚本", active));
             }
         }
-        return candidates;
+        return (await Task.WhenAll(tasks)).OfType<MusicLyricLookupResult>().ToArray();
     }
-    private async Task<MusicLyricLookupResult> SaveCandidateAsync(MusicSongRecord song, string sourceKey,
-        string providerLabel, MusicLyricLineRecord[] lines, bool hasKaraoke, bool persist)
+
+    private async Task<MusicLyricLookupResult?> FetchOneAsync(MusicSongRecord song, MusicSongSourceRecord row,
+        string? installationId, string label, Func<bool>? active)
     {
-        if (persist)
-            await cache.SaveAsync(song.SongId, sourceKey, providerLabel, lines.Select(line => new CachedLyricLine(line.TimeSec, line.Text,
-                line.Translation, line.Romanization, line.EndSec, line.Words.Select(word => new CachedLyricWord(word.TimeSec,
-                    word.Text, word.DurationSec, word.OffsetSec)).ToArray())).ToArray());
-        return new("ready", lines, sourceKey, ProviderLabel: providerLabel, HasKaraoke: hasKaraoke);
+        await slots.WaitAsync();
+        try
+        {
+            if (closed || active?.Invoke() == false) return null;
+            MusicLyricLineRecord[] lines;
+            if (installationId is null)
+            {
+                string id = row.Platform == "kg" ? row.Hash!.ToUpperInvariant() : row.Platform == "tx" ? row.SongMid! : NativeMusicSong.InfoId(row);
+                var album = StorageValueJson.Field(row.WireExtras, "albumAudioId");
+                var value = await platform.ReadAsync(row.Platform, "lyrics", new { id, musicInfo = new
+                    { songmid = id, hash = row.Hash, albumAudioId = album is null ? null : StorageValueJson.ScalarText(album) } }, CancellationToken.None);
+                lines = MusicLyricTiming.ParseLinesRecord(value.GetProperty("text").GetString()!, value.GetProperty("translation").GetString()!,
+                        row.Duration ?? song.Duration ?? 0, value.GetProperty("romanization").GetString()!);
+            }
+            else
+            {
+                JsonElement value;
+                value = await scripts.InvokeLyricsAsync(installationId, row.Platform, song, row.SourceKey);
+                string Text(string field) => value.TryGetProperty(field, out var text) ? text.GetString()! : "";
+                lines = value.ValueKind == JsonValueKind.String
+                    ? MusicLyricTiming.ParseLinesRecord(value.GetString()!, duration: song.Duration ?? 0)
+                    : MusicLyricTiming.ParseLinesRecord(Text("lyric"), Text("tlyric"), song.Duration ?? 0, Text("rlyric"));
+
+            }
+            return lines.Length == 0 ? null : Result(row.SourceKey, row.Platform, installationId is null, label, lines);
+        }
+        catch (Exception error) when (!closed && error is not OperationCanceledException)
+        {
+            DebugLog.Warn(DebugCategories.MusicPlayback, "lyrics", "candidate.failed", new { row.Platform }, error: error);
+            return null;
+        }
+        finally { slots.Release(); }
     }
+
+    private static MusicLyricLookupResult Result(string key, string platform, bool official, string label, MusicLyricLineRecord[] lines) =>
+        new("ready", lines, key, ProviderLabel: label, HasKaraoke: lines.Any(line => line.Words.Length > 0),
+            Platform: platform, IsOfficial: official);
+
+    internal Task SaveAsync(string songId, MusicLyricLookupResult value, string policy = "manual") =>
+        cache.SaveAsync(songId, $"{policy}:{value.Platform}:{(value.IsOfficial ? "official" : "script")}:{value.SourceKey}",
+            value.ProviderLabel!, value.Lines.Select(line => new CachedLyricLine(line.TimeSec, line.Text, line.Translation,
+                line.Romanization, line.EndSec, line.Words.Select(word => new CachedLyricWord(word.TimeSec, word.Text,
+                    word.DurationSec, word.OffsetSec)).ToArray())).ToArray(), policy == "manual");
+
     internal object GetCacheStats() => new { inFlightCount = reads.Count, closed };
     internal Task TouchAsync(string songId, long confirmedAtMs) => cache.TouchAsync(songId, confirmedAtMs);
     internal async Task InvalidateAsync(string? platform = null)
@@ -153,6 +190,6 @@ internal sealed class MusicLyricApplication(MusicPreferencesService preferences,
         await DrainAsync();
         await cache.ClearAllAsync();
     }
-    internal Task DrainAsync() => Task.WhenAll(reads.Values.Where(item => item.IsValueCreated).Select(item => item.Value));
+    internal Task DrainAsync() => Task.WhenAll(candidates.Keys.Concat(reads.Values.Where(item => item.IsValueCreated).Select(item => item.Value)));
     public async ValueTask DisposeAsync() { closed = true; await DrainAsync(); }
 }

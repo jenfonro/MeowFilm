@@ -9,6 +9,7 @@ public sealed class FilmSearchSession
 {
     internal FilmSearchSession(FilmSearchService service, string query) { Service = service; Query = query; }
     public string Id { get; private set; } = "";
+    internal string AttachmentId { get; private set; } = "";
     public string Query { get; }
     public long Sequence { get; private set; } = -1;
     public int Round { get; private set; }
@@ -61,17 +62,17 @@ public sealed class FilmSearchSession
     internal Task? Releasing { get; set; }
     internal Task? Stopping { get; set; }
 
-    internal void Bind(FilmSearchPreparedSnapshot snapshot) => Bind(snapshot.Id, snapshot.Query);
-    internal void Bind(string id, string query)
+    private string? queryKey;
+
+    internal void CheckIdentity(string id, string key)
     {
-        if (Id.Length > 0 && Id != id || query != Query)
+        if (Id.Length > 0 && Id != id || queryKey is not null && queryKey != key)
             throw new FilmPlaybackException("INVALID_RESPONSE");
-        Id = id;
     }
 
-    internal bool Apply(FilmSearchPreparedSnapshot snapshot, bool refresh = false, bool opening = false)
+    internal bool Apply(FilmSearchPreparedSnapshot snapshot, bool refresh = false, string? attachmentId = null)
     {
-        Bind(snapshot);
+        CheckIdentity(snapshot.Id, snapshot.QueryKey);
         long sequence = snapshot.Sequence;
         if (sequence < Sequence || sequence == Sequence && !refresh) return false;
         bool unavailable = snapshot.SitesState is FilmSearchChannelState.Error or FilmSearchChannelState.Unavailable &&
@@ -89,14 +90,20 @@ public sealed class FilmSearchSession
             ? FilmSearchChannelState.NoSources : snapshot.SitesState;
         MetadataState = snapshot.MetadataState; Loading = snapshot.Loading; HasMore = snapshot.HasMore;
         Items = next.Cards.Items; RawItems = next.RawCards.Items; Snapshot = snapshot.Snapshot; Error = "";
-        if (opening) StaleReopenSucceeded();
-        Notify();
+        if (attachmentId is not null)
+        {
+            Id = snapshot.Id;
+            queryKey = snapshot.QueryKey;
+            AttachmentId = attachmentId;
+            StaleReopenSucceeded();
+        }
+        else Notify();
         return true;
     }
 
     internal void ApplyStopped(FilmSearchPreparedSnapshot snapshot)
     {
-        Bind(snapshot);
+        CheckIdentity(snapshot.Id, snapshot.QueryKey);
         long sequence = snapshot.Sequence;
         if (sequence < Sequence) return;
         Sequence = sequence;
@@ -115,7 +122,7 @@ public sealed class FilmSearchSession
 
     internal void ResetBinding(bool reopen = false)
     {
-        Id = ""; Sequence = -1;
+        Id = ""; AttachmentId = ""; Sequence = -1;
         Connection = null; Client = null;
         Observation?.Dispose(); Observation = null; Observing = Task.CompletedTask;
         Execution.Dispose(); Execution = new();

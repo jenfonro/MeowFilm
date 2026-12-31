@@ -7,15 +7,7 @@ public sealed partial class FilmPlaybackSession
 {
     private CancellationTokenSource? shortVideoPrefetchCts;
     internal Task TogglePlaybackAsync() => SetDesiredPlayingAsync(!DesiredPlaying);
-    internal Task SetDesiredPlayingAsync(bool playing)
-    {
-        if (HasOutput) return SetPausedAsync(!playing);
-        Volatile.Write(ref desiredPlaying, playing ? 1 : 0);
-        media.SetDesiredPaused(!playing);
-        if (playing && !IsTransitioning && page is { CanPlay: true } activePage) return PlayAsync(activePage);
-        NotifyMedia();
-        return Task.CompletedTask;
-    }
+    internal Task SetDesiredPlayingAsync(bool playing) => SetPausedAsync(!playing);
     internal Task<JsonElement> PrefetchPlayAsync(Guid sessionId, int direction = 1, CancellationToken token = default)
     {
         if (rpc is null || connection is null) return Task.FromException<JsonElement>(new FilmPlaybackException("STALE_SESSION"));
@@ -31,7 +23,7 @@ public sealed partial class FilmPlaybackSession
         {
             try
             {
-                var raw = await PrefetchPlayAsync(sessionId, direction: 1, ct);
+                var raw = await PrefetchPlayAsync(sessionId, direction: 1, activeConnection.Revoked);
                 if (!ct.IsCancellationRequested && ReferenceEquals(owner, sessionOwner) && presenting && closing is null &&
                     snapshot?.Player.ShortVideo == true && current?.OccurrenceId == anchorOccurrenceId && FilmJson.Bool(raw, "available"))
                 {
@@ -43,9 +35,11 @@ public sealed partial class FilmPlaybackSession
                         var cached = new List<FilmPlaybackCandidate>(candidates.Count);
                         for (int index = 0; index < candidates.Count; index++)
                         {
+                            ct.ThrowIfCancellationRequested();
                             var candidate = candidates[index];
                             var source = new CacheSource(candidate.Address, candidate.Headers, routeKey);
-                            var identity = await TryIdentifyAsync(source, ct, index == 0, allowFailover: false);
+                            var identity = await TryIdentifyAsync(source, activeConnection.Revoked, index == 0, allowFailover: false);
+                            ct.ThrowIfCancellationRequested();
                             if (identity is null) { cached.Add(candidate); continue; }
                             cached.Add(candidate with { Address = await videoCache.OpenAsync(identity, source, ct) });
                             if (index == 0)

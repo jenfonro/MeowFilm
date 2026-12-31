@@ -10,7 +10,7 @@ final class MusicQueueRowView: UIView, PageThemeable {
     var onFavorite: (() -> Void)?
     var onRemove: (() -> Void)?
     let reorderHandle = UIImageView(image: PageIcon.image(.reorder, size: 18))
-    private let artwork = MusicArtworkView(size: 42)
+    let artwork = MusicArtworkView(size: 42)
     fileprivate let playingBars = PlayingBarsView()
     private let artworkScrim = UIView()
     private let title = UILabel(), artist = UILabel()
@@ -43,14 +43,15 @@ final class MusicQueueRowView: UIView, PageThemeable {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(title: String, artist: String, artworkURL: URL?, images: MusicArtworkImages,
+    func configure(track: MusicSong, images: MusicArtworkImages,
                    active: Bool, playing: Bool, favorite: Bool?, removable: Bool, reorderable: Bool, theme: PageTheme) {
+        let title = track.title
         self.title.text = title
-        self.artist.text = artist
+        self.artist.text = track.artistText
         isRowActive = active
         isRowPlaying = active && playing
         isRowFavorite = favorite == true
-        artwork.load(artworkURL, images: images)
+        artwork.load(track, images: images)
         artworkScrim.isHidden = !active
         playingBars.isHidden = !active
         playingBars.setAnimating(active && playing)
@@ -65,6 +66,7 @@ final class MusicQueueRowView: UIView, PageThemeable {
     }
 
     func prepareForReuse() {
+        artwork.setListVisible(false)
         onFavorite = nil
         onRemove = nil
         isRowPlaying = false

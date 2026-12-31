@@ -39,7 +39,7 @@ public sealed class MusicSettingsValueConverter : IValueConverter
             "master" => "母带",
             _ => value
         },
-        "PlatformLogo" => new BitmapImage(new Uri(MusicPlatformInfo.LogoUri(value as string ?? ""))),
+        "PlatformLogo" => value is string platform ? new BitmapImage(new Uri(MusicPlatformInfo.LogoUri(platform))) : null!,
         _ => throw new InvalidOperationException("MUSIC_SETTINGS_CONVERTER_KIND")
     };
 

@@ -14,7 +14,7 @@ public static class DesktopScroll
     private sealed class State(ScrollViewer viewer)
     {
         public readonly DispatcherQueueTimer Timer = viewer.DispatcherQueue.CreateTimer();
-        public bool Attached;
+        public readonly List<ScrollBar> Bars = [];
     }
     private static void OnChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
@@ -29,13 +29,18 @@ public static class DesktopScroll
         }
         if ((bool)e.NewValue)
         {
-            var state = new State(viewer); viewer.SetValue(StateProperty, state); state.Timer.Interval = TimeSpan.FromMilliseconds(1400); state.Timer.Tick += (_, _) => SetBarsVisible(viewer, false);
-            viewer.Loaded += OnLoaded; viewer.ViewChanged += OnViewChanged; viewer.PointerMoved += OnPointerActivity; viewer.PointerWheelChanged += OnPointerWheel; state.Attached = true;
-            if (viewer.IsLoaded) SetBarsVisible(viewer, true);
+            var state = new State(viewer); viewer.SetValue(StateProperty, state);
+            state.Timer.IsRepeating = false;
+            state.Timer.Interval = TimeSpan.FromMilliseconds(1400); state.Timer.Tick += (_, _) => SetBarsVisible(viewer, false);
+            viewer.Loaded += OnLoaded; viewer.Unloaded += OnUnloaded;
+            viewer.ViewChanged += OnViewChanged; viewer.PointerMoved += OnPointerActivity; viewer.PointerWheelChanged += OnPointerWheel;
+            if (viewer.IsLoaded) OnLoaded(viewer, new RoutedEventArgs());
         }
         else if (viewer.GetValue(StateProperty) is State state)
         {
-            state.Timer.Stop(); viewer.Loaded -= OnLoaded; viewer.ViewChanged -= OnViewChanged; viewer.PointerMoved -= OnPointerActivity; viewer.PointerWheelChanged -= OnPointerWheel; viewer.ClearValue(StateProperty); SetBarsVisible(viewer, true);
+            state.Timer.Stop(); viewer.Loaded -= OnLoaded; viewer.Unloaded -= OnUnloaded;
+            viewer.ViewChanged -= OnViewChanged; viewer.PointerMoved -= OnPointerActivity; viewer.PointerWheelChanged -= OnPointerWheel;
+            SetBarsVisible(viewer, true); viewer.ClearValue(StateProperty);
         }
     }
     private static void AttachDescendant(object sender, RoutedEventArgs e)
@@ -51,18 +56,32 @@ public static class DesktopScroll
             if (FindScrollViewer(VisualTreeHelper.GetChild(root, i)) is { } found) return found;
         return null;
     }
-    private static void OnLoaded(object sender, RoutedEventArgs e) { if (sender is ScrollViewer v) Activity(v); }
+    private static void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ScrollViewer viewer || viewer.GetValue(StateProperty) is not State state) return;
+        state.Bars.Clear();
+        Collect(viewer);
+        Activity(viewer);
+        void Collect(DependencyObject node)
+        {
+            if (node is ScrollBar bar) { state.Bars.Add(bar); return; }
+            if (node is ScrollViewer && node != viewer) return;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++) Collect(VisualTreeHelper.GetChild(node, i));
+        }
+    }
+    private static void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ScrollViewer viewer || viewer.GetValue(StateProperty) is not State state) return;
+        state.Timer.Stop();
+        state.Bars.Clear();
+    }
     private static void OnViewChanged(object? sender, ScrollViewerViewChangedEventArgs e) { if (sender is ScrollViewer v) Activity(v); }
     private static void OnPointerActivity(object sender, PointerRoutedEventArgs e) { if (sender is ScrollViewer v) Activity(v); }
     private static void OnPointerWheel(object sender, PointerRoutedEventArgs e) { if (sender is ScrollViewer v) Activity(v); }
-    private static void Activity(ScrollViewer viewer) { if (viewer.GetValue(StateProperty) is not State state) return; SetBarsVisible(viewer, true); state.Timer.Stop(); state.Timer.Start(); }
+    private static void Activity(ScrollViewer viewer) { if (viewer.GetValue(StateProperty) is not State state || state.Bars.Count == 0) return; SetBarsVisible(viewer, true); state.Timer.Stop(); state.Timer.Start(); }
     private static void SetBarsVisible(ScrollViewer viewer, bool visible)
     {
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(viewer); i++) SetBarsVisible(VisualTreeHelper.GetChild(viewer, i), visible);
-    }
-    private static void SetBarsVisible(DependencyObject node, bool visible)
-    {
-        if (node is ScrollBar bar) bar.Opacity = visible ? 1 : 0;
-        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++) SetBarsVisible(VisualTreeHelper.GetChild(node, i), visible);
+        if (viewer.GetValue(StateProperty) is State state)
+            foreach (var bar in state.Bars) bar.Opacity = visible ? 1 : 0;
     }
 }

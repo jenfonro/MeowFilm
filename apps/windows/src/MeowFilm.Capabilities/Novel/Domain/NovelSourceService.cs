@@ -15,7 +15,7 @@ internal sealed class NovelSourceProjectionChange(IReadOnlySet<string> retired) 
 }
 
 /// <summary>Native shared configuration and runtime execution; presentation owns only Web observation.</summary>
-public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase store)
+public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase store) : IRuntimeRecoveryScope
 {
     private readonly NovelSourceConfiguration configuration = new(store);
     private readonly NovelOperationLifetime work = new();
@@ -39,6 +39,11 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     private async Task<JsonElement> CallAsync(string operation, object payload, CancellationToken token)
     {
         var envelope = await runtime.CallAsync("source.runtime." + operation, payload, TimeSpan.FromSeconds(65), token);
+        return Unwrap(envelope);
+    }
+
+    private static JsonElement Unwrap(JsonElement envelope)
+    {
         if (!envelope.GetProperty("ok").GetBoolean()) throw new BridgeException(envelope.GetProperty("code").GetString()!);
         return envelope.GetProperty("value").Clone();
     }
@@ -121,21 +126,44 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         lock (gate)
         {
             invoking.Add(callId, (source, webToken, action != "search"));
-            if (webObservation is null)
-            {
-                webObservation = new();
-                var webPump = PumpWebAsync(webObservation);
-                webPumps.Add(webPump);
-                _ = ObservePumpAsync(webPump);
-            }
+            EnsureWebObservation();
         }
         using var detached = webToken.Register(StopIdleWebObservation);
         try
         {
-            return await CallAsync("library.invoke", new { installationId = source.InstallationId,
-                revision = source.Revision, action, payload, callId }, CancellationToken.None);
+            var input = new { installationId = source.InstallationId, revision = source.Revision, action, payload, callId };
+            if (action is "search" or "bookInfo" or "toc" or "content" or "explore" or "exploreKinds")
+                return Unwrap(await runtime.CallReadAsync("source.runtime.library.invoke", input, CancellationToken.None,
+                    TimeSpan.FromSeconds(65), webToken));
+            return await CallAsync("library.invoke", input, CancellationToken.None);
         }
         finally { lock (gate) invoking.Remove(callId); StopIdleWebObservation(); }
+    }
+
+    private void EnsureWebObservation()
+    {
+        if (webObservation is not null) return;
+        webObservation = new();
+        var webPump = PumpWebAsync(webObservation);
+        webPumps.Add(webPump);
+        _ = ObservePumpAsync(webPump);
+    }
+
+    Task IRuntimeRecoveryScope.PrepareRuntimeRecoveryAsync(CancellationToken token)
+    {
+        lock (gate)
+        {
+            webObservation?.Cancel();
+            webObservation = null;
+            foreach (var request in webRequests.Values) request.Cancel();
+        }
+        return Task.CompletedTask;
+    }
+
+    void IRuntimeRecoveryScope.ResumeAfterRuntimeRecovery()
+    {
+        lock (gate)
+            if (invoking.Values.Any(call => !call.Token.IsCancellationRequested)) EnsureWebObservation();
     }
 
     private void StopIdleWebObservation()

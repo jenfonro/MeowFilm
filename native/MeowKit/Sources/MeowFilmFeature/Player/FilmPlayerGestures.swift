@@ -29,6 +29,7 @@ extension FilmPlayerViewController {
 
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard canUseVideoGestures else { return false }
+        if interaction.panel == .settings { return gestureRecognizer === singleTap }
         let point = touch.location(in: video)
         let leftEdgeInset = max(20, video.safeAreaInsets.left)
         let rightEdgeInset = isShortVideo ? 0 : max(20, video.safeAreaInsets.right)
@@ -69,7 +70,7 @@ extension FilmPlayerViewController {
             openMenus.isEmpty && presentedViewController == nil
     }
 
-    var hasOpenOverlayPanel: Bool { interaction.panel == .settings || interaction.panel == .info }
+    var hasOpenOverlayPanel: Bool { interaction.panel == .settings || interaction.showsInfo }
 
     @objc private func pinchVideo(_ gesture: UIPinchGestureRecognizer) {
         guard gesture.state == .ended, !isInteractionLocked, isLandscapeMode else { return }
@@ -78,23 +79,58 @@ extension FilmPlayerViewController {
     }
 
     @objc private func tapVideo(_ gesture: UITapGestureRecognizer) {
-        if isInteractionLocked { toggleLockButtonVisibility(); return }
         guard gesture.state == .ended, canUseVideoGestures else { return }
-        if hasOpenOverlayPanel { dispatch(.closePanel); return }
+        if interaction.panel == .settings { dispatch(.closePanel); showControls(); return }
+        if isInteractionLocked { toggleLockButtonVisibility(); return }
+        if interaction.showsInfo { dispatch(.setInfo(false)); showControls(); return }
         let region = FilmPlayerScreenRegion(x: Double(gesture.location(in: video).x), width: Double(video.bounds.width))
         let kind: TapKind = gesture === doubleTap ? .double : .single
         dispatch(.tapVideo(region: region, tap: kind))
     }
 
     @objc private func holdVideo(_ gesture: UILongPressGestureRecognizer) {
+        let point = gesture.location(in: video)
+        let choices = model.availableRates.filter { $0 >= 1.5 && $0 <= 3 }
         switch gesture.state {
         case .began:
             guard canUseVideoGestures, !hasOpenOverlayPanel else { return }
-            dispatch(.beginHold(rate: model.playerPreferences.holdRate))
-        case .ended, .cancelled, .failed:
-            dispatch(.endHold)
-        default: break
+            holdOrigin = point
+            if !holdLocked { holdSelection = 2; dispatch(.beginHold(rate: 2)) }
+            holdOriginRate = holdSelection
+        case .changed, .ended: break
+        case .cancelled, .failed:
+            if holdLocked { holdBadge.show(choices, selected: holdSelection, text: "🔒 下滑退出倍速") }
+            else { dispatch(.endHold) }
+            return
+        default: return
         }
+        guard let token = holdToken, !choices.isEmpty else { return }
+        let dx = point.x - holdOrigin.x
+        let dy = point.y - holdOrigin.y
+        guard let origin = choices.firstIndex(of: holdOriginRate) else { return }
+        let step = Int(dx / 44)
+        let choice = choices[min(choices.count - 1, max(0, origin + step))]
+        if choice != holdSelection {
+            holdSelection = choice
+            model.updateTemporaryRate(token, rate: choice)
+            if model.playerPreferences.hapticHold { feedback.selectionChanged() }
+        }
+        let exit = holdLocked && dy >= 48
+        let lock = !holdLocked && dy <= -48
+        if gesture.state == .ended {
+            if exit || (!holdLocked && !lock) {
+                dispatch(.endHold)
+                if exit {
+                    let rate = model.media.preferredRate.formatted(.number.precision(.fractionLength(0...2)))
+                    holdBadge.show([], selected: 0, text: "已恢复 \(rate) 倍速播放")
+                }
+                return
+            }
+            holdLocked = true
+        }
+        holdBadge.show(choices, selected: holdSelection, text: holdLocked
+            ? (exit ? "🔒 松手退出倍速" : "🔒 下滑退出倍速")
+            : (lock ? "松手锁定倍速" : "⌃ 上滑锁定倍速"))
     }
 
     @objc private func panVideo(_ gesture: UIPanGestureRecognizer) {

@@ -254,7 +254,7 @@ public final class NovelDiscoverySession: ObservableObject {
                 } catch {
                     guard !self.closed else { return }
                     self.kindsFailed = true
-                    self.error = Self.errorText(error)
+                    if !NovelError.isCancelled(error) { self.error = Self.errorText(error) }
                 }
             }
             syncLoadingFlag()
@@ -284,9 +284,9 @@ public final class NovelDiscoverySession: ObservableObject {
                 self.scheduleSections()
             } catch {
                 guard self.isCurrent(source: source) else { return }
-                if error is CancellationError { return }
+                if NovelError.isCancelled(error) { return }
                 self.kindsFailed = true
-                self.error = Self.errorText(error)
+                if !NovelError.isCancelled(error) { self.error = Self.errorText(error) }
             }
         }
         syncLoadingFlag()
@@ -330,7 +330,7 @@ public final class NovelDiscoverySession: ObservableObject {
                 } catch {
                     guard self.isCurrent(source: source),
                           let index = self.sections.firstIndex(where: { $0.id == target.id && $0.options.first?.url == target.url }) else { return }
-                    if error is CancellationError { return }
+                    if NovelError.isCancelled(error) { return }
                     let message = Self.errorText(error)
                     self.sections[index].state = .failed(message)
                     if self.error == nil { self.error = message }

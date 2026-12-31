@@ -224,6 +224,12 @@ public partial class MusicPlayerDetailView : UserControl
 
     private void RefreshTranslation()
     {
+        LyricTranslationButton.Visibility = Lyrics.HasTranslation ? Visibility.Visible : Visibility.Collapsed;
+        LyricRomanizationButton.Visibility = Lyrics.HasRomanization ? Visibility.Visible : Visibility.Collapsed;
+        LyricMainButton.Visibility = Lyrics.HasTranslation && Lyrics.HasRomanization ? Visibility.Visible : Visibility.Collapsed;
+        TranslationSlash.Visibility = Lyrics.ShowLyricTranslation ? Visibility.Collapsed : Visibility.Visible;
+        RomanizationSlash.Visibility = Lyrics.ShowRomanization ? Visibility.Collapsed : Visibility.Visible;
+        MainSlash.Visibility = Lyrics.ShowMainLyric ? Visibility.Collapsed : Visibility.Visible;
         string label = Lyrics.ShowLyricTranslation ? "隐藏译文歌词" : "显示译文歌词";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LyricTranslationButton, label);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(LyricTranslationButton, Lyrics.ShowLyricTranslation ? "已显示" : "已隐藏");
@@ -240,6 +246,8 @@ public partial class MusicPlayerDetailView : UserControl
 
     private void DelayLyric_Click(object sender, RoutedEventArgs e) => Lyrics.AdjustLyricOffset(.5);
     private void AdvanceLyric_Click(object sender, RoutedEventArgs e) => Lyrics.AdjustLyricOffset(-.5);
+    private void Main_Click(object sender, RoutedEventArgs e) => Lyrics.ToggleMainLyric();
+    private void Romanization_Click(object sender, RoutedEventArgs e) => Lyrics.ToggleRomanization();
     private async void Translation_Click(object sender, RoutedEventArgs e) => await RunUiAction(() => Playback.ExecuteMediaShortcutAsync(MediaShortcutAction.ToggleTranslation));
 
     private void Detail_KeyUp(object sender, KeyRoutedEventArgs e)

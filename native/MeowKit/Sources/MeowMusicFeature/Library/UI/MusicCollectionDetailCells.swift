@@ -85,6 +85,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
 
     private let info = UIButton(type: .custom)
     private let trackContent = MusicCollectionTrackContentView()
+    var artwork: MusicArtworkView { trackContent.artwork }
     private let favorite = UIButton(type: .system)
     private let append = UIButton(type: .system)
     private let more = UIButton(type: .system)
@@ -126,6 +127,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
 
+        artwork.setListVisible(false)
         representedReference = nil
         representedActive = false
         representedPlaying = false
@@ -241,7 +243,7 @@ final class MusicCollectionTrackCell: UITableViewCell {
 }
 @MainActor
 final class MusicCollectionTrackContentView: UIView {
-    private let artwork = MusicArtworkView(size: 0)
+    let artwork = MusicArtworkView(size: 0)
     private let coverScrim = UIView()
     private let playingBars = PlayingBarsView()
     private let title = UILabel()

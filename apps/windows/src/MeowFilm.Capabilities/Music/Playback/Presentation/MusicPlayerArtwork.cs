@@ -45,21 +45,15 @@ internal static class MusicPlayerArtwork
     {
         double max = Math.Max(source.R, Math.Max(source.G, source.B));
         double min = Math.Min(source.R, Math.Min(source.G, source.B));
-        if (max - min < 24) return Rgb(147, 197, 253); // #93C5FD
-        double scale = 255d / Math.Max(1d, max);
-        double r = Math.Clamp(source.R * scale, 0, 255);
-        double g = Math.Clamp(source.G * scale, 0, 255);
-        double b = Math.Clamp(source.B * scale, 0, 255);
-        // Lift with Sky-100 (#E0F2FE) so active lyric highlight always clears WCAG AA on dark blurred cover.
-        byte outR = (byte)Math.Clamp(Math.Round(r * 0.56 + 224 * 0.44), 0, 255);
-        byte outG = (byte)Math.Clamp(Math.Round(g * 0.56 + 242 * 0.44), 0, 255);
-        byte outB = (byte)Math.Clamp(Math.Round(b * 0.56 + 254 * 0.44), 0, 255);
-        return Rgb(outR, outG, outB);
+        if (max - min < 24 || source.R >= source.B && source.G >= source.B) return Rgb(62, 227, 255);
+        if (source.G == max) return Rgb(78, 255, 198);
+        if (source.B == max && source.G > source.R) return Rgb(80, 218, 255);
+        return Rgb(255, 153, 237);
     }
 
     public static Brush LyricHighlight(Brush palette) => new SolidColorBrush(HighlightColor(SourceColor(palette)));
-    public static Brush LyricUnsung(Brush _) => new SolidColorBrush(Rgb(232, 238, 247));
-    public static Brush LyricNormal(Brush _) => new SolidColorBrush(Rgb(220, 226, 238));
+    public static Brush LyricUnsung(Brush _) => new SolidColorBrush(Rgb(165, 172, 184));
+    public static Brush LyricNormal(Brush _) => new SolidColorBrush(Rgb(198, 204, 216));
     public static Brush LyricHighlightGlow(Brush palette)
     {
         var c = HighlightColor(SourceColor(palette));

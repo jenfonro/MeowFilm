@@ -22,6 +22,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     public var effectiveRate: Double { temporaryVideoRate ?? controlsRate }
     public var wantsPlayback: Bool { core.state.wantsPlayback }
     public var isOutputPlaying: Bool { (activeTransport?.output.rate ?? 0) > 0 }
+    public var currentOutput: (any PlaybackVideoOutput)? { activeTransport?.output }
     public var actualRate: Float { activeTransport?.output.rate ?? 0 }
 
     private let core: PlaybackCoordinatorCore

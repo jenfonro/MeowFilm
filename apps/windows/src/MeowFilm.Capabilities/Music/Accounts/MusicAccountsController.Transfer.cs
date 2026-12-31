@@ -59,7 +59,7 @@ public sealed partial class MusicAccountsController
                                 (summary.Items.Any(item => item.Status == status) ? "（" + string.Join("、", summary.Items.Where(item => item.Status == status)
                                     .Select(item => TransferPlatform(item.Platform) + (item.Code is null ? "" : "：" + TransferError(item.Code)))) + "）" : "");
                             accountStatus = string.Join("；", Part("imported", "已导入"), Part("skipped", "已跳过"),
-                                Part("failed", "失败"), Part("cancelled", "已取消"));
+                                Part("failed", "失败"));
                         }
                     }
                 }
@@ -93,7 +93,7 @@ public sealed partial class MusicAccountsController
     private static string TransferError(string code) => code switch
     {
         "LIMIT" => "账号文件超出容量限制",
-        "STORAGE_CONFLICT" or "STALE_SESSION" => "账号已变更", "CANCELLED" or "CLOSED" => "已取消",
+        "STORAGE_CONFLICT" or "STALE_SESSION" => "账号已变更", "CANCELLED" => "",
         _ => AccountError(new MusicOperationException(code))
     };
 

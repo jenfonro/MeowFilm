@@ -21,7 +21,6 @@ public partial class MusicSearchResultsView : UserControl
     private readonly MusicLibraryController library;
     private readonly MusicPlaybackCoordinator playback;
     private readonly MusicCatalogSectionDisplayCollection overview = new(), playlists = new();
-    private readonly ObservableCollection<MusicCatalogCard> playlistCards = [];
     private readonly MusicCatalogContext context;
     private bool loadingMore;
     private MenuFlyout? menu;
@@ -42,7 +41,7 @@ public partial class MusicSearchResultsView : UserControl
         Search = search; this.library = library; this.playback = playback;
         context = new(library, search.OpenCardAsync, search.PlayCardAsync, search.AppendCardAsync,
             search.ReportUiError, _ => { }, More: section => search.OpenSearchTabAsync(section.Id == "search-playlists" ? "playlists" : "songs"),
-            PlaybackState: search.CatalogPlayback);
+            AppendSongs: search.AppendLoadedSongsAsync, PlaybackState: search.CatalogPlayback);
         InitializeComponent();
         overview.SetContext(context); overview.Observe(search.OverviewSections); OverviewItems.ItemsSource = overview.Items;
         playlists.SetContext(context); playlists.Observe(search.PlaylistSections);
@@ -64,10 +63,7 @@ public partial class MusicSearchResultsView : UserControl
     private void PlaylistsChanged(object? sender, NotifyCollectionChangedEventArgs args) => RefreshPlaylists();
     private void RefreshPlaylists()
     {
-        if (playlists.Items.FirstOrDefault() is not { } display) return;
-        playlistCards.Clear();
-        foreach (var card in display.Items)
-            playlistCards.Add(card);
+        var playlistCards = playlists.Items.FirstOrDefault()?.Items;
         if (!ReferenceEquals(PlaylistsList.ItemsSource, playlistCards)) PlaylistsList.ItemsSource = playlistCards;
     }
     private void Changed(object? sender, PropertyChangedEventArgs args)
@@ -200,6 +196,7 @@ public partial class MusicSearchResultsView : UserControl
     { bool favorited = library.IsSongFavorited(song); if (item.IsLoaded && ReferenceEquals(item.Content, song) && fav.IsFavorited != favorited) { fav.IsFavorited = favorited; AutomationProperties.SetName(fav, favorited ? "取消收藏" : "收藏"); } }
     private void Favorite_Click(object sender, RoutedEventArgs args)
     { if (sender is FrameworkElement { Tag: SongRow song } host) Run(async () => { await library.ToggleSongFavoriteAsync(song); if (FindRow(host) is { } item && ReferenceEquals(item.Content, song)) UpdateFavorite(item, song, (FavoriteButton)host); }); }
+    private void AppendSongs_Click(object sender, RoutedEventArgs args) => Run(Search.AppendLoadedSongsAsync);
     private void NextInQueue_Click(object sender, RoutedEventArgs args)
     { if (sender is FrameworkElement { Tag: SongRow song }) Run(() => Search.AppendSongAsync(song)); }
     private void SongMore_Click(object sender, RoutedEventArgs args)

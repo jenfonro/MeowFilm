@@ -270,6 +270,16 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       session.candidates.noSources && session.browsing.sourceId?.startsWith('meta:')
         ? session.browsing.sourceId : sourceMenu.selectedId);
     const player = buildPlayerState(session, work);
+    const siteResults = new Map();
+    for (const item of session.candidates.results) {
+      if (item.source.engine === 'pan') continue;
+      const sourceKey = item.source.key;
+      if (!siteResults.has(sourceKey)) siteResults.set(sourceKey, { sourceKey, items: [] });
+      siteResults.get(sourceKey).items.push({
+        detailId: item.source.detailId, rawTitle: item.rawTitle, remark: item.remark, seasonHint: item.seasonHint,
+        attachedDisplayOnly: Boolean(item.attachedDisplayOnly),
+      });
+    }
 
     return {
       sessionId: session.identity.id,
@@ -281,9 +291,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
           ...(session.browsing.season ? { season: session.browsing.season } : {}) },
         playIntent: clone(session.playback.playIntent), affinity: session.playback.affinity ? clone(session.playback.affinity) : null,
         shortVideo: session.playback.shortVideo, position: session.playback.position, paused: session.playback.paused,
-        siteResults: [...new Map(session.candidates.results.map(item => [item.source.key, item.source.key])).values()]
-          .map(sourceKey => ({ sourceKey, items: session.candidates.results.filter(item => item.source.key === sourceKey)
-            .map(item => clone(item.raw)) })),
+        siteResults: [...siteResults.values()],
       },
       rulesRevision: session.candidates.rules.revision,
       targetId: session.identity.targetId,

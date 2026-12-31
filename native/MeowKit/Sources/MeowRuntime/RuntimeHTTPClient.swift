@@ -4,7 +4,14 @@ import MeowDebug
 
 public enum RuntimeHTTPError: LocalizedError, Sendable, Equatable, CancellationErrorRepresentable {
     case cancelled, timeout, closed, connectionFailed(Int), invalidRequest, invalidResponse, remote(String)
-    public var isCancellationError: Bool { self == .cancelled }
+    public var isCancellationError: Bool { self == .cancelled || self == .remote("CANCELLED") }
+    public var disconnected: Bool {
+        switch self {
+        case .connectionFailed(NSURLErrorCannotConnectToHost),
+             .connectionFailed(NSURLErrorNetworkConnectionLost), .connectionFailed(NSURLErrorCannotFindHost): return true
+        default: return false
+        }
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -24,6 +31,15 @@ public enum RuntimeHTTPError: LocalizedError, Sendable, Equatable, CancellationE
     }
 }
 
+/// Reborrow through the module owner so that publication and shutdown gates are observed again.
+public func runtimeRead<T: Sendable>(idempotent: Bool, _ operation: @Sendable () async throws -> T) async throws -> T {
+    do { return try await operation() }
+    catch let error as RuntimeHTTPError where idempotent && error.disconnected {
+        try Task.checkCancellation()
+        return try await operation()
+    }
+}
+
 public enum RuntimeHTTPChannel: Sendable {
     case rpc
     case image
@@ -33,6 +49,9 @@ public enum RuntimeHTTPChannel: Sendable {
 /// borrow it; only its App owner closes and drains the URLSessions.
 public final class RuntimeHTTPClient: @unchecked Sendable {
     private static let protocolName = "runtime.http.v1"
+    // Zero can select URL loading defaults. Keep both transport deadlines far
+    // beyond an idle subscription; the connection owns the short admission timer.
+    private static let eventTransportTimeout: TimeInterval = 365 * 24 * 60 * 60
     let baseURL: URL
     let timeout: TimeInterval
     private let state: RuntimeHTTPState
@@ -67,10 +86,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         // Each read owns its complete deadline so a single call can extend it.
         configuration.timeoutIntervalForResource = 0
         eventConfiguration = configuration.copy() as! URLSessionConfiguration
-        // Event admission timeout belongs to the connection until response headers arrive.
-        // An accepted SSE stream has no frame-to-frame idle timeout.
-        eventConfiguration.timeoutIntervalForRequest = 0
-        eventConfiguration.timeoutIntervalForResource = 0
+        eventConfiguration.timeoutIntervalForRequest = Self.eventTransportTimeout
+        eventConfiguration.timeoutIntervalForResource = Self.eventTransportTimeout
         let imageConfiguration = configuration.copy() as! URLSessionConfiguration
         imageConfiguration.timeoutIntervalForRequest = 0
         session = URLSession(configuration: configuration, delegate: RuntimeHTTPDelegate(state: state, isImage: false),
@@ -85,19 +102,21 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         baseURL = parent.baseURL
         timeout = 0
         delegateQueue = parent.delegateQueue
-        onHostUnreachable = { [weak parent] in parent?.invalidate() }
+        onHostUnreachable = { [weak parent] in parent?.notifyHostUnreachable() }
         state = RuntimeHTTPState(hasImageSession: false)
         let configuration = parent.eventConfiguration.copy() as! URLSessionConfiguration
         configuration.httpMaximumConnectionsPerHost = 64
         configuration.timeoutIntervalForRequest = 0
         configuration.timeoutIntervalForResource = 0
-        eventConfiguration = configuration
+        eventConfiguration = parent.eventConfiguration
         session = URLSession(configuration: configuration, delegate: RuntimeHTTPDelegate(state: state, isImage: false),
                              delegateQueue: delegateQueue)
         imageSession = nil
     }
 
-    public var isClosed: Bool { state.isClosed }
+    /// Borrowers must replace a retired endpoint, even while its accepted requests drain.
+    public var isClosed: Bool { admissionError != nil }
+    var admissionError: RuntimeHTTPError? { state.admissionError }
     public var endpointURL: URL { baseURL }
 
     /// Observes irreversible client revocation, not HTTP drain or executor exit.
@@ -169,7 +188,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                     task.resume()
                 }
             } }, onCancel: { read.cancel() })
-        guard !isClosed else { throw RuntimeHTTPError.closed }
+        guard !state.isTerminated else { throw RuntimeHTTPError.closed }
         if debugEnabled {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0
             DebugRuntime.log(.runtimeBridge, sub: "http.image", event: "response", level: .debug,
@@ -206,7 +225,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
             let value = try await transport.request(method: "POST", path: path,
                                                     body: body, module: module, timeout: effectiveTimeout,
                                                     onDispatch: onDispatch)
-            guard !isClosed else { throw RuntimeHTTPError.closed }
+            guard !state.isTerminated else { throw RuntimeHTTPError.closed }
             return value
         }
         return try await request(method: "POST", path: path,
@@ -232,7 +251,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         let requestID = UUID().uuidString.lowercased(), id = UUID()
         let url = URL(string: "/v1/\(moduleID)/events/\(sessionID.uuidString.lowercased())?after=\(after)",
                       relativeTo: baseURL)!.absoluteURL
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 0)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: Self.eventTransportTimeout)
         request.httpShouldHandleCookies = false
         request.setValue(requestID, forHTTPHeaderField: "X-Meow-Request-Id")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -244,6 +264,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                 request.setValue(trace, forHTTPHeaderField: "X-Meow-Debug-Trace")
             }
             DebugRuntime.log(.runtimeBridge, sub: "http.events", event: "open", opId: op, data: .object([
+                "requestId": .string(requestID),
                 "module": .string(moduleID),
                 "sessionId": .string(sessionID.uuidString.lowercased()),
                 "after": .integer(after)
@@ -251,8 +272,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         }
         let state = state
         let events = RuntimeHTTPEvents(sessionID: sessionID, after: after, expectedRequestID: requestID,
-                                       onConnectionLost: { [weak self] in self?.invalidate() }) { state.endEvents(id) }
-        guard state.startEvents(id, events.connection) else { throw RuntimeHTTPError.closed }
+                                       onConnectionLost: { [weak self] in self?.notifyHostUnreachable() }) { state.endEvents(id) }
+        try state.startEvents(id, events.connection)
         events.connection.start(request: request, configuration: eventConfiguration, admissionTimeout: timeout)
         return events
     }
@@ -274,12 +295,24 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
 
     public func close() async {
         invalidate()
-        await state.acceptedRulesClient?.close()
+        await waitForDrain()
+    }
+
+    func waitForDrain() async {
+        await state.acceptedRulesClient?.waitForDrain()
         await state.waitForInvalidation()
     }
 
+    // End admission and SSE now, without revoking receipts for already dispatched calls.
+    func retire() {
+        if state.stopAdmission(.connectionFailed(NSURLErrorNetworkConnectionLost)) {
+            session.finishTasksAndInvalidate()
+            imageSession?.finishTasksAndInvalidate()
+        }
+    }
+
     func invalidate() {
-        if state.beginClose() {
+        if state.stopAdmission(.closed) {
             session.invalidateAndCancel()
             imageSession?.invalidateAndCancel()
         }
@@ -287,7 +320,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
 
     func notifyHostUnreachable() {
         if let onHostUnreachable { onHostUnreachable() }
-        else { invalidate() }
+        else { retire() }
     }
 
     private func request(method: String, path: String, body: Data? = nil, raw: Bool = false,
@@ -295,7 +328,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                          onDispatch: (@Sendable () throws -> Void)? = nil,
                          channel: RuntimeHTTPChannel = .rpc) async throws -> RuntimeValue {
         guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
-        guard !isClosed else { throw RuntimeHTTPError.closed }
+        if let admissionError { throw admissionError }
         guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
             throw RuntimeHTTPError.invalidRequest
         }
@@ -337,7 +370,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                         }
                         let task = transport.dataTask(with: outgoingRequest) { data, response, error in
                             let cancellation = owner.finish()
-                            if state.isClosed { continuation.resume(throwing: RuntimeHTTPError.closed) }
+                            if state.isTerminated { continuation.resume(throwing: RuntimeHTTPError.closed) }
                             else if let cancellation { continuation.resume(throwing: cancellation) }
                             else if let error {
                                 let code = (error as NSError).code
@@ -346,7 +379,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                                 } else if code == NSURLErrorCancelled {
                                     continuation.resume(throwing: RuntimeHTTPError.cancelled)
                                 } else {
-                                    if code == NSURLErrorCannotConnectToHost || code == NSURLErrorCannotFindHost {
+                                    if RuntimeHTTPError.connectionFailed(code).disconnected {
                                         self.notifyHostUnreachable()
                                     }
                                     continuation.resume(throwing: RuntimeHTTPError.connectionFailed(code))
@@ -372,7 +405,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         }
         // A successfully completed resource-acquisition response transfers a
         // lease to its owner. Late cancellation must not hide that receipt.
-        guard !isClosed else { throw RuntimeHTTPError.closed }
+        guard !state.isTerminated else { throw RuntimeHTTPError.closed }
         let result = Result { try Self.value(data: data, response: response, module: module, expectedRequestID: requestID) }
         if debugEnabled {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000.0
@@ -408,7 +441,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                                  error: DebugErrorPayload(error: error, code: rejectionCode ?? String(describing: error)))
             }
         }
-        guard !isClosed else { throw RuntimeHTTPError.closed }
+        guard !state.isTerminated else { throw RuntimeHTTPError.closed }
         return try result.get()
     }
 
@@ -437,7 +470,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         throw RuntimeHTTPError.remote(code)
     }
 
-    deinit { invalidate() }
+    deinit { retire() }
 }
 
 private final class RuntimeHTTPRequest: @unchecked Sendable {
@@ -473,7 +506,7 @@ private final class RuntimeHTTPRequest: @unchecked Sendable {
 
 private final class RuntimeHTTPState: @unchecked Sendable {
     private let lock = NSLock()
-    private var closed = false
+    private var rejection: RuntimeHTTPError?
     private var rpcInvalidated = false
     private var imageInvalidated: Bool
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -484,40 +517,39 @@ private final class RuntimeHTTPState: @unchecked Sendable {
         imageInvalidated = !hasImageSession
     }
     private var isFullyInvalidated: Bool { rpcInvalidated && imageInvalidated }
-    var isClosed: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return closed
-    }
+    var admissionError: RuntimeHTTPError? { lock.withLock { rejection } }
+    var isTerminated: Bool { admissionError == .closed }
     var acceptedRulesClient: RuntimeHTTPClient? {
         lock.lock(); defer { lock.unlock() }
         return rulesTransport
     }
     func rulesClient(create: () -> RuntimeHTTPClient) throws -> RuntimeHTTPClient {
         lock.lock(); defer { lock.unlock() }
-        guard !closed else { throw RuntimeHTTPError.closed }
-        if let rulesTransport, !rulesTransport.isClosed { return rulesTransport }
+        if let rejection { throw rejection }
+        if let rulesTransport { return rulesTransport }
         let client = create()
         rulesTransport = client
         return client
     }
     func start<T>(continuation: CheckedContinuation<T, Error>, body: () -> Void) {
         lock.lock()
-        if closed { lock.unlock(); continuation.resume(throwing: RuntimeHTTPError.closed); return }
+        if let rejection { lock.unlock(); continuation.resume(throwing: rejection); return }
         body()
         lock.unlock()
     }
-    func beginClose() -> Bool {
+    func stopAdmission(_ reason: RuntimeHTTPError) -> Bool {
         lock.lock()
-        guard !closed else { lock.unlock(); return false }
-        closed = true
+        // Explicit shutdown may supersede retirement, but never the reverse.
+        guard rejection == nil || (reason == .closed && rejection != .closed) else { lock.unlock(); return false }
+        rejection = reason
         let pending = Array(closureWaiters.values)
         closureWaiters.removeAll()
         let active = Array(events.values)
         let rules = rulesTransport
         lock.unlock()
+        if reason == .closed { rules?.invalidate() } else { rules?.retire() }
+        for connection in active { connection.cancel(reason) }
         for waiter in pending { waiter.resume() }
-        for connection in active { connection.cancel(.closed) }
-        rules?.invalidate()
         return true
     }
     func waitUntilClosed() async throws {
@@ -526,7 +558,7 @@ private final class RuntimeHTTPState: @unchecked Sendable {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
                 if Task.isCancelled { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
-                if closed { lock.unlock(); continuation.resume(); return }
+                if rejection != nil { lock.unlock(); continuation.resume(); return }
                 closureWaiters[id] = continuation
                 lock.unlock()
             }
@@ -539,11 +571,10 @@ private final class RuntimeHTTPState: @unchecked Sendable {
         lock.unlock()
         waiter?.resume(throwing: CancellationError())
     }
-    func startEvents(_ id: UUID, _ connection: RuntimeHTTPEventConnection) -> Bool {
+    func startEvents(_ id: UUID, _ connection: RuntimeHTTPEventConnection) throws {
         lock.lock(); defer { lock.unlock() }
-        guard !closed else { return false }
+        if let rejection { throw rejection }
         events[id] = connection
-        return true
     }
     func endEvents(_ id: UUID) {
         lock.lock()
@@ -563,15 +594,11 @@ private final class RuntimeHTTPState: @unchecked Sendable {
     }
     func didInvalidate(isImage: Bool) {
         lock.lock()
-        closed = true
         if isImage { imageInvalidated = true } else { rpcInvalidated = true }
         let fullyInvalidated = isFullyInvalidated
-        let closing = Array(closureWaiters.values)
-        closureWaiters.removeAll()
         let pending = fullyInvalidated && events.isEmpty ? waiters : []
         if fullyInvalidated && events.isEmpty { waiters.removeAll() }
         lock.unlock()
-        for waiter in closing { waiter.resume() }
         for waiter in pending { waiter.resume() }
     }
 }
@@ -651,7 +678,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
             } else if code == NSURLErrorCancelled {
                 result = .failure(RuntimeHTTPError.cancelled)
             } else {
-                connectionFailed = (code == NSURLErrorCannotConnectToHost || code == NSURLErrorCannotFindHost)
+                connectionFailed = RuntimeHTTPError.connectionFailed(code).disconnected
                 result = .failure(RuntimeHTTPError.connectionFailed(code))
             }
         } else if let response {
@@ -668,7 +695,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         } else { result = .failure(RuntimeHTTPError.invalidResponse) }
         bytes.removeAll()
         lock.unlock()
-        let finalResult: Result<Data, Error> = state.isClosed ? .failure(RuntimeHTTPError.closed) : result
+        let finalResult: Result<Data, Error> = state.isTerminated ? .failure(RuntimeHTTPError.closed) : result
         if connectionFailed { onConnectionFailed() }
         continuation.resume(with: finalResult)
     }

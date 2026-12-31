@@ -4,10 +4,13 @@ import { createRequire } from 'node:module';
 import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { NativeJsonProgram } from '@meowfilm/script-host/native-json';
 import { createSnapshotStream } from '@meowfilm/runtime-bridge/sse';
-import { clone, codeOf, normalizeWorkKey, object, requireValue, text } from './identity.js';
+import { setImmediate } from 'node:timers/promises';
+import { createSearchCache } from './search-cache.js';
+import { identity, clone, codeOf, normalizeWorkKey, object, requireValue, text } from './identity.js';
 import { filmRuleFailure } from './rules.js';
 
 const require = createRequire(import.meta.url);
+const fingerprint = sources => identity(sources.map(({ aggregateImages, generation, ...source }) => source));
 const itemIdentity = item => stringifyJSONValue([item.siteKey, item.detailId]);
 const metadataIdentity = item => `${item.tmdbType}:${item.tmdbId}`;
 const metadataSearchRequest = query => ({ kind: 'metadata', provider: 'tmdb',
@@ -35,19 +38,21 @@ const settle = async works => {
  * Shares `film.data` 1h search/metadata cache in-process with `film.playback`,
  * never dumping cacheEntries or raw spider rows to UI clients.
  */
-export function createFilmSearchService({ data, rules, catalog, sourceRegistry, debug = null }) {
+export function createFilmSearchService({ data, rules, catalog, sourceRegistry, dataRoot, openDatabase, debug = null }) {
   requireValue(catalog && typeof catalog.searchCards === 'function' && sourceRegistry);
   const processor = new NativeJsonProgram(readFileSync(require.resolve('@meowfilm/film-search'), 'utf8'), {
     debug,
     name: 'film-search',
   });
+  const cache = createSearchCache(dataRoot, openDatabase);
+  const opening = new Map(), byKey = new Map();
   const sessions = new Map(), jobs = new Set();
   let closed = false, closing;
 
   function get(id) {
     requireValue(!closed, 'CLOSED');
     const session = sessions.get(id);
-    requireValue(session && !session.released, 'NOT_FOUND');
+    requireValue(session && !session.released, 'SESSION_NOT_FOUND');
     return session;
   }
   function active(session, runToken) {
@@ -67,6 +72,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     return {
       sessionId: session.id,
       query: session.query,
+      queryKey: session.queryKey,
       rulesRevision: session.ruleSnapshot.revision,
       round: session.round,
       sequence: session.sequence,
@@ -75,6 +81,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       sitesCompleted: session.cursors.filter(c => !c.recovery && (c.ended || c.failed || (c.confirmedPage >= 1 && c.page > c.confirmedPage))).length,
       sitesTotal: session.cursors.length,
       metadataError: session.metadataError ?? null,
+      error: session.error ?? null,
       loading: session.loading,
       hasMore: !session.loading && !session.stopped && !session.invalidated &&
         session.firstRoundSettled && canLoadMore(session),
@@ -117,6 +124,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     }
     const work = (async () => {
       do {
+        await setImmediate();
         session.projectDirty = false;
         requireValue(isProjectActive(), 'CANCELLED');
         const value = await invoke(session, runToken, {
@@ -124,7 +132,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           query: session.query,
           aggregateRules: session.ruleSnapshot.rules.aggregateRegexRules,
           seasonRules: session.ruleSnapshot.rules.seasonRules,
-          siteItems: session.siteItems.slice(),
+          siteItems: session.siteItems.map(({ raw, ...item }) => item),
           tmdbItems: session.tmdbItems.slice(),
           siteOrder: session.cursors.map(cursor => cursor.source.key),
           searchCoverSite: session.coverSite,
@@ -140,11 +148,35 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         session.cleanRawCards = catalog.searchCards(value.rawCards);
         for (const card of [...session.cards, ...session.rawCards]) session.selections.set(card.displayKey, card);
         publish(session);
+        if (!independent) checkpoint(session);
       } while (session.projectDirty && isProjectActive());
     })();
     session.projectWork = work;
     void work.finally(() => { if (session.projectWork === work) session.projectWork = null; }).catch(() => {});
     return work;
+  }
+
+  // Keep only the latest pending projection while SQLite is writing the previous one.
+  function checkpoint(session) {
+    if (session.invalidated || session.released) return;
+    if (session.saving) {
+      session.writePending = true;
+      return;
+    }
+    session.saving = track(Promise.resolve().then(async () => {
+      do {
+        session.writePending = false;
+        if (session.invalidated) break;
+        try {
+          await cache.save(session);
+        } catch (error) {
+          session.error = codeOf(error);
+          publish(session);
+          debug?.emit({ level: 'error', cat: 'search', sub: 'film.search', event: 'search.cache.error', error });
+        }
+      } while (session.writePending && !session.invalidated);
+      session.saving = null;
+    }));
   }
 
   function display(session, runToken) {
@@ -159,7 +191,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     session.siteState = 'loading';
     let succeeded = 0, unsupported = 0;
     try {
-      await Promise.all(cursors.map(async cursor => {
+      await settle(cursors.map(async cursor => {
         cursor.recovery = true;
         try {
           let read = cursor.pages.get(cursor.page);
@@ -205,13 +237,12 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           for (const item of mapped.items) {
             const key = itemIdentity(item);
             if (session.identities.has(key)) continue;
-            session.identities.add(key); session.siteItems.push(item); added++;
+            session.identities.set(key, item); session.siteItems.push(item); added++;
           }
           cursor.confirmedPage = cursor.page;
           cursor.ended = !mapped.hasMore || !mapped.explicitPageCount && added === 0;
           cursor.failed = false; cursor.page++; cursor.recovery = false; succeeded++;
-          if (session.awaitingMetadataSearch && !session.tmdbMapped) publish(session);
-          else await display(session, runToken);
+          await display(session, runToken);
         } catch (error) {
           admitted(session, runToken);
           cursor.recovery = false;
@@ -243,14 +274,10 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   }
 
   async function readMetadata(session, runToken) {
-    const releaseMetadataGate = () => {
-      if (session.activeRun === runToken) session.awaitingMetadataSearch = false;
-    };
-    try {
-    if (!await data.isMetadataConfigured('tmdb', { signal: session.controller.signal })) {
+    const configured = await data.isMetadataConfigured('tmdb', { signal: session.controller.signal });
+    admitted(session, runToken);
+    if (!configured) {
       session.metadataState = 'unavailable';
-      releaseMetadataGate();
-      if (session.siteItems.length > 0 && active(session, runToken)) await display(session, runToken);
       return;
     }
     session.metadataState = 'loading';
@@ -268,8 +295,6 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
             session.metadataError = codeOf(error);
             debug?.emit({ level: 'warn', cat: 'search', sub: 'film.search', event: 'search.metadata.error',
               data: { sessionId: session.id, query: session.query, code: session.metadataError }, error });
-            releaseMetadataGate();
-            if (session.siteItems.length > 0 && active(session, runToken)) await display(session, runToken);
             return;
           }
           session.metadataQuery = session.query;
@@ -289,8 +314,6 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
               session.metadataError = codeOf(error);
               debug?.emit({ level: 'warn', cat: 'search', sub: 'film.search', event: 'search.metadata.error',
                 data: { sessionId: session.id, query: session.query, code: session.metadataError }, error });
-              releaseMetadataGate();
-              if (session.siteItems.length > 0 && active(session, runToken)) await display(session, runToken);
               return;
             }
             if (next.results.length) {
@@ -304,12 +327,11 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         const mapped = await invoke(session, runToken,
           { operation: 'tmdb', query: session.query, payload: session.metadataSearch });
         session.tmdbItems = mapped.items; session.tmdbMapped = true;
-        releaseMetadataGate();
       }
       await display(session, runToken);
       const pendingDetails = session.tmdbItems.slice().filter(item =>
         item.tmdbType === 'tv' && !session.detailCompleted.has(metadataIdentity(item)));
-      await Promise.all(pendingDetails.map(async item => {
+      await settle(pendingDetails.map(async item => {
         const key = metadataIdentity(item);
         try {
           let payload = session.details.get(key);
@@ -323,7 +345,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           const index = session.tmdbItems.findIndex(row => metadataIdentity(row) === key);
           if (index >= 0) session.tmdbItems[index] = enhanced;
           session.detailCompleted.add(key);
-          void display(session, runToken);
+          await display(session, runToken);
         } catch (error) {
           if (['CANCELLED', 'CLOSED'].includes(error?.code)) throw error;
           admitted(session, runToken);
@@ -343,17 +365,15 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       }
       throw error;
     } finally {
-      releaseMetadataGate();
       if (active(session, runToken)) publish(session);
     }
-    } finally { releaseMetadataGate(); }
   }
 
   function start(session, mode) {
     requireValue(!session.invalidated, 'STALE_SESSION');
     if (session.loading) return session.work;
     session.controller = new AbortController();
-    session.stopped = false; session.loading = true;
+    session.stopped = false; session.loading = true; session.error = null;
     const runToken = {};
     session.activeRun = runToken;
     if (mode !== 'resume' || session.round === 0) session.round++;
@@ -363,16 +383,18 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       try {
         const cursors = session.cursors.filter(cursor => !cursor.ended &&
           (mode !== 'resume' || cursor.recovery));
-        const metadataPending = ['idle', 'loading', 'cancelled'].includes(session.metadataState) ||
+        const metadataPending = ['idle', 'loading'].includes(session.metadataState) ||
           mode === 'more' && session.metadataState === 'failed';
-        session.awaitingMetadataSearch = Boolean(metadataPending && !session.firstRoundSettled && !session.tmdbMapped);
         await settle([readPages(session, runToken, cursors),
           metadataPending ? readMetadata(session, runToken) : Promise.resolve()]);
         admitted(session, runToken);
         try {
           await project(session, runToken);
+          admitted(session, runToken);
           if (session.cursors.every(cursor => cursor.ended)) session.siteState = 'completed';
-          if (active(session, runToken)) session.firstRoundSettled = true;
+          session.firstRoundSettled = true;
+          session.order = session.cards.map(item => item.displayKey);
+          session.rawOrder = session.rawCards.map(item => item.displayKey);
         } catch (error) {
           if (active(session, runToken)) {
             if (session.siteState === 'completed') session.siteState = 'failed';
@@ -383,9 +405,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         if (active(session, runToken)) session.error = codeOf(error);
       } finally {
         if (session.activeRun === runToken && !session.closed) {
-          session.order = session.cards.map(item => item.displayKey);
-          session.rawOrder = session.rawCards.map(item => item.displayKey);
-          session.loading = false; publish(session);
+          session.loading = false; publish(session); checkpoint(session);
         }
       }
     })());
@@ -394,47 +414,90 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
 
   async function open(input, { signal } = {}) {
     requireValue(!closed, 'CLOSED');
-    requireValue(!signal?.aborted, 'CANCELLED');
     requireValue(object(input) && text(input.query));
-    const allSources = await sourceRegistry.liveSources({ signal });
-    const sources = allSources.filter(source => source.enabled !== false && source.searchable !== false);
-    const ruleSnapshot = await rules.snapshot();
+    const queryKey = normalizeWorkKey(input.query);
+    let pending = opening.get(queryKey);
+    if (!pending) {
+      pending = track(prepare(input, queryKey, () => opening.get(queryKey) === pending).finally(() => {
+        if (opening.get(queryKey) === pending) opening.delete(queryKey);
+      }));
+      opening.set(queryKey, pending);
+    }
+    const session = await pending;
     requireValue(!closed, 'CLOSED');
-    requireValue(!signal?.aborted, 'CANCELLED');
+    if (signal?.aborted) {
+      queueMicrotask(() => recycle(session));
+      requireValue(false, 'CANCELLED');
+    }
+    requireValue(!session.invalidated && !session.released, 'STALE_SESSION');
+    const attachmentId = randomUUID();
+    session.attachments.set(attachmentId, true);
+    if (session.stopped) resume(session);
+    return { ...snapshot(session), attachmentId };
+  }
+
+  async function prepare(input, queryKey, current) {
+    const [allSources, ruleSnapshot, tmdbFingerprint] = await Promise.all([
+      sourceRegistry.liveSources(), rules.snapshot(), data.tmdbRevision(),
+    ]);
+    requireValue(!closed, 'CLOSED');
+    const sources = allSources.filter(source => source.enabled !== false && source.searchable !== false);
+    const sourcesFingerprint = fingerprint(sources);
+    const cacheKey = identity(queryKey, sourcesFingerprint, ruleSnapshot.revision, tmdbFingerprint);
+    requireValue(current(), 'STALE_SESSION');
+    const existing = byKey.get(cacheKey);
+    if (existing) return existing;
     const session = {
-      id: randomUUID(),
+      id: randomUUID(), attachments: new Map(), cacheKey, sourcesFingerprint, tmdbFingerprint,
       query: input.query.trim(),
+      queryKey,
       ruleSnapshot,
       cursors: sources.map((source, order) => ({
         source, order, page: 1, confirmedPage: 0, ended: false, failed: false, recovery: true, pages: new Map(),
       })),
       coverSite: sources.find(source => source.aggregateImages)?.key ?? '',
-      round: 0, firstRoundSettled: false, sequence: 0, activeRun: null, awaitingMetadataSearch: false,
+      round: 0, firstRoundSettled: false, sequence: 0, activeRun: null,
       lockedPosters: Object.create(null),
       controller: new AbortController(), work: Promise.resolve(),
       stopped: false, released: false, invalidated: false, loading: false,
       siteState: 'idle', metadataState: 'idle', siteItems: [], tmdbItems: [],
       metadataSearch: null, metadataQuery: input.query.trim(), metadataSearchCompleted: false,
       tmdbMapped: false, details: new Map(), detailCompleted: new Set(), metadataReads: new Map(),
-      cards: [], rawCards: [], cleanCards: [], cleanRawCards: [], order: [], rawOrder: [], identities: new Set(),
+      cards: [], rawCards: [], cleanCards: [], cleanRawCards: [], order: [], rawOrder: [], identities: new Map(),
       selections: new Map(), listeners: new Set(),
     };
+    const restored = await cache.restore(session);
+    if (restored) await project(session, null, true);
+    requireValue(!closed, 'CLOSED');
+    requireValue(current(), 'STALE_SESSION');
     sessions.set(session.id, session);
+    byKey.set(cacheKey, session);
     debug?.emit({ level: 'info', cat: 'search', sub: 'film.search', event: 'search.open',
-      data: { sessionId: session.id, query: session.query, sourceCount: sources.length } });
-    start(session, 'first');
-    return snapshot(session);
+      data: { sessionId: session.id, query: session.query, sourceCount: sources.length, restored } });
+    if (!restored) start(session, 'first');
+    else if (session.cursors.some(c => c.recovery) || session.siteState === 'loading' || !session.firstRoundSettled ||
+        ['idle', 'loading'].includes(session.metadataState)) start(session, 'resume');
+    return session;
+  }
+
+  function resume(session) {
+    if (session.cursors.some(c => c.recovery) || session.siteState === 'loading' || !session.firstRoundSettled ||
+        ['idle', 'loading'].includes(session.metadataState)) {
+      start(session, 'resume');
+    } else {
+      session.stopped = false;
+      publish(session);
+    }
   }
 
   function stop(session) {
     session.activeRun = null;
-    session.awaitingMetadataSearch = false;
-    for (const listener of [...session.listeners]) listener();
+    session.projectWork = null;
     if (session.stopped) return false;
+    const unfinished = session.loading;
     session.stopped = true;
     session.loading = false;
-    if (session.siteState === 'loading' || session.siteState === 'idle') session.siteState = 'cancelled';
-    if (session.metadataState === 'loading' || session.metadataState === 'idle') session.metadataState = 'cancelled';
+    if (unfinished) checkpoint(session);
     publish(session, { force: true });
     return true;
   }
@@ -442,6 +505,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   function invalidateSession(session) {
     const alreadyInvalidated = session.invalidated;
     session.invalidated = true;
+    if (byKey.get(session.cacheKey) === session) byKey.delete(session.cacheKey);
     const published = stop(session);
     session.controller.abort();
     if (!published && !alreadyInvalidated) publish(session, { force: true });
@@ -449,24 +513,19 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
 
   async function command(input) {
     const session = get(input.sessionId);
+    requireValue(!session.invalidated || input.action === 'stop', 'STALE_SESSION');
     requireValue(['more', 'stop', 'resume'].includes(input.action));
-    const cmdToken = {};
-    session.activeCommand = cmdToken;
-    const work = session.work;
-    if (input.action === 'stop') stop(session);
-    else if (!session.loading) {
-      requireValue(!session.invalidated, 'STALE_SESSION');
-      if (input.action === 'resume') {
-        if (session.stopped) {
-          await work;
-          if (session.released || session.closed || closed || session.invalidated || session.activeCommand !== cmdToken) return snapshot(session);
-          if (!session.closed && session.stopped) start(session, 'resume');
-        }
-      } else if (session.firstRoundSettled && canLoadMore(session)) {
-        await work;
-        if (session.released || session.closed || closed || session.invalidated || session.activeCommand !== cmdToken) return snapshot(session);
-        if (!session.closed && session.firstRoundSettled) start(session, 'more');
+    if (input.action === 'stop' || input.action === 'resume') {
+      requireValue(session.attachments.has(input.attachmentId), 'SESSION_NOT_FOUND');
+      if (input.action === 'stop') {
+        session.attachments.set(input.attachmentId, false);
+        if (![...session.attachments.values()].some(Boolean)) stop(session);
+      } else {
+        session.attachments.set(input.attachmentId, true);
+        if (session.stopped) resume(session);
       }
+    } else if (!session.loading && !session.stopped && session.firstRoundSettled && canLoadMore(session)) {
+      start(session, 'more');
     }
     return snapshot(session);
   }
@@ -478,7 +537,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   function resolveEntry(reference) {
     if (!object(reference) || !text(reference.sessionId)) return null;
     const session = sessions.get(reference.sessionId);
-    if (!session || session.released) return null;
+    if (!session || session.released || session.invalidated) return null;
     const selectionId = text(reference.selectionId);
     if (!selectionId) return null;
     const selected = session.selections.get(selectionId);
@@ -487,7 +546,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     const isRaw = rawSelection(selected);
     const keyword = text(selected.keyword) || text(selected.aggregateContentKey) || text(selected.title);
     const targetWorkKey = normalizeWorkKey(keyword);
-    const queryWorkKey = normalizeWorkKey(session.query);
+    const queryWorkKey = session.queryKey;
 
     const workCard = session.cards.find(c => c.displayKey === `work:${targetWorkKey}`) ?? null;
     const tmdbCarrier = selected.sourceKind === 'tmdb'
@@ -504,7 +563,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       const key = itemIdentity(item);
       if (groupItemKeys.has(key)) continue;
       groupItemKeys.add(key);
-      groupItems.push(item);
+      groupItems.push(session.identities.get(key));
     }
 
     // Cross-query attachment: e.g. searched "仙逆" and clicked "仙逆高清" -> attach "仙逆" items for display only.
@@ -549,7 +608,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   function events(id, after = -1, signal) {
     const session = get(id);
     requireValue(Number.isSafeInteger(after) && after >= -1);
-    return createSnapshotStream({
+    const stream = createSnapshotStream({
       listeners: session.listeners,
       isClosed: () => closed || session.released,
       getSequence: () => session.sequence,
@@ -557,18 +616,34 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       after,
       signal,
     });
+    stream.body.once('close', () => recycle(session));
+    return stream;
+  }
+
+  function recycle(session) {
+    if (session.attachments.size || session.listeners.size || session.released) return;
+    stop(session);
+    if (session.saving) {
+      void session.saving.then(() => recycle(session));
+      return;
+    }
+    session.closed = true;
+    session.released = true;
+    sessions.delete(session.id);
+    if (byKey.get(session.cacheKey) === session) byKey.delete(session.cacheKey);
   }
 
   async function release(input) {
     const session = get(input.sessionId);
-    stop(session); session.closed = true; session.released = true;
-    for (const listener of [...session.listeners]) listener();
-    sessions.delete(session.id);
+    requireValue(session.attachments.delete(input.attachmentId), 'SESSION_NOT_FOUND');
+    if (![...session.attachments.values()].some(Boolean)) stop(session);
+    recycle(session);
+    await session.saving;
     return { released: true };
   }
 
   async function invalidate(domain) {
-    const affected = [...sessions.values()].filter(session => domain === 'tmdb' ||
+    const affected = [...sessions.values()].filter(session => domain === 'tmdb' || domain === 'film.rules' ||
       domain === 'film.video-sources' ||
       session.cursors.some(({ source }) => domain === 'source' ||
         typeof domain === 'string' && source.key === domain ||
@@ -577,6 +652,13 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
           (domain.installationId === undefined || source.installationId === domain.installationId) &&
           (domain.generation === undefined || source.generation === domain.generation)));
     for (const session of affected) invalidateSession(session);
+    if (affected.length || ['source', 'film.video-sources', 'film.rules', 'tmdb'].includes(domain) ||
+        ['source', 'script-account'].includes(domain?.kind)) {
+      opening.clear();
+      // A worker generation belongs to live sessions only. Persistent entries
+      // already key on script contents, searchable sites and saved accounts.
+      if (domain?.kind === 'source' ? domain.routingChanged : !domain?.initialSync) await cache.clear();
+    }
     await Promise.allSettled(affected.map(session => session.work));
   }
 
@@ -588,9 +670,13 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   };
 
   async function videoSourcesChanged() {
+    opening.clear();
+    if (!sessions.size) return;
     const sources = (await sourceRegistry.liveSources())
       .filter(source => source.enabled !== false && source.searchable !== false);
     const coverSite = sources.find(source => source.aggregateImages)?.key ?? '';
+    // liveSources can be a partial set while workers and account sync start.
+    // Match the full fingerprint on open; TTL and LRU retire unused sets.
     const work = [];
     for (const session of sessions.values()) {
       if (session.released || session.invalidated) continue;
@@ -619,7 +705,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   }
 
   return {
-    open, command, resolveEntry, release, events, invalidate, videoSourcesChanged,
+    ready: cache.ready, open, command, resolveEntry, release, events, invalidate, videoSourcesChanged,
     has: id => sessions.has(id),
     snapshot: input => snapshot(get(input.sessionId)),
     diagnostics() {
@@ -644,7 +730,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         closed = true;
         await Promise.allSettled([...jobs]);
         sessions.clear();
-        await processor.close();
+        byKey.clear();
+        await Promise.all([processor.close(), cache.close()]);
       })();
     },
   };

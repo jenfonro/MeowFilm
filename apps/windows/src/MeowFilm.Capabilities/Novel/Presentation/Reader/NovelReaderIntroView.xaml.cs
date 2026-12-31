@@ -212,7 +212,6 @@ public sealed partial class NovelReaderIntroView : UserControl
         bool onShelf = session.Entry.OnShelf;
         ShelfPillButton.Content = onShelf ? "移出书架" : "加入书架";
         AutomationProperties.SetName(ShelfPillButton, onShelf ? "移出书架" : "加入书架");
-        ShelfPillButton.IsEnabled = !isLoading;
 
         if (!isModalCard)
         {
@@ -347,7 +346,7 @@ public sealed partial class NovelReaderIntroView : UserControl
 
     private void ShelfPill_Click(object sender, RoutedEventArgs e)
     {
-        if (boundSession is not { } session || session.Loading) return;
+        if (boundSession is not { } session) return;
         module.RunUi(ct => session.ShelfAsync(ct));
     }
 

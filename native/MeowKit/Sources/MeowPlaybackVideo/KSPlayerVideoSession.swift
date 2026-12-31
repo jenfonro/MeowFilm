@@ -1,6 +1,7 @@
 import Foundation
 @preconcurrency import AVFoundation
 import CoreGraphics
+import CoreImage
 import KSPlayer
 import MeowContracts
 import MeowPlayback
@@ -155,6 +156,13 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         guard !cancelled, committed, let player, player.isPlaying, player.loadState == .playable else { return 0 }
         return player.playbackRate
     }
+    public func copyCurrentVideoFrame() -> CIImage? {
+        guard let pixel = player?.videoOutput?.pixelBuffer else { return nil }
+        if let buffer = pixel.cvPixelBuffer { return CIImage(cvPixelBuffer: buffer) }
+        guard let image = pixel.cgImage() else { return nil }
+        return CIImage(cgImage: image)
+    }
+
     public var displayLayer: AVSampleBufferDisplayLayer? { player?.videoOutput?.displayLayer }
     public var playerLayer: AVPlayerLayer? { nil }
     public var onDisplayLayerChanged: (() -> Void)?

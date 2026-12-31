@@ -220,7 +220,7 @@ final class MeowfilmAssembly: ObservableObject {
                 }
                 let preservesSystemPlayback = models.contains { $0.preservesSystemPlaybackAcrossForeground }
                 let check = Task {
-                    await resources.scriptSession.ensureHealthyOnForeground(forceRebind: wasBackgrounded && !preservesSystemPlayback)
+                    await resources.scriptSession.ensureHealthyOnForeground()
                 }
                 for model in models { model.applicationWillEnterForeground(healthCheck: check) }
                 Task {
@@ -312,7 +312,7 @@ final class MeowfilmAssembly: ObservableObject {
         }
         filmSearch = FilmSearchService(sources: resources.filmSourceSettings,
             connection: { try await resources.scriptSession.connection() })
-        let novel = NovelFeature(library: resources.novelLibrary, sources: resources.novelSources, rules: resources.novelRules, runtime: resources.novelRuntime)
+        let novel = NovelFeature(library: resources.novelLibrary, sources: resources.novelSources, rules: resources.novelRules, runtime: resources.novelRuntime, cacheDatabase: resources.cacheDatabase)
         novel.images.setByteCache(resources.artworkByteCache)
         filmImages.setByteCache(resources.artworkByteCache)
         closeNovel = { await novel.close() }
@@ -720,7 +720,7 @@ extension MeowfilmAssembly {
         }
         let model = FilmPlaybackModel(transport: FilmPlaybackTransport {
             try await resources.scriptSession.connection()
-        }, media: filmSessionOwner.media!, searchContext: searchContext, playerPreferences: playerPreferences,
+        }, media: filmSessionOwner.media!, searchContext: searchContext, playerPreferences: playerPreferences, panAccounts: filmSettings?.pan,
            playbackPreferences: filmSettings?.playback,
            videoCache: resources.filmVideoDiskCache, videoProxy: resources.filmVideoLoopbackProxy, request: request)
         return model

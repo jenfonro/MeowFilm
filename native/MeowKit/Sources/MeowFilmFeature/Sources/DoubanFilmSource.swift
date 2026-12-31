@@ -53,10 +53,11 @@ public struct DoubanFilmSource: Sendable {
             "query": .object(query)
         ]
         if refresh { parameters["refresh"] = .bool(true) }
-        let client = try await connection()
-        let result = try await client.call(module: .film, operation: "data.metadata.entry", parameters: .object(parameters))
+        let payload = RuntimeValue.object(parameters)
+        let result = try await runtimeRead(idempotent: true) {
+            try await connection().call(module: .film, operation: "data.metadata.entry", parameters: payload)
+        }
         try Task.checkCancellation()
-        guard !client.isClosed else { throw RuntimeHTTPError.closed }
         guard let fields = result.filmObject, let value = fields["value"] else {
             throw FilmHomeError.invalidResponse
         }

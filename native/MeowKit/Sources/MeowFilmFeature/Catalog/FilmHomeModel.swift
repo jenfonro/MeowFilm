@@ -58,7 +58,8 @@ public final class FilmHomeModel: ObservableObject {
                 try await sourceService.initialize()
             } catch {
                 guard let self, !self.isClosed else { return }
-                self.error = FilmHomeError.from(error)
+                let failure = FilmHomeError.from(error)
+                if !failure.isCancellationError { self.error = failure }
                 return
             }
             for await snapshot in await sourceService.snapshots() {
@@ -199,7 +200,8 @@ public final class FilmHomeModel: ObservableObject {
             } catch {
                 guard self.canLoad(source), !(error is CancellationError), !Task.isCancelled,
                       (error as? URLError)?.code != .cancelled else { return }
-                self.error = FilmHomeError.from(error)
+                let failure = FilmHomeError.from(error)
+                if !failure.isCancellationError { self.error = failure }
                 DebugRuntime.logError(.filmCatalog, sub: "home", event: "load.error", error: error, data: .object([
                     "sourceId": .string(selectedSourceID)
                 ]))

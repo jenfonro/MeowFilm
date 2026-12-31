@@ -2,6 +2,17 @@ import Foundation
 import MeowDebug
 import MeowStorage
 
+public struct MusicLyricPolicy: Equatable, Sendable {
+    public let order: [MusicLyricPriority]
+    public let origin: String?
+
+    public init(order: [MusicLyricPriority], origin: String?) {
+        self.order = order
+        self.origin = origin
+    }
+    fileprivate var signature: String { order.map(\.rawValue).joined(separator: "-") + "-" + (origin ?? "") }
+}
+
 /// Typed lyric lines/words cache in the evictable cache database (`cached_music_lyrics*`).
 /// Retains 30-day TTL and 1 MiB per-lyric entry cap.
 public actor MusicNativePresentationCache {
@@ -17,7 +28,7 @@ public actor MusicNativePresentationCache {
 
     private static let capacity = 64
     private static let memoryLifetime: TimeInterval = 300
-    private var memory: [String: (result: MusicLyricsResult, expires: Date)] = [:]
+    private var memory: [String: (result: MusicLyricsResult, signature: String, expires: Date)] = [:]
     private var automaticReads: [String: MusicQueueAuthorization] = [:]
 
     private static func pruneInTransaction(_ db: SQLiteConnection, at: Date) throws {
@@ -28,17 +39,21 @@ public actor MusicNativePresentationCache {
             """, [cutoff])
     }
 
-    public func lyrics(songID: String, authorization: MusicQueueAuthorization, automatic: Bool = false) throws -> MusicLyricsResult? {
+    public func lyrics(songID: String, authorization: MusicQueueAuthorization, policy: MusicLyricPolicy? = nil) throws -> MusicLyricsResult? {
         guard !closed else { throw MusicServiceError.closed }
         try authorization.check()
-        if automatic { automaticReads[songID] = authorization }
+        if policy != nil { automaticReads[songID] = authorization }
+        func accepts(_ signature: String) -> Bool {
+            policy == nil || signature == "manual" || signature == policy?.signature
+        }
         guard database.isAvailable else { return nil }
         let now = Date()
         if let entry = memory[songID], entry.expires > now {
-            return try authorization.perform { entry.result }
+            return try authorization.perform { accepts(entry.signature) ? entry.result : nil }
         }
         memory[songID] = nil
         var expiry = now.addingTimeInterval(Self.memoryLifetime)
+        var signature = ""
         let value = try database.readSync { db in
             try SQLiteDatabase.readSnapshot(db) { db -> MusicLyricsResult? in
                 guard let sourceKey = try db.queryOne(
@@ -46,6 +61,10 @@ public actor MusicNativePresentationCache {
                     [.text(songID), .epochMillis(now.addingTimeInterval(-Self.lifetime))],
                     map: { (try $0.text(0), try $0.text(1), try $0.dateFromMillis(2)) }
                 ) else { return nil }
+                let parts = sourceKey.0.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+                guard parts.count == 2 else { throw MusicServiceError.corruptStorage }
+                signature = String(parts[0])
+                guard accepts(signature) else { return nil }
                 expiry = min(expiry, sourceKey.2.addingTimeInterval(Self.lifetime))
                 var grouped: [Int: [MusicLyricWord]] = [:]
                 try db.scan(
@@ -79,11 +98,11 @@ public actor MusicNativePresentationCache {
                     ))
                 }
                 guard !lines.isEmpty else { return nil }
-                return .init(songID: songID, sourceKey: sourceKey.0, providerLabel: sourceKey.1, lines: lines)
+                return .init(songID: songID, sourceKey: String(parts[1]), providerLabel: sourceKey.1, lines: lines)
             }
         }
         return try authorization.perform {
-            if let value { remember(value, until: expiry) }
+            if let value { remember(value, signature: signature, until: expiry) }
             return value
         }
     }
@@ -92,17 +111,19 @@ public actor MusicNativePresentationCache {
         if automaticReads[songID] === authorization { automaticReads[songID] = nil }
     }
 
-    private func remember(_ result: MusicLyricsResult, until expiry: Date) {
-        memory[result.songID] = (result, expiry)
+    private func remember(_ result: MusicLyricsResult, signature: String, until expiry: Date) {
+        memory[result.songID] = (result, signature, expiry)
         if memory.count > Self.capacity, let oldest = memory.min(by: { $0.value.expires < $1.value.expires }) {
             memory[oldest.key] = nil
         }
     }
 
-    public func storeLyrics(_ result: MusicLyricsResult, authorization: MusicQueueAuthorization, automatic: Bool) throws {
+    public func storeLyrics(_ result: MusicLyricsResult, authorization: MusicQueueAuthorization, policy: MusicLyricPolicy?) throws {
         guard !closed else { throw MusicServiceError.closed }
         try authorization.check()
-        let songID = result.songID, sourceKey = result.sourceKey, providerLabel = result.providerLabel
+        let signature = policy?.signature ?? "manual"
+        let songID = result.songID, sourceKey = signature + ":" + result.sourceKey, providerLabel = result.providerLabel
+        if policy != nil, automaticReads[songID] !== authorization { throw CancellationError() }
         let lines = result.lines
         guard !lines.isEmpty, Self.usableLyrics(lines) else { throw MusicServiceError.invalidLyricResponse }
         let bytes = lines.reduce(songID.utf8.count + sourceKey.utf8.count + providerLabel.utf8.count) {
@@ -110,7 +131,7 @@ public actor MusicNativePresentationCache {
                 $1.words.reduce(0) { $0 + 48 + $1.text.utf8.count }
         }
         guard database.isAvailable, bytes <= Self.maximumLyricBytes else {
-            if automatic { return }
+            if policy != nil { return }
             throw MusicServiceError.storageFailed
         }
         try database.writeSync { db in
@@ -119,7 +140,6 @@ public actor MusicNativePresentationCache {
                 try authorization.perform { try action() }
             }) { db in
                 try db.execute("DELETE FROM cached_music_lyrics WHERE song_id=?", [.text(songID)])
-                try Self.pruneInTransaction(db, at: at)
                 try db.execute(
                     "INSERT INTO cached_music_lyrics(song_id, source_key, provider_label, updated_at_ms, stored_bytes) VALUES(?,?,?,?,?)",
                     [.text(songID), .text(sourceKey), .text(providerLabel), .epochMillis(at), .integer(bytes)]
@@ -138,10 +158,19 @@ public actor MusicNativePresentationCache {
                         )
                     }
                 }
+                try Self.pruneInTransaction(db, at: at)
+                try db.execute("""
+                    DELETE FROM cached_music_lyrics WHERE song_id IN (
+                        SELECT song_id FROM (
+                            SELECT song_id, row_number() OVER recent AS ordinal, sum(stored_bytes) OVER recent AS bytes
+                            FROM cached_music_lyrics WINDOW recent AS (ORDER BY updated_at_ms DESC, song_id)
+                        ) WHERE ordinal > 1024 OR bytes > 67108864
+                    )
+                    """)
             }
         }
-        if !automatic { automaticReads.removeValue(forKey: songID)?.revoke() }
-        remember(result, until: Date().addingTimeInterval(Self.memoryLifetime))
+        if policy == nil { automaticReads.removeValue(forKey: songID)?.revoke() }
+        remember(result, signature: signature, until: Date().addingTimeInterval(Self.memoryLifetime))
     }
 
     private static func usableLyrics(_ lines: [MusicLyricLine]) -> Bool {

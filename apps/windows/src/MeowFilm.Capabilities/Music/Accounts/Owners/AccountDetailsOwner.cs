@@ -326,17 +326,35 @@ public sealed partial class MusicAccountOwner
         }
     }
 
+    internal void OnPlatformRequest(MusicPlatformSession session)
+    {
+        if (IsCurrent(session)) TriggerBackgroundDetailsRefresh(session.Platform, session.Generation);
+    }
+
     internal void TriggerBackgroundDetailsRefresh(string platform, long expectedGeneration)
     {
+        (string Platform, string Scope, long Generation) key;
         lock (gate)
         {
-            if (closed) return;
             var account = states[platform].Current;
-            if (account?.ValidatedAt is null || account.Scope is null) return;
-            var key = (platform, account.Scope, expectedGeneration);
+            if (closed || account?.ValidatedAt is null || account.Generation != expectedGeneration || account.Scope is null) return;
+            key = (platform, account.Scope, expectedGeneration);
             if (!autoRefreshedScopes.Add(key)) return;
         }
-        _ = Task.Run(async () => { try { await RefreshDetailsAsync(platform, expectedGeneration).ConfigureAwait(false); } catch { } });
+        _ = CheckAsync();
+        async Task CheckAsync()
+        {
+            try
+            {
+                var details = await ReadDetailsAsync(platform).ConfigureAwait(false);
+                long now = clock.GetUtcNow().ToUnixTimeMilliseconds();
+                if (details.Generation == expectedGeneration && (details.Membership.Vip is null || details.VerificationDeferred ||
+                    details.MembershipRecheckAt <= now || details.Membership.ExpiresAt <= now))
+                    await RefreshDetailsAsync(platform, expectedGeneration).ConfigureAwait(false);
+            }
+            catch (Exception error) { DebugLog.Warn(DebugCategories.MusicAccount, "details", "automatic.failed", new { platform }, error: error); }
+            finally { lock (gate) autoRefreshedScopes.Remove(key); }
+        }
     }
 
     private MusicAccountDetails DetailsView(string platform, StoredAccount account, StoredAccountDetails? cache,

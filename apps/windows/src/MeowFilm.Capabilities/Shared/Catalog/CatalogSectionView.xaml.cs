@@ -25,6 +25,7 @@ public sealed partial class CatalogSectionView : UserControl
     public bool ShowRefresh { get => (bool)GetValue(ShowRefreshProperty); set => SetValue(ShowRefreshProperty, value); }
     public bool CanRefresh { get => (bool)GetValue(CanRefreshProperty); set => SetValue(CanRefreshProperty, value); }
     public bool ShowLoading { get => (bool)GetValue(ShowLoadingProperty); set => SetValue(ShowLoadingProperty, value); }
+    internal UIElement? Trailing { set { TrailingSlot.Content = value; TrailingSlot.Visibility = value is null ? Visibility.Collapsed : Visibility.Visible; } }
     public UIElement? Subheader { get => (UIElement?)GetValue(SubheaderProperty); set => SetValue(SubheaderProperty, value); }
     public UIElement? Body { get => (UIElement?)GetValue(BodyProperty); set => SetValue(BodyProperty, value); }
 

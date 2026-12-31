@@ -28,7 +28,7 @@ App 通过已验证管道发送单行 UTF-8 JSON `{sessionId,sessionToken,dataRo
 
 `AppRuntimeClient` 统一持有连接、恢复、SSE 转发、设置通知与 Debug 访问生命周期，并在连接发布／退役时更新 Debug 端点与 PID。原生设置仓储直接写共享 SQLite，通过 `IRuntimeSettingsNotifications` 的具体变更通知更新当前活动运行器；七块 owner 身份与写入范围以[共同存储契约](../common/settings-storage.md#共享设置直读与变更通知)为准。
 
-App 装配后等待 `AppRuntimeClient.StartAsync()` 的首次连接尝试结算；九模块 `/v1/describe` 校验成功置 `Ready`，失败置 `Failed`。SQLite 基线正常时均进入主界面，失败通过非阻塞顶部提示报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可使用；业务页可显式恢复连接。只有数据库初始化失败或用户数据擦除栅栏阻断启动；`FilmCapability` 随后恢复已启用猫源。宿主启动不执行音乐音源脚本，停用猫源不执行，不批量检测。原生音乐页面、曲库、共享缓存和播放器不依赖单个音源脚本；官方联网配方、账号认证和平台歌词通过共同 `music-platform` owner 执行，需要该运行器可用，不保留原生 HTTP 回退。影视智能会话、业务数据缓存和新增本地播放资料则由同一 Node 的 film owner 持有，原生媒体依据 `occurrenceId` 消费其取址结果，边界见[影视播放契约](../runtime/film-playback.md)。
+App 装配后等待 `AppRuntimeClient.StartAsync()` 的首次连接尝试结算；九模块 `/v1/describe` 校验成功置 `Ready`，失败置 `Failed`。SQLite 基线正常时均进入主界面，失败通过非阻塞顶部提示报告，本地歌单、已缓存歌曲、本地历史与离线设置仍可使用；意外断连由 App 静默恢复，拉起失败后业务页可显式重试。只有数据库初始化失败或用户数据擦除栅栏阻断启动；`FilmCapability` 随后恢复已启用猫源。宿主启动不执行音乐音源脚本，停用猫源不执行，不批量检测。原生音乐页面、曲库、共享缓存和播放器不依赖单个音源脚本；官方联网配方、账号认证和平台歌词通过共同 `music-platform` owner 执行，需要该运行器可用，不保留原生 HTTP 回退。影视智能会话、业务数据缓存和新增本地播放资料则由同一 Node 的 film owner 持有，原生媒体依据 `occurrenceId` 消费其取址结果，边界见[影视播放契约](../runtime/film-playback.md)。
 
 Windows 正常进程退出采用两阶段有序收尾：第一阶段立即隐藏窗口、释放窗口附着、止声并释放音视频内核（`StopImmediateForProcessExit()` + `NativeAudioPlayback.DisposeAsync()` 与 `FilmPlayback.StopForProcessExitAsync()`），再并行执行各业务模块 `IDesktopModule.PrepareShutdownAsync()`（刷盘队列／历史等持久状态并取消排空音乐临时文件与在途写事务）；第二阶段直接撤销 HTTP／管道并关闭 `NodeRuntime` 所属 Job 终止其 Node 进程树，排空已入队受理的 SQLite 写事务后关闭双库，不请求 `/v1/close`，不设额外 grace timer。同进程用户数据重置／启动失败回滚则经 `AppShutdown` 按拓扑逆序完整排空全部业务模块、共享参与者、运行器与双库（无秒数盲等超时），以子进程实际退出及 I/O 结束为释放事实后再清除 `<dataRoot>`；旧业务或协议错误不重复作为成功释放后的错误。异常或启动失败同样释放已取得的资源。CLI 只输出固定 `WINDOWS_RUNTIME_START_FAILED`，不输出来源、凭据或底层异常；不自动重启。
 
@@ -38,7 +38,7 @@ factory 在交出 session 前负责排空已取得的资源；普通启动失败
 
 LX/source 使用逐实例原生线程及 QuickJS Runtime，CatNode 使用逐实例 Node Worker；具体边界由[共用核心](../runtime/script-runtime.md)定义。[影视规则](film-settings.md)与搜索由 Node film owner 持有，小说纯规则由 Node source owner 执行；客户端不保留独立规则引擎或嵌入程序。source 的 CatVod 是独立 Spider 输入，不替代 CatNode；原生[小说页面与阅读器](novel.md)消费同一 source 书源仓库，继续持有书架、历史、偏好及净化配置。关闭小说 owner 只取消并排空本 owner 接纳的调用，不关闭共享运行器。整进程退出不以这些 owner 的内存排空为门禁；同进程重置／重新装配则须等待实际释放。管道 PID/Job 及执行隔离不等于恶意脚本安全沙箱。
 
-恢复见[显式恢复](runtime-recovery.md)，最终载荷见[打包](runtime-packaging.md)，source 能力见[来源 capability ABI](../runtime/source-capability-abi.md)。
+恢复见[连接恢复](runtime-recovery.md)，最终载荷见[打包](runtime-packaging.md)，source 能力见[来源 capability ABI](../runtime/source-capability-abi.md)。
 
 ## 运行器会话与数据根接缝
 

@@ -60,13 +60,15 @@ public sealed class ArtworkService : IAsyncDisposable
         internal readonly ArtworkKey Key;
         internal readonly ArtworkPixels Image;
         internal readonly long Cost;
+        internal readonly WeakReference<byte[]> Encoding;
         internal readonly LinkedListNode<Entry> Node;
         internal int Leases;
 
-        internal Entry(ArtworkKey key, ArtworkPixels image, long cost)
+        internal Entry(ArtworkKey key, ArtworkPixels image, long cost, byte[] encoded)
         {
             Key = key;
             Image = image;
+            Encoding = new(encoded);
             Cost = cost;
             Node = new LinkedListNode<Entry>(this);
         }
@@ -239,6 +241,7 @@ public sealed class ArtworkService : IAsyncDisposable
                 byte[] encoded = uri is null
                     ? await ReadTrustedAsync(address, request.Token).ConfigureAwait(false)
                     : await http.ReadAsync(uri, request.Token).ConfigureAwait(false);
+                cached = encoded;
                 image = Decode(encoded, request.Token, key.Tier);
                 request.Token.ThrowIfCancellationRequested();
                 if (diskStore is not null && encoded.Length <= MaximumCacheEntryBytes)
@@ -257,7 +260,7 @@ public sealed class ArtworkService : IAsyncDisposable
                 CheckOpen();
                 request.Token.ThrowIfCancellationRequested();
                 if (flight.Retired) throw new ArtworkException("ARTWORK_CLEARED");
-                var entry = new Entry(key, decoded, cost);
+                var entry = new Entry(key, decoded, cost, cached!);
                 RemoveFromCache(key);
                 while (bytes + cost > CacheBytes && lru.Last is { } oldest)
                     RemoveFromCache(oldest.Value.Key);
@@ -389,6 +392,14 @@ public sealed class ArtworkService : IAsyncDisposable
                 DiskCapacityBytes: diskStats?.CapacityBytes ?? 0,
                 Closed: closed);
         }
+    }
+
+    public Task<byte[]?> ReadCachedEncodingAsync(IArtworkLease lease)
+    {
+        if (lease is not Lease owned || owned.CurrentEntry is not { } entry)
+            throw new ObjectDisposedException(nameof(lease));
+        if (entry.Encoding.TryGetTarget(out var bytes)) return Task.FromResult<byte[]?>(bytes);
+        return diskStore is null ? Task.FromResult<byte[]?>(null) : diskStore.ReadAsync(entry.Key.Address);
     }
 
     internal IArtworkLease? TryCloneLease(IArtworkLease lease)

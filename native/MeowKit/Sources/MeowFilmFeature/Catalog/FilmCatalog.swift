@@ -1,5 +1,6 @@
 import Foundation
 import MeowRuntime
+import MeowContracts
 
 public struct FilmSourceDescriptor: Hashable, Sendable {
     public let id: String
@@ -209,7 +210,13 @@ public struct FilmCastMember: Equatable, Sendable {
     }
 }
 
-public enum FilmHomeError: Error, Equatable, Sendable, LocalizedError {
+public enum FilmHomeError: Error, Equatable, Sendable, LocalizedError, CancellationErrorRepresentable {
+    public var isCancellationError: Bool {
+        switch self {
+        case .runtime("CANCELLED"): return true
+        default: return false
+        }
+    }
     case network
     case timeout
     case invalidRequest
@@ -248,6 +255,7 @@ public enum FilmHomeError: Error, Equatable, Sendable, LocalizedError {
     }
 
     static func from(_ error: Error) -> FilmHomeError {
+        if error is CancellationError { return .runtime(code: "CANCELLED") }
         if let error = error as? FilmHomeError { return error }
         if let error = error as? RuntimeHTTPError {
             switch error {

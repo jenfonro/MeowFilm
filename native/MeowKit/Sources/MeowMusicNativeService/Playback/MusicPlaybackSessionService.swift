@@ -22,20 +22,14 @@ public struct MusicPlaybackFact: Sendable {
 }
 
 public actor MusicPlaybackSessionService {
-    private func coldResumePosition(_ seconds: Double, occurrenceMatches: Bool, duration: Double?) -> Double {
-        guard occurrenceMatches else { return 0 }
-        guard let duration, duration.isFinite, duration > 0 else { return seconds }
-        return duration <= 1 || seconds >= duration - 1 ? 0 : seconds
-    }
     public struct RestoredPlaybackInfo: Sendable, Equatable {
         public let occurrenceID: String
         public let songID: String
         public let selection: MusicPlaybackSelection
         public let delivery: MusicAudioDelivery
-        public let position: Double
-        public init(occurrenceID: String, songID: String, selection: MusicPlaybackSelection, delivery: MusicAudioDelivery, position: Double) {
+        public init(occurrenceID: String, songID: String, selection: MusicPlaybackSelection, delivery: MusicAudioDelivery) {
             self.occurrenceID = occurrenceID; self.songID = songID; self.selection = selection
-            self.delivery = delivery; self.position = position
+            self.delivery = delivery
         }
     }
     public struct Attempt: Sendable {
@@ -140,8 +134,6 @@ public actor MusicPlaybackSessionService {
         let song = try songs.readSongSync(entry.songID)
         let settings = try preferences.playbackPreferencesSync()
         let excludedRecordings = try exclusions.recordingExclusionsSync(for: song)
-        let durable = try preferences.durablePositionSync()
-        let position = durable.occurrenceID == occurrenceID ? durable.seconds : 0
         var scopes = ["script-history"]
         var accounts: [MusicAccountPlatform: MusicAccountSnapshot] = [:]
         for source in song.sources {
@@ -169,13 +161,13 @@ public actor MusicPlaybackSessionService {
             } else {
                 selection = .init(installationId: id.provider, generation: 0, siteId: id.platform, sourceKey: id.sourceKey, quality: id.requestedQuality)
             }
-            return RestoredPlaybackInfo(occurrenceID: occurrenceID, songID: song.songID, selection: selection, delivery: cached.delivery, position: position)
+            return RestoredPlaybackInfo(occurrenceID: occurrenceID, songID: song.songID, selection: selection, delivery: cached.delivery)
         }
         for source in song.sources {
             guard let platform = MusicAccountPlatform(rawValue: source.platform), settings.officialSources.contains(platform), !excludedRecordings.contains(source.sourceKey) else { continue }
             if let measured = try await officialAudio.latestMeasured(for: source),
                try !exclusions.isSourceExcludedSync(songID: song.songID, provider: measured.selection.installationId, platform: measured.selection.siteId) {
-                return RestoredPlaybackInfo(occurrenceID: occurrenceID, songID: song.songID, selection: measured.selection, delivery: measured.delivery, position: position)
+                return RestoredPlaybackInfo(occurrenceID: occurrenceID, songID: song.songID, selection: measured.selection, delivery: measured.delivery)
             }
         }
         return nil
@@ -215,11 +207,9 @@ public actor MusicPlaybackSessionService {
             let latest = try await current(occurrenceID).0
             guard latest.revision == state.revision, try preferences.playbackPreferencesSync().sourcePolicyMatches(settings) else { throw MusicServiceError.staleRevision }
             try authorization.check()
-            let position = try preferences.durablePositionSync()
             let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
                 url: audio.url, headers: audio.headers, title: song.title,
-                startPosition: coldResumePosition(position.seconds, occurrenceMatches: position.occurrenceID == occurrenceID,
-                    duration: song.baselineDuration ?? song.durationSeconds), requestedQuality: selection.quality,
+                    requestedQuality: selection.quality,
                 resolvedSelection: selection, expiresAt: audio.expiresAt.map { $0.timeIntervalSince1970 * 1000 },
                 delivery: audio.delivery, playbackAuthorization: authorization, byteSource: sink)
             let value = candidate
@@ -262,11 +252,8 @@ public actor MusicPlaybackSessionService {
                     let latest = try await current(occurrenceID).0
                     guard latest.revision == state.revision, try preferences.playbackPreferencesSync().sourcePolicyMatches(settings) else { throw MusicServiceError.staleRevision }
                     let id = UUID().uuidString.lowercased()
-                    let position = try preferences.durablePositionSync()
                     let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
                         url: pending.url, headers: pending.headers, title: song.title,
-                        startPosition: coldResumePosition(position.seconds, occurrenceMatches: position.occurrenceID == occurrenceID,
-                            duration: pending.delivery?.duration ?? song.baselineDuration ?? song.durationSeconds),
                         requestedQuality: quality, resolvedSelection: pending.identity.selection,
                         expiresAt: pending.expiresAt.map { $0.timeIntervalSince1970 * 1000 },
                         delivery: pending.delivery, playbackAuthorization: pending.playbackAuthorization,
@@ -287,11 +274,8 @@ public actor MusicPlaybackSessionService {
                 let latest = try await current(occurrenceID).0
                 guard latest.revision == state.revision, try preferences.playbackPreferencesSync().sourcePolicyMatches(settings) else { throw MusicServiceError.staleRevision }
                 let id = UUID().uuidString.lowercased()
-                let position = try preferences.durablePositionSync()
                 let candidate = MusicPlaybackCandidate(attemptId: id, occurrenceId: occurrenceID, resourceId: "music:" + id,
                     url: hit.fileURL, title: song.title,
-                    startPosition: coldResumePosition(position.seconds, occurrenceMatches: position.occurrenceID == occurrenceID,
-                        duration: hit.duration),
                     requestedQuality: quality, resolvedSelection: hit.identity.selection,
                     expiresAt: hit.expiresAt.timeIntervalSince1970 * 1000, fileAuthorization: authorization,
                     delivery: .init(quality: hit.measuredQuality, evidence: .decodedFile, duration: hit.duration))
@@ -345,7 +329,6 @@ public actor MusicPlaybackSessionService {
             try value.authorization.check()
             if let old = attempt {
                 retiredAttempts[old.id] = old
-                if !old.ended { try preferences.saveDurablePositionSync(occurrenceID: old.occurrenceID, seconds: old.position) }
             }
             if let active { release(active) }
             active = value
@@ -358,10 +341,6 @@ public actor MusicPlaybackSessionService {
               fact.resourceId == "music:" + attempt.id else { throw MusicServiceError.staleResult }
         if self.attempt?.id != fact.attemptId {
             guard fact.kind == .ended || fact.kind == .stopped else { return false }
-            let state = try await queue.state()
-            if fact.kind == .ended, state.currentID == fact.occurrenceId, self.attempt?.occurrenceID != fact.occurrenceId {
-                try preferences.saveDurablePositionSync(occurrenceID: fact.occurrenceId, seconds: 0)
-            }
             attempt.position = 0
             attempt.ended = true
             attempt.terminal = fact.kind == .stopped
@@ -400,10 +379,6 @@ public actor MusicPlaybackSessionService {
             } catch { DebugRuntime.logError(.musicPlayback, sub: "session", event: "recordDuration.failed", error: error) }
         }
         guard self.attempt?.id == attempt.id else { throw MusicServiceError.targetChanged }
-        // No database operation is reachable from the progress-only path.
-        if [.paused, .stopped, .ended, .seek].contains(fact.kind), state.currentID == fact.occurrenceId {
-            try preferences.saveDurablePositionSync(occurrenceID: attempt.occurrenceID, seconds: attempt.position)
-        }
         if fact.kind == .failed {
             let state = try await queue.state()
             _ = try await queue.markFailed(fact.occurrenceId, expectedRevision: state.revision)
@@ -420,20 +395,18 @@ public actor MusicPlaybackSessionService {
         guard !closed else { return }
         try await recommendations.recordPlaybackFailure(occurrenceID: occurrenceID)
     }
-    public func recoverPlayback(attemptID: String, position: Double) async throws -> MusicPlaybackCandidate {
+    public func recoverPlayback(attemptID: String) async throws -> MusicPlaybackCandidate {
         guard let current = attempt, current.id == attemptID, let active,
               current.selection.installationId.hasPrefix("official:"),
               let source = active.song.sources.first(where: { $0.sourceKey == current.selection.sourceKey }) else { throw MusicServiceError.sourceUnavailable }
         let audio = try await officialAudio.resolve(source, selection: current.selection, rejecting: current.candidate.url)
         guard attempt?.id == attemptID else { throw MusicServiceError.staleResult }
-        try preferences.saveDurablePositionSync(occurrenceID: current.occurrenceID, seconds: position)
         return try await prepareSource(occurrenceID: current.occurrenceID, selection: current.selection, audio: audio)
     }
     public func cancel(attemptID: String? = nil) throws {
         if let attemptID { discardSource(attemptID: attemptID) }
         else { for id in Array(prepared.keys) { discardSource(attemptID: id) } }
         if attemptID == nil || attempt?.id == attemptID {
-            if let attempt { try preferences.saveDurablePositionSync(occurrenceID: attempt.occurrenceID, seconds: attempt.position) }
             if let active { release(active) }
             active = nil
             attempt = nil

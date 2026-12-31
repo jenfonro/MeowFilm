@@ -51,7 +51,7 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
     public string HomeStatusText => HomeState switch
     {
         NovelDiscoveryState.Failed => DiscoveryError.Length > 0 ? DiscoveryError : "发现加载失败",
-        NovelDiscoveryState.Cancelled => "加载已取消",
+        NovelDiscoveryState.Cancelled => "",
         NovelDiscoveryState.Unavailable => ExploreSource is null ? "无可用发现书源" : "书源不可用",
         NovelDiscoveryState.Empty => "暂无可用分类",
         _ => ""

@@ -270,6 +270,8 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
     static let reuseIdentifier = "MusicSearchSectionHeaderCell"
     private let titleLabel = UILabel()
     private let play = CircularPlayButton(diameter: 30, iconSize: 13)
+    private let append = UIButton(type: .system)
+    private var addSongs: (() -> Void)?
     private var action: (() -> Void)?
     private var title = ""
     private var showsPlay = false
@@ -286,15 +288,21 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
         titleLabel.accessibilityIdentifier = "music.search.results.section.title"
         play.accessibilityLabel = "播放全部"
         play.accessibilityIdentifier = "music.search.results.section.play"
+        append.setImage(UIImage(systemName: "text.badge.plus"), for: .normal)
+        append.accessibilityLabel = "添加到播放列表"
+        append.accessibilityIdentifier = "music.search.results.section.append"
+        append.addAction(UIAction { [weak self] _ in self?.addSongs?() }, for: .touchUpInside)
+        contentView.addSubview(append)
         play.addAction(UIAction { [weak self] _ in self?.action?() }, for: .touchUpInside)
         contentView.addSubview(titleLabel); contentView.addSubview(play)
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(title: String, showsPlay: Bool, isPlaying: Bool = false, theme: PageTheme, action: @escaping () -> Void) {
+    func configure(title: String, showsPlay: Bool, isPlaying: Bool = false, theme: PageTheme, add: @escaping () -> Void, action: @escaping () -> Void) {
         self.title = title
         self.showsPlay = showsPlay
+        self.addSongs = add
         setPlaying(isPlaying)
         self.action = action
         applyTheme(theme)
@@ -308,12 +316,15 @@ final class MusicSearchSectionHeaderCell: UITableViewCell, PageThemeable {
         self.theme = theme
         titleLabel.text = title
         titleLabel.textColor = UIColor(theme.ink)
+        append.tintColor = UIColor(theme.accent)
+        append.isHidden = !showsPlay
         play.isHidden = !showsPlay
         play.configure(playing: isPlaying, accessibilityLabel: isPlaying ? "暂停" : "播放", theme: theme)
         setNeedsLayout()
     }
     override func layoutSubviews() {
         super.layoutSubviews()
+        append.frame = CGRect(x: bounds.width - 50, y: (bounds.height - 44) / 2, width: 44, height: 44)
         let size: CGFloat = play.isHidden ? 0 : 30
         let gap: CGFloat = play.isHidden ? 0 : 10
         let width = min(max(0, bounds.width - 32 - size - gap), ceil(titleLabel.intrinsicContentSize.width))

@@ -1,10 +1,16 @@
 import Foundation
 import CoreGraphics
+import CoreImage
 import MeowContracts
 import MeowPlayback
 import MeowAetherKernel
 
-extension AetherVideoSession: PlaybackVideoOutput {}
+extension AetherVideoSession: PlaybackVideoOutput {
+    public func copyCurrentVideoFrame() -> CIImage? {
+        guard let buffer = displayedPixelBuffer() else { return nil }
+        return CIImage(cvPixelBuffer: buffer)
+    }
+}
 
 @MainActor
 final class AetherPlaybackVideoDecoderAdapter: PlaybackVideoDecoding {

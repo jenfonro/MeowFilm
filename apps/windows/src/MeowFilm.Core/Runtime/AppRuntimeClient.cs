@@ -5,8 +5,8 @@ using MeowFilm.Core.Debug;
 namespace MeowFilm.Core.Runtime;
 
 /// <summary>The App's one script runtime connection. The App starts it once after composing
-/// its owners; starting the host executes no script. Explicit recovery replaces only a failed
-/// transport and never replays a business operation.</summary>
+/// its owners; starting the host executes no script. Recovery replaces only a failed transport. Only
+/// identified idempotent reads may be replayed after a physical disconnect.</summary>
 public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRuntimeRecovery, IRuntimeLifetime, IRuntimeConnectionSource, IRuntimeSettingsNotifications, IDebugRuntimeHost, IAsyncDisposable
 {
     private sealed class SessionLease
@@ -19,6 +19,7 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
         internal bool StartupCleanupFailed;
         internal SessionLease() { Token = Cancellation.Token; }
     }
+    public event Action? RecoveryFailed;
     private readonly Func<CancellationToken, Task<IRuntimeSession>> factory;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object gate = new();
@@ -91,7 +92,7 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
         catch (BridgeException) { throw; } catch (OperationCanceledException) { throw; } catch { throw DebugApiException.RuntimeUnavailable("Node runtime is not connected."); }
     }
     public Task<RuntimeConnection> CaptureConnectionAsync(CancellationToken cancellationToken = default) =>
-        ExecuteAsync((session, token) => session.CaptureConnectionAsync(token), cancellationToken);
+        ExecuteAsync((session, token) => session.CaptureConnectionAsync(token), cancellationToken, true);
     public async IAsyncEnumerable<JsonElement> EventsAsync(string module, Guid sessionId, long after = 0,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
@@ -170,14 +171,14 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
         if (!RuntimeHttpProtocol.ValidMethod(method)) throw new BridgeException("INVALID_MESSAGE");
         // Rule consumers own cancellation and must drain their accepted exchange
         // before retiring a book, browser interaction or native module.
-        return ExecuteAsync((session, token) => session.CallAsync(method, parameters, token), cancellationToken);
+        return ExecuteAsync((session, token) => session.CallAsync(method, parameters, token), cancellationToken, Replayable(method));
     }
     public Task<JsonElement> CallAsync(string method, object? parameters, TimeSpan timeout,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!RuntimeHttpProtocol.ValidMethod(method)) throw new BridgeException("INVALID_MESSAGE");
-        return ExecuteAsync((session, token) => session.CallAsync(method, parameters, timeout, token), cancellationToken);
+        return ExecuteAsync((session, token) => session.CallAsync(method, parameters, timeout, token), cancellationToken, Replayable(method));
     }
     public Task<JsonElement> UploadSourceAsync(string module, string installationId, long sourceRevision,
         ReadOnlyMemory<byte> source, string? basename = null, CancellationToken cancellationToken = default)
@@ -191,31 +192,75 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
         cancellationToken.ThrowIfCancellationRequested();
         if (!RuntimeHttpProtocol.ValidImageReference(reference)) throw new BridgeException("INVALID_REQUEST");
         return ExecuteAsync((session, token) => session.ReadImageAsync(reference, token),
-            cancellationToken);
+            cancellationToken, true);
     }
+    public Task<JsonElement> CallReadAsync(string method, object parameters, CancellationToken token,
+        TimeSpan? timeout = null, CancellationToken admission = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!RuntimeHttpProtocol.ValidMethod(method)) throw new BridgeException("INVALID_MESSAGE");
+        return ExecuteAsync((session, request) =>
+        {
+            admission.ThrowIfCancellationRequested();
+            return timeout is { } deadline ? session.CallAsync(method, parameters, deadline, request)
+                : session.CallAsync(method, parameters, request);
+        }, token, replay: true);
+    }
+
+    private static bool Replayable(string method) => method is
+        "film.play.danmaku" or "film.rules.preview" or "film.rules.group.preview" or "film.library.get" or "film.history.get" or "film.session.snapshot" or "film.search.snapshot" or
+        "film.data.metadata.entry" or "pan.settings.get" or "source.runtime.rules.process" or
+        "source.runtime.library.get" or "cat.script.sources.list" or "music.script.sources.list";
+
     private async Task<T> ExecuteAsync<T>(Func<IRuntimeSession, CancellationToken, Task<T>> invoke,
-        CancellationToken cancellationToken)
+        CancellationToken caller, bool replay = false)
     {
         SessionLease lease;
-        lock (gate)
+        while (true)
         {
-            if (closed || recoveryFailed || recovery is { IsCompleted: false } || current is null)
-                throw new BridgeException("CLOSED");
-            lease = current;
+            Task pending;
+            lock (gate)
+            {
+                if (closed || current is null) throw new BridgeException("CLOSED");
+                if (recovery is not { IsCompleted: false })
+                {
+                    if (recoveryFailed) throw new BridgeException("CLOSED");
+                    lease = current;
+                    break;
+                }
+                pending = recovery;
+            }
+            await pending.WaitAsync(caller).ConfigureAwait(false);
         }
-        CancellationTokenSource request;
-        lock (gate)
+        var session = await lease.Start.Task.WaitAsync(caller).ConfigureAwait(false);
+        try
         {
-            if (closed || !ReferenceEquals(current, lease)) throw new BridgeException("CLOSED");
-            request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lease.Token);
-        }
-        using (request)
-        {
-            var session = await lease.Start.Task.ConfigureAwait(false);
+            using var request = CancellationTokenSource.CreateLinkedTokenSource(caller, lease.Token);
             request.Token.ThrowIfCancellationRequested();
             return await invoke(session, request.Token).ConfigureAwait(false);
         }
+        catch (Exception e) when (replay && !caller.IsCancellationRequested && !lifetime.IsCancellationRequested &&
+            (e is BridgeException or OperationCanceledException or ObjectDisposedException) && !session.IsConnected)
+        {
+            await RecoverDisconnectedAsync(lease).WaitAsync(caller).ConfigureAwait(false);
+            return await ExecuteAsync(invoke, caller).ConfigureAwait(false);
+        }
     }
+
+    private async Task RecoverDisconnectedAsync(SessionLease lease)
+    {
+        await Task.Yield();
+        await lease.Start.Task.ConfigureAwait(false);
+        Task? pending;
+        lock (gate)
+        {
+            if (closed || !ReferenceEquals(current, lease) || recoveryFailed) return;
+            pending = recovery is { IsCompleted: false } ? recovery : null;
+        }
+        if (pending is not null) await pending.ConfigureAwait(false);
+        else if (CanRetry) await RetryAsync().ConfigureAwait(false);
+    }
+
     private SessionLease NewSessionLease()
     {
         var lease = new SessionLease(); Observe(lease.Start.Task); return lease;
@@ -230,7 +275,11 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
             session = await task.ConfigureAwait(false) ?? throw new BridgeException("INTERNAL");
             var connection = await session.CaptureConnectionAsync(lease.Token).ConfigureAwait(false);
             onRuntimeEndpointChanged?.Invoke(session.BaseUrl, session.ProcessId);
-            lease.Disconnected = connection.Revoked.Register(() => onRuntimeEndpointChanged?.Invoke(null, null));
+            lease.Disconnected = connection.Revoked.Register(() =>
+            {
+                onRuntimeEndpointChanged?.Invoke(null, null);
+                Observe(RecoverDisconnectedAsync(lease));
+            });
             lease.Start.TrySetResult(session);
         }
         catch (Exception error)
@@ -295,6 +344,7 @@ public sealed class AppRuntimeClient : IRuntimeClient, IRuntimeImageClient, IRun
         catch (Exception error)
         {
             lock (gate) recoveryFailed = true;
+            if (!lifetime.IsCancellationRequested) RecoveryFailed?.Invoke();
             completion.TrySetException(new BridgeException(error is BridgeException known ? known.Code :
                 lifetime.IsCancellationRequested ? "CLOSED" : "INTERNAL"));
         }

@@ -81,6 +81,7 @@ private final class SilentNovelWebJob: NSObject, WKNavigationDelegate, WKUIDeleg
     private var statusCode = 200
     private var responseHeaders = RuntimeObject()
     private var finished = false
+    private var deadline: Task<Void, Never>?
     private var stableTask: Task<Void, Never>?
     private var challengeTask: Task<Void, Never>?
     private var completionWaiters: [CheckedContinuation<Void, Never>] = []
@@ -96,6 +97,10 @@ private final class SilentNovelWebJob: NSObject, WKNavigationDelegate, WKUIDeleg
 
     func start() {
         guard let host, host.viewIfLoaded?.window != nil else { finish(.failure(CancellationError())); return }
+        deadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            self?.finish(.failure(RuntimeHTTPError.timeout))
+        }
         let request = input.request, args = request["arguments"].array ?? []
         func arg(_ index: Int) -> RuntimeValue { args.indices.contains(index) ? args[index] : .null }
         let mode = input.mode.lowercased()
@@ -239,6 +244,7 @@ private final class SilentNovelWebJob: NSObject, WKNavigationDelegate, WKUIDeleg
     func cancel() { finish(.failure(CancellationError())) }
     private func finish(_ result: Result<RuntimeValue, Error>) {
         guard !finished else { return }; finished = true; finalResult = result
+        deadline?.cancel(); deadline = nil
         stableTask?.cancel(); challengeTask?.cancel()
         webView?.stopLoading(); webView?.navigationDelegate = nil; webView?.uiDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "novelResource")

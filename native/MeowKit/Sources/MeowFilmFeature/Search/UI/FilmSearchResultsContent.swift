@@ -139,11 +139,12 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
             let next = try service.session(for: query, reusing: session)
             guard session !== next || observation == nil else { return }
             let changed = session !== next
-            let queryChanged = session.map { !$0.snapshot.query.utf8.elementsEqual(next.snapshot.query.utf8) } ?? true
+            let queryChanged = session.map { $0.snapshot.queryKey != next.snapshot.queryKey } ?? true
             observation?.cancel()
             errorObservation?.cancel()
+            if changed { session?.detach(self) }
             session = next
-            next.setPresentationVisible(presentationVisible)
+            next.setPresentationVisible(presentationVisible, owner: self)
             if changed {
                 if queryChanged { offsets.removeAll() }
                 ancestorPage?.clearErrorSource("film.search.session")
@@ -173,12 +174,12 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     public func cancel() {
         paginationHeld = true
-        session?.cancel()
+        session?.setPresentationVisible(false, owner: self)
     }
     public func close() {
         if let session {
             self.session = nil
-            service.release(session)
+            session.detach(self)
         }
         observation?.cancel(); observation = nil
         errorObservation?.cancel(); errorObservation = nil
@@ -201,7 +202,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        session?.setPresentationVisible(presentationVisible)
+        session?.setPresentationVisible(presentationVisible, owner: self)
         render()
         resumeVisibleArtworks()
     }
@@ -214,7 +215,8 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
 
     public func setPresentationVisible(_ visible: Bool) {
         presentationVisible = visible
-        session?.setPresentationVisible(visible)
+        session?.setPresentationVisible(visible, owner: self)
+        if visible, isViewLoaded { resumeVisibleArtworks() }
     }
 
     private func render(restoringOffset: CGPoint? = nil) {
@@ -235,6 +237,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
                 dataSource.apply(update.snapshot, animatingDifferences: hasAppliedInitialSnapshot && !visible.isEmpty) { [weak self, weak session] in
                     guard let self, let session, self.session === session, self.raw == mode else { return }
                     self.restoreOffset(restoringOffset)
+                    self.resumeVisibleArtworks()
                 }
             }
             hasAppliedInitialSnapshot = !visible.isEmpty
@@ -264,8 +267,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         }
         let visible = raw ? state.rawCards : state.cards
         if state.loading { paginationHeld = true }
-        let cancelled = state.siteState == .cancelled || state.metadataState == .cancelled
-        empty.text = state.failed || session?.error != nil ? (session?.error?.localizedDescription ?? "搜索失败") : cancelled ? "已取消" : state.noSources ? "尚未启用可搜索来源" : "没有找到匹配影视"
+        empty.text = state.failed || session?.displayError != nil ? (session?.displayError?.localizedDescription ?? "搜索失败") : state.noSources ? "尚未启用可搜索来源" : "没有找到匹配影视"
         let loadingMore = !visible.isEmpty && state.loading
         if footerLoading != loadingMore {
             footerLoading = loadingMore
@@ -284,8 +286,8 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
             emptyIndicator.stopAnimating()
             collection.backgroundView = nil
         }
-        if state.failed || session?.error != nil {
-            let message = session?.error?.localizedDescription ?? "影视搜索失败"
+        if state.failed || session?.displayError != nil {
+            let message = session?.displayError?.localizedDescription ?? "影视搜索失败"
             ancestorPage?.syncErrorSource(
                 "film.search.session",
                 message: message,
@@ -353,7 +355,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     }
     public func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
                                forItemAt indexPath: IndexPath) {
-        (cell as? PosterCatalogCell)?.resumePendingLoad()
+        if presentationVisible { (cell as? PosterCatalogCell)?.resumePendingLoad() }
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -371,6 +373,7 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) { cell.resetPressFeedback() }
     }
     private func resumeVisibleArtworks() {
+        guard presentationVisible else { return }
         for cell in collection.visibleCells.compactMap({ $0 as? PosterCatalogCell }) { cell.resumePendingLoad() }
     }
 }

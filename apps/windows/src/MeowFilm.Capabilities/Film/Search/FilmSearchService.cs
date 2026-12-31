@@ -67,30 +67,45 @@ public sealed class FilmSearchService : IAsyncDisposable
         dispatcher.VerifyAccess();
         if (Current is not { } session) return Task.CompletedTask;
         session.Resuming = false; session.Commanding = false;
-        session.Fail(new FilmPlaybackException("CLOSED"));
+        if (session.Connection is null) return Task.CompletedTask;
         session.Observation?.Cancel();
         return DrainAsync();
 
         async Task DrainAsync()
         {
+            var revoked = session.Connection;
             await session.Work;
             await session.Observing;
-            session.ResetBinding();
+            if (ReferenceEquals(revoked, session.Connection)) session.ResetBinding();
         }
     }
 
-    private async Task RebindAsync(FilmSearchSession session, Task prior)
+    internal void ResumeRuntime()
+    {
+        if (Current is { Stopped: false, Retired: false, Connection: null } session && session.Work.IsCompleted)
+            session.Work = RebindAsync(session, session.Work);
+    }
+
+    private async Task RebindAsync(FilmSearchSession session, Task prior, Exception? stale = null)
     {
         await Task.Yield();
         await prior;
-        if (closed || stopping || session.Retired || session.Stopped) return;
+        if (session.Retired || closed || stopping) return;
         try
         {
             session.Observation?.Cancel();
             await session.Observing;
-            if (closed || stopping || session.Retired || session.Stopped) return;
-            session.ResetBinding(reopen: true);
-            await OpenAsync(session);
+            if (session.Retired || closed || stopping) return;
+            var connection = session.Connection;
+            if (session.Id.Length > 0 && connection is not null && (stale is null || FilmPlaybackError.Code(stale) != "SESSION_NOT_FOUND"))
+                await ReleaseAttachmentAsync(session.Client!, connection, session.Id, session.AttachmentId);
+            bool reopen = CanPublish(session) && connection?.Revoked.IsCancellationRequested != true;
+            session.ResetBinding(reopen);
+            if (reopen) await OpenAsync(session);
+        }
+        catch (Exception error)
+        {
+            if (CanPublish(session)) session.Fail(error);
         }
         finally
         {
@@ -110,20 +125,40 @@ public sealed class FilmSearchService : IAsyncDisposable
             var connection = session.Connection = await capture(session.Execution.Token);
             if (!CanPublish(session)) return;
             connection.Revoked.ThrowIfCancellationRequested();
-            session.Client = new(connection.Client);
-            var snapshot = await session.Client.CallAsync("search.open",
+            var client = session.Client = new FilmPlaybackSession.Transport(connection.Client);
+            var snapshot = await client.CallAsync("search.open",
                 new { query = session.Query }, connection.Revoked);
-            await ApplySnapshotAsync(session, snapshot, opening: true);
-            if (CanPublish(session)) Observe(session);
+            string id = FilmJson.RequiredText(snapshot, "sessionId");
+            string attachment = FilmJson.RequiredText(snapshot, "attachmentId");
+            bool adopted = false;
+            try
+            {
+                if (!CanPublish(session)) return;
+                var previous = session.Display;
+                var prepared = await Task.Run(() => new FilmSearchPreparedSnapshot(session, snapshot, previous));
+                connection.Revoked.ThrowIfCancellationRequested();
+                if (!CanPublish(session)) return;
+                if (prepared.Invalidated) throw new FilmPlaybackException("STALE_SESSION");
+                adopted = session.Apply(prepared, attachmentId: attachment);
+            }
+            finally
+            {
+                if (!adopted) await ReleaseAttachmentAsync(client, connection, id, attachment);
+            }
+            if (adopted && CanPublish(session))
+            {
+                session.Notify();
+                if (CanPublish(session)) Observe(session);
+            }
         }
         catch (Exception error)
         {
             if (!session.Retired && !closed && !stopping && !session.Stopped && IsStaleSession(error))
             {
-                if (session.TryBeginStaleReopen()) session.Work = RebindAsync(session, Task.CompletedTask);
-                // A stale reopen is bounded; keep the existing display without surfacing stale as a user error.
+                if (session.TryBeginStaleReopen()) await RebindAsync(session, Task.CompletedTask, error);
+                else session.CancelUnopened();
             }
-            else if (!session.Retired && !closed && !IsStaleSession(error)) session.Fail(error);
+            else if (CanPublish(session) && session.Connection?.Revoked.IsCancellationRequested != true && !IsStaleSession(error)) session.Fail(error);
         }
     }
 
@@ -181,17 +216,14 @@ public sealed class FilmSearchService : IAsyncDisposable
             session.Connection!.Revoked.ThrowIfCancellationRequested();
             var snapshot = await session.Client!.CallAsync("search.snapshot", new { sessionId = session.Id }, session.Connection.Revoked);
             if (!CanResume()) return;
-            if (FilmJson.Bool(snapshot, "invalidated"))
-            {
-                session.ResetBinding(reopen: true);
-                await OpenAsync(session);
-                return;
-            }
+            var identity = FilmSearchPreparedSnapshot.ReadIdentity(snapshot);
+            session.CheckIdentity(identity.Id, identity.QueryKey);
+            if (FilmJson.Bool(snapshot, "invalidated")) throw new FilmPlaybackException("STALE_SESSION");
             await session.Control.WaitAsync();
             try
             {
                 if (!CanResume()) return;
-                snapshot = await session.Client.CallAsync("search.command", new { sessionId = session.Id, action = "resume" }, session.Connection.Revoked);
+                snapshot = await session.Client.CallAsync("search.command", new { sessionId = session.Id, attachmentId = session.AttachmentId, action = "resume" }, session.Connection.Revoked);
                 if (!CanResume()) return;
                 session.Stopped = false;
                 await ApplySnapshotAsync(session, snapshot, refresh: true);
@@ -204,10 +236,9 @@ public sealed class FilmSearchService : IAsyncDisposable
         {
             if (CanResume() && IsStaleSession(error) && session.TryBeginStaleReopen())
             {
-                session.ResetBinding(reopen: true);
-                await OpenAsync(session);
+                await RebindAsync(session, Task.CompletedTask, error);
             }
-            else if (CanResume() && !IsStaleSession(error)) session.Fail(error);
+            else if (CanResume() && session.Connection?.Revoked.IsCancellationRequested != true && !IsStaleSession(error)) session.Fail(error);
         }
         finally
         {
@@ -223,28 +254,36 @@ public sealed class FilmSearchService : IAsyncDisposable
         try
         {
             if (action != "stop" && !CanPublish(session)) return;
-            var snapshot = await session.Client!.CallAsync("search.command", new { sessionId = session.Id, action },
+            var snapshot = await session.Client!.CallAsync("search.command", new { sessionId = session.Id, attachmentId = session.AttachmentId, action },
                 session.Connection!.Revoked);
             if (action == "stop")
             {
                 var prepared = await Task.Run(() => new FilmSearchPreparedSnapshot(session, snapshot, null, readDisplay: false));
+                if (prepared.Invalidated) throw new FilmPlaybackException("STALE_SESSION");
                 if (!session.Retired && !closed) session.ApplyStopped(prepared);
             }
             else await ApplySnapshotAsync(session, snapshot);
         }
         catch (Exception error)
         {
-            if (!session.Retired && !closed && !stopping && !session.Stopped && action != "stop" && IsStaleSession(error) && session.TryBeginStaleReopen())
+            if (IsStaleSession(error) && action == "stop")
             {
                 session.Observation?.Cancel();
                 await session.Observing;
-                if (!session.Retired && !closed && !stopping && !session.Stopped)
+                try
                 {
-                    session.ResetBinding(reopen: true);
-                    await OpenAsync(session);
+                    if (FilmPlaybackError.Code(error) != "SESSION_NOT_FOUND")
+                        await ReleaseAttachmentAsync(session.Client!, session.Connection!, session.Id, session.AttachmentId);
+                    session.ResetBinding();
+                }
+                catch (Exception releaseError)
+                {
+                    DebugLog.Warn(DebugCategories.Search, "film.search", "release.failed", error: releaseError);
                 }
             }
-            else if (!session.Retired && !closed && !IsStaleSession(error)) session.Fail(error);
+            else if (CanPublish(session) && IsStaleSession(error) && session.TryBeginStaleReopen())
+                await RebindAsync(session, Task.CompletedTask, error);
+            else if (CanPublish(session) && session.Connection?.Revoked.IsCancellationRequested != true && !IsStaleSession(error)) session.Fail(error);
         }
         finally
         {
@@ -254,8 +293,8 @@ public sealed class FilmSearchService : IAsyncDisposable
     }
 
     private static bool IsStaleSession(Exception error) =>
-        (error as FilmPlaybackException)?.Code is "STALE_SESSION" or "NOT_FOUND" ||
-        (error as BridgeException)?.Code is "STALE_SESSION" or "NOT_FOUND";
+        (error as FilmPlaybackException)?.Code is "STALE_SESSION" or "SESSION_NOT_FOUND" ||
+        (error as BridgeException)?.Code is "STALE_SESSION" or "SESSION_NOT_FOUND";
 
     private void Observe(FilmSearchSession session)
     {
@@ -301,12 +340,12 @@ public sealed class FilmSearchService : IAsyncDisposable
 
     private void ObservationFailed(FilmSearchSession session, Exception error)
     {
-        if (session.Retired || session.Stopped || closed || stopping) return;
+        if (session.Retired || session.Stopped || closed || stopping || session.Connection?.Revoked.IsCancellationRequested == true) return;
         bool requestStop = !ReferenceEquals(session.Work, session.Stopping);
         session.Resuming = false; session.Commanding = false;
         if (IsStaleSession(error))
         {
-            if (requestStop && session.TryBeginStaleReopen()) session.Work = RebindAsync(session, session.Work);
+            if (requestStop && session.TryBeginStaleReopen()) session.Work = RebindAsync(session, session.Work, error);
             return;
         }
         session.Fail(error);
@@ -316,23 +355,18 @@ public sealed class FilmSearchService : IAsyncDisposable
     private bool CanPublish(FilmSearchSession session) => !session.Retired && !session.Stopped && !closed && !stopping;
 
     private async Task ApplySnapshotAsync(FilmSearchSession session, JsonElement snapshot,
-        bool refresh = false, bool opening = false)
+        bool refresh = false)
     {
         dispatcher.VerifyAccess();
-        if (opening)
-        {
-            var identity = await Task.Run(() => FilmSearchPreparedSnapshot.ReadIdentity(snapshot));
-            session.Bind(identity.Id, identity.Query);
-            if (!CanPublish(session)) return;
-        }
         bool readDisplay = CanPublish(session);
         var previous = session.Display;
         while (true)
         {
             var prepared = await Task.Run(() => new FilmSearchPreparedSnapshot(session, snapshot, previous, readDisplay));
             dispatcher.VerifyAccess();
-            if (!session.Retired && !closed && prepared.Invalidated) { Invalidate(session); return; }
             if (session.Retired || closed || stopping) return;
+            session.CheckIdentity(prepared.Id, prepared.QueryKey);
+            if (prepared.Invalidated) throw new FilmPlaybackException("STALE_SESSION");
             session.Connection!.Revoked.ThrowIfCancellationRequested();
             if (readDisplay && !session.Stopped && CanPublish(session) &&
                 (prepared.Sequence > session.Sequence || refresh && prepared.Sequence == session.Sequence))
@@ -342,7 +376,7 @@ public sealed class FilmSearchService : IAsyncDisposable
                     previous = session.Display;
                     continue;
                 }
-                session.Apply(prepared, refresh, opening);
+                session.Apply(prepared, refresh);
             }
             return;
         }
@@ -376,6 +410,14 @@ public sealed class FilmSearchService : IAsyncDisposable
 
     private Task ReleaseAsync(FilmSearchSession session) => session.Releasing ??= ReleaseCoreAsync(session);
 
+    private static async Task ReleaseAttachmentAsync(FilmPlaybackSession.Transport client, RuntimeConnection connection,
+        string sessionId, string attachmentId)
+    {
+        if (connection.Revoked.IsCancellationRequested) return;
+        try { await client.CallAsync("search.release", new { sessionId, attachmentId }, connection.Revoked); }
+        catch (Exception error) when (connection.Revoked.IsCancellationRequested || IsStaleSession(error)) { }
+    }
+
     private async Task ReleaseCoreAsync(FilmSearchSession session)
     {
         await session.Work;
@@ -383,8 +425,8 @@ public sealed class FilmSearchService : IAsyncDisposable
         await session.Observing;
         try
         {
-            if (session.Id.Length > 0 && session.Connection?.Revoked.IsCancellationRequested == false)
-                await session.Client!.CallAsync("search.release", new { sessionId = session.Id }, session.Connection.Revoked);
+            if (session.Id.Length > 0 && session.Connection is { } connection)
+                await ReleaseAttachmentAsync(session.Client!, connection, session.Id, session.AttachmentId);
         }
         catch (Exception error) { if (!IsStaleSession(error)) session.Fail(error); }
         finally

@@ -48,7 +48,7 @@ function validateImageURL(value) {
 /** Use the shared buffered transport, including explicit headers on redirects.
  * Cookie-jar consumers request individual hops and select their own cookies. */
 export function createMetadataRequest({ debug, provider = 'metadata' } = {}) {
-  const transport = createTransport({ timeoutMs: 30_000, keepAlive: false, error: metadataFailure, debug, debugCat: 'film-catalog', debugSub: `${provider}.http` });
+  const transport = createTransport({ timeoutMs: 30_000, keepAlive: true, error: metadataFailure, debug, debugCat: 'film-catalog', debugSub: `${provider}.http` });
   return {
     request: (url, { followRedirect, method, headers, signal } = {}) =>
       transport.request({ url, method, headers, signal, follow: followRedirect === false ? 0 : 5 }),

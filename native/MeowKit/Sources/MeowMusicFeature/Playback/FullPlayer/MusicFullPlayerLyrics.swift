@@ -6,6 +6,19 @@ import MeowUI
 
 @MainActor
 extension MusicFullPlayerView {
+    private func displayed(_ line: MusicLyricLine) -> MusicLyricLine {
+        let prefs = presentation.queue.preferences
+        let translated = prefs.showTranslation ? line.translation : ""
+        let phonetic = prefs.showRomanization ? line.romanization : ""
+        if hasTranslation && hasRomanization && !prefs.showMainLyric {
+            return .init(index: line.index, time: line.time, end: line.end,
+                         text: translated.isEmpty ? phonetic : translated,
+                         romanization: translated.isEmpty ? "" : phonetic)
+        }
+        return .init(index: line.index, time: line.time, end: line.end, text: line.text,
+                     translation: translated, romanization: phonetic, words: line.words)
+    }
+
     func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell,
                    forRowAt indexPath: IndexPath) {
         (cell as? MusicLyricCell)?.updateState(
@@ -17,8 +30,8 @@ extension MusicFullPlayerView {
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
         guard let id = lyricDataSource.itemIdentifier(for: indexPath), let line = lyricProjection[id] else { return 0 }
         if let height = lyricHeights[id] { return height }
-        let height = MusicLyricCell.height(for: line, width: tableView.bounds.width,
-            preferences: presentation.appearance.preferences, traits: traitCollection)
+        let height = MusicLyricCell.height(for: displayed(line), width: tableView.bounds.width,
+             traits: traitCollection)
         lyricHeights[id] = height
         return height
     }
@@ -38,10 +51,10 @@ extension MusicFullPlayerView {
     func configure(_ cell: MusicLyricCell, line: MusicLyricLine) {
         let selected = line.id == lyricSelection.selected
         let timed = !lyricSelection.isManual && line.id == activeLine
-        cell.configure(line: line, selected: selected, active: line.id == visualActiveLine, timed: timed,
+        cell.configure(line: displayed(line), selected: selected, active: line.id == visualActiveLine, timed: timed,
                        previewDragging: lyricSelection.isDragging, position: presentation.playback.clock.position,
                        rate: presentation.playback.clock.rate, playing: rendering && lyricExpanded &&
-                       (presentation.playback.phase == .playing) && timed, preferences: presentation.appearance.preferences,
+                       (presentation.playback.phase == .playing) && timed,
                        colors: lyricColors)
         cell.accessibilityCustomActions = [
             UIAccessibilityCustomAction(name: "返回唱片", target: self,
@@ -51,6 +64,9 @@ extension MusicFullPlayerView {
 
     func updateLyrics() {
         let next = presentation.metadata.lyricLines
+        hasTranslation = next.contains { !$0.translation.isEmpty }
+        hasRomanization = next.contains { !$0.romanization.isEmpty }
+        updateLyricTools()
         if next.isEmpty {
             switch presentation.metadata.lyricState {
             case "loading": lyricStatus.text = "加载中"
@@ -72,8 +88,9 @@ extension MusicFullPlayerView {
         cancelLyricAutoReturn()
         applyingLyrics = true
         followedLine = nil
+        let sourceLines = next
         lyricDataSource.applyIfNeeded(update, animatingDifferences: false) { [weak self] in
-            guard let self, self.presentation.metadata.lyricLines == next else { return }
+            guard let self, self.presentation.metadata.lyricLines == sourceLines else { return }
             self.applyingLyrics = false
             self.updateLyricGeometry()
             self.updateLyricClock()
@@ -246,6 +263,7 @@ extension MusicFullPlayerView {
         followedLine = nil
         lyricsPositioned = false
         updateVisibility()
+        updateLyricPreview(force: true)
         updateLyricClock()
         updateRotation()
     }
@@ -261,18 +279,29 @@ extension MusicFullPlayerView {
     }
 
     func updateLyricPreview(force: Bool = false) {
+        guard rendering && !lyricExpanded else {
+            timedPreview.reset()
+            timedPreview.isHidden = true
+            return
+        }
         let activeIndex = presentation.metadata.currentLyricIndex
         var indices: [Int?] = [nil, nil, nil]
         if !lines.isEmpty {
-            let center = lines.count >= 3
-                ? min(lines.count - 2, max(1, activeIndex ?? 1))
-                : min(lines.count - 1, max(0, activeIndex ?? lines.count / 2))
+            let center = activeIndex ?? min(1, lines.count - 1)
             for offset in -1...1 {
                 let lineIndex = center + offset
                 if lines.indices.contains(lineIndex) { indices[offset + 1] = lineIndex }
             }
         }
         let identity = indices.map { $0.map { lines[$0].id } } + [activeIndex]
+        let timed = activeIndex.flatMap { lines.indices.contains($0) && !lines[$0].words.isEmpty ? lines[$0] : nil }
+        defer {
+            if timed != nil {
+                let clock = presentation.playback.clock
+                timedPreview.update(position: clock.position, active: true,
+                    playing: presentation.playback.phase == .playing, rate: clock.rate, forceCalibrate: force)
+            }
+        }
         guard force || identity != previewIdentity else { return }
         previewIdentity = identity
         let baseSize = min(20, max(16, bounds.width * 0.0422))
@@ -293,6 +322,12 @@ extension MusicFullPlayerView {
             label.font = UIFontMetrics(forTextStyle: .body).scaledFont(
                 for: .systemFont(ofSize: isActive ? baseSize + 2 : baseSize, weight: .regular))
         }
+        timedPreview.isHidden = timed == nil
+        lyricPreviewLabels[1].isHidden = timed != nil
+        if let timed {
+            timedPreview.configure(line: timed, color: UIColor(lyricColors.highlight),
+                                   muted: UIColor(lyricColors.unsung), font: lyricPreviewLabels[1].font)
+        } else { timedPreview.reset() }
         lyricPreview.accessibilityValue = indices.compactMap { $0.map { lines[$0].text } }
             .joined(separator: "\n")
         if lyricPreview.accessibilityValue?.isEmpty != false {

@@ -1,4 +1,5 @@
 import Foundation
+import MeowDebug
 
 /// A single-consumer observation. Intermediate snapshots may be coalesced; at most
 /// one completed snapshot waits for the consumer. Reconnect uses a new observation.
@@ -120,7 +121,14 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
         admissionTimer = nil
         let session = session
         lock.unlock()
+        logAdmission("admission_timeout", level: .warn)
         session?.invalidateAndCancel()
+    }
+
+    private func logAdmission(_ event: String, level: DebugLogLevel) {
+        guard DebugRuntime.isEnabled else { return }
+        DebugRuntime.log(.runtimeBridge, sub: "http.events", event: event, level: level,
+                         data: .object(["requestId": .string(expectedRequestID)]))
     }
 
     func cancel(_ error: RuntimeHTTPError = .cancelled) {
@@ -149,27 +157,34 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        completionHandler(acceptResponse(response) ? .allow : .cancel)
+    }
+
+    private func acceptResponse(_ response: URLResponse?) -> Bool {
+        lock.lock()
+        guard !drained, failure == nil else { lock.unlock(); return false }
+        if responseAccepted { lock.unlock(); return true }
         guard let response = response as? HTTPURLResponse,
               response.statusCode == 200,
               response.value(forHTTPHeaderField: "X-Meow-Request-Id") == expectedRequestID,
               response.mimeType?.lowercased() == "text/event-stream",
               response.value(forHTTPHeaderField: "Content-Encoding") == nil ||
                 response.value(forHTTPHeaderField: "Content-Encoding")?.lowercased() == "identity" else {
-            cancel(.invalidResponse); completionHandler(.cancel); return
-        }
-        lock.lock()
-        guard !drained, failure == nil else {
-            lock.unlock(); completionHandler(.cancel); return
+            lock.unlock()
+            cancel(.invalidResponse)
+            return false
         }
         responseAccepted = true
         admissionTimer?.cancel(); admissionTimer = nil
         lock.unlock()
-        completionHandler(.allow)
+        logAdmission("accepted", level: .info)
+        return true
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        lock.lock(); let cancelled = failure != nil; lock.unlock()
-        guard !cancelled else { return }
+        // An initial SSE comment can open an idle stream without yielding a snapshot.
+        let (active, accepted) = lock.withLock { (!drained && failure == nil, responseAccepted) }
+        guard active, accepted || acceptResponse(dataTask.response) else { return }
         do {
             for byte in data {
                 if let snapshot = try parser.feed(byte) {
@@ -199,7 +214,7 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
                     failure = .cancelled
                 } else {
                     failure = .connectionFailed(code)
-                    connectionLost = true
+                    connectionLost = RuntimeHTTPError.connectionFailed(code).disconnected
                 }
             } else {
                 failure = !responseAccepted || (!received && after == nil) || parser.incomplete ? .invalidResponse : .closed

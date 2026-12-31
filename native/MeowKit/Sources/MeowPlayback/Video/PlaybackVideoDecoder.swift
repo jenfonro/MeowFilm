@@ -1,11 +1,13 @@
 #if os(iOS) || os(macOS)
 import Foundation
 import CoreGraphics
+import CoreImage
 import MeowContracts
 @preconcurrency import AVFoundation
 
 @MainActor
 public protocol PlaybackVideoOutput: AnyObject {
+    func copyCurrentVideoFrame() -> CIImage?
     var volume: Float { get set }
     var rate: Float { get }
     var presentationViewObject: AnyObject { get }

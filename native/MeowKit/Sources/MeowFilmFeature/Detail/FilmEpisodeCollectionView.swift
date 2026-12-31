@@ -63,7 +63,6 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     private var viewportWidth: CGFloat = 375
     private var cardWidth: CGFloat = 152
     private var cardHeight: CGFloat = 0
-    var onNearEnd: (@MainActor () -> Void)?
     private var theme: PageTheme
 
     var currentItems: [FilmEpisodeListItem] { projection.items }
@@ -212,9 +211,6 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
                         forItemAt indexPath: IndexPath) {
         (cell as? FilmEpisodeCell)?.resumePendingLoad()
-        if !currentItems.isEmpty && indexPath.item >= max(0, currentItems.count - 2) {
-            onNearEnd?()
-        }
     }
 
 }

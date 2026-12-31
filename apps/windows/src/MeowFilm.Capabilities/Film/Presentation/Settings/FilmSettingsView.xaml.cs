@@ -45,6 +45,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         EnsureSectionMaterialized("rules");
         if (business is not null)
         {
+            DanmakuHost.Content = new FilmPlayerPreferencesView(business.Player);
             playbackSettings = new(business, targetId, dispatcher, "preferences");
             if (BusinessNavigation is not null) BusinessNavigation.Visibility = Visibility.Visible;
         }
@@ -165,6 +166,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     {
         if (!Active) return;
         EnsureSectionMaterialized(section);
+        if (section == "danmaku") return;
         if (section == "pan-routing") { if (panInterception is null && !SourcesBusy && !SourcesFailed) await LoadPanInterceptionAsync(); }
         else if (section == "rules")
         {
@@ -202,7 +204,8 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
         if (MetadataPage is not null) MetadataPage.Visibility = key == "metadata" ? Visibility.Visible : Visibility.Collapsed;
         if (PanPage is not null) PanPage.Visibility = key == "pan" ? Visibility.Visible : Visibility.Collapsed;
         if (PanInterceptionPage is not null) PanInterceptionPage.Visibility = key == "pan-routing" ? Visibility.Visible : Visibility.Collapsed;
-        if (BusinessPage is not null) BusinessPage.Visibility = key is "rules" or "cats" or "videos" or "metadata" or "pan" or "pan-routing"
+        DanmakuPage.Visibility = key == "danmaku" ? Visibility.Visible : Visibility.Collapsed;
+        if (BusinessPage is not null) BusinessPage.Visibility = key is "danmaku" or "rules" or "cats" or "videos" or "metadata" or "pan" or "pan-routing"
             ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -227,6 +230,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
             "pan" => "pan",
             "pan-routing" or "paninterception" => "pan-routing",
             "preferences" or "player" => "preferences",
+            "danmaku" => "danmaku",
             _ => ""
         };
         if (normalized.Length == 0) return false;
@@ -298,6 +302,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     internal object BuildDebugSnapshot() => new
     {
         domain = "film",
+        defaultRate = businessSettings?.Player.DefaultRate, danmaku = businessSettings?.Player.Current,
         section,
         tabs = DescribeDebugTabs(),
         rulesLoaded = RulesLoaded,

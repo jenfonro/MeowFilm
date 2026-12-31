@@ -5,19 +5,20 @@ namespace MeowFilm.Capabilities.Library;
 
 internal static class MusicSettingsStore
 {
-    internal static bool ReadShowTranslation(DatabaseSession db, string scope)
+    internal static LyricTracks ReadTracks(DatabaseSession db, string scope) =>
+        db.TryQuerySingle("SELECT show_main_lyric,show_translation,show_romanization FROM music_playback_settings WHERE scope=$scope",
+            r => new LyricTracks(r.GetBool(0), r.GetBool(1), r.GetBool(2)), out var tracks, ("$scope", scope)) ? tracks : new();
+
+    internal static void WriteTracks(DatabaseSession db, string scope, LyricTracks value)
     {
-        return db.TryQuerySingle("SELECT show_translation FROM windows_music_lyric_preferences WHERE scope=$scope",
-            r => r.GetBool(0), out bool value, ("$scope", scope)) ? value : true;
+        EnsurePlaybackSettingsRow(db, scope);
+        db.Execute("""
+            UPDATE music_playback_settings SET revision=revision+1,show_main_lyric=$main,show_translation=$translation,show_romanization=$roma
+            WHERE scope=$scope
+            """, ("$scope", scope), ("$main", value.Main ? 1 : 0), ("$translation", value.Translation ? 1 : 0),
+            ("$roma", value.Romanization ? 1 : 0));
     }
 
-    internal static void WriteShowTranslation(DatabaseSession db, string scope, bool value)
-    {
-        db.Execute("""
-            INSERT INTO windows_music_lyric_preferences(scope,show_translation) VALUES($scope,$value)
-            ON CONFLICT(scope) DO UPDATE SET show_translation=excluded.show_translation
-            """, ("$scope", scope), ("$value", value ? 1 : 0));
-    }
     private static void EnsurePlaybackSettingsRow(DatabaseSession db, string scope) =>
         db.Execute("INSERT OR IGNORE INTO music_playback_settings(scope) VALUES($scope)", ("$scope", scope));
 
@@ -219,22 +220,24 @@ internal static class MusicSettingsStore
             r => r.GetInt64(0), out long rev, ("$scope", scope)))
             return null;
 
-        List<string> platforms = [], enabled = [];
+        List<string> platforms = [], enabled = [], criteria = [];
         foreach (var (lk, val) in db.Query("""
             SELECT list_kind,item_value FROM music_playback_lists
-            WHERE scope=$scope AND list_kind IN ('metadataPlatforms','metadataEnabled')
+            WHERE scope=$scope AND list_kind IN ('metadataPlatforms','metadataEnabled','lyricPriorityOrder')
             ORDER BY list_kind, position
             """, r => (r.GetString(0), r.GetString(1)), ("$scope", scope)))
         {
-            if (lk == "metadataPlatforms") platforms.Add(val);
+            if (lk == "lyricPriorityOrder") criteria.Add(val);
+            else if (lk == "metadataPlatforms") platforms.Add(val);
             else enabled.Add(val);
         }
-        return new MusicMetadataPolicyRecord(rev, platforms.ToArray(), enabled.ToArray());
+        return new MusicMetadataPolicyRecord(rev, criteria.Count == 0 ? MusicPreferencesService.LyricCriteria : criteria.ToArray(), platforms.ToArray(), enabled.ToArray());
     }
 
     internal static void WriteMetadataPolicy(DatabaseSession db, string scope, MusicMetadataPolicyRecord? previous, MusicMetadataPolicyRecord value)
     {
         UpsertPolicyRevision(db, scope, "metadata", value.Revision);
+        SyncPlaybackList(db, scope, "lyricPriorityOrder", previous?.LyricPriorityOrder, value.LyricPriorityOrder);
         SyncPlaybackList(db, scope, "metadataPlatforms", previous?.Platforms, value.Platforms);
         SyncPlaybackList(db, scope, "metadataEnabled", previous?.Enabled, value.Enabled);
     }

@@ -53,7 +53,16 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
 
         FavoritesSection = new HistoryHomeSection(FavoritesKey, "我的收藏", favEmpty);
         HistorySection = new HistoryHomeSection(HistoryKey, "历史记录", histEmpty, actionText: "清空历史");
-        Sections = [FavoritesSection, HistorySection];
+        Sections = [HistorySection];
+        FavoritesSection.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(FavoritesSection.HasItems) && FavoritesSection.HasItems != (Sections.Count == 2))
+            {
+                Sections = FavoritesSection.HasItems ? [FavoritesSection, HistorySection] : [HistorySection];
+                Changed(nameof(Sections));
+                Changed(nameof(BrowseSections));
+            }
+        };
 
         FavoritesDataSection = new HistoryDataSection(FavoritesKey, "我的收藏", favEmpty);
         HistoryDataSection = new HistoryDataSection(HistoryKey, "历史记录", histEmpty, actionText: "清空历史");
@@ -62,7 +71,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
     }
 
     public string Domain => domain;
-    public IReadOnlyList<HistoryHomeSection> Sections { get; }
+    public IReadOnlyList<HistoryHomeSection> Sections { get; private set; }
     internal IReadOnlyList<HistoryDataSection> DataSections { get; }
     internal HistoryHomeSection FavoritesSection { get; }
     public HistoryHomeSection HistorySection { get; }
@@ -141,7 +150,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
             await ReloadNovelAsync(cancellationToken);
             return;
         }
-        var favorites = await film.Library.ReadAsync(cancellationToken);
+        var favorites = await film.Library.ReadAsync(CancellationToken.None);
         cancellationToken.ThrowIfCancellationRequested();
         FavoritesSection.PresentItems(favorites);
         FavoritesDataSection.PresentItems(favorites, more: false);
@@ -154,7 +163,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
             await ReloadNovelAsync(cancellationToken);
             return;
         }
-        var (historyItems, nextCursor) = await film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, null, cancellationToken);
+        var (historyItems, nextCursor) = await film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, null, CancellationToken.None);
         cancellationToken.ThrowIfCancellationRequested();
         filmHistoryCursor = nextCursor;
         HistorySection.PresentItems(historyItems);
@@ -167,8 +176,8 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         FavoritesSection.Begin();
         HistorySection.Begin();
         HistoryDataSection.Begin();
-        var favoritesTask = film.Library.ReadAsync(cancellationToken);
-        var historyTask = film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, null, cancellationToken);
+        var favoritesTask = film.Library.ReadAsync(CancellationToken.None);
+        var historyTask = film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, null, CancellationToken.None);
 
         try
         {
@@ -218,7 +227,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         HistorySection.Begin(); HistoryDataSection.Begin();
         try
         {
-        await novel.Library.InitializeAsync(cancellationToken);
+        await novel.Library.InitializeAsync(CancellationToken.None);
         cancellationToken.ThrowIfCancellationRequested();
 
         var sourceById = novel.Sources.Sources.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
@@ -296,7 +305,7 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         HistoryDataSection.Begin(replace: false);
         try
         {
-            var (items, nextCursor) = await film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, cursor, getVisibilityToken());
+            var (items, nextCursor) = await film.Library.ReadHistoryCardsAsync(FilmHistoryPageSize, cursor, CancellationToken.None);
             filmHistoryCursor = nextCursor;
             HistoryDataSection.AppendPageItems(items, more: nextCursor is not null);
         }

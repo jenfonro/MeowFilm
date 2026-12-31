@@ -47,10 +47,9 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
   function hasSmartList(session) {
     if (session.candidates.noSources || session.metadata.sources.length > 0 || session.identity.kind === 'movie') return false;
     const blocks = library.read().blocks;
-    let count = 0;
     for (const result of session.candidates.results) {
       if (!visibleResult(session, result, blocks) || !eligibleSmartResult(session, result)) continue;
-      if (++count === 2) return true;
+      return true;
     }
     return false;
   }
@@ -77,16 +76,53 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     return fallback;
   }
 
-  function initialSite(session) {
-    const results = visibleResults(session);
+  function initialSite(session, results = visibleResults(session)) {
     const displayable = displayableResult(session, results);
     if (displayable) return displayable;
     const result = results.find(item => item.state !== 'error');
     return result ? { result } : null;
   }
 
+  // The same entry policy applies whether metadata precedes the first browse,
+  // arrives while smart recognition is running, or comes from an association.
+  function metadataDirectory(session) {
+    const { sources } = session.metadata;
+    const tmdb = sources.find(row => row.provider === 'tmdb');
+    const pinned = session.playback.playIntent?.sourceFilter ??
+      (session.entry.siteEntryKey ? session.playback.affinity : null);
+    if (pinned || !tmdb) {
+      const results = visibleResults(session);
+      const exact = pinned && results.find(item => item.source.key === pinned.sourceKey &&
+        item.source.detailId === pinned.detailId);
+      if (exact) return { sourceId: exact.id };
+      if (!tmdb) {
+        const site = initialSite(session, results.filter(item => !item.attachedDisplayOnly));
+        if (site) return { sourceId: site.result.id, lineId: site.line?.id };
+      }
+    }
+    const provider = runtime.preferences().metadataViewProvider;
+    const row = sources.find(item => item.provider === provider) ?? tmdb ?? sources[0];
+    return { sourceId: row.id };
+  }
+
+  async function selectMetadataDirectory(session) {
+    const { browsing, playback } = session;
+    if (browsing.sourceId && browsing.sourceId !== 'smart' &&
+        (browsing.userBrowsedSource || playback.userSelected)) return;
+    const { sourceId, lineId } = metadataDirectory(session);
+    if (sourceId === browsing.sourceId) return;
+    if (sourceId.startsWith('meta:') && !browsing.userBrowsedSource && !playback.userSelected &&
+        !playback.current && !playback.activeResolution && !playback.affinity && !playback.playIntent?.sourceFilter) {
+      metadata.initializePlayIntentFromMetadata(session, session.entry.initialHistory);
+      if (playback.playIntent?.kind === 'tv' && Number.isSafeInteger(playback.playIntent.season)) {
+        browsing.season = playback.playIntent.season;
+      }
+    }
+    await selectSource(session, sourceId, { lineId, season: browsing.season });
+  }
+
   // A directory that is no longer selectable must not keep a request alive or
-  // borrow a menu label. Reuse an actual displayable line without another read.
+  // borrow a menu label.
   function reconcileSource(session) {
     const browse = session.browsing;
     const selected = browse.sourceId;
@@ -95,6 +131,20 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       if (session.metadata.sources.some(row => row.id === selected)) return false;
     } else if (selected === 'smart') {
       if (hasSmartList(session)) return false;
+      if (session.metadata.sources.length) {
+        // selectSource installs the new owner and its loading state before its
+        // first await. Initialization owns the first read for a hydrated menu.
+        if (!session.entry.hydrated && !session.playback.stopped) {
+          runtime.detached(session, selectMetadataDirectory(session));
+          return true;
+        }
+        endBrowse(session);
+        browse.sourceId = null;
+        browse.lineId = null;
+        browse.loading = !session.playback.stopped;
+        browse.error = null;
+        return true;
+      }
     } else {
       const result = session.candidates.results.find(item => item.id === selected);
       const ownerResult = browse.activeBrowse?.result;
@@ -114,7 +164,6 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
   function smartListSeasons(session) {
     const seasonEpisodes = new Map();
     const eligible = visibleResults(session).filter(result => eligibleSmartResult(session, result));
-    const eligibleIds = new Set(eligible.map(r => r.id));
 
     for (const result of eligible) {
       if (pendingSmartResult(session, result)) {
@@ -132,11 +181,6 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
           epMap.set(cand.episode, cand);
         }
       }
-    }
-
-    // If none have explicit season yet, ensure Season 1 bucket exists when results exist.
-    if (!seasonEpisodes.size && eligibleIds.size >= 2) {
-      seasonEpisodes.set(1, new Map());
     }
 
     const orderedSeasons = [...seasonEpisodes.keys()].sort((a, b) => a - b);
@@ -177,7 +221,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       }
     } catch (error) {
       runtime.debug?.emit({ level: 'warn', cat: 'film-playback', sub: 'film.playback', event: 'playback.smart-list.result.failed',
-        data: { sessionId: session.identity.id, sourceKey: result.source.key, detailId: result.source.detailId, error: codeOf(error) } });
+        data: { sessionId: session.identity.id, sourceKey: result.source.key, detailId: result.source.detailId, error: codeOf(error) }, error });
       return;
     }
     for (let i = 0; admitted() && i < result.detail.lines.length; i++) {
@@ -247,7 +291,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       const pending = result => result.id !== preferredResultId && pendingSmartResult(session, result);
       const matching = current.eligible.filter(r =>
         pending(r) && (r.seasonHint === seasonToFill || (seasonToFill === 1 && r.seasonHint === 0)));
-      const candidatesToLoad = matching.length ? matching : current.eligible.filter(pending);
+      const candidatesToLoad = [...matching, ...current.eligible.filter(r => pending(r) && !matching.includes(r))];
       // Once the target season has been populated, stop admitting new detail/share
       // expansions. Requests already in flight keep running and may still settle into
       // the cache, but they must not start another expansion after the hit.
@@ -285,6 +329,21 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     }
   }
 
+  function selectPopulatedDirectory(session) {
+    const { seasonEpisodes, orderedSeasons } = smartListSeasons(session);
+    if (seasonEpisodes.get(session.browsing.season)?.size) return;
+    const populated = orderedSeasons.find(season => seasonEpisodes.get(season).size);
+    if (populated) {
+      session.browsing.season = populated;
+      return;
+    }
+    const site = displayableResult(session, visibleResults(session));
+    if (site) {
+      session.browsing.sourceId = site.result.id;
+      session.browsing.lineId = site.line.id;
+    }
+  }
+
   async function loadMoreSmartEpisodes(session) {
     if (session.browsing.sourceId !== 'smart' || !hasSmartList(session) || isLoadingMore(session)) return;
     return startBrowse(session, session.browsing.activeBrowse?.preferredSmartResultId,
@@ -305,7 +364,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
           .map(s => {
             const deadline = Date.now() + AUTO_SEARCH_BUDGET_MS;
             const remainingMs = deadline - Date.now();
-            const work = candidates.searchPage(session, s, { canSchedule: admitted, maxPages: AUTO_MAX_SEARCH_PAGES, timeoutMs: Math.max(1, remainingMs) });
+            const work = candidates.searchPage(session, s, { canSchedule: admitted, maxPages: AUTO_MAX_SEARCH_PAGES });
             return raceBudget(work, remainingMs, runtime.closeSignal);
           }));
         if (!admitted()) return;
@@ -322,6 +381,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       });
 
       await Promise.all(unexpanded.map(result => expandResultForSmartList(session, result, token, admitted)));
+      if (admitted()) selectPopulatedDirectory(session);
     } finally {
       if (session.browsing.loadingMoreToken === token) {
         session.browsing.loadingMoreToken = null;
@@ -517,7 +577,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     }
 
     if (sourceId === 'smart') {
-      if (!refresh && !preferredSmartResultId && hasSmartList(session)) {
+      if (!refresh && hasSmartList(session)) {
         const { orderedSeasons, seasonEpisodes } = smartListSeasons(session);
         const selectedSeason = orderedSeasons.includes(season) ? season
           : orderedSeasons.includes(session.browsing.season) ? session.browsing.season
@@ -549,6 +609,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       if (!admitted()) return;
       try {
         await ensureSmartListSeasonPopulated(session, preferredSmartResultId, token);
+        if (admitted()) selectPopulatedDirectory(session);
         if (!admitted()) return;
         session.browsing = { ...session.browsing, loading: false, refreshing: false, error: null };
       } catch (error) {
@@ -897,6 +958,8 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     canLoadMoreSources,
     loadMoreSmartEpisodes,
     selectSource,
+    metadataDirectory,
+    selectMetadataDirectory,
     buildDirectorySnapshot,
     isMultiSeasonSession: metadata.isMultiSeasonSession,
   };

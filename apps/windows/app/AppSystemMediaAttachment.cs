@@ -92,12 +92,13 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
             this.playback = playback;
             this.stopMusic = stopMusic;
             native.StateChanged += OnNativeStateChanged;
+            playback.PropertyChanged += ArtworkChanged;
         }
 
         public SystemPlaybackState State => new(native.HasMedia ? "music" : null,
             native.Identity, native.Title,
             native.HasMedia, native.IsPlaying, native.PositionSeconds, native.DurationSeconds,
-            CanSeek: native.CanSeek, PlaybackRate: native.Rate);
+            CanSeek: native.CanSeek, PlaybackRate: native.Rate, Artwork: playback.SystemArtwork);
         public event PropertyChangedEventHandler? PropertyChanged;
 
         private void OnNativeStateChanged(object? sender, EventArgs args) =>
@@ -107,6 +108,15 @@ internal sealed class AppSystemMediaAttachment : IAsyncDisposable
         public Task PauseAsync() => playback.PausePlaybackAsync();
         public Task StopAsync() => stopMusic();
         public Task SeekAsync(double seconds) => native.SeekAsync(seconds);
-        public void Dispose() => native.StateChanged -= OnNativeStateChanged;
+        private void ArtworkChanged(object? sender, PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName is nameof(MusicPlaybackCoordinator.SystemArtwork) or nameof(MusicPlaybackCoordinator.CurrentArtwork))
+                PropertyChanged?.Invoke(this, new(nameof(State)));
+        }
+        public void Dispose()
+        {
+            native.StateChanged -= OnNativeStateChanged;
+            playback.PropertyChanged -= ArtworkChanged;
+        }
     }
 }

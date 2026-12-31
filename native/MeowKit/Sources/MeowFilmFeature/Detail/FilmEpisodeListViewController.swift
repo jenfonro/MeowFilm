@@ -240,13 +240,6 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         render()
     }
 
-    private func loadMoreIfNeeded() {
-        guard !rows.isEmpty,
-              let directory,
-              directory.canLoadMore,
-              !directory.loadingMore else { return }
-        filmPlaybackModel?.command("episodes.more")
-    }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -322,20 +315,6 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         navigationController?.popViewController(animated: true)
     }
 
-    public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        if indexPath.row >= rows.count - 2 {
-            loadMoreIfNeeded()
-        }
-    }
-
-    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard scrollView.isDragging || scrollView.isDecelerating, scrollView.contentOffset.y > 0,
-              scrollView.contentSize.height > 0 else { return }
-        let distanceToBottom = scrollView.contentSize.height - scrollView.contentOffset.y - scrollView.bounds.height
-        if distanceToBottom < 180 {
-            loadMoreIfNeeded()
-        }
-    }
 }
 
 @MainActor

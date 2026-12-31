@@ -56,7 +56,7 @@ extension MusicSettingsViewController: DebugSettingsListConfigurable {
                 }
                 try await applyHomeSource(plat)
                 return .object(["key": .string(key), "selected": .string(plat.rawValue)])
-            case "lyricsEnabled", "showTranslation", "requestQuality":
+            case "lyricsEnabled", "showMainLyric", "showRomanization", "showTranslation", "requestQuality":
                 var change = MusicSettingsChange(ifRevision: model.queue.preferences.revision)
                 if key == "requestQuality" {
                     guard let quality = val.stringValue else { throw DebugAPIError.invalidArgument("Expected string") }
@@ -64,6 +64,8 @@ extension MusicSettingsViewController: DebugSettingsListConfigurable {
                 } else {
                     guard let enabled = val.boolValue else { throw DebugAPIError.invalidArgument("Expected bool") }
                     if key == "lyricsEnabled" { change.lyricsEnabled = enabled }
+                    else if key == "showMainLyric" { change.showMainLyric = enabled }
+                    else if key == "showRomanization" { change.showRomanization = enabled }
                     else { change.showTranslation = enabled }
                 }
                 _ = try await model.services.preferences.updatePlaybackPreferences(change)
@@ -254,6 +256,10 @@ public extension MusicFeature {
             "spatialEnabled": .array(queue.preferences.spatialEnabled.map(DebugJSONValue.string)),
             "spatialOrder": .array(queue.preferences.spatialOrder.map(DebugJSONValue.string)),
             "lyricsEnabled": .bool(queue.preferences.lyricsEnabled),
+            "showMainLyric": .bool(queue.preferences.showMainLyric),
+            "showRomanization": .bool(queue.preferences.showRomanization),
+            "lyricPriorityOrder": .array((services.preferences.cachedMetadataPreferences?.lyricPriorityOrder ?? MusicLyricPriority.allCases).map { .string($0.rawValue) }),
+            "metadataPlatforms": .array((services.preferences.cachedMetadataPreferences?.platforms ?? MusicPlatformID.allCases).map { .string($0.rawValue) }),
             "showTranslation": .bool(queue.preferences.showTranslation),
             "officialSources": .array(queue.preferences.officialSources.map { .string($0.rawValue) }),
             "lockLyric": .bool(appearance.preferences.lockLyric),

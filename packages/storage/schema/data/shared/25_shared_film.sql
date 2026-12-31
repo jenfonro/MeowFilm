@@ -92,3 +92,16 @@ CREATE TABLE film_video_probe_steps (
     FOREIGN KEY (installation_id, site_key)
         REFERENCES film_video_sources(installation_id, site_key) ON DELETE CASCADE
 ) STRICT;
+
+CREATE TABLE film_danmaku_settings (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    display_area INTEGER NOT NULL DEFAULT 50 CHECK (display_area IN (25, 50, 75, 100)),
+    opacity INTEGER NOT NULL DEFAULT 80 CHECK (opacity BETWEEN 10 AND 100),
+    font_scale INTEGER NOT NULL DEFAULT 100 CHECK (font_scale IN (75, 85, 100, 115, 130)),
+    block_fixed INTEGER NOT NULL DEFAULT 0 CHECK (block_fixed IN (0, 1)),
+    block_scroll INTEGER NOT NULL DEFAULT 0 CHECK (block_scroll IN (0, 1)),
+    block_color INTEGER NOT NULL DEFAULT 0 CHECK (block_color IN (0, 1)),
+    block_advanced INTEGER NOT NULL DEFAULT 0 CHECK (block_advanced IN (0, 1)),
+    block_repeat_count INTEGER NOT NULL DEFAULT 0 CHECK (block_repeat_count IN (0, 1))
+) STRICT;

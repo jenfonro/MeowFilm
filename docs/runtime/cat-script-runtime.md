@@ -217,6 +217,8 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 
 聚合入口只处理 `/cat/<installation>/<site>/<operation>` 和 `/proxy/...`，不要求 access header 或 URL 授权图许可。代理路由标识只还原真实 listener、installation 和 generation；普通 path／query、管理样式路径与正常 HTTP(S) 子资源不设访问名单。媒体方法为 GET／HEAD，OPTIONS 返回开放的 preflight，其他方法为 405。aggregate 收到 `Access-Control-Request-Private-Network: true` 时返回 `Access-Control-Allow-Private-Network: true`；该请求头缺失或为 `false` 时不发送此同意头，preflight 仍开放。代理保留状态、Range、必要响应头、取消和流式背压；Location、HLS URI 与 DASH 引用按真实上游基址解析，本地 listener 继续准确映射，外部清单子资源沿原媒体请求转发。
 
+地址和内容类型未声明清单时，代理在解码后的前 64 KiB 内增量识别 HLS 标记或 DASH 的 `MPD` 根元素，压缩响应探测期间暂存的原始数据不超过 8 MiB。XML 声明、注释与根名可跨块，声明与注释本身不表示 DASH。判明非清单或预算内仍不能确定格式时，按原始字节转发，普通弹幕 XML 不作清单改写。
+
 聚合 Cat 调用的连接作用域只传递客户端断连取消，不设置覆盖全部阶段的总定时器。请求体读取有独立的 `requestTimeoutMs` 预算，读完即释放；宿主启动、账号同步等待、自动初始化与主业务按各自所有者处理，读体和准备耗时不扣除业务预算。
 
 ### 管理页面

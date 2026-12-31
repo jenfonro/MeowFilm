@@ -203,7 +203,7 @@ public sealed class MusicSongService(IStorageDatabase database)
     }
 
     private static MusicMetadataPolicyRecord ReadMetadataPolicy(DatabaseSession db) =>
-        MusicSettingsStore.ReadMetadataPolicy(db, "local") ?? new MusicMetadataPolicyRecord(0,
+        MusicSettingsStore.ReadMetadataPolicy(db, "local") ?? new MusicMetadataPolicyRecord(0, MusicPreferencesService.LyricCriteria,
             ["wy", "tx", "kg", "kw", "mg"], ["wy", "tx", "kg", "kw", "mg"]);
 
     internal static MusicSongRecord Project(DatabaseSession db, MusicSongRecord song) => Project(song, ReadMetadataPolicy(db));

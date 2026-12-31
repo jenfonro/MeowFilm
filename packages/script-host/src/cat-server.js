@@ -186,7 +186,8 @@ export async function handleCatRequest(runtime, request, response) {
       payload = chunks.length ? decodeJSONValue(Buffer.concat(chunks)) : Object.fromEntries(url.searchParams);
     } catch { throw fault('INVALID_JSON'); }
     const result = await runtime.invoke({ installationId, siteId, operation, payload },
-      { signal: connectionScope.signal });
+      { signal: runtime.lifetime.signal });
+    if (response.destroyed) return;
     response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     response.end(typeof result === 'string' ? result : stringifyJSONValue(result));
   } finally {
@@ -233,7 +234,6 @@ async function streamCatProxy(runtime, request, response, { entry, snapshot, pat
   if (!upstreamURL) { target.pathname = path; target.search = url.search; }
   const control = new ResourceScope(scope.signal, runtime.limit('requestTimeoutMs'));
   const resources = new CatProxyResources(runtime.limit('cleanupTimeoutMs'));
-  const socketAssigned = socket => resources.track(socket);
   let client, upstream, clearHeaders, controlActive = true;
   const abort = () => scope.close(fault('CANCELLED'));
   const responseClosed = () => { if (!response.writableFinished) abort(); };
@@ -262,12 +262,11 @@ async function streamCatProxy(runtime, request, response, { entry, snapshot, pat
     requireValue(!runtimeTransport.isProtectedSelfUrl(target.href), 'PERMISSION_DENIED');
     const targetPort = Number(target.port || (target.protocol === 'https:' ? 443 : 80));
     client = (target.protocol === 'https:' ? httpsRequest : httpRequest)(target, {
-      method: request.method, headers, agent: false,
+      method: request.method, headers, agent: runtime.proxyAgents[target.protocol],
       lookup: createProtectedLookup(targetPort),
       ...(target.protocol === 'https:' && !upstreamURL ? { rejectUnauthorized: false } : {}),
     });
     resources.track(client);
-    client.once('socket', socketAssigned);
     scope.assertOpen();
     upstream = await control.race(new Promise((resolve, reject) => {
       let settled = false;
@@ -357,6 +356,5 @@ async function streamCatProxy(runtime, request, response, { entry, snapshot, pat
     }
     failure = cleanupFailure;
   }
-  client?.off('socket', socketAssigned);
   if (failure) throw failure;
 }

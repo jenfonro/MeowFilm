@@ -77,8 +77,6 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         model.activate(loginPlatform: platform)
-        clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-            .sink { [weak self] _ in self?.renderSMS() }
         render()
     }
     override func viewDidDisappear(_ animated: Bool) {
@@ -234,6 +232,11 @@ final class MusicAccountLoginViewController: FloatingCardDialogController {
             }))
         }
         let seconds = model.retryAt.map { max(0, Int(ceil($0.timeIntervalSinceNow))) } ?? 0
+        if seconds == 0 || viewIfLoaded?.window == nil { clock = nil }
+        else if clock == nil {
+            clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+                .sink { [weak self] _ in self?.renderSMS() }
+        }
         let title = seconds > 0 ? "\(seconds) 秒后重发" : model.retryAt == nil ? "获取验证码" : "重新获取"
         sendCodeButton.configuration?.title = title
         sendCodeButton.isBusy = model.sendingSMS

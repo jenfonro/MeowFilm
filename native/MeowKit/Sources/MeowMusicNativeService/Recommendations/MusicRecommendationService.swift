@@ -456,9 +456,12 @@ public actor MusicRecommendationService {
     public func playQueueRecommendation(snapshotID: UUID, candidateID: String) async throws -> MusicSimilarModeResult {
         guard let session, session.id == snapshotID, session.kind == .similar(.queueRecommendations),
               let index = candidates.indices.first(where: { candidateID == "\(session.id):\($0)" }) else { throw MusicServiceError.targetChanged }
+        let target = candidates[index].songID
         let before = try await queue.state()
         let appended = try await append(session, state: before)
-        let selected = appended.entries[before.entries.count + index].id
+        guard let selected = appended.entries.first(where: { $0.songID == target })?.id else {
+            throw MusicServiceError.targetChanged
+        }
         let result = try await queue.selectEntry(selected, expectedRevision: appended.revision)
         return .init(state: result, action: .playCurrent)
     }
@@ -540,7 +543,12 @@ public actor MusicRecommendationService {
         next.failed = []
         next.similar = nil
         if let current = old.entries.first(where: { $0.id == old.currentID }) {
-            if !next.entries.contains(where: { $0.id == current.id }) {
+            let duplicates = Set(next.entries.filter { $0.songID == current.songID }.map(\.id))
+            next.priority.removeAll { duplicates.contains($0) }
+            next.history.removeAll { duplicates.contains($0) }
+            if let index = next.entries.firstIndex(where: { $0.songID == current.songID }) {
+                next.entries[index] = current
+            } else {
                 let anchor = next.entries.firstIndex { $0.id == checkpoint.currentID } ?? -1
                 next.entries.insert(current, at: anchor + 1)
             }

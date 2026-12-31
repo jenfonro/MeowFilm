@@ -303,7 +303,7 @@ public static class TypedValueNodes
         reader.GetNullableString(offset + 8));
 
     public static void Replace(DatabaseSession db, string table, (string Column, object Value)[] keys, StorageValue? value,
-        bool omitEmptyObject = true)
+        bool omitEmptyObject = true, string kindColumn = "kind")
     {
         if (keys.Length == 0) throw new StorageException(StorageError.InvalidRequest);
         var safeTable = Ident(table);
@@ -317,7 +317,7 @@ public static class TypedValueNodes
 
         var keyCols = string.Join(",", keys.Select(k => Ident(k.Column)));
         var keyPlaceholders = string.Join(",", keys.Select((_, i) => $"$k{i}"));
-        var insertSql = $"INSERT INTO {safeTable}({keyCols},node_id,parent_id,prop_key,item_index,kind,bool_value,int_value,real_value,text_value) " +
+        var insertSql = $"INSERT INTO {safeTable}({keyCols},node_id,parent_id,prop_key,item_index,{Ident(kindColumn)},bool_value,int_value,real_value,text_value) " +
             $"VALUES({keyPlaceholders},$nid,$pid,$pk,$idx,$kind,$bv,$iv,$rv,$tv)";
         var rows = Encode(value);
         db.Execute($"DELETE FROM {safeTable} WHERE {where}", keyParams);
@@ -338,14 +338,14 @@ public static class TypedValueNodes
         }
     }
 
-    public static StorageValue? ReadObject(DatabaseSession db, string table, (string Column, object Value)[] keys)
+    public static StorageValue? ReadObject(DatabaseSession db, string table, (string Column, object Value)[] keys, string kindColumn = "kind")
     {
         if (keys.Length == 0) throw new StorageException(StorageError.InvalidRequest);
         var safeTable = Ident(table);
         var where = string.Join(" AND ", keys.Select((k, i) => $"{Ident(k.Column)}=$k{i}"));
         var keyParams = keys.Select((k, i) => ($"$k{i}", (object?)k.Value)).ToArray();
         var rows = db.Query(
-            $"SELECT node_id,parent_id,prop_key,item_index,kind,bool_value,int_value,real_value,text_value FROM {safeTable} WHERE {where} ORDER BY node_id",
+            $"SELECT node_id,parent_id,prop_key,item_index,{Ident(kindColumn)},bool_value,int_value,real_value,text_value FROM {safeTable} WHERE {where} ORDER BY node_id",
             r => ReadRow(r, 0), keyParams);
         if (rows.Count == 0) return null;
         var decoded = Decode(rows);

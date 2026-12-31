@@ -1,3 +1,4 @@
+import { createDanmakuService } from './danmaku.js';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { isSmartSiteAllowed, readPreferences } from './policy.js';
@@ -52,7 +53,7 @@ export function createPlaybackService({
   function get(id) {
     requireValue(!closed, 'CLOSED');
     const session = sessions.get(id);
-    requireValue(session && !session.playback.released, 'NOT_FOUND');
+    requireValue(session && !session.playback.released, 'SESSION_NOT_FOUND');
     return session;
   }
 
@@ -127,6 +128,7 @@ export function createPlaybackService({
     onReplacingCurrent(session, previous) { return onReplacingCurrent(session, previous); },
   });
 
+  const danmaku = createDanmakuService({ data, get, debug });
   const metadata = createSessionMetadata({ runtime });
   const candidates = createSessionCandidates({ runtime, metadata });
   const browsing = createSessionBrowsing({ runtime, metadata, candidates });
@@ -216,6 +218,7 @@ export function createPlaybackService({
       await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
       return library.read();
     },
+    danmaku(input) { return tracked(danmaku.read(input)); },
     prefetchPlay(input, options) { return selection.prefetchPlay(input, options); },
     async updateManual(input) {
       requireValue(object(input) && ['save', 'remove'].includes(input.action));
@@ -261,6 +264,7 @@ export function createPlaybackService({
         closeController.abort(fail('CLOSED'));
         const results = await Promise.allSettled([...sessions.values()].map(session =>
           lifecycle.destroySession(session)));
+        await danmaku.close();
         await Promise.allSettled([...jobs]);
         sessionsByKey.clear();
         const failure = results.find(result => result.status === 'rejected');

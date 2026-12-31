@@ -123,7 +123,8 @@ public final class PanLoginModel: ObservableObject {
             } catch {
                 guard self.acceptsQR, self.activeQRStart === activeStart else { return }
                 self.qrLoading = false
-                if panCancelled(error) { self.progress = .cancelled }
+                if error as? PanAccountError == .challengeExpired || error as? RuntimeHTTPError == .remote("LOGIN_EXPIRED") { self.progress = .expired }
+                else if panCancelled(error) { self.progress = .cancelled }
                 else { self.notice = PanAccountNotice(error) }
             }
         }
@@ -138,7 +139,7 @@ public final class PanLoginModel: ObservableObject {
         let credentials: RuntimeValue
         do { credentials = try provider.credentials(from: draft) }
         catch { saving = false; notice = PanAccountNotice(error); return }
-        let receipt = operations.performLocal(provider.id) { [weak self, service, provider] in
+        let receipt = operations.performLocal(provider.id) { [weak self, service, provider, update] in
             let pending: PanAccountMutationReceipt
             do {
                 pending = try await service.replace(provider.id, credentials: credentials)
@@ -148,8 +149,9 @@ public final class PanLoginModel: ObservableObject {
                 if !panCancelled(error) { self.notice = PanAccountNotice(error) }
                 return
             }
+            update(pending.account)
             guard let self else { return }
-            self.saveTask = nil; self.update(pending.account); self.saved = true
+            self.saveTask = nil; self.saved = true
             if case .failed = pending.runtimeDelivery {
                 self.notice = PanAccountNotice("凭据已保存本地，运行器暂未生效")
             }
@@ -161,15 +163,6 @@ public final class PanLoginModel: ObservableObject {
     public func close() {
         guard !closed else { return }
         closed = true; visible = false; stopQR(); draft.removeAll()
-    }
-
-    private static func transientRefreshFailure(_ error: Error) -> Bool {
-        guard let error = error as? RuntimeHTTPError else { return false }
-        switch error {
-        case .timeout, .connectionFailed, .closed: return true
-        case .remote(let code): return ["NETWORK_ERROR", "TIMEOUT", "UPSTREAM_HTTP", "UPSTREAM_ERROR"].contains(code)
-        default: return false
-        }
     }
 
     private func pausePolling() {
@@ -207,9 +200,10 @@ public final class PanLoginModel: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled, let self, self.acceptsQR, self.challenge?.sessionID == challenge.sessionID else { return }
-                self.polling = nil; self.challenge = nil; self.cancel(challenge.sessionID)
-                if error as? RuntimeHTTPError == .remote("LOGIN_EXPIRED") { self.progress = .expired }
-                else if panCancelled(error) { self.progress = .cancelled }
+                self.polling = nil; self.challenge = nil
+                if error as? PanAccountError == .challengeExpired || error as? RuntimeHTTPError == .remote("LOGIN_EXPIRED") { self.progress = .expired; return }
+                self.cancel(challenge.sessionID)
+                if panCancelled(error) { self.progress = .cancelled }
                 else { self.notice = PanAccountNotice(error) }
             }
         }

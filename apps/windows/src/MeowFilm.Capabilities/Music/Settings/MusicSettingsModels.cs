@@ -11,7 +11,7 @@ public sealed class MusicPlatformPriorityRow(string platform, bool enabled) : IS
 {
     private bool isEnabled = enabled;
     public string Platform { get; } = platform;
-    public string Label => MusicPlatformInfo.DisplayName(Platform);
+    public string Label => Platform switch { "karaoke" => "逐字", "translation" => "翻译", "romanization" => "音译", "origin" => "原平台", _ => MusicPlatformInfo.DisplayName(Platform) };
     public string? LogoUri => MusicPlatformInfo.LogoUri(Platform);
     public bool Enabled => isEnabled;
     internal void Apply(bool value)

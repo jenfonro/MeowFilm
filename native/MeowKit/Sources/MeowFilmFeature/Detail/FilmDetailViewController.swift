@@ -58,7 +58,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     var rangeWidth: NSLayoutConstraint!
     var rangesExpanded = false
     let episodeRangeButton = PageHeaderButton(image: PageIcon.image(.episodes, size: 18), accessibilityLabel: "集数范围")
-    lazy var episodeActions = UIStackView(arrangedSubviews: [episodeRangeButton, episodeMore])
+    let loadMoreEpisodes = UIButton(type: .system)
+    lazy var episodeActions = UIStackView(arrangedSubviews: [episodeRangeButton, loadMoreEpisodes, episodeMore])
     lazy var seasonRow = UIStackView(arrangedSubviews: [seasonLeadingHost, episodeActions])
     var seasonRowContainer: UIView?
     let episodeRangeBar = FilmEpisodeRangeBarView(accessibilityPrefix: "film.detail.episode-range",
@@ -440,6 +441,13 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             rangesExpanded.toggle()
             updateRanges(animated: true)
         }, for: .touchUpInside)
+        loadMoreEpisodes.setTitle("加载更多", for: .normal)
+        loadMoreEpisodes.titleLabel?.font = .systemFont(ofSize: 15)
+        loadMoreEpisodes.addAction(UIAction { [weak self] _ in
+            guard let snapshot = self?.model?.presentation, snapshot.sourceMenu.selectedID == "smart",
+                  snapshot.directory.canLoadMore, !snapshot.directory.loadingMore else { return }
+            self?.model?.command("episodes.more")
+        }, for: .touchUpInside)
         episodeMore.accessibilityIdentifier = "film.detail.episodes-more"
         episodeMore.addAction(UIAction { [weak self] _ in self?.showEpisodeList() }, for: .touchUpInside)
         let rowContainer = UIView()
@@ -470,11 +478,6 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         content.setCustomSpacing(6, after: episodeLoadingSlot)
 
         episodeCollection.isHidden = true
-        episodeCollection.onNearEnd = { [weak self] in
-            guard let snapshot = self?.model?.presentation else { return }
-            guard snapshot.directory.canLoadMore, !snapshot.directory.loadingMore else { return }
-            self?.model?.command("episodes.more")
-        }
         content.addArrangedSubview(episodeCollection)
         content.setCustomSpacing(26, after: episodeCollection)
 
@@ -673,6 +676,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         seasonButton.configuration?.baseForegroundColor = UIColor(seasonButton.isUserInteractionEnabled ? theme.accent : theme.ink)
         shortVideoButton.configuration?.baseBackgroundColor = UIColor(theme.accent)
         shortVideoButton.configuration?.baseForegroundColor = UIColor(theme.onAccent)
+        loadMoreEpisodes.tintColor = UIColor(theme.accent)
         episodeMore.tintColor = UIColor(theme.ink)
         episodeRangeButton.tintColor = UIColor(rangesExpanded ? theme.accent : theme.ink)
         episodeLoadingIndicator.color = UIColor(theme.muted)
@@ -830,9 +834,8 @@ extension FilmDetailViewController {
             playTitle = String(format: "继续 %02d:%02d", seconds / 60, seconds % 60)
         } else { playTitle = "播放" }
         play.isEnabled = !loading && !noVideo && canStart
-        shortVideoButton.isHidden = snapshot?.work.kind == .movie
-        shortVideoButton.isEnabled = play.isEnabled && !shortVideoButton.isHidden
-        shortVideoTrailingConstraint.isActive = !shortVideoButton.isHidden
+        shortVideoButton.isEnabled = play.isEnabled
+        shortVideoTrailingConstraint.isActive = true
         play.configuration?.showsActivityIndicator = loading
         play.configuration?.title = playTitle
         play.accessibilityLabel = playTitle
@@ -931,7 +934,7 @@ extension FilmDetailViewController {
 
     func presentPlaybackError() {
         guard let model, let message = model.activeDirectoryErrorMessage else {
-            clearErrorSource("film.detail.directory")
+            syncErrorSource("film.detail.directory", message: nil)
             return
         }
         syncErrorSource("film.detail.directory", message: message, token: AnyHashable(message))

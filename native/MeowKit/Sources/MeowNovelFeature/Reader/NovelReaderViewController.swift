@@ -34,7 +34,6 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private var configuredFrames: [ObjectIdentifier: ConfiguredFrameSignature] = [:]
     private let overlay = NovelReaderChromeOverlayView(), autoOverlay = NovelReaderAutoReadOverlayView()
     private let positionLabel = UILabel()
-    private let introBack = UIButton(type: .system)
     private let scrim = UIControl()
     private(set) var sheet: UIView?
     private struct ReaderPresentationState {
@@ -60,7 +59,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private var draftSettings: NovelReadingSettings?
     private var colorUpdate: ((String) -> Void)?
     private var inFlightDelta: Int?
-    private var turnAnimationID = 0
+    private var turnAnimator: UIViewPropertyAnimator?
     private var lastAnchorPublish: CFTimeInterval = 0
     private let clock = NovelReaderClock()
     private nonisolated(unsafe) var displayLink: CADisplayLink?
@@ -133,14 +132,6 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         scrim.addAction(UIAction { [weak self] _ in self?.selectTab(.none) }, for: .touchUpInside)
         scrim.isHidden = true; view.addSubview(scrim); scrim.pinEdges(to: view)
         view.addSubview(overlay); overlay.translatesAutoresizingMaskIntoConstraints = false; overlay.pinEdges(to: view)
-        introBack.setImage(PageIcon.image(.back, size: 20), for: .normal)
-        introBack.accessibilityLabel = "返回"
-        introBack.accessibilityIdentifier = "novel.reader.intro.back"
-        introBack.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            materialize(); navigationController?.popViewController(animated: true)
-        }, for: .touchUpInside)
-        view.addSubview(introBack)
         view.addSubview(autoOverlay); autoOverlay.translatesAutoresizingMaskIntoConstraints = false; autoOverlay.pinEdges(to: view); autoOverlay.isHidden = true
         overlay.onPrevious = { [weak self] in self?.changeChapter(-1) }; overlay.onNext = { [weak self] in self?.changeChapter(1) }; overlay.onProgress = { [weak self] value in self?.seek(value) }
         overlay.onBack = { [weak self] in self?.materialize(); self?.navigationController?.popViewController(animated: true) }
@@ -198,12 +189,10 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             ? session.chapters[session.chapterIndex].name
             : (session.content?.title ?? "")
         positionLabel.textColor = ink.withAlphaComponent(0.55)
-        let shouldShowOverlay = !(activePanel == .none && !menuShown) && activePanel != .automatic && activePanel != .paused
+        let shouldShowOverlay = (inIntro || activePanel != .none || menuShown) && activePanel != .automatic && activePanel != .paused
         let hasBottomSheet = [.catalog, .settings, .font, .background, .spacing, .more].contains(activePanel)
         let collapseChromeForSheet = hasBottomSheet || (!shouldShowOverlay && overlay.isCollapsedForBottomSheet)
         overlay.update(intro: inIntro, retained: session.shelfRetained, nightMode: readerPalette.isNight, hasBottomSheet: collapseChromeForSheet, surface: surface, ink: ink)
-        introBack.tintColor = ink
-        introBack.isHidden = !inIntro || menuShown
         overlay.more.isHidden = session.purchasableChapter == nil
         overlay.setPresented(shouldShowOverlay, inIntro: inIntro, animated: animated)
         autoOverlay.isHidden = activePanel != .automatic && activePanel != .paused
@@ -247,8 +236,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let safe = view.safeAreaLayoutGuide.layoutFrame
         let headerHeight: CGFloat = 20
         positionLabel.frame = CGRect(x: safe.minX + 16, y: safe.minY + 2, width: max(0, safe.width - 32), height: 16)
-        introBack.frame = CGRect(x: safe.minX + 8, y: safe.minY, width: 44, height: 44)
-        intro.frame = CGRect(x: safe.minX, y: safe.minY + 48, width: safe.width, height: max(0, safe.height - 48))
+        intro.frame = CGRect(x: safe.minX, y: safe.minY + 48, width: safe.width, height: max(0, safe.height - 156))
         let bottomInset: CGFloat = 0
         if scroll.contentInset.bottom != bottomInset {
             beginPositioning()
@@ -544,11 +532,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         if animating { commitInFlightPageTurn() }
         let target = currentPage + delta
         let duration = animated && pageMode != .instant && !UIAccessibility.isReduceMotionEnabled ? Double(settings.animateDurationMs) / 1000 : 0
-        turnAnimationID += 1
-        let animationID = turnAnimationID
         let complete: (Bool) -> Void = { [weak self] finished in
             guard let self else { return }
-            guard animationID == turnAnimationID else { return }
             presentation.animating = false
             inFlightDelta = nil
             if finished, pages.indices.contains(target), delta != 0 {
@@ -560,9 +545,16 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         if duration == 0 { complete(true); return }
         inFlightDelta = delta
         presentation.animating = true
-        UIView.animate(withDuration: duration, delay: 0, options: [.curveEaseOut, .beginFromCurrentState], animations: {
+        let animator = UIViewPropertyAnimator(duration: duration, curve: .easeOut) { [weak self] in
+            guard let self else { return }
             self.moveFrames(-CGFloat(delta) * self.scroll.bounds.width)
-        }, completion: complete)
+        }
+        animator.addCompletion { [weak self] position in
+            self?.turnAnimator = nil
+            complete(position == .end)
+        }
+        turnAnimator = animator
+        animator.startAnimation()
     }
     private func rotateSlots(_ delta: Int) {
         if delta > 0 { (prevSlot, curSlot, nextSlot) = (curSlot, nextSlot, prevSlot) }
@@ -570,8 +562,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
     private func commitInFlightPageTurn() {
         guard presentation.animating else { return }
-        [prevSlot, curSlot, nextSlot].forEach { $0.layer.removeAllAnimations() }
-        turnAnimationID += 1
+        turnAnimator?.stopAnimation(true); turnAnimator = nil
         presentation.animating = false
         if let delta = inFlightDelta, pages.indices.contains(currentPage + delta) {
             rotateSlots(delta)

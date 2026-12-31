@@ -19,9 +19,18 @@ public sealed class MusicCatalogSectionView : UserControl
     private MusicCatalogCardLayout currentCardLayout;
     private string presentation = "";
     private readonly CatalogSectionView sectionView = new();
+    private readonly Button append = new() { Content = new FontIcon { Glyph = "\uE710" } };
     public MusicCatalogSectionView()
     {
         Content = sectionView;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(append, "添加到播放列表");
+        ToolTipService.SetToolTip(append, "添加到播放列表");
+        append.Click += async (_, _) =>
+        {
+            if (display?.Context is not { AppendSongs: { } add } context) return;
+            try { await add(); }
+            catch (Exception error) { context.ReportError(error); }
+        };
         sectionView.TitleClicked += Action_Click;
         sectionView.ActionClicked += More_Click;
         DataContextChanged += (_, _) => Observe();
@@ -44,6 +53,7 @@ public sealed class MusicCatalogSectionView : UserControl
         if (display is null || section is null) return;
         section.SyncTabSelection();
         sectionView.Title = section.Title;
+        sectionView.Trailing = section.Id == "search-songs" && display.Context?.AppendSongs is not null ? append : null;
         sectionView.CanOpenTitle = section.Action?.CanOpen == true;
         bool showMore = display.Context?.More is not null && section.ShowMore;
         sectionView.ActionText = showMore ? "查看更多" : "";

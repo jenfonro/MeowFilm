@@ -82,7 +82,7 @@ public enum PanAccountStatus: String, Sendable, Equatable {
     public var title: String {
         switch self {
         case .signedIn: return "已登录"
-        case .expired: return "失效"
+        case .expired: return "已失效"
         case .signedOut: return "未登录"
         case .unverified: return "未验证"
         }
@@ -153,7 +153,7 @@ public struct PanAccount: Equatable, Sendable {
 }
 
 public enum PanAccountError: Error, LocalizedError, Equatable {
-    case invalidResponse, invalidNumber(String), invalidQRCode, unconfirmed
+    case invalidResponse, invalidNumber(String), invalidQRCode, unconfirmed, challengeExpired
     case invalidCredentials, storageConflict, corruptStorage, storageClosed, storageFailed
     public var errorDescription: String? {
         switch self {
@@ -161,6 +161,7 @@ public enum PanAccountError: Error, LocalizedError, Equatable {
         case .invalidNumber(let field): return field + "须为非负安全整数"
         case .invalidQRCode: return "无法读取登录二维码"
         case .unconfirmed: return "网盘登录未确认"
+        case .challengeExpired: return PanLoginProgress.expired.title
         case .invalidCredentials: return "网盘凭据格式无效"
         case .storageConflict: return "网盘账号已被其他操作修改"
         case .corruptStorage: return "网盘本地账号数据已损坏"
@@ -231,5 +232,5 @@ func panAuthenticationFailed(_ error: Error) -> Bool {
 func panCancelled(_ error: Error) -> Bool {
     if error is CancellationError { return true }
     guard let error = error as? RuntimeHTTPError else { return false }
-    return error == .cancelled || error == .remote("CANCELLED")
+    return error.isCancellationError
 }

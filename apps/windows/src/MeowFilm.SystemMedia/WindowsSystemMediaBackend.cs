@@ -1,3 +1,5 @@
+using System.IO;
+using Windows.Storage.Streams;
 using System.Diagnostics;
 using MeowFilm.Core.Debug;
 using Microsoft.UI.Xaml;
@@ -20,6 +22,7 @@ public sealed class WindowsSystemMediaBackend : IDisposable
     private double? lastPlaybackRate;
     private string? displayedOwner, displayedIdentity, displayedTitle;
     private SystemPlaybackKind? displayedKind;
+    private byte[]? displayedArtwork;
     private bool timelinePublished;
     private double lastTimelinePosition;
     private double lastTimelineDuration;
@@ -93,20 +96,24 @@ public sealed class WindowsSystemMediaBackend : IDisposable
                 controls.DisplayUpdater.Update();
                 displayedOwner = displayedIdentity = displayedTitle = null;
                 displayedKind = null;
+                displayedArtwork = null;
                 timelinePublished = false;
             }
             return;
         }
 
         bool trackChanged = displayedOwner != state.OwnerId || displayedIdentity != state.Identity;
-        if (trackChanged || displayedTitle != state.Title || displayedKind != state.Kind)
+        if (trackChanged || displayedTitle != state.Title || displayedKind != state.Kind || !ReferenceEquals(displayedArtwork, state.Artwork))
         {
             var display = controls.DisplayUpdater;
             display.ClearAll();
             display.Type = state.Kind == SystemPlaybackKind.Video ? MediaPlaybackType.Video : MediaPlaybackType.Music;
             if (state.Kind == SystemPlaybackKind.Video) display.VideoProperties.Title = state.Title;
             else display.MusicProperties.Title = state.Title;
+            if (state.Artwork is { } bytes)
+                display.Thumbnail = RandomAccessStreamReference.CreateFromStream(new MemoryStream(bytes, writable: false).AsRandomAccessStream());
             display.Update();
+            displayedArtwork = state.Artwork;
             displayedOwner = state.OwnerId;
             displayedIdentity = state.Identity;
             displayedTitle = state.Title;
@@ -184,6 +191,7 @@ public sealed class WindowsSystemMediaBackend : IDisposable
         lastPlaybackRate = null;
         displayedOwner = displayedIdentity = displayedTitle = null;
         displayedKind = null;
+        displayedArtwork = null;
         timelinePublished = false;
         disabled = true;
     }

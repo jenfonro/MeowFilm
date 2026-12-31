@@ -30,7 +30,8 @@ extension MusicPlatformID {
         case .netease: return "MusicPlatformNetease"
         case .qq: return "MusicPlatformQQ"
         case .kugou: return "MusicPlatformKugou"
-        case .kuwo, .migu: return nil
+        case .kuwo: return "MusicPlatformKuwo"
+        case .migu: return "MusicPlatformMigu"
         }
     }
 }

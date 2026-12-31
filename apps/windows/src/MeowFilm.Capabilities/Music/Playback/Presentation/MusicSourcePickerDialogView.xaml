@@ -18,6 +18,7 @@
      <SolidColorBrush x:Key="Source.ActiveBorder" Color="{ThemeResource SystemColorHighlightColor}"/>
     </ResourceDictionary>
    </ResourceDictionary.ThemeDictionaries>
+   <local:MusicSettingsValueConverter x:Key="Music.PlatformLogo" Kind="PlatformLogo"/>
    <Style TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
     <Setter Property="MinWidth" Value="36"/>
     <Setter Property="MinHeight" Value="36"/>
@@ -55,7 +56,8 @@
        <ColumnDefinition Width="Auto"/>
        <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
-      <desktop:CircularBadge Text="{x:Bind Playback.CurrentSourceSymbol, Mode=OneWay}" Background="{ThemeResource MeowFilm.Brush.Accent}" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" VerticalAlignment="Center"/>
+      <Image Width="28" Height="28" Source="{x:Bind Playback.CurrentOfficialPlatform, Mode=OneWay, Converter={StaticResource Music.PlatformLogo}}"/>
+      <Grid Visibility="{x:Bind Playback.CurrentBadge, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"><desktop:CircularBadge Text="{x:Bind Playback.CurrentSourceSymbol, Mode=OneWay}" Background="{ThemeResource MeowFilm.Brush.Accent}" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" VerticalAlignment="Center"/></Grid>
       <TextBlock Grid.Column="1" Text="{x:Bind Playback.CurrentQualityLabel, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" VerticalAlignment="Center"/>
       <TextBlock Grid.Column="2" Text="{x:Bind Playback.CurrentSourceDescription, Mode=OneWay}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
      </Grid>
@@ -78,7 +80,8 @@
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
            </Grid.ColumnDefinitions>
-           <desktop:CircularBadge Grid.Column="0" Text="{x:Bind QualitySymbol}" Background="{ThemeResource MeowFilm.Brush.Accent}" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" VerticalAlignment="Center"/>
+           <Image Width="28" Height="28" Source="{x:Bind OfficialPlatform, Converter={StaticResource Music.PlatformLogo}}"/>
+           <Grid Visibility="{x:Bind Badge, Converter={StaticResource MeowFilm.Visible}}"><desktop:CircularBadge Grid.Column="0" Text="{x:Bind QualitySymbol}" Background="{ThemeResource MeowFilm.Brush.Accent}" Foreground="{ThemeResource MeowFilm.Brush.OnAccent}" VerticalAlignment="Center"/></Grid>
            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
             <TextBlock Text="{x:Bind Title}" FontSize="{StaticResource MeowFilm.Font.Size.Body}" TextTrimming="CharacterEllipsis"/>
             <TextBlock Text="{x:Bind Detail}" FontSize="{StaticResource MeowFilm.Font.Size.Caption}" Foreground="{ThemeResource MeowFilm.Brush.Muted}" TextTrimming="CharacterEllipsis"/>

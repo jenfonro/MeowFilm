@@ -120,7 +120,7 @@ public final class FilmPlaybackModel: ObservableObject {
     }
 
     private func isSilentRuntimeRecoveryError(_ error: Error) -> Bool {
-        ["CLOSED", "HOST_CLOSED", "NOT_FOUND", "STALE_SESSION", "OBSERVATION_CLOSED"].contains(FilmPlaybackError.from(error).code)
+        ["SESSION_NOT_FOUND", "OBSERVATION_CLOSED"].contains(FilmPlaybackError.from(error).code)
     }
 
     public var playbackStatus: FilmPlaybackStatus {
@@ -244,6 +244,7 @@ public final class FilmPlaybackModel: ObservableObject {
     let searchContext: FilmSearchContext?
     var restorePresentation: FilmPlaybackSnapshot?
     let media: FilmPlaybackMedia
+    private weak var panAccounts: PanAccountsModel?
     let preferencesStore: FilmPlayerPreferencesStore
     let playbackPreferences: FilmPlaybackSettingsModel?
     let chapterModel: FilmPlaybackChapterModel
@@ -252,6 +253,7 @@ public final class FilmPlaybackModel: ObservableObject {
     private var chapterErrorObservation: AnyCancellable?
     private var playbackPreferencesObservation: AnyCancellable?
     private var playbackPreferencesLoad: Task<Void, Never>?
+    var hasCommittedMedia = false
     var heldRate: (token: UUID, identity: FilmPlayerControlIdentity)?
     var allocatedSessionID: UUID?
     var openingTask: Task<Void, Never>?
@@ -308,13 +310,14 @@ public final class FilmPlaybackModel: ObservableObject {
 
     public init(transport: FilmPlaybackTransport, media: FilmPlaybackMedia,
                 searchContext: FilmSearchContext? = nil,
-                playerPreferences: FilmPlayerPreferencesStore? = nil,
+                playerPreferences: FilmPlayerPreferencesStore? = nil, panAccounts: PanAccountsModel? = nil,
                 playbackPreferences: FilmPlaybackSettingsModel? = nil,
                 videoCache: FilmVideoDiskCache, videoProxy: FilmVideoLoopbackProxy,
                 request: @escaping @Sendable () async throws -> FilmPlaybackRequest) {
         self.transport = transport; self.media = media; makeRequest = request
         self.videoCache = videoCache; self.videoProxy = videoProxy
         self.searchContext = searchContext
+        self.panAccounts = panAccounts
         preferencesStore = playerPreferences ?? FilmPlayerPreferencesStore()
         self.playbackPreferences = playbackPreferences
         chapterModel = FilmPlaybackChapterModel(transport: transport)
@@ -577,6 +580,8 @@ public final class FilmPlaybackModel: ObservableObject {
         if presentationOwners.isEmpty {
             cancelTemporaryRate()
             observationTask?.cancel()
+        } else if runtimeClosed, !closed || retained {
+            _ = recoverRuntime()
         } else if observationTask == nil, snapshot != nil, !closed || retained {
             observe()
         }
@@ -696,27 +701,38 @@ public final class FilmPlaybackModel: ObservableObject {
             } catch {
                 if let self, !Task.isCancelled {
                     self.runtimeClosureTask = nil
-                    if !FilmPlaybackError.isCancelled(error) { self.observationError = FilmPlaybackError.from(error) }
+                    if !FilmPlaybackError.from(error).isCancellationError { self.observationError = FilmPlaybackError.from(error) }
                 }
                 return
             }
             guard let self, !Task.isCancelled else { return }
             DebugRuntime.log(.filmPlayback, sub: "session", event: "runtime.closed", level: .warn)
             self.runtimeClosureTask = nil
-            self.runtimeClosed = true
-            self.allocatedSessionID = nil
-            self.hasSessionBeenOpened = false
-            self.observationTask?.cancel()
-            self.observationTask = nil
-            self.closeDrained = self.media.isLocallyDrained(for: self)
-            if self.keepsNativePlayback {
-                self.updateChapters()
-                if self.usesLoopbackStream { self.needsRecoveryOnResume = true }
-                return
-            }
-            self.updateChapters()
-            if self.liveResolution == nil { self.mediaStopped = true }
+            self.invalidateExecution()
         }
+    }
+
+    private func invalidateExecution() {
+        runtimeClosed = true
+        allocatedSessionID = nil
+        hasSessionBeenOpened = false
+        observationTask?.cancel()
+        observationTask = nil
+        closeDrained = media.isLocallyDrained(for: self)
+        updateChapters()
+        if keepsNativePlayback {
+            if usesLoopbackStream { needsRecoveryOnResume = true }
+        } else { mediaStopped = true }
+    }
+
+    private func restoreMissingSession(_ error: Error, id: UUID) -> Bool {
+        guard FilmPlaybackError.from(error).code == "SESSION_NOT_FOUND", allocatedSessionID == id,
+              !closed || retained else { return false }
+        runtimeClosureTask?.cancel()
+        runtimeClosureTask = nil
+        invalidateExecution()
+        if needsRuntimeConnection { _ = recoverRuntime() }
+        return true
     }
 
     private func observe() {
@@ -729,10 +745,8 @@ public final class FilmPlaybackModel: ObservableObject {
                 }
             } catch {
                 if let self, !self.closed || self.retained, !Task.isCancelled, !FilmPlaybackError.isCancelled(error) {
-                    if FilmPlaybackError.from(error).code == "STALE_SESSION" {
-                        self.released = true
-                        _ = self.reopenAfterDrain()
-                    } else if !self.runtimeClosed && !self.isSilentRuntimeRecoveryError(error) {
+                    if self.restoreMissingSession(error, id: current.sessionID) { return }
+                    if !self.runtimeClosed && !self.isSilentRuntimeRecoveryError(error) {
                         self.observationError = FilmPlaybackError.from(error)
                     }
                     DebugRuntime.logError(.filmPlayback, sub: "session", event: "observe.error", error: error)
@@ -754,6 +768,9 @@ public final class FilmPlaybackModel: ObservableObject {
         guard value.sessionID == allocatedSessionID else { return }
         if let current = snapshot, current.sessionID == value.sessionID, value.sequence <= current.sequence { return }
         let wasShortVideo = snapshot?.player.shortVideo == true
+        if value.lineMenu.options != snapshot?.lineMenu.options {
+            for provider in Set(value.lineMenu.options.compactMap(\.provider)) { panAccounts?.verifyIfNeeded(provider) }
+        }
         snapshot = value
         if let previous = restorePresentation {
             if !value.directory.loading {
@@ -936,6 +953,7 @@ public final class FilmPlaybackModel: ObservableObject {
             mediaState = FilmMediaState()
             nativeStatus = nil
             mediaStopped = true
+            hasCommittedMedia = false
         }
         if playbackTask == nil {
             actionError = nil
@@ -1193,7 +1211,7 @@ extension FilmPlaybackModel {
             do { _ = try await owned.value }
             catch {
                 guard let self, self.playbackTask == owned else { return }
-                if !FilmPlaybackError.isCancelled(error), self.allocatedSessionID == sessionID,
+                if !self.restoreMissingSession(error, id: sessionID), !FilmPlaybackError.isCancelled(error), self.allocatedSessionID == sessionID,
                    !FilmPlaybackError.isStaleSession(error) {
                     self.actionError = self.contextualError(error, action: action)
                 }
@@ -1261,6 +1279,7 @@ extension FilmPlaybackModel {
                 }
             } catch {
                 if command.ui, closed { continue }
+                if restoreMissingSession(error, id: sessionID) { continue }
                 if !FilmPlaybackError.isCancelled(error), allocatedSessionID == sessionID,
                    !queuedCommands.contains(where: { $0.key == command.key }),
                    !FilmPlaybackError.isStaleSession(error) {
@@ -1501,6 +1520,7 @@ extension FilmPlaybackModel {
                 if let prefetchedResolution {
                     resolution = prefetchedResolution
                 } else {
+                    panAccounts?.verifyIfNeeded(request["pan"]?.filmText ?? snapshot?.current?.provider ?? snapshot?.player.activePan)
                     let value = try await transport.call("play.resolve", parameters: .object(request))
                     resolution = try FilmPlayResolution(value: value)
                 }
@@ -1659,6 +1679,7 @@ extension FilmPlaybackModel {
                 if reportsUserProgress && !mediaState.paused { await reportProgressWithFeedback() }
                 return self.snapshot ?? resolution.snapshot
             } catch {
+                if restoreMissingSession(error, id: sessionID) { throw CancellationError() }
                 if runtimeClosed && isSilentRuntimeRecoveryError(error) { throw CancellationError() }
                 if FilmPlaybackError.isCancelled(error) || FilmPlaybackError.isStaleSession(error) {
                     if self.playbackTask == owner {
@@ -2184,17 +2205,23 @@ extension FilmPlaybackModel {
     }
 
     public var playbackRate: Double { mediaState.rate }
+    var hasTemporaryRate: Bool { heldRate != nil }
 
     public func beginTemporaryRate() -> UUID? {
         cancelTemporaryRate(); guard let identity = controlIdentity else { return nil }
         let token = UUID(); heldRate = (token, identity)
-        media.setTemporaryRate(sessionID: identity.sessionID, rate: min(playerPreferences.holdRate, actualEngine.maximumRate))
+        media.setTemporaryRate(sessionID: identity.sessionID, rate: 2)
         return token
+    }
+    func updateTemporaryRate(_ token: UUID, rate: Double) {
+        guard let heldRate, heldRate.token == token, controlIdentity == heldRate.identity else { return }
+        media.setTemporaryRate(sessionID: heldRate.identity.sessionID, rate: rate)
     }
     public func endTemporaryRate(_ token: UUID) { guard heldRate?.token == token else { return }; cancelTemporaryRate() }
     public func cancelTemporaryRate() {
         guard let heldRate else { return }
         self.heldRate = nil
+        defer { mediaStore.notifyChange() }
         guard media.isCurrent(sessionID: heldRate.identity.sessionID, occurrenceID: heldRate.identity.occurrenceID) else { return }
         media.setTemporaryRate(sessionID: heldRate.identity.sessionID, rate: nil)
     }

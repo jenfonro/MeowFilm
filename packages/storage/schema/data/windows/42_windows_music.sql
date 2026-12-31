@@ -146,11 +146,6 @@ CREATE TABLE windows_music_desktop_lyrics (
     CHECK ((geom_monitor IS NULL AND geom_x IS NULL AND geom_y IS NULL AND geom_width IS NULL AND geom_height IS NULL) OR (geom_monitor IS NOT NULL AND geom_x IS NOT NULL AND geom_y IS NOT NULL AND geom_width IS NOT NULL AND geom_height IS NOT NULL))
 ) STRICT;
 
-CREATE TABLE windows_music_lyric_preferences (
-    scope TEXT PRIMARY KEY NOT NULL CHECK (length(trim(scope)) > 0),
-    show_translation INTEGER NOT NULL DEFAULT 1 CHECK (show_translation IN (0, 1))
-) STRICT;
-
 CREATE TABLE windows_music_song_local_files (
     song_id TEXT PRIMARY KEY NOT NULL REFERENCES music_songs(song_id) ON DELETE CASCADE,
     local_file_id TEXT NOT NULL

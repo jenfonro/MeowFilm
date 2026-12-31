@@ -3,7 +3,7 @@ namespace MeowFilm.Core.Runtime;
 public enum RuntimeConnectionState { Dormant, Starting, Ready, Failed, Recovering, Closed }
 
 /// <summary>
-/// Product-local lifecycle contract. Recovery never replays business operations.
+/// Product-local lifecycle contract. Recovery never replays mutations.
 /// Registration is frozen when the App starts the runtime, not a global event bus.
 /// </summary>
 public interface IRuntimeRecovery

@@ -363,8 +363,11 @@ public sealed record MusicOfficialSourcesRecord(
     string[] Platforms,
     string[] Enabled);
 
+public sealed record LyricTracks(bool Main = true, bool Translation = true, bool Romanization = false);
+
 public sealed record MusicMetadataPolicyRecord(
     long Revision,
+    string[] LyricPriorityOrder,
     string[] Platforms,
     string[] Enabled);
 

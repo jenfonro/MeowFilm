@@ -42,6 +42,7 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
     public event PropertyChangedEventHandler? PropertyChanged;
     public MusicSearchKindSettings SongSearch { get; } = new("songs");
     public MusicSearchKindSettings PlaylistSearch { get; } = new("playlists");
+    public ObservableCollection<MusicPlatformPriorityRow> LyricOrder { get; } = [];
     public ObservableCollection<MusicPlatformPriorityRow> MetadataPlatforms { get; } = [];
     public ObservableCollection<MusicQualityRow> QualityCategories { get; } = [];
     public ObservableCollection<MusicQualityRow> SpatialQualities { get; } = [];
@@ -101,6 +102,7 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
     {
         var value = snapshot!;
         SongSearch.Apply(value.SearchPolicy.Songs); PlaylistSearch.Apply(value.SearchPolicy.Playlists);
+        ReconcilePriorityRows(LyricOrder, value.MetadataPolicy.LyricPriorityOrder, r => r.Platform, key => new(key, true), (_, _) => { });
         ReconcilePriorityRows(MetadataPlatforms, value.MetadataPolicy.Platforms.Concat(MusicPreferencesService.MetadataPlatforms.Except(value.MetadataPolicy.Platforms)).ToArray(), r => r.Platform, key => new(key, value.MetadataPolicy.Enabled.Contains(key)), (r, key) => r.Apply(value.MetadataPolicy.Enabled.Contains(key)));
         QualityRows(QualityCategories, value.QualityPolicy.QualityOrder.Concat(MusicQualityPolicy.Categories.Except(value.QualityPolicy.QualityOrder)).ToArray(), value.QualityPolicy.QualityEnabled);
         QualityRows(SpatialQualities, value.QualityPolicy.SpatialOrder.Concat(MusicQualityPolicy.Spatial.Except(value.QualityPolicy.SpatialOrder)).ToArray(), value.QualityPolicy.SpatialEnabled);
@@ -167,10 +169,12 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
             var old = snapshot!.QualityPolicy;
             await SaveQualityAsync(section == "quality" ? old with { QualityOrder = Move(old.QualityOrder, key, target), QualityEnabled = Toggle(old.QualityEnabled, key, enabled) } : old with { SpatialOrder = Move(old.SpatialOrder, key, target), SpatialEnabled = Toggle(old.SpatialEnabled, key, enabled) });
         }
-        else if (section == "metadata")
+        else if (section is "metadata" or "lyrics")
         {
             var old = snapshot!.MetadataPolicy;
-            var saved = await MutateResultAsync(() => preferences.SaveMetadataPolicyAsync(old.Revision, Move(old.Platforms, key, target), Toggle(old.Enabled, key, enabled), CancellationToken.None));
+            var saved = await MutateResultAsync(() => preferences.SaveMetadataPolicyAsync(old.Revision,
+                section == "lyrics" ? Move(old.LyricPriorityOrder, key, target) : old.LyricPriorityOrder,
+                section == "metadata" ? Move(old.Platforms, key, target) : old.Platforms, section == "metadata" ? Toggle(old.Enabled, key, enabled) : old.Enabled, CancellationToken.None));
             snapshot = snapshot! with { MetadataPolicy = saved }; Apply();
         }
         else

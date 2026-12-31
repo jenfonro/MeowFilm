@@ -56,6 +56,7 @@ export function createSyncWriteOperations(prepared) {
     prunePrepared(Date.now());
     const token = await c.token(), preparationId = randomUUID();
     if (!c.isCurrent()) fail('STALE_SESSION');
+    if (prepared.size >= 256) prepared.delete(prepared.keys().next().value);
     prepared.set(preparationId, { platform: c.platform, preparationId, account: c.account, action, id, token,
       expiresAt: Date.now() + PREPARATION_TTL_MS });
     return { preparationId };

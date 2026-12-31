@@ -33,6 +33,11 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
     private let currentCardContainer = UIView()
     private let currentTitle = UILabel()
     private let currentBadge = CircularBadgeView()
+
+    private func logo(_ selection: MusicPlaybackSelection) -> String? {
+        guard selection.installationId.hasPrefix("official:") else { return nil }
+        return MusicPlatformID(rawValue: selection.siteId)?.settingsLogoName
+    }
     private let currentQuality = UILabel()
     private let currentSource = UILabel()
     private let footerView = LoadMoreTableFooterView()
@@ -87,7 +92,6 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         summaryStack.translatesAutoresizingMaskIntoConstraints = false
         currentCard.addSubview(summaryStack)
         NSLayoutConstraint.activate([
-            currentBadge.widthAnchor.constraint(equalToConstant: 26), currentBadge.heightAnchor.constraint(equalToConstant: 26),
             summaryStack.leadingAnchor.constraint(equalTo: currentCard.leadingAnchor, constant: 12),
             summaryStack.trailingAnchor.constraint(equalTo: currentCard.trailingAnchor, constant: -12),
             summaryStack.topAnchor.constraint(equalTo: currentCard.topAnchor, constant: 12),
@@ -231,8 +235,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
             defer { self.changing = false; self.render() }
             do { try await self.sourceSession.choose(sourceID: id, from: session); if self.admitted { self.requestDismiss() } }
             catch {
-                let failure = MusicServiceError.sanitized(error)
-                if self.admitted, failure != .cancelled { self.enqueueError("音乐选源失败：\(failure.localizedDescription)") }
+                if self.admitted, let reason = MusicPlaybackController.failureMessage(error) { self.enqueueError("音乐选源失败：\(reason)") }
             }
         }
     }
@@ -274,6 +277,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
             title: MusicQualityLabel.name(quality),
             detail: row.source.title,
             leadingBadgeText: MusicQualityLabel.badge(quality),
+            leadingLogo: logo(row.source.selection),
             selected: row.isCurrent,
             dimmed: false,
             theme: theme
@@ -319,7 +323,7 @@ final class MusicSourcesViewController: FloatingCardDialogController, UITableVie
         let showCurrent = inspectingCurrent && queue.current?.songID == tracks.first(where: { $0.songID == queue.current?.songID })?.songID && activeDelivery != nil
         currentCardContainer.isHidden = !showCurrent
         if let delivery = activeDelivery {
-            currentBadge.text = MusicQualityLabel.badge(delivery.quality)
+            currentBadge.configure(text: MusicQualityLabel.badge(delivery.quality), logoName: current.flatMap(logo))
             currentQuality.text = MusicQualityLabel.name(delivery.quality)
             currentSource.text = activeSource?.title ?? sourceSession.activeSourceTitle ?? ""
         }

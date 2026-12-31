@@ -18,7 +18,7 @@ final class MusicLyricCell: UITableViewCell {
     }()
 
     static func height(for line: MusicLyricLine, width: CGFloat,
-                       preferences: MusicAppearancePreferences, traits: UITraitCollection) -> CGFloat {
+                       traits: UITraitCollection) -> CGFloat {
         let label = sizingLabel
         label.text = line.text
         let size = CGSize(width: max(0, width - 128), height: .greatestFiniteMagnitude)
@@ -27,8 +27,8 @@ final class MusicLyricCell: UITableViewCell {
         var total = ceil(label.sizeThatFits(size).height) + 16
         let secondaryFont = UIFontMetrics(forTextStyle: .footnote).scaledFont(
             for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traits)
-        if let translated = preferences.translation(line.translation, expanded: true) {
-            label.text = translated
+        if !line.translation.isEmpty {
+            label.text = line.translation
             label.font = secondaryFont
             total += ceil(label.sizeThatFits(size).height) + 6
         }
@@ -73,22 +73,21 @@ final class MusicLyricCell: UITableViewCell {
 
     func configure(line: MusicLyricLine, selected: Bool, active: Bool, timed: Bool,
                    previewDragging: Bool, position: Double, rate: Double, playing: Bool,
-                   preferences: MusicAppearancePreferences, colors: MusicLyricColors) {
+                   colors: MusicLyricColors) {
         self.line = line; self.colors = colors
         lyricSelected = selected; self.active = active
         self.previewDragging = previewDragging
         applyLyricStyle()
         let secondaryFont = UIFontMetrics(forTextStyle: .footnote).scaledFont(
             for: .systemFont(ofSize: 14, weight: .regular), compatibleWith: traitCollection)
-        translation.text = preferences.translation(line.translation, expanded: true)
+        translation.text = line.translation.isEmpty ? nil : line.translation
         translation.isHidden = translation.text == nil
         translation.font = secondaryFont
         romanization.text = line.romanization.isEmpty ? nil : line.romanization
         romanization.isHidden = romanization.text == nil
         romanization.font = secondaryFont
         updateSurfaceStyle()
-        accessibilityLabel = preferences.lyricAccessibilityLabel(
-            text: line.text, translation: line.translation, romanization: line.romanization, expanded: true)
+        accessibilityLabel = [line.text, line.translation, line.romanization].filter { !$0.isEmpty }.joined(separator: "\n")
         lyric.update(position: position, active: timed, playing: playing, rate: rate, forceCalibrate: true)
     }
 
@@ -155,7 +154,7 @@ final class MusicLyricCell: UITableViewCell {
 /// Media samples calibrate a monotonic clock. Core Animation interpolates each
 /// word interval; a single boundary callback continues it without frame work.
 @MainActor
-private final class MusicTimedLyricView: UIView {
+final class MusicTimedLyricView: UIView {
     private static let driftThreshold: Double = 0.08
     private let textLabel = UILabel(), highlight = UILabel()
     private let maskLayer = CAShapeLayer()

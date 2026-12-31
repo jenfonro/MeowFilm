@@ -43,8 +43,11 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     let previewRule = UIView()
     let previewSeek = UIButton(type: .system)
     let followLyrics = UIButton(type: .system)
-    let translationToggle = UIButton(type: .system)
-    let backgroundToggle = UIButton(type: .system)
+    let mainToggle = SlashedToggleButton(frame: .zero)
+    let romanizationToggle = SlashedToggleButton(frame: .zero)
+    let translationToggle = SlashedToggleButton(frame: .zero)
+    let timedPreview = MusicTimedLyricView()
+    let backgroundToggle = SlashedToggleButton(frame: .zero)
     let lyricBackdrop = UIImageView()
     let backdropMask = CAGradientLayer()
     let lyricMask = CAGradientLayer()
@@ -73,7 +76,8 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
     var lyricExpanded = false
     var rendering = false
     var recordWidth: CGFloat = 0
-    var lyricTranslation: Bool?
+    var hasTranslation = false
+    var hasRomanization = false
     var lyricColors: MusicLyricColors
     var lyricViewportSize = CGSize.zero
     var lyricHeights: [Int: CGFloat] = [:]
@@ -100,7 +104,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         for disc in discs { disc.textures = presentation.recordTextures }
         accessibilityIdentifier = "music.player.page"
         for item in [lyricBackdrop, recordScroll, tonearm, lyricPreview, lyricViewport, controls,
-                     translationToggle, backgroundToggle, close, routeContainer, sourceButton,
+                     translationToggle, romanizationToggle, mainToggle, backgroundToggle, close, routeContainer, sourceButton,
                      previewRule, previewTime, previewSeek, followLyrics] {
             addSubview(item)
         }
@@ -136,6 +140,8 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             label.numberOfLines = 1
             lyricPreview.addSubview(label)
         }
+        timedPreview.isUserInteractionEnabled = false
+        lyricPreview.addSubview(timedPreview)
         lyricPreview.accessibilityLabel = "展开完整歌词"
         lyricPreview.accessibilityIdentifier = "music.player.lyricToggle"
         lyricPreview.addAction(UIAction { [weak self] _ in self?.toggleLyrics() }, for: .touchUpInside)
@@ -187,12 +193,25 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         followLyrics.accessibilityLabel = "跟随播放"
         followLyrics.accessibilityIdentifier = "music.player.lyricFollow"
         followLyrics.addAction(UIAction { [weak self] _ in self?.resumeLyricFollowing() }, for: .touchUpInside)
-        translationToggle.setImage(PageIcon.image(.translation, size: PageIconMetrics.Size.pageHeader), for: .normal)
-        translationToggle.accessibilityIdentifier = "music.player.lyricTranslation"
-        translationToggle.addAction(UIAction { [weak presentation] _ in
-            guard let presentation else { return }
-            Task { await presentation.appearance.set(\.lyricTranslation, !presentation.appearance.preferences.lyricTranslation) }
-        }, for: .touchUpInside)
+        for (button, title, identifier) in [(translationToggle, "译", "showTranslation"),
+                                            (romanizationToggle, "音", "showRomanization"),
+                                            (mainToggle, "主", "showMainLyric")] {
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 18)
+            button.accessibilityIdentifier = "music.player." + identifier
+            button.addAction(UIAction { [weak self, weak button] _ in
+                guard let self, let button else { return }
+                let queue = self.presentation.queue
+                var change = MusicSettingsChange(ifRevision: queue.preferences.revision)
+                if button === self.mainToggle { change.showMainLyric = !button.isOn }
+                if button === self.translationToggle { change.showTranslation = !button.isOn }
+                if button === self.romanizationToggle { change.showRomanization = !button.isOn }
+                Task {
+                    do { try await queue.setLyricTracks(change) }
+                    catch { self.onError?(error.localizedDescription) }
+                }
+            }, for: .touchUpInside)
+        }
         backgroundToggle.setImage(PageIcon.image(.image, size: PageIconMetrics.Size.pageHeader), for: .normal)
         backgroundToggle.accessibilityIdentifier = "music.player.lyricBackground"
         backgroundToggle.addAction(UIAction { [weak presentation] _ in
@@ -208,7 +227,11 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
             presentation.accounts.$snapshots.receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcilePlayback() },
             presentation.playback.$isNavigating.receive(on: RunLoop.main).sink { [weak self] _ in self?.synchronizeRecords() },
             presentation.sourceSession.$isResolving.receive(on: RunLoop.main).sink { [weak self] _ in self?.synchronizeRecords() },
-            presentation.queue.$preferences.receive(on: RunLoop.main).sink { [weak self] _ in self?.reconcilePlayback() },
+            presentation.queue.$preferences.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in
+                self?.reconcilePlayback()
+                self?.updateLyricTools()
+                self?.refreshVisibleLyrics()
+            },
             presentation.queue.$tracksByID.receive(on: RunLoop.main).sink { [weak self] _ in
                 self?.readRecordSongs()
                 self?.synchronizeRecords()
@@ -389,6 +412,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
                                  width: max(0, width - 52), height: lineHeight)
         }
 
+        timedPreview.frame = lyricPreviewLabels[1].frame
         let lyricsBottomGap = veryShortHeight ? 0 : max(0, safeHeight * 0.036)
         lyricViewport.frame = CGRect(x: 0, y: contentFrame.minY + 10, width: width,
                                      height: max(0, contentFrame.height - 10 - lyricsBottomGap))
@@ -414,10 +438,11 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         followLyrics.frame = CGRect(x: 12, y: lyricViewport.frame.maxY - 48, width: 44, height: 44)
         let moreAnchor = controls.moreAnchor
         let moreFrame = moreAnchor.convert(moreAnchor.bounds, to: self)
-        backgroundToggle.frame = CGRect(x: moreFrame.minX, y: controls.frame.minY - 52,
-                                        width: 44, height: 44)
-        translationToggle.frame = CGRect(x: moreFrame.minX, y: controls.frame.minY - 102,
-                                         width: 44, height: 44)
+        var y = controls.frame.minY - 52
+        for button in [backgroundToggle, translationToggle, romanizationToggle, mainToggle] where !button.isHidden {
+            button.frame = CGRect(x: moreFrame.minX, y: y, width: 44, height: 44)
+            y -= 50
+        }
         updateRotation()
     }
 
@@ -639,36 +664,33 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         previewRule.backgroundColor = UIColor(colors.highlight).withAlphaComponent(0.28)
         route?.tintColor = UIColor(theme.ink)
         route?.activeTintColor = UIColor(theme.accent)
-        for button in [translationToggle, backgroundToggle] {
-            button.tintColor = UIColor(theme.muted)
+        for button in [mainToggle, romanizationToggle, translationToggle, backgroundToggle] {
+            button.tintColor = UIColor(theme.ink)
+            button.setTitleColor(button.tintColor, for: .normal)
             button.backgroundColor = UIColor(theme.buttonSurface)
             button.layer.cornerRadius = 22
         }
         updateVisibility()
         synchronizeRecords()
+        let changed = lyricColors != colors
+        lyricColors = colors
         updateLyricPreview(force: true)
-        let translation = presentation.appearance.preferences.lyricTranslation
-        if lyricTranslation != translation || lyricColors != colors {
-            lyricTranslation = translation
-            lyricColors = colors
-            refreshVisibleLyrics()
-        }
+        if changed { refreshVisibleLyrics() }
     }
 
     func updateLyricTools() {
-        for button in [translationToggle, backgroundToggle] {
-            button.isHidden = !lyricExpanded
-            button.isUserInteractionEnabled = lyricExpanded
-            button.accessibilityElementsHidden = !lyricExpanded
+        let prefs = presentation.queue.preferences
+        for (button, available, enabled, name) in [
+            (backgroundToggle, true, presentation.appearance.preferences.lyricBackground, "歌词背景"),
+            (translationToggle, hasTranslation, prefs.showTranslation, "翻译歌词"),
+            (romanizationToggle, hasRomanization, prefs.showRomanization, "音译歌词"),
+            (mainToggle, hasTranslation && hasRomanization, prefs.showMainLyric, "主歌词")
+        ] {
+            button.isHidden = !lyricExpanded || !available
+            button.isOn = enabled
+            button.accessibilityLabel = name
         }
-        guard lyricExpanded else { return }
-        let preferences = presentation.appearance.preferences
-        translationToggle.accessibilityLabel = preferences.translationActionLabel
-        translationToggle.accessibilityValue = preferences.lyricTranslation ? "已显示" : "已隐藏"
-        translationToggle.alpha = preferences.lyricTranslation ? 1 : 0.5
-        backgroundToggle.accessibilityLabel = preferences.backgroundActionLabel
-        backgroundToggle.accessibilityValue = preferences.lyricBackground ? "已显示" : "已隐藏"
-        backgroundToggle.alpha = preferences.lyricBackground ? 1 : 0.5
+        setNeedsLayout()
     }
 
     func updateSource() {

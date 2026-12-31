@@ -28,8 +28,17 @@ public final class MusicPlatformCatalog: Sendable {
               })
     }
     public func search(platform: MusicPlatformID, query: String, page: Int = 1, limit: Int = 30) async throws -> MusicSongPage {
-        try Self.page(await call(platform.rawValue, "search", ["keyword": .string(query), "kind": .string("songs"),
+        var result = try Self.page(await call(platform.rawValue, "search", ["keyword": .string(query), "kind": .string("songs"),
             "page": .number(Double(page)), "limit": .number(Double(limit))]))
+        // A provider may return display metadata without a recording. Keep the
+        // original page positions for ranking, but never adopt such rows.
+        result.items = result.items.enumerated().compactMap { index, item in
+            guard !item.sources.isEmpty else { return nil }
+            var song = item
+            song.sourcePosition = index
+            return song
+        }
+        return result
     }
     public func searchCollections(platform: MusicPlatformID, query: String, page: Int = 1, limit: Int = 30) async throws -> MusicCollectionPage {
         let value = try await call(platform.rawValue, "search", ["keyword": .string(query), "kind": .string("playlists"),
@@ -73,6 +82,10 @@ public final class MusicPlatformCatalog: Sendable {
     }
     public func playlistSummaries(platform: MusicPlatformID, ids: [String]) async throws -> [MusicPublicBrowseCollection] {
         try Self.collections(await call(platform.rawValue, "playlists", ["ids": .array(ids.map(RuntimeValue.string))])[music: "items"], platform: platform)
+    }
+    public func song(platform: MusicPlatformID, id: String) async throws -> MusicSong? {
+        let detail = try MusicWireCodec.song(await call(platform.rawValue, "song", ["id": .string(id)]))
+        return detail.sources.isEmpty ? nil : detail
     }
     public func songs(platform: MusicPlatformID, ids: [String]) async throws -> [MusicSong] {
         try MusicWireCodec.songs(await call(platform.rawValue, "songs", ["ids": .array(ids.map(RuntimeValue.string))]))

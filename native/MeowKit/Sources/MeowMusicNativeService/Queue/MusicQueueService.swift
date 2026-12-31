@@ -50,13 +50,21 @@ public actor MusicQueueService {
         let old = try state()
         guard old.revision == expectedRevision else { throw MusicServiceError.staleRevision }
         guard entries.indices.contains(startIndex) else { throw MusicServiceError.invalidRequest }
-        let next = MusicQueueState(currentID: entries[startIndex].id, serial: serial ?? old.serial, revision: expectedRevision + 1,
-            runID: songs.runID, source: source, entries: entries, priority: priority.filter { $0 != entries[startIndex].id }, history: history)
+        let target = entries[startIndex].songID
+        var seen = Set<String>()
+        let unique = entries.filter { seen.insert($0.songID).inserted }
+        let ids = Dictionary(uniqueKeysWithValues: unique.map { ($0.songID, $0.id) })
+        let remap = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, ids[$0.songID]!) })
+        let currentID = ids[target]!
+        var queued = Set<String>()
+        let next = MusicQueueState(currentID: currentID, serial: serial ?? old.serial, revision: expectedRevision + 1,
+            runID: songs.runID, source: source, entries: unique,
+            priority: priority.compactMap { remap[$0] }.filter { $0 != currentID && queued.insert($0).inserted },
+            history: history.compactMap { remap[$0] })
         let archived = old.entries.isEmpty || old.source?.sourceType == "fm" ? nil : MusicHistoryPlaylist(queue: old)
         try dataDatabase.transactionSync { db in
             if let archived { try MusicHistoryStore.archivePlaylist(db, scope: scope, playlist: archived) }
             try MusicQueueStore.save(db, scope: scope, state: next, expectedRevision: expectedRevision)
-            if next.currentID != old.currentID { try preferences.saveDurablePosition(db, occurrenceID: next.currentID, seconds: 0) }
         }
         if let archived { try historyStore.remember(archived) }
         current = next
@@ -146,13 +154,33 @@ public actor MusicQueueService {
         guard value.revision == expectedRevision else { throw MusicServiceError.staleRevision }
         let durable = value.source?.sourceType != "fm" && context.sourceType != "fm"
         let rows = try songs.adoptSongsSync(input, durable: durable, metadataPolicy: preferences.metadataPreferencesSync())
-        let entries = rows.enumerated().map {
-            MusicQueueEntry(id: "entry-\(value.serial + $0.offset + 1)", songID: $0.element.songID, context: context)
+        let existing = Dictionary(uniqueKeysWithValues: value.entries.map { ($0.songID, $0) })
+        var seen = Set<String>()
+        var entries = [MusicQueueEntry]()
+        for row in rows where seen.insert(row.songID).inserted {
+            if let entry = existing[row.songID] {
+                if priority && entry.id != value.currentID { entries.append(entry) }
+            } else {
+                value.serial += 1
+                entries.append(.init(id: "entry-\(value.serial)", songID: row.songID, context: context))
+            }
         }
-        value.entries += entries
-        value.serial += entries.count
-        if priority { value.priority += entries.map(\.id) }
-        if value.currentID == nil { value.currentID = entries.first?.id }
+        guard !entries.isEmpty else { return value }
+        if priority {
+            let ids = Set(entries.map(\.id))
+            value.entries.removeAll { ids.contains($0.id) }
+            let index = value.entries.firstIndex { $0.id == value.currentID } ?? -1
+            value.entries.insert(contentsOf: entries, at: index + 1)
+            value.priority.removeAll { ids.contains($0) }
+            value.priority.insert(contentsOf: entries.map(\.id), at: 0)
+            value.failed.removeAll { ids.contains($0) }
+        } else {
+            value.entries += entries
+        }
+        if value.currentID == nil {
+            value.currentID = entries.first?.id
+            value.priority.removeAll { $0 == entries.first?.id }
+        }
         return try intent.perform { try updateState(value, expectedRevision: expectedRevision) }
     }
 
@@ -186,16 +214,6 @@ public actor MusicQueueService {
         var next = value
         next.failed.removeAll { $0 == id }
         return try updateState(next, expectedRevision: value.revision)
-    }
-
-    /// Replaying the same occurrence starts from the beginning, never a stale
-    /// paused or sought position.
-    public func resetDurablePosition(for id: String) async throws -> MusicQueueState {
-        let value = try state()
-        try dataDatabase.transactionSync { db in
-            try preferences.saveDurablePosition(db, occurrenceID: id, seconds: 0)
-        }
-        return value
     }
 
     public func close() throws {

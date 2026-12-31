@@ -89,15 +89,10 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
         loadViewIfNeeded()
         let dock = MeowfilmDockView(surface: surface)
         dock.onSelectPage = { [weak self] page in self?.onSelectPage?(page) }
-        dock.onPrepareDockLayout = { [weak self] in
-            guard let self, self.isViewLoaded, self.view.window != nil else { return }
-            self.view.layoutIfNeeded()
-        }
         dock.onDockHeightChanged = { [weak self] in
             guard let self, self.isViewLoaded else { return }
             self.updateNavigationBottomInset()
             self.view.setNeedsLayout()
-            if self.view.window != nil { self.view.layoutIfNeeded() }
         }
         dock.accessibilityIdentifier = "app.dock"
         view.addSubview(dock)
@@ -125,9 +120,6 @@ final class MeowfilmRootContainerViewController: PageViewController, PageNoticeH
     func installNoticeBanner(in window: UIWindow) {
         guard noticeBanner.window !== window else { return }
         noticeBanner.translatesAutoresizingMaskIntoConstraints = false
-        noticeBanner.onPreparePresentationLayout = { [weak window] in
-            window?.layoutIfNeeded()
-        }
         window.addSubview(noticeBanner)
         NSLayoutConstraint.activate([
             noticeBanner.topAnchor.constraint(equalTo: window.safeAreaLayoutGuide.topAnchor, constant: 8),

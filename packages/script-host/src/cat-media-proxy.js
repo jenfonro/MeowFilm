@@ -27,13 +27,43 @@ async function proxyChunk(stream, maximum) {
   }
 }
 
-function playlistPrefix(chunks, bytes) {
-  const text = Buffer.concat(chunks, bytes).subarray(0, 512).toString('utf8').replace(/^\uFEFF/, '').trimStart();
-  const format = text.startsWith('#EXTM3U') ? 'hls'
-    : /^<(?:\?xml\b|!--|(?:[A-Za-z_][\w.-]*:)?MPD\b)/.test(text) ? 'dash' : null;
-  const complete = format || bytes >= 512 ||
-    text && !'#EXTM3U'.startsWith(text) && !text.startsWith('<') && !text.startsWith('\uFFFD');
-  return { format, complete };
+// undefined needs more bytes; null means replay the wire response unchanged.
+// Keep only split delimiters and the root name, not the whole XML prolog.
+function createPlaylistProbe() {
+  const utf8 = new TextDecoder();
+  let remaining = 64 * 1024;
+  let prefix = '', delimiter = '', name = '';
+  return chunk => {
+    const bytes = chunk.subarray(0, remaining);
+    remaining -= bytes.length;
+    for (const char of utf8.decode(bytes, { stream: true })) {
+      if (delimiter) {
+        prefix = (prefix + char).slice(-delimiter.length);
+        if (prefix === delimiter) prefix = delimiter = '';
+        continue;
+      }
+      if (name) {
+        if (/[\s/>]/.test(char)) return /^(?:[A-Za-z_][\w.-]*:)?MPD$/.test(name) ? 'dash' : null;
+        if (!/[\w.:-]/.test(char)) return null;
+        name += char;
+        continue;
+      }
+      if (!prefix && /\s/.test(char)) continue;
+      if (prefix === '<' && /[A-Za-z_]/.test(char)) {
+        name = char;
+        continue;
+      }
+      prefix += char;
+      if (prefix === '#EXTM3U') return 'hls';
+      if (prefix === '<?' || prefix === '<!--') {
+        delimiter = prefix === '<?' ? '?>' : '-->';
+        prefix = '';
+      } else if (!'#EXTM3U'.startsWith(prefix) && !'<!--'.startsWith(prefix)) {
+        return null;
+      }
+    }
+    return remaining ? undefined : null;
+  };
 }
 
 function replayProxy(chunks, stream, resources) {
@@ -53,17 +83,18 @@ export async function proxyPlaylistInput(upstream, target, resources) {
   const decoder = encoding && encoding !== 'identity'
     ? createDecompressor(encoding, { maxOutputLength: MAX_MANIFEST_BYTES }) : null;
   if (encoding && encoding !== 'identity' && !decoder) return { stream: upstream, format: null };
+  const probe = format ? null : createPlaylistProbe();
   if (!decoder) {
     if (format) return { stream: upstream, format };
     const chunks = [];
-    let bytes = 0, prefix;
+    let detected;
     do {
-      const chunk = await proxyChunk(upstream, 512 - bytes);
+      const chunk = await proxyChunk(upstream, 512);
       if (!chunk) break;
-      chunks.push(chunk); bytes += chunk.length;
-      prefix = playlistPrefix(chunks, bytes);
-    } while (!prefix.complete);
-    return { stream: replayProxy(chunks, upstream, resources), format: prefix?.format ?? null };
+      chunks.push(chunk);
+      detected = probe(chunk);
+    } while (detected === undefined);
+    return { stream: replayProxy(chunks, upstream, resources), format: detected ?? null };
   }
   resources.track(decoder);
   upstream.once('error', error => decoder.destroy(error));
@@ -72,14 +103,14 @@ export async function proxyPlaylistInput(upstream, target, resources) {
     return { stream: decoder, format };
   }
   const wire = [], decoded = [];
-  let decodedBytes = 0, settled = false, resolve, reject;
+  let wireBytes = 0, settled = false, resolve, reject;
   const decision = new Promise((yes, no) => { resolve = yes; reject = no; });
   decision.catch(() => {});
   const data = chunk => {
-    decoded.push(chunk); decodedBytes += chunk.length;
-    const prefix = playlistPrefix(decoded, decodedBytes);
-    if (prefix.complete) {
-      format = prefix.format; settled = true;
+    decoded.push(chunk);
+    const detected = probe(chunk);
+    if (detected !== undefined) {
+      format = detected; settled = true;
       decoder.pause();
       resolve();
     }
@@ -89,10 +120,11 @@ export async function proxyPlaylistInput(upstream, target, resources) {
   decoder.on('data', data);
   decoder.once('end', ended); decoder.once('error', failed);
   try {
-    while (!settled) {
-      const chunk = await proxyChunk(upstream, 512);
+    while (!settled && wireBytes < MAX_MANIFEST_BYTES) {
+      const chunk = await proxyChunk(upstream, Math.min(512, MAX_MANIFEST_BYTES - wireBytes));
       if (!chunk) { decoder.end(); await decision; break; }
       wire.push(chunk);
+      wireBytes += chunk.length;
       await Promise.race([new Promise((yes, no) => decoder.write(chunk, error => error ? no(error) : yes())), decision]);
     }
   } finally {
@@ -265,7 +297,7 @@ export function proxyPlaylistBody(text, target, format, entry, map, inheritedVar
   return lines;
 }
 
-/** Each request owns its socket (agent:false). Observe close from acquisition,
+/** Track request/response streams; the runtime agent owns reusable sockets.
  * but only start the finite cleanup clock when the transfer is retired. */
 export class CatProxyResources {
   constructor(timeoutMs) {

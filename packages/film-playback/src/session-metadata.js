@@ -124,7 +124,6 @@ export function createSessionMetadata({ runtime }) {
     if (provider === 'douban') session.metadata.doubanSlot = { kind, id: String(metadataIdValue) };
     const preferred = session.metadata.sources.find(item => item.provider === 'tmdb') ?? session.metadata.sources[0];
     session.metadata.playbackSourceId = preferred?.id ?? null;
-    if (session.browsing.sourceId === 'smart') runtime.publish(session);
     return row;
   }
 
@@ -238,7 +237,7 @@ export function createSessionMetadata({ runtime }) {
     return display;
   }
 
-  async function discoverAssociations(session) {
+  async function discoverAssociations(session, selectMetadataDirectory) {
     const primary = session.metadata.sources[0];
     if (!primary) return;
     const token = {};
@@ -255,27 +254,7 @@ export function createSessionMetadata({ runtime }) {
       for (const item of rows) {
         installMetadataRow(session, item.provider, item.kind, item.metadataId, item.metadata, item.seasons);
       }
-      // If TMDB was discovered after Douban seed, align browsing & playback metadata to preferred provider.
-      const preferredProvider = runtime.preferences().metadataViewProvider;
-      const tmdb = session.metadata.sources.find(item => item.provider === 'tmdb');
-      const preferred = !tmdb && session.candidates.results.length > 0 ? null
-        : session.metadata.sources.find(item => item.provider === preferredProvider)
-        ?? session.metadata.sources.find(item => item.provider === 'tmdb')
-        ?? session.metadata.sources[0];
-      if (preferred && !session.browsing.userBrowsedSource && !session.candidates.noSources &&
-          !session.playback.playIntent?.sourceFilter && !session.playback.affinity &&
-          session.browsing.sourceId !== preferred.id) {
-        session.browsing.sourceId = preferred.id;
-        if (!session.playback.userSelected && !session.playback.current) {
-          initializePlayIntentFromMetadata(session, session.entry.initialHistory);
-          if (session.playback.playIntent?.kind === 'tv' && Number.isSafeInteger(session.playback.playIntent.season)) {
-            session.browsing.season = session.playback.playIntent.season;
-          }
-        }
-        if (preferred.kind === 'tv' && session.browsing.season !== null) {
-          await ensureSeasonLoaded(session, preferred, session.browsing.season, { canSchedule: admitted });
-        }
-      }
+      await selectMetadataDirectory(session);
       if (admitted()) runtime.publish(session);
     } catch (error) {
       if (admitted()) recordMetadataError(session, error, primary);
@@ -310,6 +289,7 @@ export function createSessionMetadata({ runtime }) {
   }
 
   function recordMetadataError(session, error, row, season) {
+    if (['CANCELLED', 'CLOSED', 'NOT_CONFIGURED'].includes(codeOf(error))) return;
     session.metadata.error = codeOf(error);
     runtime.debug?.emit({ level: 'warn', cat: 'film-playback', sub: 'film.metadata', event: 'metadata.enrichment_error',
       data: { sessionId: session.identity.id, provider: row.provider, season, code: codeOf(error) }, error });

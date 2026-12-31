@@ -459,7 +459,7 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
                     lyricCount = lyrics.Lyrics.Count,
                     activeLyricIndex = lyrics.ActiveLyricIndex,
                     lyricDisplayIndex = lyrics.LyricDisplayIndex,
-                    showTranslation = lyrics.ShowLyricTranslation,
+                    showTranslation = lyrics.ShowLyricTranslation, showMainLyric = lyrics.ShowMainLyric, showRomanization = lyrics.ShowRomanization,
                     lyricOffsetSeconds = lyrics.LyricOffsetSeconds,
                     hasLyricPreview = lyrics.HasLyricPreview,
                     lyricPreviewTime = lyrics.LyricPreviewTime
@@ -618,6 +618,17 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
         var lyrics = capability.Lyrics;
         switch (command)
         {
+            case "search":
+            {
+                var keyword = DebugParams.GetString(parameters, "keyword")?.Trim() ?? "";
+                var items = await lyrics.GetCandidatesAsync(keyword, () => lyrics.IsLyrics);
+                if (DebugParams.GetInt(parameters, "index") is { } index)
+                {
+                    if (index < 0 || index >= items.Count) throw DebugApiException.InvalidArgument("Invalid lyric index.");
+                    await lyrics.SelectLyricCandidateAsync(items[index]);
+                }
+                return new { command, items = items.Select((item, index) => new { index, item.Label, item.Platform, item.IsOfficial, item.Tags }) };
+            }
             case "delay":
                 lyrics.AdjustLyricOffset(.5);
                 return new { command, lyricOffsetSeconds = lyrics.LyricOffsetSeconds };
@@ -631,6 +642,12 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
                 lyrics.AdjustLyricOffset(delta);
                 return new { command, lyricOffsetSeconds = lyrics.LyricOffsetSeconds };
             }
+            case "main":
+                if (DebugParams.GetBool(parameters, "enabled") != lyrics.ShowMainLyric) lyrics.ToggleMainLyric();
+                return new { command, showMainLyric = lyrics.ShowMainLyric };
+            case "romanization":
+                if (DebugParams.GetBool(parameters, "enabled") != lyrics.ShowRomanization) lyrics.ToggleRomanization();
+                return new { command, showRomanization = lyrics.ShowRomanization };
             case "translation":
             {
                 bool? want = DebugParams.GetBool(parameters, "show") ?? DebugParams.GetBool(parameters, "enabled") ?? DebugParams.GetBool(parameters, "value");
@@ -1020,6 +1037,11 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
             domain = "music",
             section = capability.Presentation.Settings.CurrentSectionKey,
             tabs = capability.Presentation.Settings.DescribeDebugTabs(),
+            lyricPriorityOrder = settingsController.LyricOrder.Select(row => row.Platform).ToArray(),
+            metadataPlatforms = settingsController.MetadataPlatforms.Select(row => row.Platform).ToArray(),
+            showMainLyric = capability.Lyrics.ShowMainLyric,
+            showTranslation = capability.Lyrics.ShowLyricTranslation,
+            showRomanization = capability.Lyrics.ShowRomanization,
             playbackQualityRequest = settingsController.PlaybackQualityRequest,
             playbackQualityOptions = settingsController.PlaybackQualityOptions,
             accounts = accounts.Accounts.Select(a =>
@@ -1091,6 +1113,28 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
         var key = (DebugParams.GetString(parameters, "key") ?? "").Trim().ToLowerInvariant();
         if (parameters is not { ValueKind: JsonValueKind.Object } obj || !obj.TryGetProperty("value", out var val))
             throw DebugApiException.InvalidArgument("Missing 'value'.");
+        if (key is "lyricpriorityorder" or "metadataplatforms" && val.ValueKind == JsonValueKind.Array)
+        {
+            var values = val.EnumerateArray().Select(item => item.GetString()!).ToArray();
+            var old = await capability.Preferences.GetMetadataPolicyAsync();
+            var saved = await capability.Preferences.SaveMetadataPolicyAsync(old.Revision,
+                key == "lyricpriorityorder" ? values : old.LyricPriorityOrder,
+                key == "metadataplatforms" ? values : old.Platforms, old.Enabled);
+            await capability.Settings.ReadPreferencesAsync();
+            return new { saved = true, key, saved.LyricPriorityOrder, saved.Platforms };
+        }
+        if (key is "showmainlyric" or "showtranslation" or "showromanization" && val.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            var current = await capability.Preferences.GetTracksAsync();
+            var value = val.GetBoolean();
+            await capability.Preferences.SaveTracksAsync(key switch
+            {
+                "showmainlyric" => current with { Main = value },
+                "showtranslation" => current with { Translation = value },
+                _ => current with { Romanization = value }
+            });
+            return new { saved = true, key, value };
+        }
         if (key is "playbackquality" or "quality" && val.ValueKind == JsonValueKind.String)
         {
             var requested = val.GetString()!;

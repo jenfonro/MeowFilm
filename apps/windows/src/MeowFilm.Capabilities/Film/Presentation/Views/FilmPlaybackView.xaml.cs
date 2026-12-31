@@ -80,9 +80,37 @@ public partial class FilmPlaybackView : UserControl
         return await DesktopWindowCapture.CaptureWindowHandlePngAsync(window.Handle, cancellationToken);
     }
 
+    private readonly FilmDanmakuOverlay comments = new();
+    private void UpdateDanmaku()
+    {
+        DanmakuSlash.Visibility = boundPage?.Session.PlayerSettings.Current.Enabled == false ? Visibility.Visible : Visibility.Collapsed;
+    }
+    private async void Danmaku_Click(object sender, RoutedEventArgs args)
+    {
+        if (boundPage is { } page)
+            await ExecuteAsync(page, () => page.Session.PlayerSettings.SetAsync(s => s with { Enabled = !s.Enabled }));
+    }
+    private void DefaultRate_Click(object sender, RoutedEventArgs args) =>
+        DefaultRatePicker.Visibility = DefaultRatePicker.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+    private void Info_Click(object sender, RoutedEventArgs args)
+    {
+        MediaInfoPanel.Visibility = ShowInfo.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        if (ShowInfo.IsChecked == true) UpdateMediaInfo();
+    }
+    private void Drawer_Click(object sender, RoutedEventArgs args) => ShowDrawer(true);
+    private void DrawerBack_Click(object sender, RoutedEventArgs args) => ShowDrawer(false);
+    private void ShowDrawer(bool open)
+    {
+        DanmakuDrawer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        PlayerCards.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        ShowInfo.IsChecked = MediaInfoPanel.Visibility == Visibility.Visible;
+        SettingsScroll.ChangeView(null, 0, null, true);
+    }
+
     public FilmPlaybackView()
     {
         InitializeComponent();
+        CommentsHost.Content = comments;
         RelatedItems.SetArtworkItemKeySelector(item => ((FilmCardItem)item).Id);
         RelatedItems.SetArtworkItemResourcesSelector(item =>
             ((ICatalogCardDisplay)item).ArtworkResources);
@@ -102,7 +130,17 @@ public partial class FilmPlaybackView : UserControl
                 DetachControls();
                 VideoHost.Content = null;
             }
+            if (boundPage is not null) boundPage.Session.PlayerSettings.Changed -= UpdateDanmaku;
             boundPage = nextPage;
+            comments.Bind(nextPage?.Session);
+            if (nextPage is not null)
+            {
+                var store = nextPage.Session.PlayerSettings;
+                store.Changed += UpdateDanmaku;
+                DrawerHost.Content = new FilmPlayerPreferencesView(store);
+                DefaultRatePicker.Content = new FilmPlayerPreferencesView(store, rateOnly: true);
+                UpdateDanmaku();
+            }
             if (boundPage is not null && (IsLoaded || pip)) { boundPage.PropertyChanged += PageChanged; boundPage.Session.PropertyChanged += SessionChanged; boundPage.NoticeRequested += PlaybackNotice; }
             Bindings.Update();
             UpdateSourceSelections();
@@ -116,6 +154,13 @@ public partial class FilmPlaybackView : UserControl
         Loaded += (_, _) =>
         {
             AttachMainInput();
+            comments.Bind(boundPage?.Session);
+            if (boundPage is not null)
+            {
+                boundPage.Session.PlayerSettings.Changed -= UpdateDanmaku;
+                boundPage.Session.PlayerSettings.Changed += UpdateDanmaku;
+                UpdateDanmaku();
+            }
             if (boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.Session.PropertyChanged -= SessionChanged; boundPage.NoticeRequested -= PlaybackNotice; boundPage.PropertyChanged += PageChanged; boundPage.Session.PropertyChanged += SessionChanged; boundPage.NoticeRequested += PlaybackNotice; }
             Bindings.Update(); UpdateSourceSelections(); UpdateMetadataPresentation(); UpdateCornerMask(); UpdateMedia();
         };
@@ -127,6 +172,8 @@ public partial class FilmPlaybackView : UserControl
             RememberPagePosition();
             if (!pip)
             {
+                comments.Bind(null);
+                if (boundPage is not null) boundPage.Session.PlayerSettings.Changed -= UpdateDanmaku;
                 if (boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.Session.PropertyChanged -= SessionChanged; boundPage.NoticeRequested -= PlaybackNotice; }
                 blockConfirmLifetime?.Cancel();
                 playerWindow?.Close();
@@ -148,7 +195,7 @@ public partial class FilmPlaybackView : UserControl
         };
         PageScroll.ViewChanged += (_, _) =>
         {
-            UpdateCornerMask();
+            alignMask?.Invoke();
             if (!restoringPage && DesktopVisual.IsVisible(this) && boundPage is { } page)
                 page.PageOffset = PageScroll.VerticalOffset;
         };
@@ -315,6 +362,7 @@ public partial class FilmPlaybackView : UserControl
     private void PlayerFrame_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateCornerMask();
     private (double Width, double Height)? cornerSize;
 
+    private Action? alignMask;
     private void UpdateCornerMask()
     {
         PlayerCornerMask.Visibility = playerWindow is null && !shortVideoMode ? Visibility.Visible : Visibility.Collapsed;
@@ -327,6 +375,7 @@ public partial class FilmPlaybackView : UserControl
             string geometry = FormattableString.Invariant($"M0,0 H{r} A{r},{r} 0 0 0 0,{r} Z M{w-r},0 H{w} V{r} A{r},{r} 0 0 0 {w-r},0 Z M{w},{h-r} V{h} H{w-r} A{r},{r} 0 0 0 {w},{h-r} Z M{r},{h} H0 V{h-r} A{r},{r} 0 0 0 {r},{h} Z");
             PlayerCornerMask.Data = DesktopVisual.Geometry(geometry);
         }
+        alignMask = null;
         for (DependencyObject? ancestor = VisualTreeHelper.GetParent(PlayerSlot); ancestor is not null; ancestor = VisualTreeHelper.GetParent(ancestor))
         {
             Brush? background = ancestor switch
@@ -343,22 +392,34 @@ public partial class FilmPlaybackView : UserControl
             }
             if (background is LinearGradientBrush gradient && ancestor is FrameworkElement root)
             {
-                Point offset = PlayerFrame.TransformToVisual(root).TransformPoint(new Point());
+                Point offset = default;
                 Point Start(Point point) => gradient.MappingMode == BrushMappingMode.RelativeToBoundingBox
                     ? new Point((point.X * root.ActualWidth - offset.X) / w, (point.Y * root.ActualHeight - offset.Y) / h)
                     : new Point((point.X - offset.X) / w, (point.Y - offset.Y) / h);
                 var aligned = new LinearGradientBrush
                 {
-                    StartPoint = Start(gradient.StartPoint), EndPoint = Start(gradient.EndPoint),
+
                     MappingMode = BrushMappingMode.RelativeToBoundingBox, SpreadMethod = gradient.SpreadMethod,
                     Opacity = gradient.Opacity
                 };
                 foreach (var stop in gradient.GradientStops)
                     aligned.GradientStops.Add(new GradientStop { Color = stop.Color, Offset = stop.Offset });
+                alignMask = () =>
+                {
+                    offset = PlayerFrame.TransformToVisual(root).TransformPoint(new Point());
+                    aligned.StartPoint = Start(gradient.StartPoint);
+                    aligned.EndPoint = Start(gradient.EndPoint);
+                };
+                alignMask();
                 PlayerCornerMask.Fill = aligned;
                 return;
             }
         }
+    }
+
+    private async void LoadEpisodes_Click(object sender, RoutedEventArgs args)
+    {
+        if (boundPage is { } page) await ExecuteAsync(page, page.LoadMoreEpisodesAsync, "加载更多选集失败");
     }
 
     private void HorizontalLayout_Click(object sender, RoutedEventArgs e)
@@ -482,11 +543,6 @@ public partial class FilmPlaybackView : UserControl
                         if (boundPage is { } current)
                             await ExecuteAsync(current, () => current.SelectCandidateAsync(candidate.Id), "候选播放失败");
                     };
-                    view.LoadMoreRequested += async () =>
-                    {
-                        if (boundPage is { } current)
-                            await ExecuteAsync(current, current.LoadMoreEpisodesAsync, "加载更多选集失败");
-                    };
                     view.ToggleCurrentPlaybackRequested += async () =>
                     {
                         if (boundPage is { } current)
@@ -565,6 +621,7 @@ public partial class FilmPlaybackView : UserControl
             {
                 bool selected = button.Tag is string value && double.Parse(value, CultureInfo.InvariantCulture) == rate;
                 SetPlayerButtonActive(button, selected);
+                if (selected) button.Background = (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Accent");
                 AutomationProperties.SetItemStatus(button, selected ? "已选中" : "");
             }
             foreach (var button in AspectBox.Children.OfType<Button>())
@@ -572,6 +629,7 @@ public partial class FilmPlaybackView : UserControl
                 string? value = button.Tag as string;
                 bool selected = string.Equals(value, boundPage?.Session.PlaybackAspect ?? "default", StringComparison.Ordinal);
                 SetPlayerButtonActive(button, selected);
+                if (selected) button.Background = (Brush)DesktopVisual.Resource(this, "MeowFilm.Brush.Accent");
                 AutomationProperties.SetItemStatus(button, selected ? "已选中" : "");
             }
             ShortVideoRateButton.Content = rate.ToString("0.##", CultureInfo.InvariantCulture) + "×";
@@ -982,16 +1040,16 @@ public partial class FilmPlaybackView : UserControl
         loadingMore = SourcePicker.IsLoadingMore
     };
 
-    internal string DebugActivePlayerPanel => SettingsPanel.Visibility == Visibility.Visible ? "settings" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, PanButton) ? "pan" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, QualityButton) ? "quality" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, ShortVideoRateButton) ? "rate" : "none";
+    internal string DebugActivePlayerPanel => SettingsPanel.Visibility == Visibility.Visible ? (DanmakuDrawer.Visibility == Visibility.Visible ? "danmaku" : "settings") : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, PanButton) ? "pan" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, QualityButton) ? "quality" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, ShortVideoRateButton) ? "rate" : "none";
 
     internal void DebugSetPlayerPanel(string panel, bool? open)
     {
         if (boundPage is null) throw new InvalidOperationException("NO_ACTIVE_FILM_PAGE");
         bool wantOpen = panel != "none" && (open ?? (DebugActivePlayerPanel != panel));
         if (!wantOpen) { ClosePlayerMenus(); ShowPlayerControls(); return; }
-        if (panel == "settings")
+        if (panel is "settings" or "danmaku")
         {
-            ClosePlayerMenus(); SettingsPanel.Visibility = Visibility.Visible;
+            ClosePlayerMenus(); ShowDrawer(panel == "danmaku"); SettingsPanel.Visibility = Visibility.Visible;
             SetPlayerButtonActive(SettingsButton, true);
             AutomationProperties.SetItemStatus(SettingsButton, "已展开");
             PositionPlayerMenus(); ShowPlayerControls(); return;
@@ -1352,6 +1410,7 @@ public partial class FilmPlaybackView : UserControl
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
         bool opening = SettingsPanel.Visibility != Visibility.Visible; ClosePlayerMenus();
+        ShowDrawer(false);
         SettingsPanel.Visibility = opening ? Visibility.Visible : Visibility.Collapsed;
         SetPlayerButtonActive(SettingsButton, opening);
         AutomationProperties.SetItemStatus(SettingsButton, opening ? "已展开" : "已收起");
@@ -1574,7 +1633,7 @@ public partial class FilmPlaybackView : UserControl
         ClosePlayerMenus();
         if (!opening) { ShowPlayerControls(); return; }
         extraMenuAnchor = button;
-        foreach (double rate in new[] { 0.5, 0.75, 1d, 1.25, 1.5, 2, 3 })
+        foreach (double rate in FilmDanmakuSettingsStore.Rates)
         {
             string label = rate.ToString("0.##", CultureInfo.InvariantCulture) + "×";
             var row = new Grid { ColumnSpacing = 6 };
