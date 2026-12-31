@@ -39,6 +39,7 @@ public final class PlaybackScrubSlider: UIControl {
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
+        clipsToBounds = false
         for part in [track, buffer, fill, thumb] {
             part.isUserInteractionEnabled = false
             addSubview(part)
@@ -58,7 +59,8 @@ public final class PlaybackScrubSlider: UIControl {
 
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         let vertical = max(0, (PageIconMetrics.hitTarget - bounds.height) / 2)
-        return bounds.insetBy(dx: 0, dy: -vertical).contains(point)
+        let horizontal = thumbDiameter / 2 + 4
+        return bounds.insetBy(dx: -horizontal, dy: -vertical).contains(point)
     }
 
     public override func layoutSubviews() {
@@ -69,10 +71,10 @@ public final class PlaybackScrubSlider: UIControl {
         let trackY = bounds.midY - trackHeight / 2
         track.frame = CGRect(x: 0, y: trackY, width: width, height: trackHeight)
         buffer.frame = CGRect(x: 0, y: trackY, width: width * cached, height: trackHeight)
-        fill.frame = CGRect(x: 0, y: trackY, width: width * played, height: trackHeight)
+        let centerX = width * played
+        fill.frame = CGRect(x: 0, y: trackY, width: centerX, height: trackHeight)
         let diameter = highlightsThumb ? thumbDiameter + 4 : thumbDiameter
-        let travel = max(0, width - thumbDiameter)
-        thumb.frame = CGRect(x: travel * played - (diameter - thumbDiameter) / 2,
+        thumb.frame = CGRect(x: centerX - diameter / 2,
                              y: bounds.midY - diameter / 2, width: diameter, height: diameter)
         track.backgroundColor = trackColor
         buffer.backgroundColor = bufferColor
@@ -122,7 +124,7 @@ public final class PlaybackScrubSlider: UIControl {
 
     private func move(_ point: CGPoint) {
         guard let start else { return }
-        value = Double(min(1, max(0, (point.x - thumbDiameter / 2) / max(1, bounds.width - thumbDiameter)))) * duration
+        value = Double(min(1, max(0, point.x / max(1, bounds.width)))) * duration
         if hypot(point.x - start.x, point.y - start.y) >= 4 { dragging = true }
         if dragging { onMove?(value, point) }
     }

@@ -23,6 +23,8 @@ namespace MeowFilm.Desktop;
 public sealed class SeekBar : Slider
 {
     private const double UpperEnvelope = 43;
+    private const float HeadDiameter = 14f;
+    private const float HeadRadius = HeadDiameter / 2f;
     private const double DriftRecalibrateThresholdSeconds = 0.25;
 
     [ThreadStatic] private static SolidColorBrush? defaultPlayedBrush, defaultRailBrush, headStrokeBrush, previewForegroundBrush;
@@ -79,9 +81,9 @@ public sealed class SeekBar : Slider
     private readonly Rectangle rail = new() { Height = 2, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top },
         cache = new() { Height = 2, Opacity = .28, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top },
         played = new() { Height = 2, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top },
-        lowerHit = new() { Height = 16, Fill = TransparentBrush, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top };
+        lowerHit = new() { Height = 21, Fill = TransparentBrush, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top };
     private readonly Ellipse marker = new() { Width = 4, Height = 4, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top },
-        head = new() { Width = 14, Height = 14, Stroke = HeadStrokeBrush, StrokeThickness = 1, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        head = new() { Width = HeadDiameter, Height = HeadDiameter, Stroke = HeadStrokeBrush, StrokeThickness = 1, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
     private readonly Visual railVisual, cacheVisual, playedVisual, headVisual, markerVisual, previewVisual;
     private ExpressionAnimation? headPositionExpression;
     private LinearEasingFunction? linearEasing;
@@ -135,6 +137,7 @@ public sealed class SeekBar : Slider
         UseLayoutRounding = true;
         MinHeight = 0; Height = 16; SmallChange = 5; LargeChange = 15; IsTabStop = true;
         Typography.SetNumeralAlignment(previewText, FontNumeralAlignment.Tabular);
+        head.IsHitTestVisible = false;
         ElementCompositionPreview.SetIsTranslationEnabled(head, true);
         ElementCompositionPreview.SetIsTranslationEnabled(marker, true);
         railVisual = ElementCompositionPreview.GetElementVisual(rail);
@@ -270,7 +273,7 @@ public sealed class SeekBar : Slider
         if (surface is null || headPositionExpression is not null) return;
         var surfaceVisual = ElementCompositionPreview.GetElementVisual(surface);
         headPositionExpression = headVisual.Compositor.CreateExpressionAnimation(
-            "Vector3(Clamp(props.Progress * surface.Size.X, 7.5, Max(7.5, surface.Size.X - 7.5)) - 7, props.HeadY, 0)");
+            "Vector3(props.Progress * surface.Size.X - 7, props.HeadY, 0)");
         headPositionExpression.SetReferenceParameter("surface", surfaceVisual);
         headPositionExpression.SetReferenceParameter("props", headVisual.Properties);
         headVisual.StartAnimation("Translation", headPositionExpression);
@@ -343,7 +346,7 @@ public sealed class SeekBar : Slider
             lastLayoutHeight = height;
             lastRailAtTop = RailAtTop;
             surface.Height = height;
-            lowerHit.Margin = new Thickness(0, origin, 0, 0);
+            lowerHit.Margin = new Thickness(-HeadRadius, origin - 5, -HeadRadius, 0);
             rail.Margin = cache.Margin = played.Margin = new Thickness(0, origin + 1, 0, 0);
             marker.Margin = new Thickness(0);
             head.Margin = new Thickness(0);
