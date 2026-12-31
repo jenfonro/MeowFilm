@@ -171,6 +171,25 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
                 if (capability.IsData) { await capability.Catalog.LoadMoreDataAsync(); return new { loadedMore = true }; }
                 return new { loadedMore = false };
 
+            case "source_picker":
+                return HandleDebugSourcePickerOpen(parameters);
+
+            case "source_picker.click_row":
+            case "source_picker_click_row":
+                return await HandleDebugSourcePickerClickRowAsync(parameters, cancellationToken);
+
+            case "source_picker.click_line":
+            case "source_picker_click_line":
+                return await HandleDebugSourcePickerClickLineAsync(parameters, cancellationToken);
+
+            case "directory.scroll":
+            case "scroll_episodes":
+                return await HandleDebugDirectoryScrollAsync(parameters, cancellationToken);
+
+            case "directory.select_range":
+            case "select_episode_range":
+                return HandleDebugSelectEpisodeRange(parameters);
+
             case "setting.set":
                 return await TryHandleSettingSetAsync(parameters, cancellationToken);
 
@@ -243,12 +262,28 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
                 canTogglePlayback = playback.CanTogglePlayback,
                 shortVideoButton = playback.ShortVideo,
                 selectedSeason = playback.Season,
+                selectedSourceId = playback.SourceId,
+                selectedLineId = playback.LineId,
+                selectedEpisodeId = playback.SelectedEpisode?.Identity,
+                selectedEpisodeNumber = playback.SelectedEpisode?.Number,
+                isListLayout = playback.IsListLayout,
+                sourcesPending = playback.SourcesPending,
+                noSources = playback.NoSources,
                 directoryLoading = playback.ListLoading,
                 canLoadMoreEpisodes = playback.CanLoadMoreEpisodes,
                 canSearchMore = playback.CanSearchMore,
                 sourcePicker = capability.DebugView.PlaybackViewControl.DebugSourcePickerState,
+                directoryScroll = playback.DirectoryView?.BuildDebugScrollState(),
                 hasEpisodeRanges = playback.HasEpisodeRanges,
-                episodeRanges = playback.EpisodeRanges.Select((r, i) => new { index = i, label = r.Label, targetIndex = r.TargetIndex }).ToArray(),
+                episodeRanges = playback.EpisodeRanges.Select((r, i) => new
+                {
+                    index = i,
+                    start = r.Start,
+                    end = r.End,
+                    label = r.Label,
+                    targetIndex = r.TargetIndex,
+                    isSelected = r.IsSelected
+                }).ToArray(),
                 seasons = playback.Seasons.Select((s, i) => new { index = i, id = s.Id, season = s.Season, label = s.Label, selected = playback.Season == s.Season }).ToArray(),
                 sources = playback.Sources.Select((s, i) => new { index = i, id = s.Id, title = s.Label, label = s.Label, selected = ReferenceEquals(s, playback.SelectedSource) }).ToArray(),
                 lines = playback.Lines.Select((l, i) => new { index = i, id = l.Id, title = l.Label, label = l.Label, selected = ReferenceEquals(l, playback.SelectedLine) }).ToArray(),
@@ -428,6 +463,20 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
                 try { view.DebugSetPlayerPanel(panel, DebugParams.GetBool(parameters, "open")); }
                 catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
                 break;
+            case "source_picker":
+                return HandleDebugSourcePickerOpen(parameters);
+            case "source_picker.click_row":
+            case "source_picker_click_row":
+                return await HandleDebugSourcePickerClickRowAsync(parameters, cancellationToken);
+            case "source_picker.click_line":
+            case "source_picker_click_line":
+                return await HandleDebugSourcePickerClickLineAsync(parameters, cancellationToken);
+            case "directory.scroll":
+            case "scroll_episodes":
+                return await HandleDebugDirectoryScrollAsync(parameters, cancellationToken);
+            case "directory.select_range":
+            case "select_episode_range":
+                return HandleDebugSelectEpisodeRange(parameters);
             case "play":
                 if (!session.HasOutput && session.Playback is not { CanPlay: true })
                     throw DebugApiException.InvalidState("No active film output or playable film page.");
@@ -868,5 +917,141 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         capability.Catalog.SelectData(selected);
         await capability.NavigateAsync(FilmCapability.DataRoute, token);
     }
+    private object HandleDebugSourcePickerOpen(JsonElement? parameters)
+    {
+        var page = RequirePage();
+        var view = capability.DebugView.PlaybackViewControl;
+        bool open = DebugParams.GetBool(parameters, "open")
+            ?? DebugParams.GetBool(parameters, "value")
+            ?? !view.IsSourcePickerOpen;
+        try { view.DebugSetSourcePickerOpen(open); }
+        catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
+        return new
+        {
+            sourcePicker = view.DebugSourcePickerState,
+            selectedSourceId = page.SourceId,
+            selectedLineId = page.LineId
+        };
+    }
+
+    private async Task<object> HandleDebugSourcePickerClickRowAsync(JsonElement? parameters, CancellationToken cancellationToken)
+    {
+        var page = RequirePage();
+        var view = capability.DebugView.PlaybackViewControl;
+        string? sourceId = DebugParams.GetString(parameters, "sourceId") ?? DebugParams.GetString(parameters, "id");
+        int? index = DebugParams.GetInt(parameters, "index");
+        object pickerState;
+        try { pickerState = await view.DebugClickSourcePickerRowAsync(sourceId, index, cancellationToken); }
+        catch (KeyNotFoundException error) { throw DebugApiException.NotFound(error.Message); }
+        catch (ArgumentException error) { throw DebugApiException.InvalidArgument(error.Message); }
+        catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
+        return new
+        {
+            sourcePicker = pickerState,
+            selectedSourceId = page.SourceId,
+            selectedLineId = page.LineId,
+            episodeCount = page.Episodes.Count,
+            candidateCount = page.Candidates.Count
+        };
+    }
+
+    private async Task<object> HandleDebugSourcePickerClickLineAsync(JsonElement? parameters, CancellationToken cancellationToken)
+    {
+        var page = RequirePage();
+        var view = capability.DebugView.PlaybackViewControl;
+        string? sourceId = DebugParams.GetString(parameters, "sourceId");
+        string? lineId = DebugParams.GetString(parameters, "lineId") ?? DebugParams.GetString(parameters, "id");
+        int? index = DebugParams.GetInt(parameters, "index");
+        object pickerState;
+        try { pickerState = await view.DebugClickSourcePickerLineAsync(sourceId, lineId, index, cancellationToken); }
+        catch (KeyNotFoundException error) { throw DebugApiException.NotFound(error.Message); }
+        catch (ArgumentException error) { throw DebugApiException.InvalidArgument(error.Message); }
+        catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
+        return new
+        {
+            sourcePicker = pickerState,
+            selectedSourceId = page.SourceId,
+            selectedLineId = page.LineId,
+            episodeCount = page.Episodes.Count,
+            candidateCount = page.Candidates.Count
+        };
+    }
+
+    private async Task<object> HandleDebugDirectoryScrollAsync(JsonElement? parameters, CancellationToken cancellationToken)
+    {
+        var page = RequirePage();
+        if (DebugParams.GetString(parameters, "layout") is { Length: > 0 } layout)
+        {
+            string normalized = layout.Trim().ToLowerInvariant();
+            if (normalized == "list") page.SetListLayout(true);
+            else if (normalized == "horizontal") page.SetListLayout(false);
+            else throw DebugApiException.InvalidArgument($"Invalid episode layout '{layout}' (expected 'horizontal' or 'list').");
+        }
+        var directoryView = page.DirectoryView ?? throw DebugApiException.InvalidState("Episode directory view is not mounted.");
+        int? episodeNumber = DebugParams.GetInt(parameters, "episodeNumber");
+        int? index = DebugParams.GetInt(parameters, "index");
+        double? offset = DebugParams.GetDouble(parameters, "offset");
+        bool? disableAnimation = DebugParams.GetBool(parameters, "disableAnimation");
+        object scrollState;
+        try { scrollState = await directoryView.DebugScrollToAsync(episodeNumber, index, offset, disableAnimation, cancellationToken); }
+        catch (KeyNotFoundException error) { throw DebugApiException.NotFound(error.Message); }
+        catch (ArgumentException error) { throw DebugApiException.InvalidArgument(error.Message); }
+        catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
+        return new
+        {
+            scrolled = true,
+            scroll = scrollState,
+            selectedEpisodeId = page.SelectedEpisode?.Identity,
+            selectedEpisodeNumber = page.SelectedEpisode?.Number,
+            episodeRanges = page.EpisodeRanges.Select((r, i) => new
+            {
+                index = i,
+                start = r.Start,
+                end = r.End,
+                label = r.Label,
+                targetIndex = r.TargetIndex,
+                isSelected = r.IsSelected
+            }).ToArray()
+        };
+    }
+
+    private object HandleDebugSelectEpisodeRange(JsonElement? parameters)
+    {
+        var page = RequirePage();
+        var view = capability.DebugView.PlaybackViewControl;
+        if (page.EpisodeRanges.Count == 0)
+            throw DebugApiException.InvalidState("Current film directory has no episode ranges.");
+        FilmEpisodeRange? range = null;
+        if (DebugParams.GetInt(parameters, "start") is int start)
+            range = page.EpisodeRanges.FirstOrDefault(r => r.Start == start);
+        else if (DebugParams.GetString(parameters, "label") is { Length: > 0 } label)
+            range = page.EpisodeRanges.FirstOrDefault(r => string.Equals(r.Label, label.Trim(), StringComparison.OrdinalIgnoreCase));
+        else if (DebugParams.GetInt(parameters, "index") is int idx)
+        {
+            if (idx < 0 || idx >= page.EpisodeRanges.Count)
+                throw DebugApiException.InvalidArgument($"Episode range index {idx} out of range (0..{page.EpisodeRanges.Count - 1}).");
+            range = page.EpisodeRanges[idx];
+        }
+        else
+            throw DebugApiException.InvalidArgument("Specify 'index', 'label', or 'start' to select an episode range.");
+        if (range is null) throw DebugApiException.NotFound("Episode range not found.");
+        try { view.DebugSelectEpisodeRange(range); }
+        catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
+        return new
+        {
+            selectedRange = new { start = range.Start, end = range.End, label = range.Label, targetIndex = range.TargetIndex, isSelected = range.IsSelected },
+            selectedEpisodeNumber = page.SelectedEpisode?.Number,
+            episodeRanges = page.EpisodeRanges.Select((r, i) => new
+            {
+                index = i,
+                start = r.Start,
+                end = r.End,
+                label = r.Label,
+                targetIndex = r.TargetIndex,
+                isSelected = r.IsSelected
+            }).ToArray()
+        };
+    }
+
     private FilmPlaybackPage RequirePage() => capability.PlaybackSession.Playback ?? throw DebugApiException.InvalidState("No active film playback page.");
 }

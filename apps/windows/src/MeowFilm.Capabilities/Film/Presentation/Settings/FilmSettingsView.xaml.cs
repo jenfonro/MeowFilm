@@ -425,7 +425,12 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
                     CatInputType == "network" && string.IsNullOrWhiteSpace(CatUrlBox.Text)))
                 { Notify("请填写猫源名称与来源"); return false; }
                 try { await execute(); return true; }
-                catch (Exception error) { Notify("操作失败：" + error.Message); return false; }
+                catch (Exception error)
+                {
+                    if (!FilmPlaybackError.IsCancelled(error))
+                        Notify(FilmPlaybackError.Message(error, "操作失败"));
+                    return false;
+                }
             }
         };
         try { await DesktopModalHost.ShowDialogAsync(this, request, lifetime.Token); }
@@ -513,7 +518,8 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
             if (Active)
             {
                 rulesFailed = !rulesLoaded;
-                Notify("规则操作失败：" + error.Message);
+                if (!FilmPlaybackError.IsCancelled(error))
+                    Notify(FilmPlaybackError.Message(error, "规则操作失败"));
             }
         }
         finally

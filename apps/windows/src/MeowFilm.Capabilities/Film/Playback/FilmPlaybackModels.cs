@@ -17,6 +17,7 @@ internal static class FilmPlaybackError
     internal static string Code(Exception error) => error switch
     {
         FilmPlaybackException film => film.Code,
+        FilmSourceException source => source.Code,
         BridgeException bridge => bridge.Code,
         PlaybackException media => media.Code,
         OperationCanceledException => "CANCELLED",
@@ -29,52 +30,75 @@ internal static class FilmPlaybackError
 
     internal static string Message(Exception error, string failure) => Message(Code(error), failure);
 
+    internal static string FormatSourceSubtitle(string? subtitle, string? state, string? error)
+    {
+        string text = subtitle?.Trim() ?? "";
+        string stateText = (state?.Trim() ?? "") switch
+        {
+            "loading" => "加载中…",
+            "error" => !string.IsNullOrWhiteSpace(error) && !IsCancelled(error.Trim())
+                ? Message(error.Trim(), "加载失败")
+                : "加载失败",
+            _ => ""
+        };
+        if (text.Length > 0 && stateText.Length > 0) return $"{text} · {stateText}";
+        return text.Length > 0 ? text : stateText;
+    }
+
     internal static string Message(string code, string failure) => code switch
     {
+        "EMPTY_DIRECTORY" => "该线路暂无可播内容",
         "NO_VIDEO_SOURCES" => "暂无可用视频源",
-        "TIMEOUT" or "MEDIA_UPSTREAM_TIMEOUT" or "MEDIA_PREFETCH_TIMEOUT" or PlaybackError.HttpDeadline => "请求超时，请重试",
-        "CLOSED" or "DISCONNECTED" => "运行器不可用，请重试",
-        "STALE_SESSION" => "会话已失效，请重连",
-        "INVALID_RESPONSE" => "响应无效，请重试",
-        "UPSTREAM_FORMAT" => "上游数据格式错误",
         "NO_MATCH" => "未找到匹配片源",
         "NO_MATCH_PAN" => "暂无匹配网盘片源",
         "NO_MATCH_QUALITY" => "暂无匹配画质片源",
         "NO_MATCH_SWITCH" => "暂无其他可用片源",
-        "PERMISSION_DENIED" => "没有访问权限",
-        "AUTH_REQUIRED" => "请先登录账号",
-        "AUTH_FAILED" => "认证失败，请检查凭据",
-        PlaybackError.HttpUnauthorized => "媒体认证失败",
-        "LOGIN_EXPIRED" => "账号登录已失效，请重新登录",
-        "NOT_CONFIGURED" => "尚未完成配置",
-        "CHALLENGE_REQUIRED" => "需要完成账号验证",
-        "WEB_INTERACTION_REQUIRED" => "需要完成网页验证，请在数据源设置中检查 Cookie 或代理后重试",
-        "STALE_ACCOUNT" => "账号已变更，请重试",
+        "NO_EPISODE_MAPPING" => "未找到对应集数",
+        "NOT_FOUND" => "请求的内容不存在",
         "STALE_SOURCE" => "来源已变更，请重新选择",
         "SOURCE_DISABLED" => "来源已停用，请切换来源",
         "SOURCE_NOT_FOUND" => "来源不存在，请切换来源",
-        "STALE_METADATA" => "影片资料已变更，请重试",
-        "NO_EPISODE_MAPPING" => "未找到对应集数",
-        "NETWORK_ERROR" or PlaybackError.HttpNetworkFailed => "网络连接失败，请重试",
-        PlaybackError.HttpTlsFailed => "安全连接失败，请重试",
-        "UPSTREAM_HTTP" or "UPSTREAM_ERROR" or "MEDIA_UPSTREAM_ERROR" => "上游服务请求失败",
-        "NOT_FOUND" => "请求的内容不存在",
-        "MEDIA_NOT_FOUND" or PlaybackError.HttpNotFound => "媒体资源不存在",
-        "INVALID_REQUEST" => "请求无效",
-        "INVALID_DETAIL" or "INVALID_RESULT" => "来源数据无效",
-        "INVALID_PREFERENCES" or "INVALID_RULES" => "播放设置无效",
-        "STORAGE_ERROR" => "本地存储失败",
-        "CORRUPT_STORAGE" => "本地数据已损坏",
-        "CACHE_LOAD_FAILED" => "缓存读取失败",
-        "STORAGE_CHANGED" => "本地数据已变更，请重试",
-        "LIBRARY_UPDATE_FAILED" => "媒体库更新失败",
-        "UNSUPPORTED_OPERATION" or "CAPABILITY_UNAVAILABLE" or "METHOD_NOT_FOUND" => "当前操作不可用",
-        "PAN_FAILURE" => "网盘请求失败",
-        "PAN_INTERCEPTION_UNSUPPORTED" => "网盘请求未能接管，请关闭对应网盘接管后重试",
         "SOURCE_FAILURE" => "来源请求失败",
+        "UPSTREAM_FORMAT" or "INVALID_DETAIL" or "INVALID_RESULT" or "INVALID_RESPONSE" => "返回数据格式错误",
+        "UPSTREAM_HTTP" or "UPSTREAM_ERROR" or "MEDIA_UPSTREAM_ERROR" => "上游服务请求失败",
+        "NETWORK_ERROR" or PlaybackError.HttpNetworkFailed => "网络连接失败，请重试",
+        "TIMEOUT" or "MEDIA_UPSTREAM_TIMEOUT" or "MEDIA_PREFETCH_TIMEOUT" or PlaybackError.HttpDeadline => "请求超时，请重试",
         "CAT_FAILURE" or "SCRIPT_FAILURE" => "脚本执行失败",
         "SCRIPT_PROTOCOL_ERROR" => "脚本响应格式错误",
+        "UNSUPPORTED_OPERATION" or "METHOD_NOT_FOUND" => "当前站点不支持此操作",
+        "CAPABILITY_UNAVAILABLE" => "来源暂不可用，请稍后重试",
+        "RESOURCE_LIMIT" => "请求超出处理限制",
+        "NOT_CONFIGURED" => "尚未配置对应网盘账号",
+        "AUTH_REQUIRED" or "NOT_LOGIN" or "UNLOGIN" => "请先登录对应网盘账号",
+        "LOGIN_EXPIRED" => "网盘登录已失效，请重新登录",
+        "AUTH_FAILED" => "认证失败，请检查凭据",
+        "CHALLENGE_REQUIRED" => "需要完成账号验证",
+        "WEB_INTERACTION_REQUIRED" => "需要完成网页验证，请在数据源设置中检查 Cookie 或代理后重试",
+        "STALE_ACCOUNT" => "账号已变更，请重试",
+        "PAN_FAILURE" => "网盘请求失败",
+        "PAN_INTERCEPTION_UNSUPPORTED" => "网盘请求未能接管，请关闭对应网盘接管后重试",
+        "SESSION_NOT_FOUND" => "会话不存在或已失效",
+        "STALE_SESSION" => "会话已失效，请重试",
+        "STALE_METADATA" => "影片资料已变更，请重试",
+        "INVALID_REQUEST" or "INVALID_ARGUMENT" => "请求参数无效",
+        "INVALID_RULES" => "识别规则配置无效",
+        "INVALID_PREFERENCES" => "播放偏好设置无效",
+        "PERMISSION_DENIED" => "没有访问权限",
+        "CLOSED" or "HOST_CLOSED" => "本地运行器已关闭",
+        "DISCONNECTED" => "运行器不可用，请重试",
         "CANCELLED" or "MEDIA_CANCELLED" => "",
+        "CORRUPT_STORAGE" => "本地数据已损坏",
+        "STORAGE_ERROR" or "STORAGE_CONFLICT" or "STORAGE_CHANGED" or "STORAGE_CLOSED" or "STORAGE_BUSY" or "CACHE_LOAD_FAILED" => "本地存储读写失败，请重试",
+        "LIBRARY_UPDATE_FAILED" => "媒体库更新失败",
+        "NOT_READY" => "来源尚未就绪",
+        "BUSY" => "操作尚未完成",
+        "DISABLED" => "功能已停用",
+        "INVALID_DOCUMENT" => "配置文件格式无效",
+        "RECOVERING" => "运行器正在恢复",
+        "SHUTTING_DOWN" => "正在关闭",
+        PlaybackError.HttpUnauthorized => "媒体认证失败",
+        PlaybackError.HttpTlsFailed => "安全连接失败，请重试",
+        "MEDIA_NOT_FOUND" or PlaybackError.HttpNotFound => "媒体资源不存在",
         "MEDIA_BUSY" => "媒体资源正忙，请重试",
         "MEDIA_UNAVAILABLE" => "媒体暂不可用",
         "MEDIA_CLOSED" or PlaybackError.Disposed => "媒体已关闭，请重试",
@@ -124,6 +148,7 @@ internal static class FilmPlaybackError
         PlaybackError.UnsupportedHeaders or PlaybackError.InvalidHeaders => "媒体请求头不受支持",
         PlaybackError.InvalidResourceLease or PlaybackError.InvalidReadLease => "媒体资源租约无效",
         PlaybackError.DispatcherUnavailable or PlaybackError.WrongThread => "播放器线程状态异常",
+        _ when !string.IsNullOrEmpty(code) && code.StartsWith("MEDIA_", StringComparison.Ordinal) => "媒体加载失败",
         _ => failure
     };
 }
@@ -358,7 +383,7 @@ internal static class FilmJson
 }
 
 public sealed class FilmSelection(string Id, string Label, string Kind = "", int? Season = null,
-    string? Provider = null, string TriggerLabel = "") : INotifyPropertyChanged, IEquatable<FilmSelection>
+    string? Provider = null, string TriggerLabel = "", string Subtitle = "", string State = "", string Error = "") : INotifyPropertyChanged, IEquatable<FilmSelection>
 {
     private bool isSelected;
     public string Id { get; } = Id;
@@ -367,6 +392,9 @@ public sealed class FilmSelection(string Id, string Label, string Kind = "", int
     public int? Season { get; } = Season;
     public string? Provider { get; } = Provider;
     public string TriggerLabel { get; } = TriggerLabel;
+    public string Subtitle { get; } = Subtitle;
+    public string State { get; } = State;
+    public string Error { get; } = Error;
     public bool IsSelected
     {
         get => isSelected;
@@ -379,12 +407,73 @@ public sealed class FilmSelection(string Id, string Label, string Kind = "", int
     }
     public event PropertyChangedEventHandler? PropertyChanged;
     public bool Equals(FilmSelection? other) => other is not null && Id == other.Id && Label == other.Label &&
-        Kind == other.Kind && Season == other.Season && Provider == other.Provider && TriggerLabel == other.TriggerLabel;
+        Kind == other.Kind && Season == other.Season && Provider == other.Provider && TriggerLabel == other.TriggerLabel &&
+        Subtitle == other.Subtitle && State == other.State && Error == other.Error;
     public override bool Equals(object? obj) => obj is FilmSelection other && Equals(other);
-    public override int GetHashCode() => HashCode.Combine(Id, Label, Kind, Season, Provider, TriggerLabel);
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Id);
+        hash.Add(Label);
+        hash.Add(Kind);
+        hash.Add(Season);
+        hash.Add(Provider);
+        hash.Add(TriggerLabel);
+        hash.Add(Subtitle);
+        hash.Add(State);
+        hash.Add(Error);
+        return hash.ToHashCode();
+    }
     public static bool operator ==(FilmSelection? left, FilmSelection? right) =>
         ReferenceEquals(left, right) || left is not null && left.Equals(right);
     public static bool operator !=(FilmSelection? left, FilmSelection? right) => !(left == right);
+}
+
+internal sealed record FilmSourceInspectLine(
+    string Id,
+    string Label,
+    string? Provider,
+    bool IsPan,
+    bool RequiresPanExpand,
+    int? EpisodeCount)
+{
+    internal static FilmSourceInspectLine Read(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object) throw new FilmPlaybackException("INVALID_RESPONSE");
+        string id = FilmJson.Text(value, "id");
+        if (id.Length == 0) throw new FilmPlaybackException("INVALID_RESPONSE");
+        string label = FilmJson.Text(value, "label");
+        return new(
+            id,
+            label.Length > 0 ? label : id,
+            FilmJson.Text(value, "provider") is { Length: > 0 } provider ? provider : null,
+            FilmJson.Bool(value, "isPan"),
+            FilmJson.Bool(value, "requiresPanExpand"),
+            FilmJson.Integer(value, "episodeCount"));
+    }
+}
+
+internal sealed record FilmSourceInspectResult(
+    Guid SessionId,
+    string SourceId,
+    string Kind,
+    IReadOnlyList<FilmSourceInspectLine> Lines,
+    string? AutoSelectLineId)
+{
+    internal static FilmSourceInspectResult Read(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object ||
+            !Guid.TryParse(FilmJson.RequiredText(value, "sessionId"), out var sessionId))
+            throw new FilmPlaybackException("INVALID_RESPONSE");
+        string sourceId = FilmJson.RequiredText(value, "sourceId");
+        string kind = FilmJson.RequiredText(value, "kind");
+        var linesField = FilmJson.Member(value, "lines");
+        if (linesField.ValueKind != JsonValueKind.Array)
+            throw new FilmPlaybackException("INVALID_RESPONSE");
+        var lines = FilmJson.Array(linesField).Select(FilmSourceInspectLine.Read).ToArray();
+        string? autoSelectLineId = FilmJson.Text(value, "autoSelectLineId") is { Length: > 0 } autoId ? autoId : null;
+        return new(sessionId, sourceId, kind, lines, autoSelectLineId);
+    }
 }
 
 internal sealed record FilmWorkSnapshot(
@@ -627,6 +716,7 @@ internal sealed class FilmPlaybackSnapshot
         ErrorStage = FilmJson.Text(value, "errorStage");
         ReportError = FilmJson.Text(value, "reportError");
         NoSources = FilmJson.Bool(value, "noSources");
+        SourcesPending = FilmJson.Bool(value, "sourcesPending");
         Work = FilmWorkSnapshot.Read(FilmJson.Member(value, "work"));
 
         SourceMenu = FilmSourceMenuSnapshot.Read(FilmJson.Member(value, "sourceMenu"));
@@ -649,6 +739,7 @@ internal sealed class FilmPlaybackSnapshot
     internal string ErrorStage { get; }
     internal string ReportError { get; }
     internal bool NoSources { get; }
+    internal bool SourcesPending { get; }
     internal FilmWorkSnapshot Work { get; }
 
     internal FilmSourceMenuSnapshot SourceMenu { get; }
@@ -669,7 +760,10 @@ internal sealed record FilmSourceMenuSnapshot(string? SelectedId, string Placeho
             string label = FilmJson.Text(option, "label");
             string trigger = FilmJson.Text(option, "triggerLabel");
             return new FilmSelection(FilmJson.RequiredText(option, "id"), label,
-                Kind: FilmJson.Text(option, "kind"), TriggerLabel: trigger.Length > 0 ? trigger : label);
+                Kind: FilmJson.Text(option, "kind"), TriggerLabel: trigger.Length > 0 ? trigger : label,
+                Subtitle: FilmJson.Text(option, "subtitle"),
+                State: FilmJson.Text(option, "state"),
+                Error: FilmJson.Text(option, "error"));
         }).ToArray());
     internal bool SameContent(FilmSourceMenuSnapshot other) =>
         (SelectedId, Placeholder, Disabled, CanLoadMore, LoadingMore) ==

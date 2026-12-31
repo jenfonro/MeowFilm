@@ -10,34 +10,106 @@
     <ColumnDefinition Width="*" />
     <ColumnDefinition Width="Auto" />
    </Grid.ColumnDefinitions>
-   <TextBlock Text="{x:Bind TriggerLabel, Mode=OneWay}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+   <TextBlock Text="{x:Bind TriggerLabel, Mode=OneWay}" FontWeight="Normal" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
    <desktop:DesktopIcon Grid.Column="1" Kind="ChevronDown" Size="12" VerticalAlignment="Center" />
   </Grid>
   <Button.Flyout>
    <Flyout x:Name="OptionsFlyout" Placement="BottomEdgeAlignedLeft" ShouldConstrainToRootBounds="True" Opened="Flyout_Opened" Closed="Flyout_Closed">
     <Flyout.FlyoutPresenterStyle><Style TargetType="FlyoutPresenter" BasedOn="{StaticResource MeowFilm.PopupFlyoutPresenter}"><Setter Property="MinWidth" Value="0" /><Setter Property="Padding" Value="6" /></Style></Flyout.FlyoutPresenterStyle>
-    <Grid x:Name="OptionsPanel" MinWidth="180" MaxWidth="360" RowSpacing="8">
+    <Grid x:Name="OptionsPanel" MinWidth="240" MaxWidth="380" RowSpacing="8">
      <Grid.RowDefinitions>
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
      </Grid.RowDefinitions>
-     <ListView x:Name="OptionList" ItemsSource="{x:Bind Options, Mode=OneWay}" SelectionMode="Single"
-               SelectedItem="{x:Bind Page.SelectedSource, Mode=OneWay}" IsItemClickEnabled="True"
-               ItemClick="Option_Click" MaxHeight="320" AutomationProperties.Name="站点来源列表">
-      <ListView.ItemContainerStyle>
-       <Style TargetType="ListViewItem" BasedOn="{StaticResource MeowFilm.ManagementListItem}">
-        <Setter Property="Padding" Value="8,0" />
-        <Setter Property="MinHeight" Value="34" />
-        <Setter Property="desktop:DesktopCursor.Shape" Value="Hand" />
-       </Style>
-      </ListView.ItemContainerStyle>
+     <local:FilmListView x:Name="OptionList" ItemsSource="{x:Bind Rows, Mode=OneWay}" SelectionMode="None"
+                         IsItemClickEnabled="False" ItemContainerStyle="{StaticResource MeowFilm.ContentListItem}"
+                         MaxHeight="360" AutomationProperties.Name="站点来源列表">
       <ListView.ItemTemplate>
-       <DataTemplate x:DataType="local:FilmSelection">
-        <TextBlock Text="{x:Bind Label}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="4,6" />
+       <DataTemplate x:DataType="local:FilmSourcePickerRow">
+        <StackPanel Spacing="0" Margin="0,1">
+         <Grid>
+          <Border CornerRadius="8" Background="{ThemeResource MeowFilm.Brush.AccentSoft}" IsHitTestVisible="False"
+                  Visibility="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
+          <Button Style="{StaticResource MeowFilm.GhostButton}" Template="{StaticResource MeowFilm.StateButtonTemplate}"
+                  Tag="{x:Bind}" Click="RowHeader_Click" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                  Padding="10,7" CornerRadius="8" Background="Transparent" BorderThickness="0" MinHeight="36"
+                  desktop:DesktopCursor.Shape="Hand"
+                  AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}"
+                  AutomationProperties.ItemStatus="{x:Bind CurrentStatus, Mode=OneWay}">
+           <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+             <ColumnDefinition Width="*" />
+             <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Spacing="2" VerticalAlignment="Center">
+             <TextBlock Text="{x:Bind Label, Mode=OneWay}" FontSize="13" FontWeight="Normal"
+                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                        Foreground="{ThemeResource MeowFilm.Brush.Text}" />
+             <TextBlock Text="{x:Bind Subtitle, Mode=OneWay}" FontSize="11" FontWeight="Normal"
+                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                        Foreground="{ThemeResource MeowFilm.Brush.Muted}"
+                        Visibility="{x:Bind IsNormalSubtitle, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
+             <TextBlock Text="{x:Bind Subtitle, Mode=OneWay}" FontSize="11" FontWeight="Normal"
+                        TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                        Foreground="{ThemeResource MeowFilm.Brush.Error}"
+                        Visibility="{x:Bind IsErrorSubtitle, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
+            </StackPanel>
+            <Grid Grid.Column="1" VerticalAlignment="Center" MinWidth="16">
+             <ProgressRing Width="14" Height="14" IsActive="{x:Bind IsBusy, Mode=OneWay}"
+                           Visibility="{x:Bind IsBusy, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
+             <desktop:DesktopIcon Kind="Check" Size="13" Foreground="{ThemeResource MeowFilm.Brush.Accent}"
+                                  Visibility="{x:Bind ShowSelectedMark, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
+            </Grid>
+           </Grid>
+          </Button>
+         </Grid>
+         <ItemsControl ItemsSource="{x:Bind Lines, Mode=OneWay}" Margin="10,6,2,2"
+                       Visibility="{x:Bind IsExpanded, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+          <ItemsControl.ItemsPanel>
+           <ItemsPanelTemplate>
+            <desktop:WrapPanel />
+           </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+           <DataTemplate x:DataType="local:FilmSourceInlineLine">
+            <Button Tag="{x:Bind}" Click="LinePill_Click" IsEnabled="{x:Bind CanClick, Mode=OneWay}"
+                    Height="30" MinHeight="30" MinWidth="0" Padding="0" Margin="0,0,8,8"
+                    CornerRadius="15" Background="Transparent" BorderThickness="0"
+                    Template="{StaticResource MeowFilm.StateButtonTemplate}"
+                    desktop:DesktopCursor.Shape="Hand"
+                    AutomationProperties.Name="{x:Bind Label}"
+                    AutomationProperties.ItemStatus="{x:Bind CurrentStatus, Mode=OneWay}">
+             <Grid Height="30" CornerRadius="15">
+              <Border Background="{ThemeResource MeowFilm.Brush.StatusNeutralBackground}"
+                      BorderBrush="{ThemeResource MeowFilm.Brush.Border}" BorderThickness="1" CornerRadius="15" />
+              <Border Background="{ThemeResource MeowFilm.Brush.Accent}" CornerRadius="15"
+                      Visibility="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
+              <StackPanel Orientation="Horizontal" Spacing="6" Padding="12,0" VerticalAlignment="Center">
+               <ProgressRing Width="12" Height="12" IsActive="{x:Bind IsCommitting, Mode=OneWay}"
+                             Visibility="{x:Bind IsCommitting, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
+               <TextBlock Text="{x:Bind Label}" FontSize="12" FontWeight="Normal" VerticalAlignment="Center"
+                          Foreground="{ThemeResource MeowFilm.Brush.Text}"
+                          Visibility="{x:Bind IsNotSelected, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Visible}" />
+               <TextBlock Text="{x:Bind Label}" FontSize="12" FontWeight="Normal" VerticalAlignment="Center"
+                          Foreground="{ThemeResource MeowFilm.Brush.OnAccent}"
+                          Visibility="{x:Bind IsSelected, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" />
+              </StackPanel>
+             </Grid>
+            </Button>
+           </DataTemplate>
+          </ItemsControl.ItemTemplate>
+         </ItemsControl>
+        </StackPanel>
        </DataTemplate>
       </ListView.ItemTemplate>
-     </ListView>
-     <Button Grid.Row="1" x:Name="LoadMoreButton" Content="加载更多" Click="LoadMore_Click"
+     </local:FilmListView>
+     <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Padding="8,6"
+                 Visibility="{x:Bind ShowPendingSources, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+      <ProgressRing Width="14" Height="14" IsActive="{x:Bind ShowPendingSources, Mode=OneWay}" />
+      <TextBlock Text="正在加载站点源…" FontSize="12" FontWeight="Normal" Foreground="{ThemeResource MeowFilm.Brush.Muted}" VerticalAlignment="Center" />
+     </StackPanel>
+     <Button Grid.Row="2" x:Name="LoadMoreButton" Content="加载更多" Click="LoadMore_Click"
              Style="{StaticResource MeowFilm.Button}" HorizontalAlignment="Stretch"
              Visibility="{x:Bind ShowLoadMore, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}"
              desktop:DesktopButton.IsBusy="{x:Bind IsLoadingMore, Mode=OneWay}"

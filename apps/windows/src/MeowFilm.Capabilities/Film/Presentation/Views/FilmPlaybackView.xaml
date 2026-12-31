@@ -37,11 +37,35 @@
          <Ellipse x:Name="CenterBufferRing" Visibility="Collapsed" Width="62" Height="62" HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="#B3FFFFFF" StrokeThickness="3" StrokeDashArray="8,5" IsHitTestVisible="False"><Ellipse.RenderTransform><RotateTransform x:Name="CenterBufferRotation" CenterX="31" CenterY="31" /></Ellipse.RenderTransform></Ellipse>
          <Button x:Name="CenterPlayButton" Visibility="Collapsed" Width="62" Height="62" HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="31" MinWidth="62" MinHeight="62" Padding="0" Style="{StaticResource Film.PlayerButton}" Background="#7A141414" BorderBrush="#2EFFFFFF" BorderThickness="1" Click="PauseOrResume_Click" AutomationProperties.Name="继续播放"><desktop:DesktopIcon Kind="Play" Size="26" Foreground="White" /></Button>
         <Grid x:Name="PlayerChrome" IsHitTestVisible="True">
-         <StackPanel x:Name="SkipChapterBar" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12,0,12,82" Spacing="8">
+         <Grid x:Name="TopControlBar" Canvas.ZIndex="2" VerticalAlignment="Top" MinHeight="56">
+          <Border IsHitTestVisible="False">
+           <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+             <GradientStop Color="#D9000000" Offset="0" />
+             <GradientStop Color="#85000000" Offset="0.5" />
+             <GradientStop Color="#00000000" Offset="1" />
+            </LinearGradientBrush>
+           </Border.Background>
+          </Border>
+          <Grid Padding="16,12,16,28" ColumnSpacing="10">
+           <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+           </Grid.ColumnDefinitions>
+           <Button x:Name="ExitFullscreenButton" Click="ExitFullscreen_Click" Visibility="Collapsed"
+                   Style="{StaticResource Film.PlayerFramelessButton}" AutomationProperties.Name="退出全屏">
+            <desktop:DesktopIcon x:Name="ExitFullscreenIcon" Kind="ChevronLeft" Size="22" />
+           </Button>
+           <TextBlock x:Name="TopTitleText" Grid.Column="1" Text="{x:Bind Page.ShortVideoTitle, Mode=OneWay}"
+                      Foreground="#F2FFFFFF" FontSize="16" FontWeight="Normal" IsHitTestVisible="False"
+                      TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Visibility="Collapsed" />
+          </Grid>
+         </Grid>
+         <StackPanel x:Name="SkipChapterBar" Canvas.ZIndex="2" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12,0,12,82" Spacing="8">
           <Button x:Name="SkipIntroButton" Content="跳过片头" Click="SkipIntro_Click" Style="{StaticResource Film.PlayerTextButton}" Visibility="Collapsed" AutomationProperties.Name="跳过片头" />
           <Button x:Name="SkipOutroButton" Content="跳过片尾" Click="SkipOutro_Click" Style="{StaticResource Film.PlayerTextButton}" Visibility="Collapsed" AutomationProperties.Name="跳过片尾" />
          </StackPanel>
-         <StackPanel x:Name="ControlBar" VerticalAlignment="Bottom" Margin="0" Padding="10,8,10,8" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped">
+         <StackPanel x:Name="ControlBar" Canvas.ZIndex="2" VerticalAlignment="Bottom" Margin="0" Padding="10,8,10,8" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped">
           <StackPanel.Background>
            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
             <GradientStop Color="#00000000" />
@@ -116,10 +140,21 @@
            <desktop:SeekBar x:Name="ShortVideoSeek" Style="{StaticResource Film.PlayerSeek}" TrackHeight="4" Height="12" Minimum="0" IsEnabled="{x:Bind Page.Session.CanSeek, Mode=OneWay, FallbackValue=False}" SmallChange=".1" LargeChange="5" ScrubStarted="Seek_Begin" ScrubCommitted="Seek_End" ScrubCancelled="Seek_Cancelled" ValueChanged="Seek_Preview" AutomationProperties.Name="短视频播放进度" />
           </StackPanel>
          </Grid>
-         <Border x:Name="ExtraMenuPanel" Background="#EB121212" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="14" Padding="8" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,12,0,82" Visibility="Collapsed" MinWidth="128" MaxWidth="300" AutomationProperties.Name="播放筛选菜单" PointerPressed="Controls_MouseDown" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped"><Border.RenderTransform><TranslateTransform x:Name="ExtraMenuOffset" /></Border.RenderTransform>
+         <Border x:Name="ExtraMenuPanel" Canvas.ZIndex="3" Background="#EB121212" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="14" Padding="8" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,12,0,82" Visibility="Collapsed" MinWidth="128" MaxWidth="300" AutomationProperties.Name="播放筛选菜单" PointerPressed="Controls_MouseDown" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped"><Border.RenderTransform><TranslateTransform x:Name="ExtraMenuOffset" /></Border.RenderTransform>
           <ScrollViewer x:Name="ExtraMenuScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="ExtraMenuItems" Spacing="8" /></ScrollViewer>
          </Border>
-         <Border x:Name="SettingsPanel" Style="{StaticResource Film.PlayerSettingsPanel}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12,12,12,82" Visibility="Collapsed" AutomationProperties.Name="播放器设置菜单" PointerPressed="Controls_MouseDown" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped">
+         <Border x:Name="SettingsPanel" Canvas.ZIndex="1" Style="{StaticResource Film.PlayerSettingsPanel}" HorizontalAlignment="Right" VerticalAlignment="Stretch" Margin="0" Width="360" Visibility="Collapsed" AutomationProperties.Name="播放器设置菜单" PointerPressed="Controls_MouseDown" Tapped="SettingsPanel_Tapped" DoubleTapped="Controls_DoubleTapped">
+          <Border.Background>
+           <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+            <GradientStop Color="#00000000" Offset="0" />
+            <GradientStop Color="#B8000000" Offset="0.22" />
+            <GradientStop Color="#E8000000" Offset="0.58" />
+            <GradientStop Color="#F5000000" Offset="1" />
+           </LinearGradientBrush>
+          </Border.Background>
+          <Border.RenderTransform>
+           <TranslateTransform x:Name="SettingsPanelOffset" />
+          </Border.RenderTransform>
           <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
            <StackPanel Spacing="10">
             <StackPanel x:Name="DanmakuDrawer" Visibility="Collapsed" Spacing="10" Background="#18FFFFFF" Padding="12" CornerRadius="12">
@@ -334,7 +369,7 @@
        </Grid>
       </Grid>
      </Grid>
-     <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Visibility="{x:Bind Page.HasEpisodeNavigation, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+     <ScrollViewer x:Name="EpisodeNavScroll" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Visibility="{x:Bind Page.HasEpisodeNavigation, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
       <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
        <ItemsControl x:Name="SeasonPicker" ItemsSource="{x:Bind Page.Seasons, Mode=OneWay}" Visibility="{x:Bind Page.HasSeasons, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
         <ItemsControl.ItemsPanel>

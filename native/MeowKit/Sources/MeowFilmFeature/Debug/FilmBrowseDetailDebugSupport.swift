@@ -537,15 +537,21 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             ])
         }
         let metrics = DebugUIMetrics.shared.snapshot()
+        let sourcePickerState = activeSourcePickerDialog()?.debugSourcePickerSnapshot()
+            ?? Self.closedSourcePickerSnapshot(snap)
         let detailJSON: DebugJSONValue = .object([
             "id": .string(originalDetail.item.id),
             "targetId": .optional(snap?.targetID),
             "title": .string(snap?.work.title ?? originalDetail.item.title),
             "stage": .optional(snap?.stage),
             "noSources": .bool(snap?.noSources == true),
+            "sourcesPending": .bool(snap?.sourcesPending == true),
             "sourceSelectedId": .optional(snap?.sourceMenu.selectedID),
+            "selectedSourceId": .optional(snap?.sourceMenu.selectedID),
+            "selectedLineId": .optional(snap?.lineMenu.selectedID),
             "sourceCanLoadMore": .bool(snap?.sourceMenu.canLoadMore ?? false),
             "canSearchMore": .bool(snap?.sourceMenu.canLoadMore ?? false),
+            "sourcePicker": sourcePickerState,
             "directoryMode": .optional(snap?.directory.mode),
             "selectedSeason": .optional(snap?.directory.selectedSeason),
             "hasSeasons": .bool(!(snap?.directory.seasons.isEmpty ?? true)),
@@ -580,8 +586,13 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             guard items.indices.contains(idx) else {
                 throw DebugAPIError.invalidArgument("Episode index \(idx) out of range")
             }
-            model.previewSelectItem(items[idx].id)
-            return .object(["selectedItemId": .string(items[idx].id)])
+            let chosen = items[idx]
+            if chosen.active {
+                playSelection()
+                return .object(["selectedItemId": .string(chosen.id), "startedPlayback": .bool(true)])
+            }
+            model.previewSelectItem(chosen.id)
+            return .object(["selectedItemId": .string(chosen.id), "startedPlayback": .bool(false)])
         case "list.load_more":
             guard let model else { throw DebugAPIError.invalidState("Film playback model unavailable") }
             model.command("episodes.more")
@@ -609,6 +620,60 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             guard model != nil else { throw DebugAPIError.invalidState("Film playback model unavailable") }
             showSourcePicker()
             return .object(["opened": .bool(true)])
+        case "source_picker":
+            guard let model else { throw DebugAPIError.invalidState("Film playback model unavailable") }
+            let existing = activeSourcePickerDialog()
+            let wantOpen = (request.params["open"] ?? request.params["value"])?.boolValue ?? (existing == nil)
+            if wantOpen {
+                if existing == nil {
+                    showSourcePicker()
+                }
+                if let picker = activeSourcePickerDialog(), !picker.isViewLoaded {
+                    picker.loadViewIfNeeded()
+                }
+            } else if let picker = existing {
+                picker.requestDismiss()
+                await picker.debugWaitForDismissIfNeeded()
+            }
+            let snap = model.presentation ?? model.snapshot
+            let pickerState = activeSourcePickerDialog()?.debugSourcePickerSnapshot()
+                ?? Self.closedSourcePickerSnapshot(snap)
+            return .object([
+                "sourcePicker": pickerState,
+                "selectedSourceId": .optional(snap?.sourceMenu.selectedID),
+                "selectedLineId": .optional(snap?.lineMenu.selectedID)
+            ])
+        case "source_picker.click_row", "source_picker_click_row":
+            guard let model else { throw DebugAPIError.invalidState("Film playback model unavailable") }
+            guard let picker = activeSourcePickerDialog() else {
+                throw DebugAPIError.invalidState("Source picker dialog is not open")
+            }
+            let sourceID = (request.params["sourceId"] ?? request.params["id"])?.stringValue
+            let index = request.params["index"]?.intValue
+            let pickerState = try await picker.debugClickRow(sourceID: sourceID, index: index)
+            let snap = model.presentation ?? model.snapshot
+            return .object([
+                "sourcePicker": pickerState,
+                "selectedSourceId": .optional(snap?.sourceMenu.selectedID),
+                "selectedLineId": .optional(snap?.lineMenu.selectedID),
+                "episodesCount": .int(snap?.directory.items.count ?? 0)
+            ])
+        case "source_picker.click_line", "source_picker_click_line":
+            guard let model else { throw DebugAPIError.invalidState("Film playback model unavailable") }
+            guard let picker = activeSourcePickerDialog() else {
+                throw DebugAPIError.invalidState("Source picker dialog is not open")
+            }
+            let sourceID = request.params["sourceId"]?.stringValue
+            let lineID = (request.params["lineId"] ?? request.params["id"])?.stringValue
+            let index = request.params["index"]?.intValue
+            let pickerState = try await picker.debugClickLine(sourceID: sourceID, lineID: lineID, index: index)
+            let snap = model.presentation ?? model.snapshot
+            return .object([
+                "sourcePicker": pickerState,
+                "selectedSourceId": .optional(snap?.sourceMenu.selectedID),
+                "selectedLineId": .optional(snap?.lineMenu.selectedID),
+                "episodesCount": .int(snap?.directory.items.count ?? 0)
+            ])
         case "setting.action":
             if request.params["command"]?.stringValue == "toggle_favorite" {
                 let fav = try await debugToggleFavorite()
@@ -630,6 +695,201 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             throw DebugAPIError.invalidState("Film directory is unavailable for the current detail")
         }
         showDirectory(animated: false)
+    }
+
+    private func activeSourcePickerDialog() -> FilmSourcePickerDialogController? {
+        func walk(_ start: UIViewController?) -> FilmSourcePickerDialogController? {
+            var found: FilmSourcePickerDialogController?
+            var current = start
+            while let vc = current {
+                if let picker = vc as? FilmSourcePickerDialogController, !vc.isBeingDismissed, !picker.isClosing {
+                    found = picker
+                }
+                current = vc.presentedViewController
+            }
+            return found
+        }
+        return walk(presentedViewController) ?? walk(view.window?.rootViewController)
+    }
+
+    private static func closedSourcePickerSnapshot(_ snap: FilmPlaybackSnapshot?) -> DebugJSONValue {
+        .object([
+            "open": .bool(false),
+            "isOpen": .bool(false),
+            "selectedId": .optional(snap?.sourceMenu.selectedID),
+            "selectedLineId": .optional(snap?.lineMenu.selectedID),
+            "optionCount": .int(snap?.sourceMenu.options.count ?? 0),
+            "sourcesPending": .bool(snap?.sourcesPending == true),
+            "canLoadMore": .bool(snap?.sourceMenu.canLoadMore == true),
+            "loadingMore": .bool(snap?.sourceMenu.loadingMore == true),
+            "probingSourceId": .null,
+            "expandedSourceId": .null,
+            "committingSourceId": .null,
+            "committingLineSourceId": .null,
+            "committingLineId": .null,
+            "cachedSourceIds": .array([]),
+            "rows": .array([])
+        ])
+    }
+}
+
+@MainActor
+extension FilmSourcePickerDialogController {
+    func debugWaitForDismissIfNeeded() async {
+        var checks = 0
+        while isBeingDismissed, checks < 40 {
+            checks += 1
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    func debugSourcePickerSnapshot() -> DebugJSONValue {
+        let snap = currentSnapshot
+        let open = !isClosing && !isBeingDismissed && presentingViewController != nil
+        let committingRowSourceID = committingLineID == nil ? committingSourceID : nil
+        let committingCapsuleSourceID = committingLineID != nil ? committingSourceID : nil
+        let cachedIDs = inspectCacheBySourceID.keys.sorted().map(DebugJSONValue.string)
+        let rowValues: [DebugJSONValue] = rows.enumerated().map { index, row in
+            let inlineLines: [DebugJSONValue] = (row.expanded ? row.lines : []).enumerated().map { lineIndex, line in
+                let isActive = row.selected && line.id == row.activeLineID
+                return .object([
+                    "index": .int(lineIndex),
+                    "id": .string(line.id),
+                    "label": .string(line.label),
+                    "provider": .optional(line.provider),
+                    "isPan": .bool(line.isPan),
+                    "requiresPanExpand": .bool(line.requiresPanExpand),
+                    "episodeCount": .optional(line.episodeCount),
+                    "isActive": .bool(isActive),
+                    "isSelected": .bool(isActive),
+                    "isCommitting": .bool(line.id == row.committingLineID)
+                ])
+            }
+            return .object([
+                "index": .int(index),
+                "id": .string(row.option.id),
+                "label": .string(row.option.label),
+                "kind": .string(row.option.kind),
+                "state": .optional(row.option.state),
+                "error": .optional(row.option.error),
+                "subtitle": .string(row.detail),
+                "isSelected": .bool(row.selected),
+                "isProbing": .bool(probingSourceID == row.option.id),
+                "isBusy": .bool(row.probing),
+                "isExpanded": .bool(row.expanded),
+                "inlineLines": .array(inlineLines)
+            ])
+        }
+        return .object([
+            "open": .bool(open),
+            "isOpen": .bool(open),
+            "selectedId": .optional(snap?.sourceMenu.selectedID),
+            "selectedLineId": .optional(snap?.lineMenu.selectedID),
+            "optionCount": .int(rows.count),
+            "sourcesPending": .bool(snap?.sourcesPending == true),
+            "canLoadMore": .bool(snap?.sourceMenu.canLoadMore == true),
+            "loadingMore": .bool(snap?.sourceMenu.loadingMore == true),
+            "probingSourceId": .optional(probingSourceID),
+            "expandedSourceId": .optional(expandedSourceID),
+            "committingSourceId": .optional(committingRowSourceID),
+            "committingLineSourceId": .optional(committingCapsuleSourceID),
+            "committingLineId": .optional(committingLineID),
+            "cachedSourceIds": .array(cachedIDs),
+            "rows": .array(rowValues)
+        ])
+    }
+
+    func debugClickRow(sourceID: String?, index: Int?) async throws -> DebugJSONValue {
+        guard isViewLoaded, !isClosing, !isBeingDismissed else {
+            throw DebugAPIError.invalidState("Source picker dialog is not open")
+        }
+        render()
+        let targetIndex: Int
+        if let rawID = sourceID?.trimmingCharacters(in: .whitespacesAndNewlines), !rawID.isEmpty {
+            if let exact = rows.firstIndex(where: { $0.option.id == rawID }) {
+                targetIndex = exact
+            } else if let matched = rows.firstIndex(where: {
+                $0.option.id.caseInsensitiveCompare(rawID) == .orderedSame
+                    || $0.option.label.caseInsensitiveCompare(rawID) == .orderedSame
+            }) {
+                targetIndex = matched
+            } else {
+                throw DebugAPIError.notFound("Source picker row not found: \(rawID)")
+            }
+        } else if let index {
+            guard rows.indices.contains(index) else {
+                throw DebugAPIError.invalidArgument("Source picker row index \(index) out of range (0..<\(rows.count))")
+            }
+            targetIndex = index
+        } else {
+            throw DebugAPIError.invalidArgument("Provide 'sourceId', 'id', or 'index' to click a source picker row")
+        }
+
+        scrollRowIntoViewIfNeeded(at: targetIndex)
+        if let task = handleRowSelection(at: targetIndex) {
+            await task.value
+        }
+        await debugWaitForDismissIfNeeded()
+        if !isClosing && !isBeingDismissed {
+            scrollRowIntoViewIfNeeded(at: targetIndex)
+        }
+        return debugSourcePickerSnapshot()
+    }
+
+    func debugClickLine(sourceID: String?, lineID: String?, index: Int?) async throws -> DebugJSONValue {
+        guard isViewLoaded, !isClosing, !isBeingDismissed else {
+            throw DebugAPIError.invalidState("Source picker dialog is not open")
+        }
+        render()
+        let targetRow: FilmSourcePickerRow
+        if let rawSourceID = sourceID?.trimmingCharacters(in: .whitespacesAndNewlines), !rawSourceID.isEmpty {
+            if let exact = rows.first(where: { $0.option.id == rawSourceID }) {
+                targetRow = exact
+            } else if let matched = rows.first(where: {
+                $0.option.id.caseInsensitiveCompare(rawSourceID) == .orderedSame
+                    || $0.option.label.caseInsensitiveCompare(rawSourceID) == .orderedSame
+            }) {
+                targetRow = matched
+            } else {
+                throw DebugAPIError.notFound("Source picker row not found: \(rawSourceID)")
+            }
+        } else if let expandedID = expandedSourceID,
+                  let found = rows.first(where: { $0.option.id == expandedID }) {
+            targetRow = found
+        } else {
+            throw DebugAPIError.invalidState("No expanded source row with inline lines")
+        }
+
+        guard targetRow.expanded, !targetRow.lines.isEmpty else {
+            throw DebugAPIError.invalidState("Source row '\(targetRow.option.id)' is not expanded with inline lines")
+        }
+
+        let targetLine: FilmSourceInspectLine
+        if let rawLineID = lineID?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLineID.isEmpty {
+            if let exact = targetRow.lines.first(where: { $0.id == rawLineID }) {
+                targetLine = exact
+            } else if let matched = targetRow.lines.first(where: {
+                $0.id.caseInsensitiveCompare(rawLineID) == .orderedSame
+                    || $0.label.caseInsensitiveCompare(rawLineID) == .orderedSame
+            }) {
+                targetLine = matched
+            } else {
+                throw DebugAPIError.notFound("Inline line not found: \(rawLineID)")
+            }
+        } else if let index {
+            guard targetRow.lines.indices.contains(index) else {
+                throw DebugAPIError.invalidArgument("Inline line index \(index) out of range (0..<\(targetRow.lines.count))")
+            }
+            targetLine = targetRow.lines[index]
+        } else {
+            throw DebugAPIError.invalidArgument("Provide 'lineId', 'id', or 'index' to click an inline line")
+        }
+
+        if let task = commitLine(sourceID: targetRow.option.id, line: targetLine) {
+            await task.value
+        }
+        await debugWaitForDismissIfNeeded()
+        return debugSourcePickerSnapshot()
     }
 }
 
@@ -703,9 +963,17 @@ extension FilmEpisodeListViewController: DebugPageInspectable, DebugPageActionab
             guard rows.indices.contains(idx) else {
                 throw DebugAPIError.invalidArgument("Episode index \(idx) out of range")
             }
-            model.previewSelectItem(rows[idx].id)
-            navigationController?.popViewController(animated: true)
-            return .object(["selectedItemId": .string(rows[idx].id)])
+            let chosen = rows[idx]
+            if chosen.active {
+                guard model.canStartPlayback else {
+                    throw DebugAPIError.invalidState("Film playback cannot be started in current state")
+                }
+                model.playSelection()
+                onPresentPlayback?()
+                return .object(["selectedItemId": .string(chosen.id), "startedPlayback": .bool(true)])
+            }
+            model.previewSelectItem(chosen.id)
+            return .object(["selectedItemId": .string(chosen.id), "startedPlayback": .bool(false)])
         case "list.load_more":
             guard let model = filmPlaybackModel else {
                 throw DebugAPIError.invalidState("Film playback model unavailable")
@@ -834,7 +1102,8 @@ extension FilmSearchResultsContent: DebugPageInspectable, DebugPageActionable {
             hasMore: session?.snapshot.hasMore == true,
             extra: [
                 "rawListMode": .bool(debugRawListMode),
-                "metadataStatus": .string(metadataStatus)
+                "metadataStatus": .string(metadataStatus),
+                "sourcesPending": .bool(session?.snapshot.sourcesPending == true)
             ]
         )
     }

@@ -36,7 +36,9 @@ public final class FilmSearchSession: ObservableObject {
     private var runtimeAvailabilityTask: Task<Void, Never>?
     private var releaseTask: Task<Void, Never>?
     private var settleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
-    private var staleReopenAttempted = false
+    private var consecutiveStaleReopens = 0
+    private static let maxConsecutiveStaleReopens = 6
+    private static let staleReopenBackoff: Duration = .milliseconds(100)
 
     init(query: String, service: FilmSearchService, presentation: FilmSearchSnapshot? = nil) {
         let initial = FilmSearchSnapshot(sessionID: UUID(), query: query, queryKey: FilmSearchService.queryKey(query))
@@ -61,6 +63,7 @@ public final class FilmSearchSession: ObservableObject {
 
     func configurationChanged(signature: String?) {
         sourceSignature = signature
+        consecutiveStaleReopens = 0
         observation?.cancel()
         observation = nil
         stopped = true
@@ -178,6 +181,7 @@ public final class FilmSearchSession: ObservableObject {
     public func cancel() {
         guard !released, !stopped else { return }
         stopped = true
+        consecutiveStaleReopens = 0
         let observer = observation
         observation = nil
         observer?.cancel()
@@ -219,7 +223,7 @@ public final class FilmSearchSession: ObservableObject {
             if await reopenIfStale(error, sessionID: id) { return }
             throw error
         }
-        staleReopenAttempted = false
+        consecutiveStaleReopens = 0
         clearError()
         observe()
     }
@@ -297,7 +301,7 @@ public final class FilmSearchSession: ObservableObject {
                 "sessionId": .string(value.sessionID.uuidString.lowercased()),
             ]))
             try accept(value, opening: true)
-            staleReopenAttempted = false
+            consecutiveStaleReopens = 0
             observe()
         } catch {
             await releaseBinding(missing: FilmPlaybackError.from(error).code == "SESSION_NOT_FOUND")
@@ -313,7 +317,7 @@ public final class FilmSearchSession: ObservableObject {
                 guard !released, !invalidated else { return }
                 self.runtimeClosed = disconnected
             }
-            finishSettlement()
+            if !snapshot.loading { finishSettlement() }
         }
     }
 
@@ -346,7 +350,7 @@ public final class FilmSearchSession: ObservableObject {
                 guard !released, !invalidated else { return }
                 self.runtimeClosed = disconnected
             }
-            finishSettlement()
+            if !snapshot.loading { finishSettlement() }
         }
     }
 
@@ -399,17 +403,39 @@ public final class FilmSearchSession: ObservableObject {
         guard Self.isStaleOrMissing(error), allocatedID == sessionID else { return false }
         await releaseBinding(missing: FilmPlaybackError.from(error).code == "SESSION_NOT_FOUND")
         guard presentationVisible, !stopped, !released, !invalidated else { return true }
-        guard !staleReopenAttempted else { return true }
-        staleReopenAttempted = true
+        consecutiveStaleReopens += 1
+        if consecutiveStaleReopens > Self.maxConsecutiveStaleReopens {
+            snapshot.loading = false
+            started = false
+            self.error = FilmPlaybackError(code: "STALE_SESSION")
+            finishSettlement()
+            return true
+        }
+        started = true
+        snapshot.loading = true
+        try? await ContinuousClock().sleep(for: Self.staleReopenBackoff)
+        guard presentationVisible, !stopped, !released, !invalidated else { return true }
         await open()
         return true
     }
 
     private func scheduleStaleReopenIfNeeded() {
-        guard presentationVisible, !stopped, !released, !invalidated, !staleReopenAttempted else { return }
-        staleReopenAttempted = true
+        guard presentationVisible, !stopped, !released, !invalidated else { return }
+        consecutiveStaleReopens += 1
+        if consecutiveStaleReopens > Self.maxConsecutiveStaleReopens {
+            snapshot.loading = false
+            started = false
+            self.error = FilmPlaybackError(code: "STALE_SESSION")
+            finishSettlement()
+            return
+        }
         started = true
-        enqueue { session in await session.open() }
+        snapshot.loading = true
+        enqueue { session in
+            try? await ContinuousClock().sleep(for: Self.staleReopenBackoff)
+            guard session.presentationVisible, !session.stopped, !session.released, !session.invalidated else { return }
+            await session.open()
+        }
     }
 
     private func accept(_ value: FilmSearchSnapshot, opening: Bool = false, stopping: Bool = false) throws {

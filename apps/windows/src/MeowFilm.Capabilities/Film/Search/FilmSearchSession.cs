@@ -20,6 +20,8 @@ public sealed class FilmSearchSession
     public FilmSearchChannelState MetadataState { get; private set; } = FilmSearchChannelState.Loading;
     public bool Loading { get; private set; } = true;
     public bool HasMore { get; private set; }
+    public bool SourcesPending { get; private set; }
+    public string SourcesFingerprint { get; private set; } = "";
     public bool CanLoadMore => !Loading && !Stopped && !Commanding && Error.Length == 0 && HasMore;
     public string Error { get; private set; } = "";
     public IReadOnlyList<JsonElement> Items { get; private set; } = [];
@@ -50,14 +52,15 @@ public sealed class FilmSearchSession
     internal bool Commanding { get; set; }
     internal bool Resuming { get; set; }
     internal bool Rebinding { get; private set; }
-    private bool staleReopenAttempted;
-    internal bool TryBeginStaleReopen()
+    private const int MaxConsecutiveStaleReopens = 6;
+    private int consecutiveStaleReopens;
+    internal bool TryAdvanceStaleReopen()
     {
-        if (staleReopenAttempted) return false;
-        staleReopenAttempted = true;
+        if (consecutiveStaleReopens >= MaxConsecutiveStaleReopens) return false;
+        consecutiveStaleReopens++;
         return true;
     }
-    internal void StaleReopenSucceeded() => staleReopenAttempted = false;
+    internal void ResetStaleReopens() => consecutiveStaleReopens = 0;
     internal bool Retired { get; set; }
     internal Task? Releasing { get; set; }
     internal Task? Stopping { get; set; }
@@ -77,7 +80,9 @@ public sealed class FilmSearchSession
         if (sequence < Sequence || sequence == Sequence && !refresh) return false;
         bool unavailable = snapshot.SitesState is FilmSearchChannelState.Error or FilmSearchChannelState.Unavailable &&
             snapshot.MetadataState is FilmSearchChannelState.Error or FilmSearchChannelState.Unavailable;
-        var next = Rebinding && (snapshot.Loading || unavailable) && Display is not null ? Display : snapshot.Display!;
+        var next = Rebinding && (snapshot.Loading || snapshot.SourcesPending || unavailable) && Display is not null
+            ? Display
+            : snapshot.Display!;
         if (!ReferenceEquals(Display, next))
         {
             if (!ReferenceEquals(Display?.Cards, next.Cards)) next.Cards.Apply(CardItems);
@@ -85,17 +90,23 @@ public sealed class FilmSearchSession
             Display = next;
         }
         Sequence = sequence; Round = snapshot.Round; SitesCompleted = snapshot.SitesCompleted; SitesTotal = snapshot.SitesTotal; MetadataError = snapshot.MetadataError;
-        if (!snapshot.Loading && !unavailable) Rebinding = false;
-        SitesState = snapshot.NoSources && snapshot.SitesState == FilmSearchChannelState.Completed
-            ? FilmSearchChannelState.NoSources : snapshot.SitesState;
-        MetadataState = snapshot.MetadataState; Loading = snapshot.Loading; HasMore = snapshot.HasMore;
+        SourcesPending = snapshot.SourcesPending;
+        SourcesFingerprint = snapshot.SourcesFingerprint;
+        bool pendingNoSources = snapshot.NoSources && snapshot.SourcesPending;
+        if (!snapshot.Loading && !snapshot.SourcesPending && !unavailable) Rebinding = false;
+        SitesState = pendingNoSources
+            ? FilmSearchChannelState.Loading
+            : snapshot.NoSources && !snapshot.SourcesPending && snapshot.SitesState == FilmSearchChannelState.Completed
+                ? FilmSearchChannelState.NoSources
+                : snapshot.SitesState;
+        MetadataState = snapshot.MetadataState; Loading = snapshot.Loading || pendingNoSources; HasMore = snapshot.HasMore;
         Items = next.Cards.Items; RawItems = next.RawCards.Items; Snapshot = snapshot.Snapshot; Error = "";
         if (attachmentId is not null)
         {
             Id = snapshot.Id;
             queryKey = snapshot.QueryKey;
             AttachmentId = attachmentId;
-            StaleReopenSucceeded();
+            ResetStaleReopens();
         }
         else Notify();
         return true;
@@ -141,6 +152,7 @@ public sealed class FilmSearchSession
 
     internal void ResetForRetry()
     {
+        ResetStaleReopens();
         Error = "";
         Stopped = false;
         Loading = true;
@@ -154,7 +166,7 @@ public sealed class FilmSearchSession
 
     internal void Fail(Exception error)
     {
-        Error = error is FilmPlaybackException film ? film.Code : error is BridgeException bridge ? bridge.Code : error.Message;
+        Error = FilmPlaybackError.Code(error) is { Length: > 0 } code ? code : "FAILED";
         Loading = false; Stopped = true;
         SitesState = FilmSearchChannelState.Error;
         if (MetadataState == FilmSearchChannelState.Loading) MetadataState = FilmSearchChannelState.Cancelled;

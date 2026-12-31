@@ -78,7 +78,7 @@ TMDB 卡去重键为 `${tmdbType}::${groupKey}`，即同类型同规范作品键
 
 ## 搜索到播放／详情的交接
 
-客户端 `film.search.open({query})` 后订阅 `/v1/film/events/{sessionId}` 完整 snapshot；`cards/rawCards` 中每卡有稳定 `id`、准确 `selectionId` 与 `entry`。每卡 `posters` 为按优先级有序、去重的海报引用数组，`poster` 始终为其首项或空字符串；客户端可按序加载并回退。切视图只选数组；`more/stop/resume/release` 管理会话，断开观察本身不停止搜索。单一 `sequence` 单调递增，重连取得最新完整快照。快照含 `sitesCompleted`（本轮已结算站源数）、`sitesTotal`（参与站源数）与 `metadataError`（TMDB 搜索失败错误码或 null）。
+客户端 `film.search.open({query})` 后订阅 `/v1/film/events/{sessionId}` 完整 snapshot；`cards/rawCards` 中每卡有稳定 `id`、准确 `selectionId` 与 `entry`。每卡 `posters` 为按优先级有序、去重的海报引用数组，`poster` 始终为其首项或空字符串；客户端可按序加载并回退。切视图只选数组；`more/stop/resume/release` 管理会话，断开观察本身不停止搜索。单一 `sequence` 单调递增，重连取得最新完整快照。快照含 `sitesCompleted`（本轮已结算站源数）、`sitesTotal`（参与站源数）、`sourcesPending`（是否存在已启用猫源处于启动中）、`sourcesFingerprint`（当前可搜索来源稳定指纹）与 `metadataError`（TMDB 搜索失败错误码或 null）。
 
 点击提交 `film.session.open({entrySurface:'search',entry,searchReference:{sessionId,selectionId}})`；有效引用承接搜索规则快照、已取详情、同词游标和真实组成员。引用已释放时按 `entry` 打开。运行器固定 `entry.keyword`，两种元数据作为会话槽位挂载。
 
@@ -99,7 +99,7 @@ TMDB 卡去重键为 `${tmdbType}::${groupKey}`，即同类型同规范作品键
 
 规范化词、可搜索来源指纹、规则执行 revision 和 TMDB 配置指纹共同标识查询。并发打开同键共享一次创建和同一活跃会话，分别取得独立的 `attachmentId`。停止、恢复、释放只作用于自己的附着；最后一个活跃附着停止后才停发请求，最后一个附着释放且无 SSE 观察者后才回收。当前仍可见且持有该查询的页面才可在会话丢失或配置失效后重新打开。命中[搜索缓存](../settings-storage.md#搜索缓存)时，先恢复来源游标、两类结果及其可交接身份，未完成部分继续执行，不重新拉取已完成页。
 
-每个搜索会话捕获不可变规则快照。规则变更使旧查询不再可复用；仅改变封面来源时，活动搜索原位重算封面。来源资格／身份／顺序变化使旧会话失效。同词返回复用有效结果，新词撤销旧 UI 发布资格。
+每个搜索会话捕获不可变规则快照。规则变更使旧查询不再可复用；仅改变封面来源时，活动搜索原位重算封面。来源资格／身份／顺序变化使旧会话失效并推送 `invalidated:true`；猫源分批由 `starting` 就绪或离开 `starting` 时，可搜索来源集合变化使旧会话失效，集合未变但 `sourcesPending` 变化则原位发布快照。`search.open` 准备期若遇启动期来源并发变更可在单次调用内收敛重试一次；客户端在 `noSources && sourcesPending` 期间展示加载视频源状态，收到 `invalidated:true` 或 `STALE_SESSION` 时按有界连续失败上限自动重开绑定最新可搜索来源，并在重开加载期间保留既有展示结果。同词返回复用有效结果，新词撤销旧 UI 发布资格。
 
 离页停止新调度，有限在途短请求和图片自然完成并写所属缓存；SSE 和媒体长连接立即关闭，账号／来源撤权及运行器关闭由 owner 取消并排空。稳定页面保留与执行恢复见[页面契约](../pages/data-requests.md#展示与执行生命周期)及[读取恢复](../../runtime/film-playback.md#读取恢复)。
 

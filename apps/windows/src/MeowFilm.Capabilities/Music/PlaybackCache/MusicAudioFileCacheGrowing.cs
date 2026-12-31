@@ -20,7 +20,7 @@ internal sealed partial class MusicAudioFileCache
         private string? leasedFinalName;
         private long length, received, visiblePrefix;
         private int readers;
-        private bool bodyComplete, published, workFinished, supportsRanges;
+        private bool bodyComplete, committing, published, workFinished, supportsRanges;
         private bool resourcesDisposed;
         private volatile bool detached;
         private SafeFileHandle? partHandle;
@@ -33,6 +33,8 @@ internal sealed partial class MusicAudioFileCache
         private readonly HashSet<Task> activeRangeTasks = [];
         private readonly HashSet<CancellationTokenSource> activeRangeCancellations = [];
         internal bool Detached { get => detached; set => detached = value; }
+        internal bool IsCommitting { get { lock (bytesGate) return committing || published; } }
+        internal bool HasReaders { get { lock (bytesGate) return readers > 0; } }
         internal long TotalLength { get { lock (bytesGate) return length; } }
         internal bool SupportsRanges { get { lock (bytesGate) return supportsRanges; } }
         internal bool IsComplete
@@ -127,6 +129,20 @@ internal sealed partial class MusicAudioFileCache
             }
             Pulse();
             CleanupRetiredFile();
+        }
+        internal bool TryClaimUnpublishedPath(out string? claimedPath)
+        {
+            lock (bytesGate)
+            {
+                if (published || readers > 0 || path is null)
+                {
+                    claimedPath = null;
+                    return false;
+                }
+                claimedPath = path;
+                path = null;
+                return true;
+            }
         }
         private void CleanupRetiredFile()
         {

@@ -272,6 +272,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         }
         let state = state
         let events = RuntimeHTTPEvents(sessionID: sessionID, after: after, expectedRequestID: requestID,
+                                       isClientTerminated: { state.isTerminated },
                                        onConnectionLost: { [weak self] in self?.notifyHostUnreachable() }) { state.endEvents(id) }
         try state.startEvents(id, events.connection)
         events.connection.start(request: request, configuration: eventConfiguration, admissionTimeout: timeout)

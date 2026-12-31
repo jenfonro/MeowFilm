@@ -14,7 +14,7 @@ App 只有一个 `SearchResultsPage`，承载音乐、影视和小说分类。`F
 
 聚合／原始两种集合分别持有并保留滚动位置；切换只选已有集合。状态快照不重映射卡片，事件以容量一合并最新状态。未知展示状态投影 Unknown，不冒充完成；无法消费的独立卡局部隔离，缺少有效列表或非空全坏列表报告格式错误。
 
-同词返回复用有效 session；stop、resume、release 均携带本次 open 的 attachmentId，过期持有者不干预新订阅。仅可见且仍持有查询时，遇 `SESSION_NOT_FOUND` 或配置失效 `STALE_SESSION` 才保留展示并重开，资源 `NOT_FOUND` 不重建；普通离开发 stop 并立即停止旧 UI 发布，未采纳的 open（包括迟到、绑定或展示映射失败）按响应中的两项 ID 释放。收到 invalidated 快照或同连接的 `STALE_SESSION` 时先释放原附着再重绑；会话不存在或旧连接已撤销时不再向其发释放请求。返回经 snapshot/resume 续读；旧连接撤权后 `RebindAsync` 排空旧执行再 open，保留成功展示。事件失败保留卡片并报告错误、发送 stop；SSE 不自动退避重连。关闭消费者排空已接纳 open、command、handoff、release 和订阅，不关闭共享运行器。
+同词返回复用有效 session；stop、resume、release 均携带本次 open 的 attachmentId，过期持有者不干预新订阅。快照同步解码 `sourcesPending` 与 `sourcesFingerprint`：当 `noSources` 且 `sourcesPending` 为真时保持 `Loading` 而不提前落入 `NoSources`，重开期间在 `loading`、`sourcesPending` 或双路不可用时保留既有展示卡片防闪白。仅可见且仍持有查询时，遇 `SESSION_NOT_FOUND` 或配置失效 `STALE_SESSION`（含 `invalidated` 快照）保留展示并在可取消 100ms 退避后自动重开，连续重开上限 6 次，成功采纳新会话或主动重试／恢复时清零计数，超过上限则如实报告错误；资源 `NOT_FOUND` 不重建；普通离开发 stop 并立即停止旧 UI 发布，未采纳的 open（包括迟到、绑定或展示映射失败）按响应中的两项 ID 释放。收到 invalidated 快照或同连接的 `STALE_SESSION` 时先释放原附着再重绑；会话不存在或旧连接已撤销时不再向其发释放请求。返回经 snapshot/resume 续读；旧连接撤权后 `RebindAsync` 排空旧执行再 open，保留成功展示。事件失败保留卡片并报告错误、发送 stop；SSE 不自动退避重连。关闭消费者排空已接纳 open、command、handoff、release 和订阅，不关闭共享运行器。
 
 ## 网格与图片
 

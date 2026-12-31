@@ -269,10 +269,11 @@ final class FilmCatDetailController: FilmSourcePageController {
                     }),
             ]),
         ]
-        if let error = cat.error ?? cat.updateError {
+        if let rawError = cat.error ?? cat.updateError, !rawError.isEmpty {
+            let localized = FilmSourceError.localizedMessage(for: rawError)
             sections.append(SettingsListSection(id: "error", rows: [
                 SettingsListRow(id: "film.cat.error", title: "查看错误", action: { [weak self] in
-                    self?.enqueueNotice(title: "错误", message: error)
+                    self?.enqueueNotice(title: "错误", message: localized)
                 }),
             ]))
         }

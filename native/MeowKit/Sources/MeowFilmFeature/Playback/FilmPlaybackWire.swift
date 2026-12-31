@@ -366,6 +366,67 @@ public struct FilmSelectionOption: Equatable, Sendable {
     }
 }
 
+public struct FilmSourceInspectLine: Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let provider: String?
+    public let isPan: Bool
+    public let requiresPanExpand: Bool
+    public let episodeCount: Int?
+
+    public init(id: String, label: String, provider: String? = nil,
+                isPan: Bool, requiresPanExpand: Bool, episodeCount: Int? = nil) {
+        self.id = id
+        self.label = label
+        self.provider = provider
+        self.isPan = isPan
+        self.requiresPanExpand = requiresPanExpand
+        self.episodeCount = episodeCount
+    }
+
+    init(_ value: RuntimeValue) throws {
+        let fields = try value.filmRequiredObject()
+        guard let id = fields["id"]?.filmScalar, !id.isEmpty else {
+            throw FilmPlaybackError.invalidResponse
+        }
+        self.id = id
+        label = fields["label"]?.filmText.flatMap { $0.isEmpty ? nil : $0 } ?? id
+        provider = fields["provider"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
+        isPan = fields["isPan"] == .bool(true)
+        requiresPanExpand = fields["requiresPanExpand"] == .bool(true)
+        episodeCount = fields["episodeCount"]?.filmInteger
+    }
+}
+
+public struct FilmSourceInspectResult: Equatable, Sendable {
+    public let sessionID: UUID
+    public let sourceID: String
+    public let kind: String
+    public let lines: [FilmSourceInspectLine]
+    public let autoSelectLineID: String?
+
+    public init(sessionID: UUID, sourceID: String, kind: String,
+                lines: [FilmSourceInspectLine], autoSelectLineID: String?) {
+        self.sessionID = sessionID
+        self.sourceID = sourceID
+        self.kind = kind
+        self.lines = lines
+        self.autoSelectLineID = autoSelectLineID
+    }
+
+    public init(value: RuntimeValue) throws {
+        let fields = try value.filmRequiredObject()
+        guard let sessionID = UUID(uuidString: try fields.filmString("sessionId")) else {
+            throw FilmPlaybackError.invalidResponse
+        }
+        self.sessionID = sessionID
+        sourceID = try fields.filmString("sourceId")
+        kind = try fields.filmString("kind")
+        lines = try fields.filmArray("lines").map(FilmSourceInspectLine.init)
+        autoSelectLineID = fields["autoSelectLineId"]?.filmScalar.flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
+
 private extension FilmSelectionOption {
     enum Menu { case source, line, season }
     init(_ value: RuntimeValue, menu: Menu) throws {
@@ -618,6 +679,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
     public let errorStage: String?
     public let reportError: String?
     public let noSources: Bool
+    public let sourcesPending: Bool
     public let hydrate: RuntimeValue?
     public private(set) var work: FilmWorkSnapshot
 
@@ -688,6 +750,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         errorStage = fields["errorStage"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
         reportError = fields["reportError"]?.filmText.flatMap { $0.isEmpty ? nil : $0 }
         noSources = fields["noSources"] == .bool(true)
+        sourcesPending = fields["sourcesPending"] == .bool(true)
         hydrate = fields["hydrate"]
         work = try FilmWorkSnapshot(fields.filmValue("work"))
 
@@ -761,7 +824,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         lhs.current = nil; rhs.current = nil
         return sessionID == other.sessionID && targetID == other.targetID && keyword == other.keyword &&
         entryResolution == other.entryResolution && stage == other.stage && error == other.error && errorStage == other.errorStage &&
-        reportError == other.reportError && noSources == other.noSources && work == other.work &&
+        reportError == other.reportError && noSources == other.noSources && sourcesPending == other.sourcesPending && work == other.work &&
         sourceMenu == other.sourceMenu && lineMenu == other.lineMenu && directory == other.directory &&
         lhs == rhs && current?.prewarm == other.current?.prewarm &&
         current?.occurrenceID == other.current?.occurrenceID &&
@@ -779,7 +842,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         let rhsLine = other.lineMenu.selectedID.flatMap { id in other.lineMenu.options.first { $0.id == id } }
         return sessionID == other.sessionID && targetID == other.targetID && keyword == other.keyword &&
         entryResolution == other.entryResolution && stage == other.stage && error == other.error && errorStage == other.errorStage &&
-        reportError == other.reportError && noSources == other.noSources && work == other.work &&
+        reportError == other.reportError && noSources == other.noSources && sourcesPending == other.sourcesPending && work == other.work &&
         sourceMenu.selectedID == other.sourceMenu.selectedID &&
         lhsSource?.kind == rhsSource?.kind &&
         lhsSource?.displayTitle == rhsSource?.displayTitle &&
@@ -888,43 +951,74 @@ public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, Can
     static let closed = Self(code: "CLOSED")
     public var errorDescription: String? {
         if let detail, !detail.isEmpty { return detail }
+        return Self.knownMessage(for: code) ?? "操作失败"
+    }
+
+    public static func knownMessage(for code: String) -> String? {
         switch code {
-        case "STALE_SESSION": return "播放会话已变更"
+        case "EMPTY_DIRECTORY": return "该线路暂无可播内容"
+        case "NO_VIDEO_SOURCES": return "暂无可用视频源"
+        case "NO_MATCH": return "未找到匹配片源"
+        case "NO_MATCH_PAN": return "暂无匹配网盘片源"
+        case "NO_MATCH_QUALITY": return "暂无匹配画质片源"
+        case "NO_MATCH_SWITCH": return "暂无其他可用片源"
+        case "NO_EPISODE_MAPPING": return "未找到对应集数"
+        case "NOT_FOUND": return "请求的内容不存在"
+        case "STALE_SOURCE": return "来源已变更，请重新选择"
+        case "SOURCE_DISABLED": return "来源已停用，请切换来源"
+        case "SOURCE_NOT_FOUND": return "来源不存在，请切换来源"
+        case "SOURCE_FAILURE": return "来源请求失败"
+        case "UPSTREAM_FORMAT", "INVALID_DETAIL", "INVALID_RESULT", "INVALID_RESPONSE": return "返回数据格式错误"
+        case "UPSTREAM_HTTP", "UPSTREAM_ERROR", "MEDIA_UPSTREAM_ERROR": return "上游服务请求失败"
+        case "NETWORK_ERROR", "MEDIA_HTTP_NETWORK_FAILED": return "网络连接失败，请重试"
+        case "TIMEOUT", "MEDIA_HTTP_DEADLINE", "MEDIA_UPSTREAM_TIMEOUT": return "请求超时，请重试"
+        case "SCRIPT_FAILURE", "CAT_FAILURE": return "脚本执行失败"
+        case "SCRIPT_PROTOCOL_ERROR": return "脚本响应格式错误"
+        case "UNSUPPORTED_OPERATION", "METHOD_NOT_FOUND": return "当前站点不支持此操作"
+        case "CAPABILITY_UNAVAILABLE": return "来源暂不可用，请稍后重试"
+        case "RESOURCE_LIMIT": return "请求超出处理限制"
+        case "NOT_CONFIGURED": return "尚未配置对应网盘账号"
+        case "AUTH_REQUIRED", "NOT_LOGIN", "UNLOGIN": return "请先登录对应网盘账号"
+        case "LOGIN_EXPIRED": return "网盘登录已失效，请重新登录"
+        case "AUTH_FAILED": return "认证失败，请检查凭据"
+        case "CHALLENGE_REQUIRED": return "需要完成账号验证"
+        case "WEB_INTERACTION_REQUIRED": return "需要完成网页验证，请在数据源设置中检查 Cookie 或代理后重试"
+        case "STALE_ACCOUNT": return "账号已变更，请重试"
+        case "PAN_FAILURE": return "网盘请求失败"
+        case "PAN_INTERCEPTION_UNSUPPORTED": return "网盘请求未能接管，请关闭对应网盘接管后重试"
+        case "SESSION_NOT_FOUND": return "会话不存在或已失效"
+        case "STALE_SESSION": return "会话已失效，请重试"
+        case "STALE_METADATA": return "影片资料已变更，请重试"
+        case "INVALID_REQUEST", "INVALID_ARGUMENT": return "请求参数无效"
+        case "INVALID_RULES": return "识别规则配置无效"
+        case "INVALID_PREFERENCES": return "播放偏好设置无效"
+        case "PERMISSION_DENIED": return "没有访问权限"
+        case "CLOSED", "HOST_CLOSED", "DISCONNECTED": return "本地运行器已关闭"
         case "CANCELLED", "MEDIA_CANCELLED": return "操作已取消"
+        case "CORRUPT_STORAGE": return "本地数据已损坏"
+        case "STORAGE_ERROR", "STORAGE_CONFLICT", "STORAGE_CHANGED", "STORAGE_CLOSED", "STORAGE_BUSY", "CACHE_LOAD_FAILED", "LIBRARY_UPDATE_FAILED": return "本地存储读写失败，请重试"
         case "FAILED": return "操作失败"
         case "HOST_UNAVAILABLE": return "本地运行器不可用"
         case "RUNTIME_CONNECTION_FAILED": return "本地运行器连接中断"
         case "RUNTIME_LAUNCH_FAILED": return "本地运行器启动失败"
-        case "INVALID_PREFERENCES": return "播放偏好设置无效"
         case "INVALID_DATA": return "本地数据格式无效"
-        case "STORAGE_CONFLICT": return "本地数据已被其他操作修改"
-        case "STORAGE_CLOSED": return "本地存储已关闭"
+        case "INVALID_PAN_CREDENTIALS": return "网盘凭据无效"
         case "PICTURE_IN_PICTURE_UNAVAILABLE": return "画中画不可用"
         case "PICTURE_IN_PICTURE_FAILED": return "画中画启动失败"
-        case "NO_VIDEO_SOURCES": return "暂无可用视频源"
-        case "NO_MATCH_PAN": return "暂无匹配网盘片源"
-        case "NO_MATCH_QUALITY": return "暂无匹配画质片源"
-        case "NO_MATCH_SWITCH": return "暂无其他可用片源"
-        case "NO_MATCH": return "未找到匹配片源"
-        case "MEDIA_UNAVAILABLE": return "媒体暂不可用"
-        case "NO_EPISODE_MAPPING": return "未找到对应集数"
-        case "TIMEOUT": return "请求超时"
-        case "CLOSED", "HOST_CLOSED": return "本地运行器已关闭"
         case "OBSERVATION_CLOSED": return "播放状态连接已断开"
         case "SEARCH_OBSERVATION_CLOSED": return "搜索状态连接已断开"
         case "HISTORY_LOAD_FAILED": return "历史记录加载失败"
-        case "INVALID_RESPONSE", "UPSTREAM_FORMAT": return "返回数据格式错误"
-        case "STORAGE_ERROR", "LIBRARY_UPDATE_FAILED": return "保存失败"
-        case "CORRUPT_STORAGE": return "本地播放资料已损坏"
-        case "NETWORK_ERROR", "MEDIA_HTTP_NETWORK_FAILED": return "网络连接失败"
-        case "NOT_CONFIGURED": return "尚未完成数据源配置"
-        case "AUTH_FAILED": return "认证失败，请检查凭据"
-        case "WEB_INTERACTION_REQUIRED": return "需要完成网页验证，请在数据源设置中检查 Cookie 或代理后重试"
+        case "HOME_LOAD_FAILED": return "影视数据加载失败"
+        case "BUSY": return "操作尚未完成"
+        case "DISABLED": return "功能已停用"
+        case "NOT_READY": return "尚未准备就绪"
+        case "INVALID_SOURCE": return "数据源无效"
+        case "INVALID_DOCUMENT": return "配置文件格式无效"
+        case "RECOVERING": return "运行器正在恢复"
+        case "SHUTTING_DOWN": return "正在关闭"
+        case "MEDIA_UNAVAILABLE": return "媒体暂不可用"
         case "MEDIA_HTTP_TLS_FAILED": return "安全连接失败"
-        case "UPSTREAM_HTTP", "UPSTREAM_ERROR", "MEDIA_UPSTREAM_ERROR": return "上游服务请求失败"
-        case "MEDIA_HTTP_DEADLINE", "MEDIA_UPSTREAM_TIMEOUT": return "请求超时"
         case "MEDIA_HTTP_UNAUTHORIZED": return "媒体认证失败"
-        case "NOT_FOUND": return "请求的内容不存在"
         case "MEDIA_HTTP_NOT_FOUND", "MEDIA_NOT_FOUND": return "媒体资源不存在"
         case "MEDIA_HTTP_EXPIRED": return "媒体地址已过期"
         case "MEDIA_HTTP_THROTTLED": return "媒体请求过于频繁"
@@ -946,12 +1040,7 @@ public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, Can
         case "MEDIA_CENC_TRACK_UNAVAILABLE": return "媒体加密轨道不可用"
         case "MEDIA_CENC_UNSUPPORTED", "MEDIA_CENC_UNSUPPORTED_SCHEME_CENC", "MEDIA_CENC_UNSUPPORTED_SCHEME_CBCS": return "媒体加密方案不受支持"
         case "MEDIA_RELEASE_FAILED": return "媒体关闭失败"
-        case "SCRIPT_FAILURE", "CAT_FAILURE": return "脚本执行失败"
-        case "SCRIPT_PROTOCOL_ERROR": return "脚本响应格式错误"
-        case "SOURCE_FAILURE": return "来源请求失败"
-        case "PAN_INTERCEPTION_UNSUPPORTED": return "网盘请求未能接管，请关闭对应网盘接管后重试"
-        case "BUSY": return "操作尚未完成"
-        default: return code
+        default: return code.hasPrefix("MEDIA_") ? "媒体加载失败" : nil
         }
     }
 }

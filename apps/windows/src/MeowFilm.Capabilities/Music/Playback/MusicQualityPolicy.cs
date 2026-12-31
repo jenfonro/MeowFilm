@@ -50,19 +50,23 @@ internal static class MusicQualityPolicy
         List(policy.SpatialEnabled, Spatial);
     }
 
+    private static bool IsGenericSpatialAlias(string level) =>
+        level is "spatial" or "atmos" or "atmos_plus" or "atmos_2";
+
     internal static bool Enabled(string level, MusicQualityPolicyRecord policy)
     {
         string category = Category(level);
         return policy.QualityEnabled.Contains(category) && (category != "spatial" ||
-            (level == "spatial" ? policy.SpatialEnabled.Length > 0 : policy.SpatialEnabled.Contains(level)));
+            (IsGenericSpatialAlias(level) ? policy.SpatialEnabled.Length > 0 : policy.SpatialEnabled.Contains(level)));
     }
 
     internal static int Priority(string level, MusicQualityPolicyRecord policy)
     {
         if (!Enabled(level, policy)) return int.MaxValue;
-        int category = Array.IndexOf(policy.QualityOrder, Category(level));
+        string categoryName = Category(level);
+        int category = Array.IndexOf(policy.QualityOrder, categoryName);
         if (category < 0) category = Categories.Length;
-        int spatial = Category(level) == "spatial" && level != "spatial"
+        int spatial = categoryName == "spatial" && !IsGenericSpatialAlias(level)
             ? Array.IndexOf(policy.SpatialOrder, level) : 0;
         if (spatial < 0) spatial = Spatial.Length;
         return category * (Spatial.Length + 1) + spatial;

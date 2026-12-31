@@ -71,9 +71,7 @@ function searchPage(raw, page) {
 }
 function detailValue(raw, source, detailId, panSettings = { providers: {} }) {
   try {
-    const value = normalizeDetail(raw, { source: { ...source, detailId }, panSettings });
-    requireValue(value.detailId === detailId, 'UPSTREAM_FORMAT');
-    return value;
+    return normalizeDetail(raw, { source: { ...source, detailId }, panSettings });
   }
   catch (cause) { throw fail('UPSTREAM_FORMAT', { cause }); }
 }
@@ -608,8 +606,18 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       const { value } = entry;
       if (target.metadataProvider === 'douban' && target.kind === 'tv') {
         checkSchedule();
-        const season = await doubanSeason(value, target.metadataId, createRecognitionRules(rules), ownedSignal);
-        if (season) return { ...entry, value: { ...value, doubanSeasons: [season] } };
+        const titleSeason = await metadataSeason(value, createRecognitionRules(rules), ownedSignal);
+        const season = seasonEvidence(value, target.metadataId, titleSeason);
+        if (season || (Number.isSafeInteger(titleSeason) && titleSeason > 0)) {
+          return {
+            ...entry,
+            value: {
+              ...value,
+              ...(Number.isSafeInteger(titleSeason) && titleSeason > 0 ? { titleSeason } : {}),
+              ...(season ? { doubanSeasons: [season] } : {}),
+            },
+          };
+        }
       }
       return entry;
     });
@@ -669,6 +677,9 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       const kind = seed.kind === 'movie' ? 'movie' : 'tv';
       const hint = await recognition.metadata(seed, kind, { signal: ownedSignal });
       if (!text(hint.query)) return null;
+      const expectedSeason = kind === 'tv'
+        ? (Number.isSafeInteger(seed.season) && seed.season > 0 ? seed.season : (hint.season > 0 ? hint.season : 1))
+        : null;
       let response;
       try {
         response = rawMetadata(await getMetadata(metadataRequest('douban', 'search', { query: hint.query }),
@@ -678,7 +689,22 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       const items = (response?.subjects?.items ?? []).filter(row =>
         object(row?.target) && isIdentifier(row.target_id ?? row.target.id) &&
         (!seed.kind || (row.target_type ?? row.target.type) === seed.kind));
-      const matched = items.find(row => seedTitles.has(normalizeTitleKey(row.target.title, row.target_type ?? kind)));
+      const titleMatched = items.filter(row => seedTitles.has(normalizeTitleKey(row.target.title, row.target_type ?? kind)));
+      if (!titleMatched.length) return null;
+      let matched = null;
+      if (kind === 'tv') {
+        checkSchedule();
+        const candHints = await recognition.batch(titleMatched.map(row => ({
+          kind: 'metadata', record: row.target, contentKind: 'tv',
+        })), { signal: ownedSignal });
+        const idx = candHints.findIndex(candHint => {
+          const candSeason = candHint?.season > 0 ? candHint.season : 1;
+          return candSeason === expectedSeason;
+        });
+        if (idx >= 0) matched = titleMatched[idx];
+      } else {
+        matched = titleMatched[0];
+      }
       if (!matched) return null;
       const resolvedKind = matched.target_type ?? matched.target.type ?? kind;
       const resolvedId = String(matched.target_id ?? matched.target.id);
@@ -703,8 +729,10 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       metadataProvider: target.metadataProvider, metadataId: target.metadataId };
     delete base.season; delete base.seasonHint; delete base.season_number;
     delete base.episode; delete base.globalEpisode;
+    const primaryMetadata = Number.isSafeInteger(primarySeason) && primarySeason > 0
+      ? { ...primary, titleSeason: primarySeason } : primary;
     const primaryRow = { provider: target.metadataProvider, metadataId: target.metadataId,
-      kind: target.kind, title, metadata: primary, association: { kind: 'identity' } };
+      kind: target.kind, title, metadata: primaryMetadata, association: { kind: 'identity' } };
     const result = [primaryRow];
     const opposite = target.metadataProvider === 'tmdb' ? 'douban' : 'tmdb';
     const found = [];
@@ -816,8 +844,12 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       ]), { signal }) : [];
       for (const [index, { row, actualSeason, provider, existing, value }] of confirmed.entries()) {
         if (!verifiedRows[index * 2]) continue;
+        const verifiedTitleSeason = provider === 'douban' && target.kind === 'tv'
+          ? verifiedRows[index * 2 + 1]?.season : undefined;
+        const rowMetadata = Number.isSafeInteger(verifiedTitleSeason) && verifiedTitleSeason > 0
+          ? { ...value, titleSeason: verifiedTitleSeason } : value;
         if (!existing) result.push({ provider, metadataId: row.metadataId, kind: target.kind,
-          title: value.title ?? value.name, metadata: value, association: {
+          title: value.title ?? value.name, metadata: rowMetadata, association: {
             kind: actualSeason === undefined ? 'title-year' : 'title-season',
             targetProvider: target.metadataProvider, targetMetadataId: target.metadataId,
           } });
@@ -871,7 +903,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       const sources = await metadataSourcesValue(target, rules, ownedSignal, checkSchedule, { doubanOnly: true });
       const rows = sources.find(item => item.provider === 'douban')?.seasons ?? [];
       const selected = rows.find(item => item.season === season);
-      requireValue(selected, 'NOT_FOUND');
+      if (!selected) return null;
       const selectedEntry = await getMetadata(targetRequest({ ...target, metadataId: selected.metadataId }),
         { signal: ownedSignal, checkSchedule, refresh, requestedEpisode });
       return { ...selectedEntry, value: { ...selectedEntry.value, season, episodeCount: selected.episodeCount } };

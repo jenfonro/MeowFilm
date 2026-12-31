@@ -4,15 +4,9 @@ import { contentResults, matchesResults, normalizeDetail, recognizeCandidates } 
 import { createRecognitionRules, providerFamily, qualityKey } from './rules.js';
 import { clone, codeOf, identity, isIdentifier, normalizeWorkKey,
   resultDetailId, text } from './identity.js';
-import { extractMaxEpisodeFromRemark, manualIdentity } from './session-helpers.js';
-import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
+import { extractMaxEpisodeFromRemark, lineHasUnexpandedShare, manualIdentity, mergeExpandedLines } from './session-helpers.js';
 
 const PLAYBACK_IO_TIMEOUT_MS = 15_000;
-
-function lineHasUnexpandedShare(line) {
-  return Boolean(line && !line.expanded && line.episodes?.some(item =>
-    item.share && parseShare(item.playId) !== null));
-}
 
 export function createSessionCandidates({ runtime, metadata }) {
   const { data, library, sourceRegistry, debug } = runtime;
@@ -247,7 +241,7 @@ export function createSessionCandidates({ runtime, metadata }) {
     }
     if (metadata.isMultiSeasonSession(session) && targetSeason > 1) {
       const recognized = Boolean(result.detail && result.recognitionCache);
-      const pendingShare = Boolean(result.detail?.lines?.some(lineHasUnexpandedShare));
+      const pendingShare = Boolean(result.detail?.lines?.some(line => lineHasUnexpandedShare(line, result.source.engine === 'pan')));
       if (recognized && !pendingShare) {
         if (!result.recognitionCache.candidates.some(candidate =>
           candidateMatchesSeason(session, candidate, targetSeason))) return false;
@@ -349,7 +343,7 @@ export function createSessionCandidates({ runtime, metadata }) {
     if (!forBrowse && isItemBlocked(blocks, session.identity.targetId, result.source.key, result.source.detailId)) {
       return null;
     }
-    const scope = forBrowse ? 'browsing' : 'playback';
+    const scope = token?.staged ? 'pendingBrowse' : (forBrowse ? 'browsing' : 'playback');
     const admitted = () => runtime.isActive(session, scope, token) &&
       (canSchedule ? canSchedule() : true) && session.candidates.results.includes(result) && runtime.currentSource(session, result.source);
     if (!admitted()) return null;
@@ -376,7 +370,9 @@ export function createSessionCandidates({ runtime, metadata }) {
         if (!result.detail || !isDeepStrictEqual(result.detailEntry?.value, value.value)) {
           result.baseDetail = normalizeDetail(clone(value.value), { source: result.source, panSettings: value.panSettings });
           if (!result.detail && !result.loadingOwner) result.loadingOwner = owner;
-          result.detail = { ...result.baseDetail, lines: [...result.baseDetail.lines] };
+          result.detail = refresh
+            ? { ...result.baseDetail, lines: [...result.baseDetail.lines] }
+            : mergeExpandedLines(result.detail, result.baseDetail);
           if (result.baseDetail.rawTitle && !result.rawTitle) result.rawTitle = result.baseDetail.rawTitle;
           if (result.baseDetail.remark && !result.remark) {
             result.remark = result.baseDetail.remark;
@@ -442,7 +438,7 @@ export function createSessionCandidates({ runtime, metadata }) {
         if (!admitted()) return false;
         if (!alreadyConfirmed) {
           state.page = page.page;
-          state.completed ||= !page.hasMore || !page.explicitPageCount && (!hasNewRaw || !added);
+          state.completed ||= !page.hasMore || (!page.explicitPageCount && !hasNewRaw);
           state.error = null;
         }
         return true;

@@ -127,9 +127,6 @@ public final class NovelHomeViewController: PosterHomeViewController {
                     guard !Task.isCancelled, feature.accepts(source) else { return nil }
                     return image
                 } catch {
-                    if (error as? NovelError) == .imageReleaseFailed {
-                        feature.error = error.localizedDescription
-                    }
                     if !(error is CancellationError) && !Task.isCancelled {
                         DebugRuntime.logError(.novel, sub: "cover", event: "load.failed", error: error, data: .object([
                             "sourceId": .string(source.id),

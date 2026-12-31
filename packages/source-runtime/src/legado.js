@@ -6,7 +6,8 @@ import {
   sourceFault, sourceObject, sourceRequire, sourceSafeError,
 } from './errors.js';
 import {
-  normalizeBook, parseRuleObject, readRuleString, readRuleValues, splitLegadoUrl,
+  normalizeBook, parseRuleObject, readRuleString, readRuleValues,
+  splitLeadingRuleFlag, splitLegadoUrl,
 } from './rules.js';
 
 const textEncoder = new TextEncoder();
@@ -511,11 +512,17 @@ export class LegadoAdapter {
       initialUrl = String(book.tocUrl ?? initialUrl);
       if (initialUrl !== originalTocUrl) transientTocHtml = undefined;
     }
+    const {
+      rule: chapterListRule,
+      reverse: reverseFromRule,
+    } = this.tocRule.chapterList
+      ? splitLeadingRuleFlag(this.tocRule.chapterList)
+      : { rule: '', reverse: false };
     const queue = [{ template: initialUrl, baseUrl: payload.bookUrl ?? this.source.bookSourceUrl }];
     const chapters = [];
     const requestedPages = new Set();
     const processedPages = new Set();
-    const seenChapters = new Set();
+    const extractedChapterUrls = new Set();
     let firstPage = true;
     while (queue.length) {
       if (invocation.signal.aborted) throw sourceSafeError(invocation.signal.reason, 'CANCELLED');
@@ -536,12 +543,13 @@ export class LegadoAdapter {
       const content = await this.initialized(this.tocRule, response.data, payload, invocation, {
         baseUrl: response.url,
       });
-      const items = await this.list(this.tocRule.chapterList, content, payload, invocation, {
+      const items = await this.list(chapterListRule, content, payload, invocation, {
         baseUrl: response.url,
       });
       const state = this.kernel.invocations.get(invocation.id);
       if (!state) throw sourceSafeError(invocation.signal.reason, 'CANCELLED');
       const baseVariables = state.variables;
+      const pageChapterUrls = new Set();
       try {
         for (const item of items) {
           if (invocation.signal.aborted) throw sourceSafeError(invocation.signal.reason, 'CANCELLED');
@@ -573,9 +581,11 @@ export class LegadoAdapter {
           }
           if (!chapterUrl) chapterUrl = isVolume ? `${name}${chapter.index}` : response.url;
           else if (!isVolume || !chapterUrl.startsWith(name)) chapterUrl = resolveLegadoUrl(chapterUrl, response.url);
-          const identity = chapterUrl || `${name}:${chapters.length}`;
-          if (!name && !chapterUrl || seenChapters.has(identity)) continue;
-          seenChapters.add(identity);
+          if (!name && !chapterUrl) continue;
+          if (chapterUrl) {
+            pageChapterUrls.add(chapterUrl);
+            extractedChapterUrls.add(chapterUrl);
+          }
           chapters.push({
             ...chapter,
             name,
@@ -601,14 +611,27 @@ export class LegadoAdapter {
           const template = text(value);
           const nextUrl = resolveLegadoUrl(template, response.url);
           if (nextUrl && !processedPages.has(nextUrl) &&
-              !seenChapters.has(nextUrl)) queue.push({ template, baseUrl: response.url });
+              !pageChapterUrls.has(nextUrl) && !extractedChapterUrls.has(nextUrl)) {
+            queue.push({ template, baseUrl: response.url });
+          }
         }
       }
     }
-    if (enabled(this.tocRule.reverseToc ?? this.tocRule.isReverse)) chapters.reverse();
-    chapters.forEach((chapter, index) => { chapter.index = index; });
+    const shouldReverse = reverseFromRule || enabled(this.tocRule.reverseToc ?? this.tocRule.isReverse);
+    if (shouldReverse) chapters.reverse();
+    const seenChapters = new Set();
+    const uniqueChapters = [];
+    for (const chapter of chapters) {
+      const key = chapter.chapterUrl || chapter.name;
+      if (key) {
+        if (seenChapters.has(key)) continue;
+        seenChapters.add(key);
+      }
+      chapter.index = uniqueChapters.length;
+      uniqueChapters.push(chapter);
+    }
     book.variable = this.kernel.variableValue(invocation.id);
-    return { chapters, book };
+    return { chapters: uniqueChapters, book };
   }
 
   async content(payload, invocation) {

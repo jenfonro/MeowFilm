@@ -41,6 +41,7 @@ public sealed class FilmSearchService : IAsyncDisposable
             {
                 if (retained.Stopped && !retained.Resuming)
                 {
+                    retained.ResetStaleReopens();
                     retained.Stopped = false;
                     retained.Resuming = true;
                     retained.Commanding = true;
@@ -101,7 +102,17 @@ public sealed class FilmSearchService : IAsyncDisposable
                 await ReleaseAttachmentAsync(session.Client!, connection, session.Id, session.AttachmentId);
             bool reopen = CanPublish(session) && connection?.Revoked.IsCancellationRequested != true;
             session.ResetBinding(reopen);
-            if (reopen) await OpenAsync(session);
+            if (reopen)
+            {
+                if (stale is not null)
+                {
+                    try { await Task.Delay(100, session.Execution.Token); }
+                    catch (OperationCanceledException) { return; }
+                    catch (ObjectDisposedException) { return; }
+                    if (!CanPublish(session)) return;
+                }
+                await OpenAsync(session);
+            }
         }
         catch (Exception error)
         {
@@ -155,8 +166,8 @@ public sealed class FilmSearchService : IAsyncDisposable
         {
             if (!session.Retired && !closed && !stopping && !session.Stopped && IsStaleSession(error))
             {
-                if (session.TryBeginStaleReopen()) await RebindAsync(session, Task.CompletedTask, error);
-                else session.CancelUnopened();
+                if (session.TryAdvanceStaleReopen()) await RebindAsync(session, Task.CompletedTask, error);
+                else session.Fail(error);
             }
             else if (CanPublish(session) && session.Connection?.Revoked.IsCancellationRequested != true && !IsStaleSession(error)) session.Fail(error);
         }
@@ -234,9 +245,10 @@ public sealed class FilmSearchService : IAsyncDisposable
         }
         catch (Exception error)
         {
-            if (CanResume() && IsStaleSession(error) && session.TryBeginStaleReopen())
+            if (CanResume() && IsStaleSession(error))
             {
-                await RebindAsync(session, Task.CompletedTask, error);
+                if (session.TryAdvanceStaleReopen()) await RebindAsync(session, Task.CompletedTask, error);
+                else session.Fail(error);
             }
             else if (CanResume() && session.Connection?.Revoked.IsCancellationRequested != true && !IsStaleSession(error)) session.Fail(error);
         }
@@ -281,8 +293,11 @@ public sealed class FilmSearchService : IAsyncDisposable
                     DebugLog.Warn(DebugCategories.Search, "film.search", "release.failed", error: releaseError);
                 }
             }
-            else if (CanPublish(session) && IsStaleSession(error) && session.TryBeginStaleReopen())
-                await RebindAsync(session, Task.CompletedTask, error);
+            else if (CanPublish(session) && IsStaleSession(error))
+            {
+                if (session.TryAdvanceStaleReopen()) await RebindAsync(session, Task.CompletedTask, error);
+                else session.Fail(error);
+            }
             else if (CanPublish(session) && session.Connection?.Revoked.IsCancellationRequested != true && !IsStaleSession(error)) session.Fail(error);
         }
         finally
@@ -345,7 +360,8 @@ public sealed class FilmSearchService : IAsyncDisposable
         session.Resuming = false; session.Commanding = false;
         if (IsStaleSession(error))
         {
-            if (requestStop && session.TryBeginStaleReopen()) session.Work = RebindAsync(session, session.Work, error);
+            if (requestStop && session.TryAdvanceStaleReopen()) session.Work = RebindAsync(session, session.Work, error);
+            else if (requestStop) session.Fail(error);
             return;
         }
         session.Fail(error);

@@ -34,6 +34,7 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     var currentHeroURL: URL?
     var retryableHeroURL: URL?
     var heroUnavailable = false
+    var heroIsPortrait = false
     var hasLoadedHeroCandidates = false
     var heroDisplayIdentity: String { "\(originalDetail.item.sourceID):\(originalDetail.item.id):hero" }
     var logoDisplayIdentity: String { "\(originalDetail.item.sourceID):\(originalDetail.item.id):logo" }
@@ -55,8 +56,10 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     let seasonButton = UIButton(type: .system)
     let seasonLeadingHost = UIView()
     let episodeRangeClip = UIView()
-    var rangeWidth: NSLayoutConstraint!
+    var rangeCollapsedWidth: NSLayoutConstraint!
+    var rangeExpandedLeading: NSLayoutConstraint!
     var rangesExpanded = false
+    var programmaticRangeTargetBucket: Int?
     let episodeRangeButton = PageHeaderButton(image: PageIcon.image(.episodes, size: 18), accessibilityLabel: "集数范围")
     let loadMoreEpisodes = UIButton(type: .system)
     lazy var episodeActions = UIStackView(arrangedSubviews: [episodeRangeButton, loadMoreEpisodes, episodeMore])
@@ -68,6 +71,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
     let episodeLoadingIndicator = UIActivityIndicatorView(style: .medium)
     var episodeLoadingHeight: NSLayoutConstraint!
     var noSources: Bool { model?.presentation?.noSources == true || model?.snapshot?.noSources == true }
+    var sourcesPending: Bool { model?.presentation?.sourcesPending == true || model?.snapshot?.sourcesPending == true }
+    var terminalNoSources: Bool { noSources && !sourcesPending }
     var displayedSnapshot: FilmPlaybackSnapshot?
     var playbackActivationRequested = false
     private var playbackRenderScheduled = false
@@ -161,10 +166,11 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         poster.crossfadesOnImageChange = true
         poster.accessibilityIdentifier = "film.detail.hero"
         poster.backgroundColor = .clear
-        poster.onImage = { [weak self] _, _ in
+        poster.onImage = { [weak self] image, _ in
             guard let self else { return }
             self.heroUnavailable = false
             self.retryableHeroURL = nil
+            self.updateHeroPortraitState(for: image)
             self.view.setNeedsLayout()
             self.updateHero()
         }
@@ -420,8 +426,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         seasonLeadingHost.addSubview(episodeRangeClip)
         episodeRangeBar.translatesAutoresizingMaskIntoConstraints = false
         episodeRangeClip.addSubview(episodeRangeBar)
-        rangeWidth = episodeRangeClip.widthAnchor.constraint(equalToConstant: 0)
-        rangeWidth.priority = UILayoutPriority(999)
+        rangeCollapsedWidth = episodeRangeClip.widthAnchor.constraint(equalToConstant: 0)
+        rangeExpandedLeading = episodeRangeClip.leadingAnchor.constraint(equalTo: seasonLeadingHost.leadingAnchor)
         NSLayoutConstraint.activate([
             seasonLeadingHost.heightAnchor.constraint(equalToConstant: 44),
             seasonButton.leadingAnchor.constraint(equalTo: seasonLeadingHost.leadingAnchor),
@@ -429,12 +435,20 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
             episodeRangeClip.trailingAnchor.constraint(equalTo: seasonLeadingHost.trailingAnchor),
             episodeRangeClip.centerYAnchor.constraint(equalTo: seasonLeadingHost.centerYAnchor),
             episodeRangeClip.heightAnchor.constraint(equalToConstant: 28),
-            episodeRangeClip.widthAnchor.constraint(lessThanOrEqualTo: seasonLeadingHost.widthAnchor),
-            rangeWidth,
+            rangeCollapsedWidth,
             episodeRangeBar.leadingAnchor.constraint(equalTo: episodeRangeClip.leadingAnchor),
             episodeRangeBar.trailingAnchor.constraint(equalTo: episodeRangeClip.trailingAnchor),
             episodeRangeBar.centerYAnchor.constraint(equalTo: episodeRangeClip.centerYAnchor),
         ])
+        episodeCollection.onUserBeginDragging = { [weak self] in
+            self?.programmaticRangeTargetBucket = nil
+        }
+        episodeCollection.onProgrammaticScrollEnded = { [weak self] in
+            self?.programmaticRangeTargetBucket = nil
+        }
+        episodeCollection.onVisibleAnchorChanged = { [weak self] itemID in
+            self?.handleEpisodeViewportAnchorChanged(itemID: itemID)
+        }
         episodeRangeButton.accessibilityIdentifier = "film.detail.ranges"
         episodeRangeButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -547,6 +561,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         guard logoContainer.isHidden == visible else { return }
         titleContainer.isHidden = visible
         logoContainer.isHidden = !visible
+        updateHeroMaskLocations()
+        view.setNeedsLayout()
     }
 
     func updateSummaryText() {
@@ -701,7 +717,16 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         let width = view.safeAreaLayoutGuide.layoutFrame.width
         let posterHeight = min(340, width * 0.59) + view.safeAreaInsets.top + 150
         heroPosterHeight = posterHeight
-        let spaceHeight = max(view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16, posterHeight - 76)
+        let minSpace = view.safeAreaInsets.top + PageLayoutMetrics.navigation + 16
+        let targetSpace: CGFloat
+        if heroIsPortrait {
+            targetSpace = posterHeight + 4
+        } else if !logoContainer.isHidden {
+            targetSpace = posterHeight - 76
+        } else {
+            targetSpace = posterHeight - 16
+        }
+        let spaceHeight = max(minSpace, targetSpace)
         if heroSpaceHeight.constant != spaceHeight { heroSpaceHeight.constant = spaceHeight }
         updateScrollInsets()
         heroScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width,
@@ -793,6 +818,7 @@ extension FilmDetailViewController {
             images: images,
             themeProvider: themeProvider
         )
+        page.onPresentPlayback = onPresentPlayback
         navigationController?.pushViewController(page, animated: animated)
     }
 
@@ -802,8 +828,10 @@ extension FilmDetailViewController {
     }
 
     var isDirectoryLoading: Bool {
-        guard let model, !noSources, model.activeDirectoryErrorMessage == nil else { return false }
+        guard let model, model.activeDirectoryErrorMessage == nil else { return false }
         guard let snapshot = model.snapshot else { return true }
+        if snapshot.noSources && snapshot.sourcesPending { return true }
+        guard !terminalNoSources else { return false }
         return snapshot.entryResolution == "loading" || (snapshot.directory.loading && snapshot.directory.items.isEmpty)
     }
 
@@ -823,7 +851,8 @@ extension FilmDetailViewController {
         DebugUIMetrics.shared.increment("film.detail.renderPlayback")
         let snapshot = model.presentation
         let canStart = model.canStartPlayback
-        let noVideo = model.directoryHasNoVideoSource || noSources
+        let pendingSources = snapshot?.sourcesPending == true || model.snapshot?.sourcesPending == true
+        let noVideo = (model.directoryHasNoVideoSource || noSources) && !pendingSources
         let loading = isDirectoryLoading
         let playTitle: String
         if loading { playTitle = "加载中" }
@@ -859,6 +888,10 @@ extension FilmDetailViewController {
             if isFirstSnapshot && !loadedHero {
                 loadHeroCandidates()
             }
+            if metadataChanged, let image = poster.image {
+                updateHeroPortraitState(for: image)
+                view.setNeedsLayout()
+            }
         } else {
             displayedSnapshot = nil
             if (model.actionError != nil || model.observationError != nil),
@@ -873,7 +906,7 @@ extension FilmDetailViewController {
 
     var hasMoreMenuActions: Bool {
         guard model != nil else { return false }
-        if !noSources { return true }
+        if !terminalNoSources { return true }
         guard let snapshot = model?.presentation else { return false }
         if !snapshot.directory.rawItems.isEmpty, snapshot.directory.error == nil { return true }
         return snapshot.directory.canTogglePreview || snapshot.directory.previewEpisodes
@@ -882,7 +915,7 @@ extension FilmDetailViewController {
     func buildMoreMenu() -> PageMenu? {
         guard let model else { return nil }
         var items: [PageMenuItem] = []
-        if !noSources {
+        if !terminalNoSources {
             items.append(PageMenuItem(title: "切换站点数据源", accessibilityIdentifier: "film.detail.sources") { [weak self] in
                 self?.showSourcePicker()
             })
@@ -892,7 +925,7 @@ extension FilmDetailViewController {
                 self?.showDirectory(animated: true)
             })
         }
-        if !noSources {
+        if !terminalNoSources {
             items.append(PageMenuItem(title: "刷新目录", accessibilityIdentifier: "film.detail.refresh") { [weak model] in
                 model?.command("browse.refresh")
             })

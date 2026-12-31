@@ -64,6 +64,7 @@ public actor AudioPlaybackSession {
     private var failure: Error?
 
     public var hasOutput: Bool { engine != nil }
+    public var isAtEnd: Bool { ring.isEOF && ring.availableReadFrames() == 0 }
     public var bufferedFrames: Int { ring.availableReadFrames() }
     public var bufferedSeconds: Double { Double(ring.availableReadFrames()) / Self.sampleRate }
     public var underrunCount: UInt64 { ring.underrunEventsCount }
@@ -156,7 +157,13 @@ public actor AudioPlaybackSession {
 
     public func pause() {
         seekResumeRate = nil
-        guard isPlaying || rate != 0 else { return }
+        guard isPlaying || rate != 0 else {
+            if engine?.isRunning == true {
+                ring.setPlaybackActive(false)
+                engine?.pause()
+            }
+            return
+        }
         let current = position
         confirmedPosition = current
         isPlaying = false
@@ -169,6 +176,12 @@ public actor AudioPlaybackSession {
         ]))
         stateContinuation.yield(.paused)
         progressContinuation.yield(current)
+    }
+
+    public func pauseOutputIfIdle() {
+        guard !isPlaying, engine?.isRunning == true else { return }
+        ring.setPlaybackActive(false)
+        engine?.pause()
     }
 
     public func setRate(_ requested: Float) throws {
@@ -390,7 +403,6 @@ public actor AudioPlaybackSession {
         rate = 0
         seekResumeRate = nil
         ring.setPlaybackActive(false)
-        engine?.pause()
         stopProgressLoop()
         DebugRuntime.log(.musicPlayback, sub: "audio.kernel", event: "ended", level: .info, data: .object([
             "position": .number(finalPosition),

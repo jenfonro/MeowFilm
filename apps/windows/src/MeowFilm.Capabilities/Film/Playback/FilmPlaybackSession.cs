@@ -459,6 +459,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
              (next.SessionId == previous.SessionId && next.Sequence <= previous.Sequence))) return;
         string error = DisplayError(next);
         string previousError = snapshot is { } old ? DisplayError(old) : "";
+        bool recoveredFromNoSources = snapshot is { NoSources: true } && !next.NoSources;
         bool enteringShortVideo = snapshot?.Player.ShortVideo != true && next.Player.ShortVideo;
         bool leavingShortVideo = snapshot?.Player.ShortVideo == true && !next.Player.ShortVideo;
         snapshot = next;
@@ -473,10 +474,17 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         }
         page?.Apply(next);
         page?.SetConnectionError("");
+        if (recoveredFromNoSources) notifiedResolveError = "";
         if (resumePlaybackAfterRuntime && page is { CanPlay: true } restorePage && !HasOutput)
         {
             resumePlaybackAfterRuntime = false;
             _ = Track(PlayAsync(restorePage), notifyError: false);
+        }
+        else if (recoveredFromNoSources && presenting && !HasOutput && !IsTransitioning && DesiredPlaying &&
+            page is { CanPlay: true } activePage &&
+            !(openRequest is { } req && FilmJson.Bool(req.Parameters, "restoreOnly")))
+        {
+            _ = Track(PlayAsync(activePage), notifyError: false);
         }
         DebugLog.Debug(DebugCategories.FilmPlayback, "session", "session.snapshot",
             new { sessionId = next.SessionId, sequence = next.Sequence, stage = next.Stage,
@@ -688,6 +696,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private static string Code(Exception error) => error switch
     {
         FilmPlaybackException film => film.Code,
+        FilmSourceException source => source.Code,
         PlaybackException native => native.Code,
         BridgeException bridge => bridge.Code,
         OperationCanceledException => "CANCELLED",
@@ -767,6 +776,67 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         var activeConnection = connection;
         return Track(BrowseCommandAsync(client, activeConnection, state.SessionId, owner, requestIdentity,
             action, parameters));
+    }
+
+    internal async Task<FilmSourceInspectResult> InspectBrowseSourceAsync(FilmPlaybackPage targetPage,
+        string sourceId, bool refresh = false, CancellationToken token = default)
+    {
+        RequirePage(targetPage);
+        if (string.IsNullOrWhiteSpace(sourceId)) throw new FilmPlaybackException("INVALID_REQUEST");
+        var client = rpc ?? throw new FilmPlaybackException("STALE_SESSION");
+        var state = snapshot ?? throw new FilmPlaybackException("STALE_SESSION");
+        var activeConnection = connection ?? throw new FilmPlaybackException("STALE_SESSION");
+        var owner = sessionOwner;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(activeConnection.Revoked, token);
+        var value = await client.CallAsync("browse.inspect", new
+        {
+            sessionId = state.SessionId.ToString(),
+            sourceId,
+            refresh
+        }, linked.Token);
+        linked.Token.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(owner, sessionOwner) || !IsCurrentPage(targetPage) || snapshot?.SessionId != state.SessionId)
+            throw new FilmPlaybackException("STALE_SESSION");
+        var result = FilmSourceInspectResult.Read(value);
+        if (result.SessionId != state.SessionId || !string.Equals(result.SourceId, sourceId, StringComparison.Ordinal))
+            throw new FilmPlaybackException("INVALID_RESPONSE");
+        return result;
+    }
+
+    internal async Task CommitBrowseSourceAsync(FilmPlaybackPage targetPage, string sourceId,
+        string? lineId = null, int? season = null, CancellationToken token = default)
+    {
+        RequirePage(targetPage);
+        if (string.IsNullOrWhiteSpace(sourceId)) throw new FilmPlaybackException("INVALID_REQUEST");
+        var client = rpc ?? throw new FilmPlaybackException("STALE_SESSION");
+        var state = snapshot ?? throw new FilmPlaybackException("STALE_SESSION");
+        var activeConnection = connection ?? throw new FilmPlaybackException("STALE_SESSION");
+        var owner = sessionOwner;
+        var parameters = new Dictionary<string, object?> { ["sourceId"] = sourceId };
+        if (!string.IsNullOrEmpty(lineId)) parameters["lineId"] = lineId;
+        if (season is { } s) parameters["season"] = s;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(activeConnection.Revoked, token);
+        var value = await client.CommandAsync(state.SessionId, "browse.source", parameters, linked.Token);
+        linked.Token.ThrowIfCancellationRequested();
+        if (IsInactiveOwner(owner) || !IsCurrentPage(targetPage) || snapshot?.SessionId != state.SessionId)
+            throw new FilmPlaybackException("STALE_SESSION");
+        Apply(new FilmPlaybackSnapshot(value));
+    }
+
+    internal async Task CommitBrowseLineAsync(FilmPlaybackPage targetPage, string lineId, CancellationToken token = default)
+    {
+        RequirePage(targetPage);
+        if (string.IsNullOrWhiteSpace(lineId)) throw new FilmPlaybackException("INVALID_REQUEST");
+        var client = rpc ?? throw new FilmPlaybackException("STALE_SESSION");
+        var state = snapshot ?? throw new FilmPlaybackException("STALE_SESSION");
+        var activeConnection = connection ?? throw new FilmPlaybackException("STALE_SESSION");
+        var owner = sessionOwner;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(activeConnection.Revoked, token);
+        var value = await client.CommandAsync(state.SessionId, "browse.line", new { lineId }, linked.Token);
+        linked.Token.ThrowIfCancellationRequested();
+        if (IsInactiveOwner(owner) || !IsCurrentPage(targetPage) || snapshot?.SessionId != state.SessionId)
+            throw new FilmPlaybackException("STALE_SESSION");
+        Apply(new FilmPlaybackSnapshot(value));
     }
 
     private async Task BrowseCommandAsync(Transport client, RuntimeConnection activeConnection,
@@ -1765,7 +1835,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             catch (Exception error)
             {
                 DebugLog.Warn(DebugCategories.Storage, "film.volume", "save.failed", error: error);
-                if (!closed) OperationFailed?.Invoke(this, error.Message);
+                if (!closed && !FilmPlaybackError.IsCancelled(error)) OperationFailed?.Invoke(this, Code(error));
             }
             finally { operations.Remove(completion.Task); completion.TrySetResult(); }
         }
@@ -1978,7 +2048,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     internal sealed class Transport(IRuntimeClient client)
     {
         private static bool IsMultiStepOperation(string operation) =>
-            operation is "play.resolve" or "play.prefetch" or "session.command" or "session.open" or "play.block";
+            operation is "play.resolve" or "play.prefetch" or "session.command" or "session.open" or "play.block" or "browse.inspect";
 
         internal async Task<JsonElement> CallAsync(string operation, object parameters, CancellationToken token = default)
         {

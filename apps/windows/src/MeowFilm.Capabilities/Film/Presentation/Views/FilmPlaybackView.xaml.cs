@@ -200,6 +200,7 @@ public partial class FilmPlaybackView : UserControl
                 page.PageOffset = PageScroll.VerticalOffset;
         };
         BackdropImage.RegisterPropertyChangedCallback(ArtworkImage.HasImageProperty, (_, _) => UpdateMetadataPresentation());
+        BackdropImage.RegisterPropertyChangedCallback(ArtworkImage.AspectRatioProperty, (_, _) => UpdateMetadataPresentation());
         ActualThemeChanged += (_, _) => { overviewLayout = null; UpdateMetadataPresentation(); UpdateCornerMask(); };
         InitializePlayerControls();
     }
@@ -248,13 +249,45 @@ public partial class FilmPlaybackView : UserControl
     private double titleNaturalWidth;
     private readonly SolidColorBrush metadataTitle = new(Colors.White);
     private readonly SolidColorBrush metadataMuted = DesktopVisual.Brush("#D9FFFFFF");
+    private readonly LinearGradientBrush landscapeMetadataScrim = CreateMetadataScrim(portrait: false);
+    private readonly LinearGradientBrush portraitMetadataScrim = CreateMetadataScrim(portrait: true);
+
+    private static LinearGradientBrush CreateMetadataScrim(bool portrait)
+    {
+        var brush = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        if (portrait)
+        {
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00), Offset = 0 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x38, 0x00, 0x00, 0x00), Offset = 0.25 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xD9, 0x10, 0x10, 0x10), Offset = 0.48 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFA, 0x10, 0x10, 0x10), Offset = 0.68 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFF, 0x10, 0x10, 0x10), Offset = 1 });
+        }
+        else
+        {
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00), Offset = 0 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x18, 0x00, 0x00, 0x00), Offset = 0.2 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x70, 0x00, 0x00, 0x00), Offset = 0.5 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xC0, 0x00, 0x00, 0x00), Offset = 0.8 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xE0, 0x00, 0x00, 0x00), Offset = 1 });
+        }
+        return brush;
+    }
 
     private void MetadataPanel_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateMetadataLayout();
 
     private void UpdateMetadataPresentation()
     {
         bool hasImage = BackdropImage.HasImage;
+        bool isPortraitArtwork = hasImage &&
+            (BackdropImage.AspectRatio > 0 ? BackdropImage.AspectRatio < 1.0 : boundPage?.IsFallbackPosterBackdrop == true);
         MetadataScrim.Visibility = hasImage ? Visibility.Visible : Visibility.Collapsed;
+        if (hasImage)
+        {
+            var targetScrim = isPortraitArtwork ? portraitMetadataScrim : landscapeMetadataScrim;
+            if (!ReferenceEquals(MetadataScrim.Background, targetScrim))
+                MetadataScrim.Background = targetScrim;
+        }
         MetadataContent.RequestedTheme = hasImage ? ElementTheme.Dark : ElementTheme.Default;
         MetadataContent.VerticalAlignment = hasImage ? VerticalAlignment.Bottom : VerticalAlignment.Top;
         if (hasImage) FavoriteButton.Foreground = metadataTitle;
@@ -470,7 +503,7 @@ public partial class FilmPlaybackView : UserControl
     private void SetShortVideoLayout(bool enabled)
     {
         wheelDeltaAccumulator = 0;
-        ClosePlayerMenus();
+        ClosePlayerMenus(animateSettings: false);
         if (enabled)
         {
             shortVideoScrollOffset = PageScroll.VerticalOffset;
@@ -548,6 +581,7 @@ public partial class FilmPlaybackView : UserControl
                         if (boundPage is { } current)
                             await TogglePlaybackAsync(current);
                     };
+                    view.VisibleEpisodeNumberChanged += OnVisibleEpisodeNumberChanged;
                     page.DirectoryView = view;
                 }
                 else
@@ -580,7 +614,7 @@ public partial class FilmPlaybackView : UserControl
         {
             controlsSynced = true;
             controlsIdentity = page.Session.MediaIdentity;
-            ClosePlayerMenus();
+            ClosePlayerMenus(animateSettings: false);
             CancelSeek();
             UpdateControlSelections();
         }
@@ -800,8 +834,43 @@ public partial class FilmPlaybackView : UserControl
     }
     private void Range_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not ToggleButton { Tag: FilmEpisodeRange item } button) return;
-        boundPage?.DirectoryView?.ScrollToEpisodeIndex(item.TargetIndex);
+        if (sender is not ToggleButton { Tag: FilmEpisodeRange item } button || boundPage is not { } page) return;
+        page.SetVisibleEpisodeRange(item);
+        button.IsChecked = item.IsSelected;
+        ScrollRangeIntoView(item);
+        page.DirectoryView?.ScrollToEpisodeRange(item);
+    }
+
+    private void OnVisibleEpisodeNumberChanged(int? episodeNumber)
+    {
+        if (boundPage is not { HasEpisodeRanges: true } page) return;
+        if (page.SetVisibleEpisodeRangeByNumber(episodeNumber) is { } range)
+            ScrollRangeIntoView(range);
+    }
+
+    private void ScrollRangeIntoView(FilmEpisodeRange range)
+    {
+        if (EpisodeNavScroll is null || boundPage is not { } page || !DesktopVisual.IsVisible(EpisodeNavScroll)) return;
+        int index = -1;
+        for (int i = 0; i < page.EpisodeRanges.Count; i++)
+        {
+            if (page.EpisodeRanges[i] == range) { index = i; break; }
+        }
+        if (index < 0) return;
+        if (RangePicker.ContainerFromIndex(index) is FrameworkElement container && container.ActualWidth > 0)
+        {
+            double viewWidth = EpisodeNavScroll.ViewportWidth;
+            if (viewWidth <= 0) return;
+            var point = container.TransformToVisual(EpisodeNavScroll).TransformPoint(new Point(0, 0));
+            double itemLeft = EpisodeNavScroll.HorizontalOffset + point.X;
+            double itemRight = itemLeft + container.ActualWidth;
+            double visibleLeft = EpisodeNavScroll.HorizontalOffset;
+            double visibleRight = visibleLeft + viewWidth;
+            if (itemLeft < visibleLeft)
+                EpisodeNavScroll.ChangeView(Math.Max(0, itemLeft - 12), null, null, false);
+            else if (itemRight > visibleRight)
+                EpisodeNavScroll.ChangeView(Math.Min(EpisodeNavScroll.ScrollableWidth, itemRight - viewWidth + 12), null, null, false);
+        }
     }
     private async void Directory_Click(object sender, RoutedEventArgs e)
     {
@@ -884,7 +953,11 @@ public partial class FilmPlaybackView : UserControl
             if (!FilmPlaybackError.IsCancelled(error)) NoticeOutlet.Post(this, FilmPlaybackError.Message(error, "比例设置失败"));
         }
     }
-    private void Fullscreen_Click(object sender, RoutedEventArgs e) {  ToggleFullscreen(); }
+    private void ExitFullscreen_Click(object sender, RoutedEventArgs e)
+    {
+        if (IsFullscreenActive) playerWindow?.Close();
+    }
+    private void Fullscreen_Click(object sender, RoutedEventArgs e) { ToggleFullscreen(); }
     private void Pip_Click(object sender, RoutedEventArgs e)
     {
 
@@ -897,7 +970,7 @@ public partial class FilmPlaybackView : UserControl
     private void OpenPlayerWindow(bool pictureInPicture)
     {
         if (boundPage is not { CanPlay: true } page || pictureInPicture && !page.Session.HasOutput) return;
-        ClosePlayerMenus(); playerWindow?.Close();
+        ClosePlayerMenus(animateSettings: false); playerWindow?.Close();
         Grid? host = null;
         FilmPlayerWindow? dialog = null;
         DesktopModalHost? modalHost = null;
@@ -905,7 +978,7 @@ public partial class FilmPlaybackView : UserControl
         void Restore()
         {
             if (restored) return;
-            restored = true; ClosePlayerMenus(); CancelPlayerInput();
+            restored = true; ClosePlayerMenus(animateSettings: false); CancelPlayerInput();
             if (boundPage is not null) boundPage.NoticeRequested -= PlaybackNotice;
             modalHost?.CloseAll(restoreFocus: false);
             if (host is not null) host.PreviewKeyDown -= PlayerWindow_KeyDown;
@@ -1029,30 +1102,33 @@ public partial class FilmPlaybackView : UserControl
     }
 
     internal bool DebugControlsVisible => PlayerChrome is not null && PlayerChrome.Visibility == Visibility.Visible && PlayerChrome.Opacity > 0.01 && (!shortVideoMode || ShortVideoChrome.Visibility == Visibility.Visible);
-    internal object DebugSourcePickerState => new
+    internal bool IsSourcePickerOpen => SourcePicker.IsOpen;
+    internal object DebugSourcePickerState => SourcePicker.BuildDebugState();
+    internal bool DebugSetSourcePickerOpen(bool open) => SourcePicker.SetDebugOpen(open);
+    internal Task<object> DebugClickSourcePickerRowAsync(string? sourceId, int? index, CancellationToken cancellationToken) =>
+        SourcePicker.DebugClickRowAsync(sourceId, index, cancellationToken);
+    internal Task<object> DebugClickSourcePickerLineAsync(string? sourceId, string? lineId, int? index, CancellationToken cancellationToken) =>
+        SourcePicker.DebugClickInlineLineAsync(sourceId, lineId, index, cancellationToken);
+    internal void DebugSelectEpisodeRange(FilmEpisodeRange range)
     {
-        open = SourcePicker.IsOpen,
-        triggerLabel = SourcePicker.TriggerLabel,
-        canBrowse = SourcePicker.CanBrowse,
-        optionCount = SourcePicker.Options.Count,
-        selectedId = SourcePicker.Page?.SelectedSource?.Id,
-        canLoadMore = SourcePicker.ShowLoadMore,
-        loadingMore = SourcePicker.IsLoadingMore
-    };
+        if (boundPage is not { } page) throw new InvalidOperationException("NO_ACTIVE_FILM_PAGE");
+        page.SetVisibleEpisodeRange(range);
+        ScrollRangeIntoView(range);
+        page.DirectoryView?.ScrollToEpisodeRange(range);
+    }
 
-    internal string DebugActivePlayerPanel => SettingsPanel.Visibility == Visibility.Visible ? (DanmakuDrawer.Visibility == Visibility.Visible ? "danmaku" : "settings") : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, PanButton) ? "pan" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, QualityButton) ? "quality" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, ShortVideoRateButton) ? "rate" : "none";
+    internal string DebugActivePlayerPanel => settingsPanelOpen ? (DanmakuDrawer.Visibility == Visibility.Visible ? "danmaku" : "settings") : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, PanButton) ? "pan" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, QualityButton) ? "quality" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, ShortVideoRateButton) ? "rate" : "none";
 
     internal void DebugSetPlayerPanel(string panel, bool? open)
     {
         if (boundPage is null) throw new InvalidOperationException("NO_ACTIVE_FILM_PAGE");
         bool wantOpen = panel != "none" && (open ?? (DebugActivePlayerPanel != panel));
-        if (!wantOpen) { ClosePlayerMenus(); ShowPlayerControls(); return; }
+        if (!wantOpen) { ClosePlayerMenus(animateSettings: false); ShowPlayerControls(); return; }
         if (panel is "settings" or "danmaku")
         {
-            ClosePlayerMenus(); ShowDrawer(panel == "danmaku"); SettingsPanel.Visibility = Visibility.Visible;
-            SetPlayerButtonActive(SettingsButton, true);
-            AutomationProperties.SetItemStatus(SettingsButton, "已展开");
-            PositionPlayerMenus(); ShowPlayerControls(); return;
+            ClosePlayerMenus(animateSettings: false); ShowDrawer(panel == "danmaku");
+            SetSettingsPanelOpen(true, animate: false);
+            ShowPlayerControls(); return;
         }
         if (panel == "rate")
         {
@@ -1071,6 +1147,8 @@ public partial class FilmPlaybackView : UserControl
     private Button? extraMenuAnchor;
     private readonly Dictionary<Button, (INotifyPropertyChanged Model, PropertyChangedEventHandler Handler)> optionSubscriptions = [];
     private Storyboard? volumeAnimation;
+    private Storyboard? settingsPanelAnimation;
+    private bool settingsPanelOpen;
     private bool volumeExpanded, sizingControls, controlsHovered;
     private bool projectedPan, projectedQuality, projectedActions, shortVideoMode;
     private readonly SolidColorBrush playerNormal = DesktopVisual.Brush("#14FFFFFF");
@@ -1117,7 +1195,7 @@ public partial class FilmPlaybackView : UserControl
     {
         if (mediaSurface is { } surface)
         {
-            ClosePlayerMenus(); surface.Content = null; mediaSurface = null;
+            ClosePlayerMenus(animateSettings: false); surface.Content = null; mediaSurface = null;
         }
         if (!VideoPicture.Children.Contains(PlayerOverlay)) VideoPicture.Children.Add(PlayerOverlay);
     }
@@ -1136,8 +1214,8 @@ public partial class FilmPlaybackView : UserControl
 
     private bool KeyboardFocusInControls() =>
         DesktopVisual.Focused(PlayerOverlay) is Control { FocusState: FocusState.Keyboard } focused &&
-        (DesktopVisual.Contains(ControlBar, focused) || DesktopVisual.Contains(ShortVideoChrome, focused));
-    private bool HasPlayerMenu => ExtraMenuPanel.Visibility == Visibility.Visible || SettingsPanel.Visibility == Visibility.Visible;
+        (DesktopVisual.Contains(ControlBar, focused) || DesktopVisual.Contains(TopControlBar, focused) || DesktopVisual.Contains(ShortVideoChrome, focused));
+    private bool HasPlayerMenu => ExtraMenuPanel.Visibility == Visibility.Visible || settingsPanelOpen;
     private void ShowPlayerControls()
     {
         if (PlayerChrome is null) return;
@@ -1404,19 +1482,71 @@ public partial class FilmPlaybackView : UserControl
         pictureClickTimer.Stop(); pendingClickPage = null;
         controlsTimer.Stop();
         controlsHovered = false; lastPointerPoint = null; volumeAnimation?.Stop(); volumeExpanded = false; VolumeSlider.Width = 0; VolumeSlider.Margin = new Thickness(0);
-        ClosePlayerMenus(); CancelSeek();
+        ClosePlayerMenus(animateSettings: false); CancelSeek();
         CenterBufferRing.Visibility = Visibility.Collapsed; CenterPlayButton.Visibility = Visibility.Collapsed; centerBufferStoryboard?.Stop(); wasBuffering = false;
     }
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
-        bool opening = SettingsPanel.Visibility != Visibility.Visible; ClosePlayerMenus();
-        ShowDrawer(false);
-        SettingsPanel.Visibility = opening ? Visibility.Visible : Visibility.Collapsed;
-        SetPlayerButtonActive(SettingsButton, opening);
-        AutomationProperties.SetItemStatus(SettingsButton, opening ? "已展开" : "已收起");
-        PositionPlayerMenus(); ShowPlayerControls();
+        bool opening = !settingsPanelOpen;
+        ClosePlayerMenus(animateSettings: !opening);
+        if (opening)
+        {
+            ShowDrawer(false);
+            SetSettingsPanelOpen(true, animate: true);
+        }
+        ShowPlayerControls();
     }
-    private void ClosePlayerMenus()
+    private void SetSettingsPanelOpen(bool open, bool animate = true)
+    {
+        bool stateChanged = settingsPanelOpen != open;
+        settingsPanelOpen = open;
+        SetPlayerButtonActive(SettingsButton, open);
+        AutomationProperties.SetItemStatus(SettingsButton, open ? "已展开" : "已收起");
+        PositionPlayerMenus();
+        double drawerWidth = SettingsPanel.Width > 0 ? SettingsPanel.Width : 360;
+        if (open)
+        {
+            SettingsPanel.Visibility = Visibility.Visible;
+            SettingsPanel.IsHitTestVisible = true;
+        }
+        else
+        {
+            SettingsPanel.IsHitTestVisible = false;
+        }
+        if (!animate || !DesktopVisual.CanAnimate(this) || (!stateChanged && !open && SettingsPanel.Visibility == Visibility.Collapsed))
+        {
+            settingsPanelAnimation?.Stop();
+            settingsPanelAnimation = null;
+            SettingsPanelOffset.X = open ? 0 : drawerWidth;
+            if (!open) SettingsPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        settingsPanelAnimation?.Stop();
+        double from = open ? (stateChanged ? drawerWidth : SettingsPanelOffset.X) : SettingsPanelOffset.X;
+        double to = open ? 0 : drawerWidth;
+        SettingsPanelOffset.X = from;
+        var animation = new DoubleAnimation
+        {
+            From = from,
+            To = to,
+            Duration = TimeSpan.FromMilliseconds(open ? 220 : 180),
+            EasingFunction = new CubicEase { EasingMode = open ? EasingMode.EaseOut : EasingMode.EaseIn }
+        };
+        Storyboard.SetTarget(animation, SettingsPanelOffset);
+        Storyboard.SetTargetProperty(animation, "X");
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(animation);
+        settingsPanelAnimation = storyboard;
+        storyboard.Completed += (_, _) =>
+        {
+            if (!ReferenceEquals(settingsPanelAnimation, storyboard)) return;
+            settingsPanelAnimation = null;
+            SettingsPanelOffset.X = to;
+            if (!settingsPanelOpen) SettingsPanel.Visibility = Visibility.Collapsed;
+        };
+        storyboard.Begin();
+    }
+    private void ClosePlayerMenus(bool animateSettings = true)
     {
         pictureClickTimer.Stop(); pendingClickPage = null;
         if (extraMenuAnchor is { } button)
@@ -1428,10 +1558,8 @@ public partial class FilmPlaybackView : UserControl
         ExtraMenuPanel.Visibility = Visibility.Collapsed;
         ExtraMenuPanel.Margin = new Thickness(0, 12, 0, 82); ExtraMenuOffset.X = 0;
         ExtraMenuItems.Children.Clear();
-        SettingsPanel.Visibility = Visibility.Collapsed;
-        SetPlayerButtonActive(SettingsButton, false);
+        SetSettingsPanelOpen(false, animate: animateSettings);
         SetPlayerButtonActive(ShortVideoRateButton, false);
-        AutomationProperties.SetItemStatus(SettingsButton, "已收起");
     }
     private bool volumeHovered;
     private void Volume_Enter(object sender, PointerRoutedEventArgs e) { volumeHovered = true; SetVolumeExpanded(true); }
@@ -1480,8 +1608,18 @@ public partial class FilmPlaybackView : UserControl
         PipFrameIcon.Fill = PipInnerIcon.Fill = PipButton.Foreground;
         PipInnerIcon.Data = DesktopVisual.Geometry(pip ? "M14,10 H10 V14 H14 Z" : "M13,11 H19 V15 H13 Z");
                 PipFrameIcon.Fill = PipInnerIcon.Fill = PipButton.Foreground;
+        UpdateTopControlBar();
         UpdateCornerMask();
         UpdateControlLayout();
+    }
+    private void UpdateTopControlBar()
+    {
+        bool showTop = !shortVideoMode;
+        TopControlBar.Visibility = showTop ? Visibility.Visible : Visibility.Collapsed;
+        bool full = IsFullscreenActive;
+        ExitFullscreenButton.Visibility = showTop && full ? Visibility.Visible : Visibility.Collapsed;
+        TopTitleText.Visibility = showTop && full ? Visibility.Visible : Visibility.Collapsed;
+        TopControlBar.MinHeight = full ? 72 : 56;
     }
     private void UpdatePlayerProgress()
     {
@@ -1517,6 +1655,7 @@ public partial class FilmPlaybackView : UserControl
         shortVideoMode = page.ShortVideo;
         ControlBar.Visibility = page.ShortVideo ? Visibility.Collapsed : Visibility.Visible;
         ShortVideoChrome.Visibility = page.ShortVideo ? Visibility.Visible : Visibility.Collapsed;
+        UpdateTopControlBar();
         ShortVideoRateButton.Content = page.Session.PlaybackRate.ToString("0.##", CultureInfo.InvariantCulture) + "×";
         if (wasPlaying != page.Session.IsPlaying || wasBusy != page.PlayerBusy || wasBuffering != page.PlayerBuffering || !page.Session.IsPlaying)
         {
@@ -1553,6 +1692,8 @@ public partial class FilmPlaybackView : UserControl
         collapsibleButtons = [PanButton, QualityButton, SwitchButton, BlockButton, PipButton];
         ControlBar.PointerEntered += (_, _) => { controlsHovered = true; controlsTimer.Stop(); SetPlayerControls(true); };
         ControlBar.PointerExited += (_, _) => { controlsHovered = false; ShowPlayerControls(); };
+        ExitFullscreenButton.PointerEntered += (_, _) => { controlsHovered = true; controlsTimer.Stop(); SetPlayerControls(true); };
+        ExitFullscreenButton.PointerExited += (_, _) => { controlsHovered = false; ShowPlayerControls(); };
         ShortVideoChrome.PointerEntered += (_, _) => { controlsHovered = true; controlsTimer.Stop(); SetPlayerControls(true); };
         ShortVideoChrome.PointerExited += (_, _) => { controlsHovered = false; ShowPlayerControls(); };
     }
@@ -1600,11 +1741,14 @@ public partial class FilmPlaybackView : UserControl
     {
         if (PlayerOverlay.ActualHeight <= 0) return;
         double bottom = shortVideoMode ? (ShortVideoBottom.ActualHeight > 0 ? ShortVideoBottom.ActualHeight : 86) + 10 : (ControlBar.ActualHeight > 0 ? ControlBar.ActualHeight + 10 : 90);
-        if (SettingsPanel.Visibility == Visibility.Visible)
-        {
-            SettingsPanel.Margin = new Thickness(12, 12, 12, bottom);
-            SettingsPanel.MaxHeight = Math.Max(0, PlayerOverlay.ActualHeight - bottom - 12);
-        }
+        double drawerWidth = PlayerOverlay.ActualWidth > 0
+            ? Math.Min(360, Math.Max(260, PlayerOverlay.ActualWidth * 0.72))
+            : 360;
+        SettingsPanel.Width = drawerWidth;
+        double topPadding = !shortVideoMode && IsFullscreenActive ? 60 : 16;
+        SettingsPanel.Padding = new Thickness(44, topPadding, 16, bottom);
+        if (!settingsPanelOpen && settingsPanelAnimation is null)
+            SettingsPanelOffset.X = drawerWidth;
         if (ExtraMenuPanel.Visibility == Visibility.Visible)
             ExtraMenuPanel.MaxHeight = Math.Max(0, PlayerOverlay.ActualHeight - bottom - 12);
         if (extraMenuAnchor is { Visibility: Visibility.Visible } anchor && ExtraMenuPanel.Visibility == Visibility.Visible)

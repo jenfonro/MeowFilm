@@ -1,4 +1,5 @@
 import Foundation
+import MeowDebug
 import MeowRuntime
 #if os(iOS)
 import UIKit
@@ -60,44 +61,92 @@ public final class NovelWebBroker {
         }
         if await runtime.hasActiveCalls() { activate() }
     }
+    private static let reconnectBackoffMs: [Int] = [300, 1000, 2000]
+    private static func isTransientStreamError(_ error: Error) -> Bool {
+        guard let httpError = error as? RuntimeHTTPError else { return false }
+        switch httpError {
+        case .connectionFailed, .timeout:
+            return true
+        default:
+            return false
+        }
+    }
     private func activate() {
         guard observation == nil, !closed, !owners.isEmpty || !unscopedOwners.isEmpty else { return }
         observation = Task { [weak self] in
             guard let self else { return }
+            var attempt = 0
             defer {
                 observation = nil
-                if Task.isCancelled, (!owners.isEmpty || !unscopedOwners.isEmpty), !closed { Task { [weak self, runtime] in
-                    if await runtime.hasActiveCalls() { self?.activate() }
-                } }
-            }
-            do {
-                let stream = try await runtime.events(sessionID: sessionID)
-                if Task.isCancelled { await stream.cancel(); return }
-                events = stream
-                for try await result in stream {
-                    try Task.checkCancellation()
-                    guard let values = result["requests"].array else { throw NovelError.invalidResponse }
-                    var requests: [(NovelWebRequest, UUID?)] = []
-                    for request in try values.map(NovelWebRequest.parse) {
-                        let owner: UUID?
-                        if let callId = request.callId { owner = await runtime.ownerID(forCallId: callId) }
-                        else { owner = nil }
-                        requests.append((request, owner))
+                if Task.isCancelled, (!owners.isEmpty || !unscopedOwners.isEmpty), !closed {
+                    Task { [weak self, runtime] in
+                        if await runtime.hasActiveCalls() { self?.activate() }
                     }
-                    try Task.checkCancellation()
-                    latestRequests = requests
-                    answeredIDs.formIntersection(requests.map { $0.0.id })
-                    scheduleNext()
-                }
-                latestRequests.removeAll(); interaction?.cancel()
-            } catch is CancellationError { }
-            catch {
-                if !closed, !Task.isCancelled {
-                    latestRequests.removeAll(); interaction?.cancel(); if !NovelError.isCancelled(error) { onError?(error.localizedDescription) }
-                    if !owners.isEmpty || !unscopedOwners.isEmpty { Task { [weak self, runtime] in if await runtime.hasActiveCalls() { self?.activate() } } }
                 }
             }
-            if let events { await events.cancel(); self.events = nil }
+            while !closed && !Task.isCancelled && (!owners.isEmpty || !unscopedOwners.isEmpty) {
+                var activeStream: RuntimeHTTPEvents?
+                do {
+                    let stream = try await runtime.events(sessionID: sessionID)
+                    if Task.isCancelled || closed {
+                        await stream.cancel()
+                        return
+                    }
+                    activeStream = stream
+                    events = stream
+                    attempt = 0
+                    for try await result in stream {
+                        try Task.checkCancellation()
+                        guard let values = result["requests"].array else { throw NovelError.invalidResponse }
+                        var requests: [(NovelWebRequest, UUID?)] = []
+                        for request in try values.map(NovelWebRequest.parse) {
+                            let owner: UUID?
+                            if let callId = request.callId { owner = await runtime.ownerID(forCallId: callId) }
+                            else { owner = nil }
+                            requests.append((request, owner))
+                        }
+                        try Task.checkCancellation()
+                        latestRequests = requests
+                        answeredIDs.formIntersection(requests.map { $0.0.id })
+                        scheduleNext()
+                    }
+                    latestRequests.removeAll()
+                    interaction?.cancel()
+                    events = nil
+                    activeStream = nil
+                    await stream.cancel()
+                    return
+                } catch is CancellationError {
+                    if let stream = activeStream {
+                        events = nil
+                        await stream.cancel()
+                    }
+                    return
+                } catch {
+                    if let stream = activeStream {
+                        events = nil
+                        await stream.cancel()
+                    }
+                    guard !closed, !Task.isCancelled else { return }
+                    latestRequests.removeAll()
+                    interaction?.cancel()
+                    if !NovelError.isCancelled(error) {
+                        DebugRuntime.logError(.novel, sub: "web.events", event: "stream.failed", error: error, level: .warn)
+                    }
+                    guard Self.isTransientStreamError(error),
+                          !owners.isEmpty || !unscopedOwners.isEmpty else { return }
+                    let delayMs = Self.reconnectBackoffMs[min(attempt, Self.reconnectBackoffMs.count - 1)]
+                    attempt += 1
+                    do {
+                        try await Task.sleep(for: .milliseconds(delayMs))
+                    } catch {
+                        return
+                    }
+                    guard !closed, !Task.isCancelled,
+                          !owners.isEmpty || !unscopedOwners.isEmpty,
+                          await runtime.hasActiveCalls() else { return }
+                }
+            }
         }
     }
     private func accepts(_ entry: (request: NovelWebRequest, owner: UUID?)) -> Bool {
@@ -147,9 +196,23 @@ public final class NovelWebBroker {
         let receipt = await Task { try await self.runtime.call("web.respond", .object(fields)) }.result
         guard latestRequests.contains(where: { $0.request.id == request.id }) else { return }
         answeredIDs.insert(request.id)
-        if case .failure(let error) = receipt, !(NovelError.isCancelled(error)), !closed,
-           ![RuntimeHTTPError.remote("STALE_SOURCE"), .remote("STALE_SESSION")].contains(error as? RuntimeHTTPError ?? .invalidResponse) {
-            onError?(error.localizedDescription)
+        if case .failure(let error) = receipt, !NovelError.isCancelled(error), !closed {
+            let ignored: Bool
+            if let novelError = error as? NovelError, novelError == .closed {
+                ignored = true
+            } else if let httpError = error as? RuntimeHTTPError {
+                switch httpError {
+                case .closed, .cancelled, .remote("STALE_SOURCE"), .remote("STALE_SESSION"):
+                    ignored = true
+                default:
+                    ignored = false
+                }
+            } else {
+                ignored = false
+            }
+            if !ignored {
+                onError?(error.localizedDescription)
+            }
         }
     }
     private func begin(_ request: NovelWebRequest, serial: Bool, using present: @escaping (NovelWebRequest) async throws -> RuntimeValue) {

@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from 'node:util';
 import { isItemBlocked, isLineBlocked } from './policy.js';
-import { codeOf, identity, isIdentifier, requireValue, text } from './identity.js';
-import { formatQualityBadge, raceBudget, replaceLine } from './session-helpers.js';
-import { qualityKey } from './rules.js';
-import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
+import { clone, codeOf, fail, identity, isIdentifier, requireValue, text } from './identity.js';
+import { cancelled, extractMaxEpisodeFromRemark, formatQualityBadge, isUnexpandedShareEpisode,
+  lineHasUnexpandedShare, mergeExpandedLines, raceBudget, replaceLine } from './session-helpers.js';
+import { normalizeDetail } from './recognition.js';
+import { providerFamily, qualityKey } from './rules.js';
 
 const AUTO_MAX_SEARCH_PAGES = 3;
 const AUTO_SEARCH_BUDGET_MS = 15_000;
@@ -10,16 +12,11 @@ import { SERVER_QUALITY_ORDER as QUALITY_ORDER } from '@meowfilm/film-rules/qual
 const QUALITY_RANK = new Map(QUALITY_ORDER.map((key, index) => [key, QUALITY_ORDER.length - index]));
 const movieQualityRank = quality => QUALITY_RANK.get(qualityKey(quality)) ?? 0;
 
-function lineHasUnexpandedShare(line) {
-  return Boolean(line && !line.expanded && line.episodes?.some(item =>
-    item.share && parseShare(item.playId) !== null));
-}
-
 export function createSessionBrowsing({ runtime, metadata, candidates }) {
   const { data, library } = runtime;
 
   function pendingShare(session, result, line) {
-    return lineHasUnexpandedShare(line) &&
+    return lineHasUnexpandedShare(line, result.source.engine === 'pan') &&
       !candidates.isLineBlocked(session, result.source.key, result.source.detailId, line.id);
   }
 
@@ -58,6 +55,8 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     const browse = session.browsing;
     browse.activeBrowse?.finish?.();
     browse.activeBrowse = null;
+    browse.pendingBrowse?.finish?.();
+    browse.pendingBrowse = null;
     browse.loadingMoreToken = null;
     browse.loading = false;
     browse.refreshing = false;
@@ -66,9 +65,10 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
   function displayableResult(session, results, preferred) {
     let fallback;
     for (const result of results) {
+      const isManual = result.source.engine === 'pan';
       const line = result.detail?.lines.find(item =>
         !candidates.isLineBlocked(session, result.source.key, result.source.detailId, item.id) &&
-        item.episodes.some(ep => !(ep.share && parseShare(ep.playId) !== null)));
+        item.episodes.some(ep => !isUnexpandedShareEpisode(ep, { isManual, lineExpanded: Boolean(item.expanded) })));
       if (!line) continue;
       if (!fallback || result.id === preferred || (fallback.result.error && !result.error)) fallback = { result, line };
       if (result.id === preferred || (!preferred && !result.error)) break;
@@ -238,7 +238,8 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         if (preferredSeason !== undefined) {
           if (result.recognitionCache?.candidates.some(c => c.episode > 0 &&
             (c.season > 0 ? c.season : 1) === preferredSeason)) break;
-        } else if (!automatic && expanded.episodes.some(item => !(item.share && parseShare(item.playId) !== null))) {
+        } else if (!automatic && expanded.episodes.some(item =>
+            !isUnexpandedShareEpisode(item, { isManual: result.source.engine === 'pan', lineExpanded: Boolean(expanded.expanded) }))) {
           break;
         }
       } catch (error) {
@@ -247,15 +248,22 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     }
   }
 
-  async function ensureSmartListSeasonPopulated(session, preferredResultId = null, token = session.browsing.activeBrowse) {
-    const admitted = () => runtime.isActive(session, 'browsing', token);
+  async function ensureSmartListSeasonPopulated(session, preferredResultId = null, token = session.browsing.activeBrowse, {
+    initialSeason,
+    commitSeason = true,
+    canSchedule,
+  } = {}) {
+    const admitted = () => (canSchedule ? canSchedule() : runtime.isActive(session, token?.staged ? 'pendingBrowse' : 'browsing', token));
     const initial = smartListSeasons(session);
-    if (!initial.eligible.length) return;
+    let targetSeason = initialSeason !== undefined ? initialSeason : session.browsing.season;
+    const setTargetSeason = next => {
+      targetSeason = next;
+      if (commitSeason) session.browsing.season = next;
+    };
+    if (!initial.eligible.length) return targetSeason ?? null;
 
-    let targetSeason = session.browsing.season;
     if (!targetSeason || !initial.orderedSeasons.includes(targetSeason)) {
-      targetSeason = initial.orderedSeasons[0] ?? 1;
-      session.browsing.season = targetSeason;
+      setTargetSeason(initial.orderedSeasons[0] ?? 1);
     }
 
     // If a specific raw card site was clicked, load ONLY that site first!
@@ -263,11 +271,11 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       const targetResult = initial.eligible.find(r => r.id === preferredResultId);
       if (targetResult) {
         await expandResultForSmartList(session, targetResult, token, admitted, { preferredSeason: targetSeason });
-        if (!admitted()) return;
+        if (!admitted()) return targetSeason;
         const updated = smartListSeasons(session);
-        if (!updated.orderedSeasons.includes(session.browsing.season)) {
-          session.browsing.season = updated.orderedSeasons[0] ?? 1;
-        } else if ((updated.seasonEpisodes.get(session.browsing.season)?.size ?? 0) === 0 &&
+        if (!updated.orderedSeasons.includes(targetSeason)) {
+          setTargetSeason(updated.orderedSeasons[0] ?? 1);
+        } else if ((updated.seasonEpisodes.get(targetSeason)?.size ?? 0) === 0 &&
             candidates.hasValidRecognitionCache(session, targetResult)) {
           const targetCandSeasons = [...new Set(
             (targetResult.recognitionCache?.candidates ?? [])
@@ -275,11 +283,11 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
               .map(c => c.season > 0 ? c.season : 1),
           )].sort((a, b) => a - b);
           if (targetCandSeasons.length) {
-            session.browsing.season = targetCandSeasons[0];
+            setTargetSeason(targetCandSeasons[0]);
           }
         }
-        if ((updated.seasonEpisodes.get(session.browsing.season)?.size ?? 0) > 0) {
-          return;
+        if ((updated.seasonEpisodes.get(targetSeason)?.size ?? 0) > 0) {
+          return targetSeason;
         }
       }
     }
@@ -316,17 +324,18 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       }
     };
 
-    await populateSeason(session.browsing.season ?? targetSeason);
-    if (!admitted()) return;
+    await populateSeason(targetSeason);
+    if (!admitted()) return targetSeason;
 
     // Re-sync selected season after actual recognition in case hinted results failed or shifted seasons.
     const after = smartListSeasons(session);
-    if (after.orderedSeasons.length && !after.orderedSeasons.includes(session.browsing.season)) {
-      session.browsing.season = after.orderedSeasons[0];
-      if ((after.seasonEpisodes.get(session.browsing.season)?.size ?? 0) === 0) {
-        await populateSeason(session.browsing.season);
+    if (after.orderedSeasons.length && !after.orderedSeasons.includes(targetSeason)) {
+      setTargetSeason(after.orderedSeasons[0]);
+      if ((after.seasonEpisodes.get(targetSeason)?.size ?? 0) === 0) {
+        await populateSeason(targetSeason);
       }
     }
+    return targetSeason;
   }
 
   function selectPopulatedDirectory(session) {
@@ -390,18 +399,331 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     }
   }
 
-  async function browseConcreteResult(session, result, lineId, { token, refresh = false, season } = {}) {
+  function summarizeInspectLines(detail, { isManual = false } = {}) {
+    const lines = [];
+    for (const line of detail?.lines ?? []) {
+      if (!Array.isArray(line?.episodes) || line.episodes.length === 0) continue;
+      const id = String(line.id);
+      const label = text(line.label) || id;
+      const provider = providerFamily(line.provider) ??
+        providerFamily(line.episodes[0]?.provider) ??
+        providerFamily(line.episodes[0]?.share?.provider) ??
+        null;
+      const requiresPanExpand = lineHasUnexpandedShare(line, isManual);
+      const isPan = Boolean(isManual || requiresPanExpand ||
+        (provider && (line.expanded || line.episodes.some(ep => Boolean(ep?.share)))));
+      let episodeCount = null;
+      if (!requiresPanExpand) {
+        const count = line.episodes.filter(ep =>
+          !isUnexpandedShareEpisode(ep, { isManual, lineExpanded: Boolean(line.expanded) })).length;
+        if (count <= 0) continue;
+        episodeCount = count;
+      }
+      lines.push({ id, label, provider, isPan, requiresPanExpand, episodeCount });
+    }
+    const autoSelectLineId = lines.length === 1 && !lines[0].isPan ? lines[0].id : null;
+    return { lines, autoSelectLineId };
+  }
+
+  async function ensureResultDetail(session, result, { refresh = false, signal, canSchedule } = {}) {
+    if (signal?.aborted) throw fail('CANCELLED');
+    if (canSchedule && !canSchedule()) throw fail('CANCELLED');
+    if (result.source.engine === 'pan') {
+      const row = runtime.currentManual(session, result);
+      requireValue(row?.share, 'NOT_FOUND');
+      if (!refresh && result.detail) {
+        if (!result.loadingOwner && (result.state !== 'ready' || result.error !== null)) {
+          result.state = 'ready';
+          result.error = null;
+          runtime.publish(session);
+        }
+        return result.detail;
+      }
+      const line = {
+        id: row.id,
+        label: row.name || row.provider,
+        provider: row.provider,
+        episodes: [{
+          id: row.id,
+          name: row.name || session.identity.fallbackTitle,
+          share: { ...row.share, provider: row.provider },
+        }],
+      };
+      const detail = { lines: [line], detailId: row.id };
+      result.baseDetail = detail;
+      result.detail = detail;
+      if (!result.loadingOwner && (result.state !== 'ready' || result.error !== null)) {
+        result.state = 'ready';
+        result.error = null;
+        runtime.publish(session);
+      }
+      return detail;
+    }
+
+    if (!refresh && result.detail && result.detailEntry) {
+      if (!result.loadingOwner && (result.state !== 'ready' || result.error !== null)) {
+        result.state = 'ready';
+        result.error = null;
+        runtime.publish(session);
+      }
+      return result.detail;
+    }
+
+    try {
+      const value = await data.detailEntry(result.source, result.source.detailId, {
+        refresh,
+        signal,
+        canSchedule,
+      });
+      if (signal?.aborted || (canSchedule && !canSchedule())) throw fail('CANCELLED');
+      if (!session.candidates.results.includes(result) || !runtime.currentSource(session, result.source)) {
+        throw fail('STALE_SOURCE');
+      }
+      if (refresh || !result.detail || !isDeepStrictEqual(result.detailEntry?.value, value.value)) {
+        const baseDetail = normalizeDetail(clone(value.value), { source: result.source, panSettings: value.panSettings });
+        result.baseDetail = baseDetail;
+        result.detail = refresh
+          ? { ...baseDetail, lines: [...baseDetail.lines] }
+          : mergeExpandedLines(result.detail, baseDetail);
+        if (baseDetail.rawTitle && !result.rawTitle) result.rawTitle = baseDetail.rawTitle;
+        if (baseDetail.remark && !result.remark) {
+          result.remark = baseDetail.remark;
+          result.remarkMaxEpisode = extractMaxEpisodeFromRemark(`${result.remark} ${result.rawTitle}`);
+        }
+      }
+      result.detailEntry = value;
+      if (!result.loadingOwner && (result.state !== 'ready' || result.error !== null)) {
+        result.state = 'ready';
+        result.error = null;
+        runtime.publish(session);
+      }
+      return result.detail;
+    } catch (error) {
+      if (!cancelled(error) && !result.detail && !result.loadingOwner &&
+          session.candidates.results.includes(result) && runtime.currentSource(session, result.source)) {
+        const code = codeOf(error);
+        if (result.state !== 'error' || result.error !== code) {
+          result.state = 'error';
+          result.error = code;
+          runtime.publish(session);
+        }
+      }
+      throw error;
+    }
+  }
+
+  async function inspectSource(session, sourceId, { refresh = false, signal } = {}) {
+    requireValue(text(sourceId) && sourceId !== 'smart' && !sourceId.startsWith('meta:'), 'INVALID_REQUEST');
+    if (signal?.aborted) throw fail('CANCELLED');
+    const result = session.candidates.results.find(r => r.id === sourceId);
+    requireValue(result && visibleResult(session, result), 'NOT_FOUND');
+    const detail = await ensureResultDetail(session, result, { refresh, signal });
+    if (signal?.aborted) throw fail('CANCELLED');
+    const isManual = result.source.engine === 'pan';
+    return {
+      sessionId: session.identity.id,
+      sourceId: result.id,
+      kind: (isManual || Boolean(result.manualId)) ? 'manual' : 'site',
+      ...summarizeInspectLines(detail, { isManual }),
+    };
+  }
+
+  async function switchSource(session, sourceId, { lineId, season, signal } = {}) {
+    requireValue(text(sourceId), 'INVALID_REQUEST');
+    if ((sourceId === 'smart' || sourceId.startsWith('meta:')) && lineId !== undefined && lineId !== null) {
+      throw fail('INVALID_REQUEST');
+    }
+    if (signal?.aborted) throw fail('CANCELLED');
+
+    session.browsing.pendingBrowse?.finish?.();
+    let finishPending;
+    const superseded = new Promise(resolve => { finishPending = resolve; });
+    const token = { staged: true, finish: finishPending };
+    session.browsing.pendingBrowse = token;
+    if (signal) {
+      if (signal.aborted) finishPending();
+      else signal.addEventListener('abort', finishPending, { once: true });
+    }
+    const admitted = () => runtime.isActive(session, 'pendingBrowse', token) && !signal?.aborted;
+    const raceSuperseded = work => {
+      Promise.resolve(work).catch(() => {});
+      return Promise.race([work, superseded.then(() => { throw fail('CANCELLED'); })]);
+    };
+
+    try {
+      if (sourceId.startsWith('meta:')) {
+        const metaRow = session.metadata.sources.find(r => r.id === sourceId);
+        requireValue(metaRow, 'NOT_FOUND');
+        const display = session.metadata.views.get(metaRow.id)?.display ?? metadata.metadataDisplay(session, metaRow);
+        const seasons = (display?.doubanSeasons ?? display?.seasons ?? [])
+          .map(s => s.season_number ?? s.season)
+          .filter(n => Number.isSafeInteger(n) && n > 0)
+          .sort((a, b) => a - b);
+        const nextSeason = seasons.length === 0
+          ? null
+          : (season ?? (seasons.includes(session.browsing.season) ? session.browsing.season : seasons[0]));
+        const metaView = session.metadata.views.get(metaRow.id);
+        if (metaRow.kind === 'tv' && nextSeason !== null && !metaView?.loadedSeasons.has(nextSeason)) {
+          await raceSuperseded(metadata.ensureSeasonLoaded(session, metaRow, nextSeason, { canSchedule: admitted }));
+        }
+        if (!admitted()) throw fail('CANCELLED');
+        const previousSourceId = session.browsing.sourceId;
+        endBrowse(session);
+        if (session.playback.playIntent.sourceFilter && metaRow.id !== previousSourceId) {
+          delete session.playback.playIntent.sourceFilter;
+        }
+        session.browsing = {
+          ...session.browsing,
+          sourceId: metaRow.id,
+          lineId: null,
+          season: nextSeason,
+          loading: false,
+          refreshing: false,
+          error: null,
+          userBrowsedSource: true,
+        };
+        runtime.publish(session);
+        return;
+      }
+
+      if (sourceId === 'smart') {
+        requireValue(hasSmartList(session), 'NOT_FOUND');
+        const resolvedSeason = await raceSuperseded(ensureSmartListSeasonPopulated(session, null, token, {
+          initialSeason: season ?? session.browsing.season,
+          commitSeason: false,
+          canSchedule: admitted,
+        }));
+        if (!admitted()) throw fail('CANCELLED');
+        const { orderedSeasons, seasonEpisodes } = smartListSeasons(session);
+        const populatedSeason = (seasonEpisodes.get(resolvedSeason)?.size
+          ? resolvedSeason
+          : orderedSeasons.find(s => seasonEpisodes.get(s)?.size)) ?? null;
+        if (populatedSeason === null) throw fail('EMPTY_DIRECTORY');
+        if (!admitted()) throw fail('CANCELLED');
+        const previousSourceId = session.browsing.sourceId;
+        endBrowse(session);
+        if (session.playback.playIntent.sourceFilter && previousSourceId !== 'smart') {
+          delete session.playback.playIntent.sourceFilter;
+        }
+        session.browsing = {
+          ...session.browsing,
+          sourceId: 'smart',
+          lineId: null,
+          season: populatedSeason,
+          loading: false,
+          refreshing: false,
+          error: null,
+          userBrowsedSource: true,
+        };
+        runtime.publish(session);
+        return;
+      }
+
+      const result = session.candidates.results.find(r => r.id === sourceId);
+      requireValue(result && visibleResult(session, result), 'NOT_FOUND');
+      const isManual = result.source.engine === 'pan';
+      const resultAdmitted = () => admitted() && session.candidates.results.includes(result) && visibleResult(session, result);
+
+      let detail = await raceSuperseded(ensureResultDetail(session, result, {
+        refresh: false,
+        signal,
+        canSchedule: resultAdmitted,
+      }));
+      if (!resultAdmitted()) throw fail('CANCELLED');
+
+      let line;
+      if (lineId !== undefined && lineId !== null) {
+        line = detail.lines.find(l => String(l.id) === String(lineId));
+        requireValue(line, 'NOT_FOUND');
+      } else {
+        line = detail.lines.find(l => Array.isArray(l.episodes) && l.episodes.length > 0);
+        if (!line) throw fail('EMPTY_DIRECTORY');
+      }
+
+      if (lineHasUnexpandedShare(line, isManual)) {
+        const baseLine = result.baseDetail?.lines.find(l => String(l.id) === String(line.id)) ?? line;
+        const expanded = await raceSuperseded(data.expand(result.source, baseLine, {
+          signal,
+          canSchedule: resultAdmitted,
+        }));
+        if (!resultAdmitted()) throw fail('CANCELLED');
+        const lineIdx = detail.lines.findIndex(l => String(l.id) === String(line.id));
+        if (lineIdx >= 0) detail = replaceLine(result, detail, lineIdx, expanded);
+        line = detail.lines.find(l => String(l.id) === String(line.id)) ?? expanded;
+      }
+
+      await raceSuperseded(candidates.ensureRecognized(session, result, 'session', { canSchedule: resultAdmitted }));
+      if (!resultAdmitted()) throw fail('CANCELLED');
+
+      const playableCount = (line.episodes ?? []).filter(ep =>
+        !isUnexpandedShareEpisode(ep, { isManual, lineExpanded: Boolean(line.expanded) })).length;
+      if (playableCount <= 0) throw fail('EMPTY_DIRECTORY');
+      if (!resultAdmitted()) throw fail('CANCELLED');
+
+      const previousSourceId = session.browsing.sourceId;
+      endBrowse(session);
+      if (session.playback.playIntent.sourceFilter && result.id !== previousSourceId) {
+        delete session.playback.playIntent.sourceFilter;
+      }
+      if (!result.loadingOwner) {
+        result.state = 'ready';
+        result.error = null;
+      }
+      session.browsing = {
+        ...session.browsing,
+        sourceId: result.id,
+        lineId: line.id,
+        ...(season !== undefined && season !== null ? { season } : {}),
+        loading: false,
+        refreshing: false,
+        error: null,
+        userBrowsedSource: true,
+      };
+      runtime.publish(session);
+    } finally {
+      signal?.removeEventListener('abort', finishPending);
+      if (session.browsing.pendingBrowse === token) session.browsing.pendingBrowse = null;
+      delete token.onRecognized;
+      delete token.finish;
+    }
+  }
+
+  async function handoffEmptyDirectory(session) {
+    if (session.browsing.userBrowsedSource || session.candidates.noSources) return false;
+    const currentId = session.browsing.sourceId;
+    const isEmptyMeta = Boolean(currentId?.startsWith('meta:') &&
+      buildDirectorySnapshot(session, currentId).mode === 'empty');
+    if (session.metadata.sources.length === 0 && hasSmartList(session) && currentId !== 'smart') {
+      await selectSource(session, 'smart');
+      return true;
+    }
+    if (!currentId || isEmptyMeta) {
+      if (hasSmartList(session)) {
+        await selectSource(session, 'smart');
+        return true;
+      }
+      const site = initialSite(session, visibleResults(session).filter(item => !item.attachedDisplayOnly));
+      if (site && site.result.id !== currentId) {
+        await selectSource(session, site.result.id, { lineId: site.line?.id });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function loadConcreteDirectory(session, result, lineId, { token, refresh = false, season } = {}) {
     const ownsBrowse = () => runtime.isActive(session, 'browsing', token);
     const admitted = () => ownsBrowse() && session.candidates.results.includes(result) && visibleResult(session, result);
     if (!ownsBrowse()) return;
     requireValue(admitted(), 'NOT_FOUND');
     token.result = result;
+    const isManual = result.source.engine === 'pan';
     const pickLine = detail => lineId !== undefined && lineId !== null
       ? detail.lines.find(l => String(l.id) === String(lineId))
       : (detail.lines.find(l => String(l.id) === String(session.browsing.lineId)) ?? detail.lines[0]);
     if (!refresh && result.detail && candidates.hasValidRecognitionCache(session, result)) {
       const line = pickLine(result.detail);
-      if (line && !lineHasUnexpandedShare(line) &&
+      if (line && !lineHasUnexpandedShare(line, isManual) &&
           (result.source.engine !== 'pan' || runtime.currentManual(session, result)?.share)) {
         if (!result.loadingOwner) {
           result.state = 'ready';
@@ -433,7 +755,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
 
     try {
       let detail;
-      if (result.source.engine === 'pan') {
+      if (isManual) {
         const row = runtime.currentManual(session, result);
         requireValue(row?.share, 'NOT_FOUND');
         if (!refresh && result.detail) detail = result.detail;
@@ -464,7 +786,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       };
       runtime.publish(session);
 
-      if (line && (refresh || lineHasUnexpandedShare(line))) {
+      if (line && (refresh || lineHasUnexpandedShare(line, isManual))) {
         const baseLine = result.baseDetail?.lines.find(l => l.id === line.id) ?? line;
         const expanded = await data.expand(result.source, baseLine, { canSchedule: admitted, refresh });
         if (!admitted()) return;
@@ -474,7 +796,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       await candidates.ensureRecognized(session, result, 'session', { canSchedule: admitted });
       if (!admitted()) return;
 
-      if (result.source.engine === 'pan') {
+      if (isManual) {
         result.state = 'ready';
         result.error = null;
       }
@@ -529,7 +851,9 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         .map(s => s.season_number ?? s.season)
         .filter(n => Number.isSafeInteger(n) && n > 0)
         .sort((a, b) => a - b);
-      const nextSeason = season ?? (seasons.includes(session.browsing.season) ? session.browsing.season : seasons[0] ?? null);
+      const nextSeason = seasons.length === 0
+        ? null
+        : (season ?? (seasons.includes(session.browsing.season) ? session.browsing.season : seasons[0]));
       const metaView = session.metadata.views.get(metaRow.id);
       if (!refresh && (metaRow.kind !== 'tv' || nextSeason === null || metaView?.loadedSeasons.has(nextSeason))) {
         session.browsing = {
@@ -622,7 +946,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
 
     const result = session.candidates.results.find(r => r.id === sourceId);
     requireValue(result, 'NOT_FOUND');
-    await browseConcreteResult(session, result, lineId, { token, refresh, season });
+    await loadConcreteDirectory(session, result, lineId, { token, refresh, season });
   }
 
   function buildDirectorySnapshot(session, selectedId = session.browsing.sourceId) {
@@ -667,7 +991,11 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         };
         const siteOrder = cand => Number.isFinite(cand.source?.order) ? cand.source.order : 999999;
         const movieCands = [...session.candidates.items.values()]
-          .filter(c => c.eligible !== false && !(c.share && parseShare(c.playId) !== null))
+          .filter(c => {
+            if (c.eligible === false) return false;
+            const lineExpanded = Boolean(resultOf(c)?.detail?.lines.find(l => String(l.id) === String(c.lineId))?.expanded);
+            return !isUnexpandedShareEpisode(c, { isManual: c.source?.engine === 'pan', lineExpanded });
+          })
           .filter(c => runtime.currentSource(session, c.source))
           .filter(c => {
             if (resultOf(c)?.attachedDisplayOnly) return false;
@@ -766,7 +1094,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       });
 
       return {
-        mode: 'episodes',
+        mode: !rawSeasons.length && !items.length && !session.browsing.loading ? 'empty' : 'episodes',
         loading: Boolean(session.browsing.loading),
         refreshing: Boolean(session.browsing.refreshing),
         error: session.browsing.error ?? null,
@@ -859,7 +1187,9 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         .filter(c => c.lineId === line.id && !c.variant)
         .map(c => [c.episodeId, c]),
     );
-    const rawFiles = line.episodes.filter(item => !(item.share && parseShare(item.playId) !== null));
+    const isManual = result.source.engine === 'pan';
+    const rawFiles = line.episodes.filter(item =>
+      !isUnexpandedShareEpisode(item, { isManual, lineExpanded: Boolean(line.expanded) }));
     const seasonSet = new Set();
     for (const ep of rawFiles) {
       const cand = recognizedByEpId.get(ep.id);
@@ -958,6 +1288,9 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     canLoadMoreSources,
     loadMoreSmartEpisodes,
     selectSource,
+    inspectSource,
+    switchSource,
+    handoffEmptyDirectory,
     metadataDirectory,
     selectMetadataDirectory,
     buildDirectorySnapshot,

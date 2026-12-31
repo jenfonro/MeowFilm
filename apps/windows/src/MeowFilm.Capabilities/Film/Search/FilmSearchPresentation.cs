@@ -114,6 +114,8 @@ internal sealed class FilmSearchPreparedSnapshot
         Loading = snapshot.GetProperty("loading").GetBoolean();
         HasMore = snapshot.GetProperty("hasMore").GetBoolean();
         NoSources = FilmJson.Bool(snapshot, "noSources");
+        SourcesPending = FilmJson.Bool(snapshot, "sourcesPending");
+        SourcesFingerprint = FilmJson.Text(snapshot, "sourcesFingerprint");
         if (readDisplay) Display = FilmSearchDisplay.Read(session, snapshot, previous);
     }
 
@@ -129,6 +131,8 @@ internal sealed class FilmSearchPreparedSnapshot
     internal bool Loading { get; }
     internal bool HasMore { get; }
     internal bool NoSources { get; }
+    internal bool SourcesPending { get; }
+    internal string SourcesFingerprint { get; } = "";
     internal FilmSearchChannelState SitesState { get; }
     internal FilmSearchChannelState MetadataState { get; }
     internal FilmSearchDisplay? Display { get; }

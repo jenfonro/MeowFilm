@@ -32,7 +32,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
     if (session.candidates.noSources) {
       return {
         selectedId: null,
-        placeholder: '暂无可用视频源',
+        placeholder: session.candidates.sourcesPending ? '正在加载站点源…' : '暂无可用视频源',
         disabled: true,
         canLoadMore: false,
         loadingMore: false,
@@ -301,6 +301,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       errorStage: session.playback.error && session.playback.error === session.playback.feedbackFailure?.code ? session.playback.feedbackFailure.stage : null,
       reportError: session.playback.reportError,
       noSources: session.candidates.noSources,
+      sourcesPending: Boolean(session.candidates.sourcesPending),
       entryResolution: session.entry.resolution,
       initializationError: session.entry.initializationError,
       metadataError: session.metadata.error,

@@ -32,6 +32,9 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
     private let rawSwitch: CompactSettingsSwitch
     private let rawLabel: UILabel
     private let emptyIndicator = UIActivityIndicatorView(style: .medium)
+    private let pendingSourcesView = UIView()
+    private let pendingIndicator = UIActivityIndicatorView(style: .medium)
+    private let pendingLabel = UILabel()
     private var footerLoading = false
     private var paginationHeld = true
     private let empty = UILabel()
@@ -118,6 +121,20 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         empty.textAlignment = .center
         collection.backgroundView = empty
         emptyIndicator.hidesWhenStopped = true
+        pendingIndicator.hidesWhenStopped = true
+        pendingLabel.text = "正在加载视频源…"
+        pendingLabel.font = .systemFont(ofSize: 14, weight: .regular)
+        pendingLabel.textAlignment = .center
+        let pendingStack = UIStackView(arrangedSubviews: [pendingIndicator, pendingLabel])
+        pendingStack.axis = .vertical
+        pendingStack.alignment = .center
+        pendingStack.spacing = 10
+        pendingStack.translatesAutoresizingMaskIntoConstraints = false
+        pendingSourcesView.addSubview(pendingStack)
+        NSLayoutConstraint.activate([
+            pendingStack.centerXAnchor.constraint(equalTo: pendingSourcesView.centerXAnchor),
+            pendingStack.centerYAnchor.constraint(equalTo: pendingSourcesView.centerYAnchor),
+        ])
         view.addSubview(collection)
         collection.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -193,6 +210,8 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
         guard isViewLoaded, dataSource != nil else { return }
         empty.textColor = UIColor(theme.muted)
         emptyIndicator.color = UIColor(theme.muted)
+        pendingIndicator.color = UIColor(theme.muted)
+        pendingLabel.textColor = UIColor(theme.muted)
         configureVisibleFooters()
         guard changed else { return }
         for cell in collection.visibleCells {
@@ -266,23 +285,35 @@ public final class FilmSearchResultsContent: UIViewController, SearchResultConte
             progressLabel.isHidden = true
         }
         let visible = raw ? state.rawCards : state.cards
+        let pendingSources = state.noSources && state.sourcesPending
+        let terminalNoSources = state.noSources && !state.sourcesPending
         if state.loading { paginationHeld = true }
-        empty.text = state.failed || session?.displayError != nil ? (session?.displayError?.localizedDescription ?? "搜索失败") : state.noSources ? "尚未启用可搜索来源" : "没有找到匹配影视"
+        empty.text = state.failed || session?.displayError != nil
+            ? (session?.displayError?.localizedDescription ?? "搜索失败")
+            : terminalNoSources ? "暂无可用视频源" : "没有找到匹配影视"
         let loadingMore = !visible.isEmpty && state.loading
         if footerLoading != loadingMore {
             footerLoading = loadingMore
             configureVisibleFooters()
             collection.collectionViewLayout.invalidateLayout()
         }
-        if visible.isEmpty, state.loading {
+        if visible.isEmpty, pendingSources {
             empty.isHidden = true
+            emptyIndicator.stopAnimating()
+            pendingIndicator.startAnimating()
+            collection.backgroundView = pendingSourcesView
+        } else if visible.isEmpty, state.loading {
+            empty.isHidden = true
+            pendingIndicator.stopAnimating()
             emptyIndicator.startAnimating()
             collection.backgroundView = emptyIndicator
         } else if visible.isEmpty {
             empty.isHidden = false
+            pendingIndicator.stopAnimating()
             emptyIndicator.stopAnimating()
             collection.backgroundView = empty
         } else {
+            pendingIndicator.stopAnimating()
             emptyIndicator.stopAnimating()
             collection.backgroundView = nil
         }

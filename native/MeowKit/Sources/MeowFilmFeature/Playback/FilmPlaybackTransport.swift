@@ -26,7 +26,7 @@ public struct FilmPlaybackTransport: Sendable {
                 let client = try await connection.client()
                 let timeout: RuntimeCallTimeout = switch operation {
                 case "play.resolve", "play.prefetch": .seconds(75)
-                case "session.command", "play.block", "session.open": .seconds(45)
+                case "session.command", "play.block", "session.open", "browse.inspect": .seconds(45)
                 default: .standard
                 }
                 return try await client.call(module: .film, operation: operation, parameters: parameters, timeout: timeout)

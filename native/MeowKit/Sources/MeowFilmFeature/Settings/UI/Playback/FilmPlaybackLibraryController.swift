@@ -13,7 +13,7 @@ final class FilmPlaybackLibraryController: SettingsListViewController {
         self.owner = owner; self.area = area
         super.init(themeProvider: themeProvider)
         switch area {
-        case .manual: pageTitle = "Manual 匹配源管理"
+        case .manual: pageTitle = "人工匹配管理"
         case .blocks: pageTitle = "匹配禁用管理"
         }
     }

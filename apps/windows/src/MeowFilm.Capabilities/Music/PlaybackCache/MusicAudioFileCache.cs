@@ -127,7 +127,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         {
             lock (bytesGate)
             {
-                if (disposed != 0 || resourcesDisposed || workFinished ||
+                if (disposed != 0 || resourcesDisposed || workFinished || committing || published ||
                     Played.Task.IsCompletedSuccessfully && Played.Task.Result is null) return false;
                 releaseRequested = false;
                 releaseSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -175,42 +175,49 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         internal void MovePartToFinal(string sourcePath, string destinationPath)
         {
             lock (bytesGate)
+            {
                 File.Move(sourcePath, destinationPath, overwrite: false);
+                path = destinationPath;
+                committing = true;
+            }
         }
 
         internal async Task<INativeMediaReadLease?> OpenAsync(CancellationToken token)
         {
             var source = await Available.Task.WaitAsync(token).ConfigureAwait(false);
             if (source is null) { CheckSource(); return null; }
-            string openPath;
-            string? lateLease = null;
-            lock (bytesGate)
-            {
-                readers++;
-                openPath = path ?? source.Value.Path;
-                if (published && publishedName is not null && leasedFinalName is null)
-                    lateLease = publishedName;
-            }
-            if (lateLease is not null)
-            {
-                owner.AcquireReadLease(lateLease);
-                bool keepLease = false;
-                lock (bytesGate)
-                {
-                    if (readers > 0 && leasedFinalName is null)
-                    {
-                        leasedFinalName = lateLease;
-                        keepLease = true;
-                    }
-                }
-                if (!keepLease) owner.ReleaseReadLease(lateLease);
-            }
+            token.ThrowIfCancellationRequested();
             FileStream? stream = null;
+            string? lateLease = null;
+            bool readerAcquired = false;
             bool handedOff = false;
             try
             {
-                stream = new FileStream(openPath, FileMode.Open, FileAccess.Read,
-                    FileShare.ReadWrite | FileShare.Delete, 0, FileOptions.RandomAccess);
+                lock (bytesGate)
+                {
+                    if (resourcesDisposed || path is null)
+                        return null;
+                    stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete, 0, FileOptions.RandomAccess);
+                    readers++;
+                    readerAcquired = true;
+                    if (published && publishedName is not null && leasedFinalName is null)
+                        lateLease = publishedName;
+                }
+                if (lateLease is not null)
+                {
+                    owner.AcquireReadLease(lateLease);
+                    bool keepLease = false;
+                    lock (bytesGate)
+                    {
+                        if (readers > 0 && leasedFinalName is null)
+                        {
+                            leasedFinalName = lateLease;
+                            keepLease = true;
+                        }
+                    }
+                    if (!keepLease) owner.ReleaseReadLease(lateLease);
+                }
                 token.ThrowIfCancellationRequested();
                 var lease = new GrowingReadLease(this, stream, source.Value.Length, owner.lifetime.Token);
                 stream = null;
@@ -221,8 +228,8 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             catch (Exception e) when (OptionalFileFailure(e)) { return null; }
             finally
             {
-                if (stream is not null) await stream.DisposeAsync();
-                if (!handedOff)
+                if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false);
+                if (readerAcquired && !handedOff)
                 {
                     lock (bytesGate) readers--;
                     CleanupRetiredFile();
@@ -472,36 +479,121 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
     }
 
     internal sealed record SongCacheHit(INativeMediaReadLease Lease, AudioFileInfoRecord Info,
-        string Scope, string Signature, string? FileName);
+        string Scope, string Signature, string? FileName, PreparedFile? Prepared = null);
 
-    internal async Task<SongCacheHit?> TryOpenBestForSongAsync(string song, Func<AudioFileInfoRecord, Task<bool>> isAuthorized, CancellationToken token)
+    private static string EffectiveQuality(AudioFileInfoRecord info) =>
+        info.ActualQuality is { Length: > 0 } actual ? actual
+        : info.Quality is { Length: > 0 } quality ? quality
+        : info.RequestedQuality ?? "";
+
+    internal async Task<SongCacheHit?> TryOpenBestForSongAsync(string song, MusicQualityPolicyRecord policy,
+        Func<AudioFileInfoRecord, Task<bool>> isAuthorized, CancellationToken token)
     {
-        if (string.IsNullOrEmpty(song)) return null;
-        PreparedFile[] pending;
-        lock (stateGate) pending = activeByKey.Values.Where(item => item.Song == song && !item.Cancellation.IsCancellationRequested).ToArray();
-        foreach (var item in pending.OrderBy(item => QualityOrder(item.Receipt.Info.ActualQuality ?? item.Receipt.Info.Quality)))
+        if (string.IsNullOrEmpty(song) || !TryEnterOperation()) return null;
+        try
         {
-            if (!await isAuthorized(item.Receipt.Info).ConfigureAwait(false)) continue;
-            var lease = await item.OpenAsync(token).ConfigureAwait(false);
-            if (lease is not null) return new(lease, item.Receipt.Info, item.Scope, item.Signature, null);
+            PreparedFile[] pending;
+            lock (stateGate)
+                pending = activeByKey.Values
+                    .Where(item => item.Song == song && !item.Speculative && !item.Cancellation.IsCancellationRequested && !item.Detached)
+                    .ToArray();
+            var candidates = pending
+                .Select(item => (Item: item, Info: item.VerifiedReceipt ?? item.Receipt.Info))
+                .Select(x => (x.Item, x.Info, Quality: EffectiveQuality(x.Info)))
+                .Where(x => MusicQualityPolicy.Enabled(x.Quality, policy))
+                .OrderBy(x => MusicQualityPolicy.Priority(x.Quality, policy))
+                .ToArray();
+            foreach (var candidate in candidates)
+            {
+                var item = candidate.Item;
+                if (!await isAuthorized(candidate.Info).ConfigureAwait(false)) continue;
+                if (item.IsCommitting)
+                {
+                    try { await item.Work.WaitAsync(token).ConfigureAwait(false); }
+                    catch (Exception) when (!token.IsCancellationRequested) { }
+                    continue;
+                }
+                if (!item.Attach())
+                {
+                    if (item.IsCommitting)
+                    {
+                        try { await item.Work.WaitAsync(token).ConfigureAwait(false); }
+                        catch (Exception) when (!token.IsCancellationRequested) { }
+                    }
+                    continue;
+                }
+                INativeMediaReadLease? lease;
+                try
+                {
+                    lease = await item.OpenAsync(token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    item.Dispose();
+                    throw;
+                }
+                if (lease is not null)
+                    return new(lease, item.VerifiedReceipt ?? candidate.Info, item.Scope, item.Signature, null, item);
+                item.Dispose();
+                if (item.IsCommitting)
+                {
+                    try { await item.Work.WaitAsync(token).ConfigureAwait(false); }
+                    catch (Exception) when (!token.IsCancellationRequested) { }
+                }
+            }
+            var rows = await database.ReadSnapshotAsync(db => AudioFileCacheStore.ReadBySong(db, song), token).ConfigureAwait(false);
+            foreach (var candidate in rows
+                         .Select(row => (Row: row, Quality: EffectiveQuality(row.Info)))
+                         .Where(x => MusicQualityPolicy.Enabled(x.Quality, policy))
+                         .OrderBy(x => MusicQualityPolicy.Priority(x.Quality, policy))
+                         .ThenByDescending(x => x.Row.ConfirmedAt))
+            {
+                var row = candidate.Row;
+                if (row.Info.Scope is not { Length: > 0 } scope) continue;
+                if (!await isAuthorized(row.Info).ConfigureAwait(false)) continue;
+                var opened = await OpenAsync(scope, song, row.Signature, token).ConfigureAwait(false);
+                if (opened is not null) return new(opened, row.Info, scope, row.Signature, opened.FileName, null);
+            }
+            return null;
         }
-        var rows = await database.ReadSnapshotAsync(db => AudioFileCacheStore.ReadBySong(db, song), token).ConfigureAwait(false);
-        foreach (var row in rows.OrderBy(item => QualityOrder(item.Info.ActualQuality ?? item.Info.Quality))
-                     .ThenByDescending(item => item.ConfirmedAt))
-        {
-            if (row.Info.Scope is not { Length: > 0 } scope) continue;
-            if (!await isAuthorized(row.Info).ConfigureAwait(false)) continue;
-            var opened = await OpenAsync(scope, song, row.Signature, token).ConfigureAwait(false);
-            if (opened is not null) return new(opened, row.Info, scope, row.Signature, opened.FileName);
-        }
-        return null;
+        finally { LeaveOperation(); }
     }
 
-    private static int QualityOrder(string? quality)
+    internal async Task<string?> ReadLatestVerifiedQualityAsync(string song, MusicQualityPolicyRecord policy,
+        Func<AudioFileInfoRecord, Task<bool>> isAuthorized, CancellationToken token)
     {
-        string category = MusicQualityPolicy.Category(quality ?? "");
-        int rank = Array.IndexOf(MusicQualityPolicy.Categories, category);
-        return rank < 0 ? MusicQualityPolicy.Categories.Length : rank;
+        if (string.IsNullOrEmpty(song) || !TryEnterOperation()) return null;
+        try
+        {
+            var entries = await Read(token, song: song).ConfigureAwait(false);
+            long now = Now;
+            foreach (var entry in entries.Values
+                         .Where(entry => Accepted(entry, entry.Signature, now) &&
+                             entry.Info.QualityVerified == true &&
+                             entry.Info.ActualQuality is { Length: > 0 } actual &&
+                             MusicQualityPolicy.Enabled(actual, policy))
+                         .OrderBy(entry => MusicQualityPolicy.Priority(entry.Info.ActualQuality!, policy))
+                         .ThenByDescending(entry => entry.ConfirmedAt))
+            {
+                token.ThrowIfCancellationRequested();
+                string filePath = FilePath(entry.File);
+                if (!File.Exists(filePath)) continue;
+                long actualLength;
+                try { actualLength = new FileInfo(filePath).Length; }
+                catch (Exception e) when (OptionalFileFailure(e)) { continue; }
+                if (actualLength != entry.Size || actualLength is <= 0 or > Capacity) continue;
+                if (!await isAuthorized(entry.Info).ConfigureAwait(false)) continue;
+                return entry.Info.ActualQuality;
+            }
+            return null;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception e) when (OptionalFileFailure(e))
+        {
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
+        finally { LeaveOperation(); }
     }
 
     internal async Task<AudioFileInfoRecord[]> ReadScriptHistoryAsync(string song, CancellationToken token)
@@ -702,10 +794,19 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                 // Atomically commit .part -> .audio before publishing index row.
                 string finalName = fileId + ".audio";
                 string finalPath = FilePath(finalName);
+                RegisterTemporary(finalName);
+                bool movedToFinal = false;
+                try
+                {
+                    prepared.MovePartToFinal(partPath, finalPath);
+                    movedToFinal = true;
+                }
+                finally
+                {
+                    if (!movedToFinal) UnregisterTemporary(finalName);
+                }
                 committedFileName = finalName;
                 committedFileSize = length;
-                RegisterTemporary(finalName);
-                prepared.MovePartToFinal(partPath, finalPath);
                 UnregisterTemporary(partFileName);
                 partFileName = null;
 
@@ -753,14 +854,23 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                 UnregisterTemporary(partFileName);
                 TryDeleteFile(partFileName);
             }
+            bool deferCommittedCleanup = false;
             if (committedFileName is not null)
             {
-                UnregisterTemporary(committedFileName);
-                DeleteOrDefer(committedFileName, committedFileSize);
+                if (prepared.HasReaders || !prepared.TryClaimUnpublishedPath(out _))
+                {
+                    deferCommittedCleanup = true;
+                }
+                else
+                {
+                    UnregisterTemporary(committedFileName);
+                    DeleteOrDefer(committedFileName, committedFileSize);
+                }
             }
             lock (stateGate)
             {
-                if (partFileName is null || !prepared.KeepsFile) reservedBytes.Remove(prepared);
+                if ((partFileName is null || !prepared.KeepsFile) && !deferCommittedCleanup)
+                    reservedBytes.Remove(prepared);
                 if (activeTransfers.TryGetValue(prepared, out var currentDeadline) && ReferenceEquals(currentDeadline, deadline))
                     activeTransfers.Remove(prepared);
             }

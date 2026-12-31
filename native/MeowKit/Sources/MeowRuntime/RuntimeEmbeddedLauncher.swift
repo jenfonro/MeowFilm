@@ -334,7 +334,7 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
                 let reboundURL = try await rebindSession(sessionID: existingSessionID).value
                 recordEndpoint(reboundURL)
                 return try await connect(to: reboundURL)
-            } catch let error as RuntimeHTTPError where error.disconnected && isRecoverable {
+            } catch let error as RuntimeHTTPError where (error.disconnected || error == .closed) && isRecoverable {
                 DebugRuntime.logError(.runtimeBridge, sub: "launcher", event: "rebind.fallback_restart", error: error)
                 // Keep ownership of the old session until startSession replaces it.
                 lock.withLock { if activeSessionID == existingSessionID { endpoint = nil } }

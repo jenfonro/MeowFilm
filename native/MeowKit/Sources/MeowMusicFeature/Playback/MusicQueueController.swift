@@ -156,9 +156,43 @@ public final class MusicQueueController: ObservableObject {
         if lastError == message { lastError = nil }
     }
 
+    public enum AutomaticAdvanceOutcome: Sendable {
+        case advanced(MusicQueueEntry?)
+        case skipped
+        case noNext
+    }
+
+    private struct QueueMutationResult: Sendable {
+        let state: MusicQueueState
+        let shouldPrefetchTail: Bool
+        let consumedRecommendations: Bool
+        init(_ state: MusicQueueState, shouldPrefetchTail: Bool = false, consumedRecommendations: Bool = false) {
+            self.state = state
+            self.shouldPrefetchTail = shouldPrefetchTail
+            self.consumedRecommendations = consumedRecommendations
+        }
+    }
+
+    private enum AutomaticSelectionResult: Sendable {
+        case select(latest: MusicQueueState, targetID: String, shouldPrefetchTail: Bool, consumedRecommendations: Bool)
+        case skipped
+        case noNext
+    }
+
     private func change(startPlayback: Bool, preservingRecommendations: Bool = false, automatic: Bool = false,
                         onCommitted: (@MainActor (MusicQueueState) async throws -> Void)? = nil,
                         _ operation: @escaping @MainActor (Int, MusicQueueAuthorization) async throws -> MusicQueueState) async throws {
+        _ = try await performChange(startPlayback: startPlayback,
+                                    preservingRecommendations: preservingRecommendations,
+                                    automatic: automatic,
+                                    onCommitted: onCommitted) { revision, permission in
+            QueueMutationResult(try await operation(revision, permission))
+        }
+    }
+
+    private func performChange(startPlayback: Bool, preservingRecommendations: Bool = false, automatic: Bool = false,
+                               onCommitted: (@MainActor (MusicQueueState) async throws -> Void)? = nil,
+                               _ operation: @escaping @MainActor (Int, MusicQueueAuthorization) async throws -> QueueMutationResult) async throws -> QueueMutationResult {
         guard !closed else { throw MusicServiceError.closed }
         let access = accounts?.snapshots
         if MusicHomePlaybackContext.intent != primaryPlayback?.id { cancelHomePlayback() }
@@ -167,49 +201,142 @@ public final class MusicQueueController: ObservableObject {
         command = permission
         isChangingQueue = true
         if startPlayback { playback?.cancelPendingSourceSelection() }
-        defer {
-            permission.revoke()
-            if command === permission {
-                command = nil
-                isChangingQueue = false
-            }
-        }
         let prior = mutationTail
-        let mutation = Task<(MusicQueueState, MusicQueueState), Error> { @MainActor in
+        let work = Task<QueueMutationResult, Error> { @MainActor in
+            defer {
+                permission.revoke()
+                if self.command === permission {
+                    self.command = nil
+                    self.isChangingQueue = false
+                }
+            }
             await prior?.value
             try permission.check()
-            let before = try await services.queue.state()
+            let before = try await self.services.queue.state()
             try permission.check()
-            let value = try await operation(before.revision, permission)
-            return (before, value)
+            let result = try await operation(before.revision, permission)
+            let value = result.state
+            try permission.check()
+            guard self.accounts?.snapshots == access, !self.closed else { throw MusicServiceError.staleAccess }
+            let changedSelection = before.currentID != value.currentID
+            var replaysEnded = false
+            if startPlayback, automatic, !changedSelection, let currentID = value.currentID {
+                replaysEnded = (await self.playback?.replayEndedOccurrence(currentID)) ?? false
+            }
+            if !replaysEnded, startPlayback || changedSelection {
+                let transition = automatic && self.playback?.phase == .ended
+                self.playback?.retireSelection(reason: transition ? .playend : .ui, preservingTransition: transition)
+            }
+            try await self.syncTracks(for: value)
+            self.queueState = value
+            self.bindPendingPlaybackToCurrent()
+            self.isChangingQueue = false
+            try await onCommitted?(value)
+            self.queueNotice = nil
+            if !preservingRecommendations {
+                await self.services.recommendations.retire()
+                self.similarMode = nil
+                self.queueRecommendations = nil
+                self.fmPlayback = nil
+            }
+            if startPlayback, permission.isActive, !replaysEnded {
+                self.playback?.beginPrepareCurrent(automatic: automatic)
+            }
+            self.lastError = nil
+            return result
         }
-        mutationTail = Task { @MainActor in _ = try? await mutation.value }
-        let (before, value) = try await mutation.value
-        try permission.check()
-        guard accounts?.snapshots == access, !closed else { throw MusicServiceError.staleAccess }
-        let changedSelection = before.currentID != value.currentID
-        var replaysEnded = false
-        if startPlayback, automatic, !changedSelection, let currentID = value.currentID {
-            replaysEnded = (await playback?.replayEndedOccurrence(currentID)) ?? false
+        mutationTail = Task { @MainActor in _ = try? await work.value }
+        return try await work.value
+    }
+
+    private func changeAutomatic(expectedOccurrenceID: String,
+                                 preservingRecommendations: Bool = true,
+                                 allowReplayEnded: Bool,
+                                 onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil,
+                                 operation: @escaping @MainActor (MusicQueueState, [MusicAccountPlatform: MusicAccountSnapshot]?) async throws -> AutomaticSelectionResult) async throws -> AutomaticAdvanceOutcome {
+        guard !closed else { throw MusicServiceError.closed }
+        let access = accounts?.snapshots
+        let prior = mutationTail
+        let work = Task<(outcome: AutomaticAdvanceOutcome, shouldPrefetchTail: Bool, consumedRecommendations: Bool), Error> { @MainActor in
+            await prior?.value
+            guard !self.closed, self.accounts?.snapshots == access, self.command == nil else {
+                return (.skipped, false, false)
+            }
+            let before = try await self.services.queue.state()
+            guard !self.closed, self.accounts?.snapshots == access, self.command == nil,
+                  before.currentID == expectedOccurrenceID else {
+                return (.skipped, false, false)
+            }
+            let resolution = try await operation(before, access)
+            guard case .select(let latest, let selected, let shouldPrefetchTail, let consumedRecommendations) = resolution else {
+                if case .noNext = resolution { return (.noNext, false, false) }
+                return (.skipped, false, false)
+            }
+            guard !self.closed, self.accounts?.snapshots == access, self.command == nil,
+                  latest.currentID == expectedOccurrenceID else {
+                return (.skipped, false, false)
+            }
+            if MusicHomePlaybackContext.intent != self.primaryPlayback?.id { self.cancelHomePlayback() }
+            let permission = MusicQueueAuthorization()
+            self.command = permission
+            self.isChangingQueue = true
+            defer {
+                permission.revoke()
+                if self.command === permission {
+                    self.command = nil
+                    self.isChangingQueue = false
+                }
+            }
+            var next = latest
+            if let old = next.currentID, old != selected { next.history.append(old) }
+            next.currentID = selected
+            next.priority.removeAll { $0 == selected }
+            let value = try await self.services.queue.updateState(next, expectedRevision: latest.revision)
+            guard permission.isActive else { return (.skipped, false, false) }
+            guard self.accounts?.snapshots == access, !self.closed else { throw MusicServiceError.staleAccess }
+            let changedSelection = latest.currentID != value.currentID
+            var replaysEnded = false
+            if allowReplayEnded, !changedSelection, let currentID = value.currentID {
+                replaysEnded = (await self.playback?.replayEndedOccurrence(currentID)) ?? false
+                guard permission.isActive else { return (.skipped, false, false) }
+            }
+            if !replaysEnded {
+                let reason: MusicPlaybackFeedbackReport.Reason = self.playback?.phase == .ended ? .playend : .ui
+                self.playback?.retireSelection(reason: reason, preservingTransition: true)
+            }
+            try await self.syncTracks(for: value)
+            self.queueState = value
+            self.bindPendingPlaybackToCurrent()
+            self.isChangingQueue = false
+            let selectedEntry = value.entries.first(where: { $0.id == selected })
+            if let selectedEntry { onSelection?(selectedEntry) }
+            self.queueNotice = nil
+            if !preservingRecommendations {
+                await self.services.recommendations.retire()
+                self.similarMode = nil
+                self.queueRecommendations = nil
+                self.fmPlayback = nil
+            }
+            if permission.isActive, !replaysEnded {
+                self.playback?.beginPrepareCurrent(automatic: true)
+            }
+            self.lastError = nil
+            return (.advanced(selectedEntry), permission.isActive && shouldPrefetchTail, permission.isActive && consumedRecommendations)
         }
-        if !replaysEnded, startPlayback || changedSelection {
-            let transition = automatic && playback?.phase == .ended
-            playback?.retireSelection(reason: transition ? .playend : .ui, preservingTransition: transition)
+        mutationTail = Task { @MainActor in _ = try? await work.value }
+        let result = try await work.value
+        if result.shouldPrefetchTail {
+            await services.recommendations.prefetchTail()
         }
-        try await syncTracks(for: value)
-        queueState = value
-        bindPendingPlaybackToCurrent()
-        isChangingQueue = false
-        try await onCommitted?(value)
-        queueNotice = nil
-        if !preservingRecommendations {
-            await services.recommendations.retire()
-            similarMode = nil
-            queueRecommendations = nil
-            fmPlayback = nil
+        if result.shouldPrefetchTail || result.consumedRecommendations {
+            do { try await refreshRecommendations() }
+            catch {
+                if MusicServiceError.sanitized(error) != .cancelled {
+                    lastError = MusicServiceError.sanitized(error).localizedDescription
+                }
+            }
         }
-        if startPlayback, permission.isActive, !replaysEnded { playback?.beginPrepareCurrent(automatic: automatic) }
-        lastError = nil
+        return result.outcome
     }
 
     public func play(_ song: MusicSong) async throws { try await play([song], index: 0) }
@@ -354,29 +481,29 @@ public final class MusicQueueController: ObservableObject {
 
     public func advance(_ direction: MusicDirection, automatic: Bool = false,
                         onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil) async throws {
-        if direction == .next, isAtRecommendationTail(queueState) {
-            let expectedRevision = queueState.revision
-            let expectedCurrentID = queueState.currentID
-            let outcome = try await services.recommendations.consumeBufferedCandidates(expectedRevision: expectedRevision)
-            if !outcome.consumed { await services.recommendations.prefetchTail() }
-            try await refreshRecommendations()
-            guard queueState.revision == outcome.revision,
-                  queueState.currentID == expectedCurrentID else { throw MusicServiceError.staleRevision }
-        }
-        let selectionRevision = queueState.revision
-        let selectionCurrentID = queueState.currentID
-        let selected = Self.nextEntry(in: queueState, mode: preferences.mode, direction: direction, automatic: automatic, random: { $0.randomElement()?.id })
-        guard let selected else { throw MusicServiceError.notFound }
-        try await change(startPlayback: true, preservingRecommendations: true, automatic: automatic,
-                         onCommitted: { value in
-            if automatic, self.playback?.phase == .ended {
-                self.playback?.clearEndedAttemptForQueueAdvance()
+        let result = try await performChange(startPlayback: true, preservingRecommendations: true, automatic: automatic,
+                                             onCommitted: { value in
+            if let id = value.currentID, let entry = value.entries.first(where: { $0.id == id }) {
+                onSelection?(entry)
             }
-            if let entry = value.entries.first(where: { $0.id == selected }) { onSelection?(entry) }
-        }) { revision, _ in
-            var value = try await self.services.queue.state()
-            guard revision == selectionRevision, value.revision == selectionRevision,
-                  value.currentID == selectionCurrentID else { throw MusicServiceError.staleRevision }
+        }) { _, permission in
+            var latest = try await self.services.queue.state()
+            try permission.check()
+            var shouldPrefetchTail = false
+            var consumedRecommendations = false
+            if direction == .next, self.isAtRecommendationTail(latest) {
+                let outcome = try await self.services.recommendations.consumeBufferedCandidates(expectedRevision: latest.revision)
+                consumedRecommendations = outcome.consumed
+                shouldPrefetchTail = !outcome.consumed
+                try permission.check()
+                latest = try await self.services.queue.state()
+                try permission.check()
+            }
+            guard let selected = Self.nextEntry(in: latest, mode: self.preferences.mode, direction: direction,
+                                                automatic: automatic, random: { $0.randomElement()?.id }) else {
+                throw MusicServiceError.notFound
+            }
+            var value = latest
             let previous = value.currentID
             if direction == .previous, self.preferences.mode == .shuffle {
                 while let last = value.history.popLast() {
@@ -385,8 +512,50 @@ public final class MusicQueueController: ObservableObject {
             } else if let old = previous, old != selected { value.history.append(old) }
             value.currentID = selected
             value.priority.removeAll { $0 == selected }
-            let state = try await self.services.queue.updateState(value, expectedRevision: revision)
-            return state
+            let state = try await self.services.queue.updateState(value, expectedRevision: latest.revision)
+            return QueueMutationResult(state, shouldPrefetchTail: shouldPrefetchTail,
+                                       consumedRecommendations: consumedRecommendations)
+        }
+        if result.shouldPrefetchTail {
+            await services.recommendations.prefetchTail()
+        }
+        if result.shouldPrefetchTail || result.consumedRecommendations {
+            do { try await refreshRecommendations() }
+            catch {
+                if MusicServiceError.sanitized(error) != .cancelled {
+                    lastError = MusicServiceError.sanitized(error).localizedDescription
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    public func advanceAutomatic(fromOccurrenceID expectedOccurrenceID: String,
+                                 onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil) async throws -> AutomaticAdvanceOutcome {
+        try await changeAutomatic(expectedOccurrenceID: expectedOccurrenceID,
+                                  preservingRecommendations: true,
+                                  allowReplayEnded: true,
+                                  onSelection: onSelection) { before, access in
+            var latest = before
+            var shouldPrefetchTail = false
+            var consumedRecommendations = false
+            if self.isAtRecommendationTail(latest) {
+                let outcome = try await self.services.recommendations.consumeBufferedCandidates(expectedRevision: latest.revision)
+                consumedRecommendations = outcome.consumed
+                shouldPrefetchTail = !outcome.consumed
+                latest = try await self.services.queue.state()
+                guard !self.closed, self.accounts?.snapshots == access, self.command == nil,
+                      latest.currentID == expectedOccurrenceID else {
+                    return .skipped
+                }
+            }
+            guard let selected = Self.nextEntry(in: latest, mode: self.preferences.mode, direction: .next,
+                                                automatic: true, random: { $0.randomElement()?.id }) else {
+                return .noNext
+            }
+            return .select(latest: latest, targetID: selected,
+                           shouldPrefetchTail: shouldPrefetchTail,
+                           consumedRecommendations: consumedRecommendations)
         }
     }
 
@@ -394,41 +563,42 @@ public final class MusicQueueController: ObservableObject {
     /// `permissionDenied`). Priority entries are consumed first, recommendation
     /// continuation pulls fresh tracks when the queue has no eligible entry left,
     /// and `.single` repeat always steps forward instead of replaying the restricted
-    /// item. Returns `nil` once no eligible entry remains (circuit breaker).
+    /// item. Returns `.noNext` once no eligible entry remains (circuit breaker).
     @discardableResult
     public func advanceSkippingRestricted(excluding restrictedIDs: Set<String>,
-                                          onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil) async throws -> MusicQueueEntry? {
-        guard !closed else { throw MusicServiceError.closed }
-        for _ in 0..<6 {
-            try Task.checkCancellation()
-            let revision = queueState.revision
-            let currentID = queueState.currentID
-            if let selected = Self.nextEntry(in: queueState, mode: preferences.mode, direction: .next,
-                                             automatic: false, restricted: restrictedIDs,
-                                             random: { $0.randomElement()?.id }) {
-                try await change(startPlayback: true, preservingRecommendations: true, automatic: true, onCommitted: { value in
-                    if self.playback?.phase == .ended { self.playback?.clearEndedAttemptForQueueAdvance() }
-                    if let entry = value.entries.first(where: { $0.id == selected }) { onSelection?(entry) }
-                }) { expectedRevision, _ in
-                    var value = try await self.services.queue.state()
-                    guard expectedRevision == revision, value.revision == revision,
-                          value.currentID == currentID else { throw MusicServiceError.staleRevision }
-                    if let old = value.currentID, old != selected { value.history.append(old) }
-                    value.currentID = selected
-                    value.priority.removeAll { $0 == selected }
-                    return try await self.services.queue.updateState(value, expectedRevision: expectedRevision)
+                                          expectedOccurrenceID: String,
+                                          onSelection: (@MainActor (MusicQueueEntry) -> Void)? = nil) async throws -> AutomaticAdvanceOutcome {
+        try await changeAutomatic(expectedOccurrenceID: expectedOccurrenceID,
+                                  preservingRecommendations: true,
+                                  allowReplayEnded: false,
+                                  onSelection: onSelection) { before, access in
+            var current = before
+            var consumedAny = false
+            for _ in 0..<6 {
+                try Task.checkCancellation()
+                if let selected = Self.nextEntry(in: current, mode: self.preferences.mode, direction: .next,
+                                                 automatic: false, restricted: restrictedIDs,
+                                                 random: { $0.randomElement()?.id }) {
+                    return .select(latest: current, targetID: selected,
+                                   shouldPrefetchTail: false,
+                                   consumedRecommendations: consumedAny)
                 }
-                return queueState.entries.first { $0.id == selected }
+                guard self.isRecommendationActive, self.canExtendRecommendationTail else {
+                    return .noNext
+                }
+                let outcome = try await self.services.recommendations.consumeBufferedCandidates(expectedRevision: current.revision)
+                if outcome.consumed { consumedAny = true }
+                current = try await self.services.queue.state()
+                guard !self.closed, self.accounts?.snapshots == access, self.command == nil,
+                      current.currentID == expectedOccurrenceID else {
+                    return .skipped
+                }
+                guard outcome.consumed else {
+                    return .noNext
+                }
             }
-            guard isRecommendationActive, canExtendRecommendationTail else { return nil }
-            let expectedCurrentID = queueState.currentID
-            let outcome = try await services.recommendations.consumeBufferedCandidates(expectedRevision: revision)
-            try await refreshRecommendations()
-            guard queueState.revision == outcome.revision,
-                  queueState.currentID == expectedCurrentID else { throw MusicServiceError.staleRevision }
-            guard outcome.consumed else { return nil }
+            return .noNext
         }
-        return nil
     }
 
     private static func nextEntry(in state: MusicQueueState, mode: MusicPlaybackMode, direction: MusicDirection, automatic: Bool,

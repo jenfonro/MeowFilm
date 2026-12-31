@@ -1,5 +1,6 @@
 import Foundation
 import MeowContracts
+import MeowDebug
 import MeowJSON
 import MeowRuntime
 
@@ -22,7 +23,7 @@ public actor NovelRuntime {
     func ownerID(forCallId callId: String) -> UUID? { callOwners[callId] }
     public func hasActiveCalls() -> Bool { !activeCalls.isEmpty }
     public func events(sessionID: UUID) async throws -> RuntimeHTTPEvents {
-        try await connection().events(moduleID: "source", sessionID: sessionID)
+        try await connection().events(moduleID: "source", sessionID: sessionID, after: -1)
     }
     public func setActivityHandler(_ handler: (@Sendable (Bool) -> Void)?) {
         activityHandler = handler; handler?(!activeCalls.isEmpty)
@@ -40,8 +41,9 @@ public actor NovelRuntime {
         if !releasing { try Task.checkCancellation() }
         let id = UUID(), connection = connection
         let task = Task {
-            let read = operation == "library.invoke" && ["search", "exploreKinds", "explore", "bookInfo", "toc", "content"].contains(parameters["action"].string ?? "")
-            let value = try await runtimeRead(idempotent: read) {
+            let idempotent = operation == "rules.process" || operation == "library.releaseImage" ||
+                (operation == "library.invoke" && ["search", "exploreKinds", "explore", "bookInfo", "toc", "content"].contains(parameters["action"].string ?? ""))
+            let value = try await runtimeRead(idempotent: idempotent) {
                 try await connection().call(module: .source, operation: operation, parameters: parameters,
                                             timeout: timeout, channel: channel)
             }
@@ -205,25 +207,59 @@ public struct NovelSourceClient: Sendable {
         if let chapter { fields["chapter"] = chapter.wire; fields["chapterUrl"] = .string(chapter.chapterUrl) }
         return .object(fields)
     }
+    private static func isReleaseTransportEnded(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let novelError = error as? NovelError, novelError == .closed { return true }
+        if let httpError = error as? RuntimeHTTPError {
+            switch httpError {
+            case .closed, .cancelled, .connectionFailed:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
     public func readImage(source: NovelSource, book: NovelBook, url: String, kind: String) async throws -> Data {
         let receipt = try await runtime.call("library.image", .object(["installationId": .string(source.id),
             "revision": .number(Double(source.revision)), "url": .string(url), "bookUrl": .string(book.bookUrl), "kind": .string(kind)]),
             channel: .image)
         guard let reference = receipt["reference"].string else { throw NovelError.invalidResponse }
-        var release: Task<RuntimeValue, Error>?
         let result: Result<Data, Error>
-        do {
-            defer { release = Task {
-                try await runtime.call("library.releaseImage", .object(["reference": .string(reference)]), channel: .image)
-            } }
-            do { result = .success(try await runtime.image(reference)) }
-            catch { result = .failure(error) }
+        do { result = .success(try await runtime.image(reference)) }
+        catch { result = .failure(error) }
+        let releaseTask = Task {
+            try await runtime.call("library.releaseImage", .object(["reference": .string(reference)]), channel: .image)
         }
-        do {
-            let receipt = try await release!.value
-            guard receipt["released"] == .bool(true) else { throw NovelError.invalidResponse }
-        } catch { throw NovelError.imageReleaseFailed }
-        return try result.get()
+        let releaseResult = await releaseTask.result
+        switch result {
+        case .failure(let readError):
+            switch releaseResult {
+            case .success(let value) where value["released"] == .bool(true):
+                break
+            case .success:
+                DebugRuntime.logError(.novel, sub: "image", event: "release.after_read_error",
+                                      error: NovelError.invalidResponse, level: .warn)
+            case .failure(let releaseError):
+                DebugRuntime.logError(.novel, sub: "image", event: "release.after_read_error",
+                                      error: releaseError, level: .warn)
+            }
+            throw readError
+        case .success(let data):
+            switch releaseResult {
+            case .success(let value) where value["released"] == .bool(true):
+                return data
+            case .success:
+                throw NovelError.imageReleaseFailed
+            case .failure(let releaseError):
+                if Self.isReleaseTransportEnded(releaseError) {
+                    DebugRuntime.logError(.novel, sub: "image", event: "release.transport_ended",
+                                          error: releaseError, level: .warn)
+                    return data
+                }
+                throw NovelError.imageReleaseFailed
+            }
+        }
     }
     public func exportCookies() async throws -> RuntimeValue {
         let value = try await runtime.call("library.exportCookies", .object([:]))

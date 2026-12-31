@@ -86,6 +86,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       hasMore: !session.loading && !session.stopped && !session.invalidated &&
         session.firstRoundSettled && canLoadMore(session),
       noSources: session.cursors.length === 0,
+      sourcesPending: Boolean(session.sourcesPending),
+      sourcesFingerprint: session.sourcesFingerprint,
       invalidated: session.invalidated,
       cards: clone(session.cleanCards),
       rawCards: clone(session.cleanRawCards),
@@ -416,20 +418,29 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     requireValue(!closed, 'CLOSED');
     requireValue(object(input) && text(input.query));
     const queryKey = normalizeWorkKey(input.query);
-    let pending = opening.get(queryKey);
-    if (!pending) {
-      pending = track(prepare(input, queryKey, () => opening.get(queryKey) === pending).finally(() => {
-        if (opening.get(queryKey) === pending) opening.delete(queryKey);
-      }));
-      opening.set(queryKey, pending);
+    let session;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let pending = opening.get(queryKey);
+      if (!pending) {
+        pending = track(prepare(input, queryKey, () => opening.get(queryKey) === pending).finally(() => {
+          if (opening.get(queryKey) === pending) opening.delete(queryKey);
+        }));
+        opening.set(queryKey, pending);
+      }
+      try {
+        session = await pending;
+        requireValue(!closed, 'CLOSED');
+        if (signal?.aborted) {
+          queueMicrotask(() => recycle(session));
+          requireValue(false, 'CANCELLED');
+        }
+        requireValue(!session.invalidated && !session.released, 'STALE_SESSION');
+        break;
+      } catch (error) {
+        if (attempt === 0 && error?.code === 'STALE_SESSION' && !closed && !signal?.aborted) continue;
+        throw error;
+      }
     }
-    const session = await pending;
-    requireValue(!closed, 'CLOSED');
-    if (signal?.aborted) {
-      queueMicrotask(() => recycle(session));
-      requireValue(false, 'CANCELLED');
-    }
-    requireValue(!session.invalidated && !session.released, 'STALE_SESSION');
     const attachmentId = randomUUID();
     session.attachments.set(attachmentId, true);
     if (session.stopped) resume(session);
@@ -437,8 +448,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   }
 
   async function prepare(input, queryKey, current) {
-    const [allSources, ruleSnapshot, tmdbFingerprint] = await Promise.all([
-      sourceRegistry.liveSources(), rules.snapshot(), data.tmdbRevision(),
+    const [{ sources: allSources, pending: sourcesPending }, ruleSnapshot, tmdbFingerprint] = await Promise.all([
+      sourceRegistry.liveSourcesState(), rules.snapshot(), data.tmdbRevision(),
     ]);
     requireValue(!closed, 'CLOSED');
     const sources = allSources.filter(source => source.enabled !== false && source.searchable !== false);
@@ -446,9 +457,16 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     const cacheKey = identity(queryKey, sourcesFingerprint, ruleSnapshot.revision, tmdbFingerprint);
     requireValue(current(), 'STALE_SESSION');
     const existing = byKey.get(cacheKey);
-    if (existing) return existing;
+    if (existing) {
+      if (existing.sourcesPending !== Boolean(sourcesPending)) {
+        existing.sourcesPending = Boolean(sourcesPending);
+        publish(existing);
+      }
+      return existing;
+    }
     const session = {
       id: randomUUID(), attachments: new Map(), cacheKey, sourcesFingerprint, tmdbFingerprint,
+      sourcesPending: Boolean(sourcesPending),
       query: input.query.trim(),
       queryKey,
       ruleSnapshot,
@@ -672,8 +690,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   async function videoSourcesChanged() {
     opening.clear();
     if (!sessions.size) return;
-    const sources = (await sourceRegistry.liveSources())
-      .filter(source => source.enabled !== false && source.searchable !== false);
+    const { sources: allSources, pending } = await sourceRegistry.liveSourcesState();
+    const sources = allSources.filter(source => source.enabled !== false && source.searchable !== false);
     const coverSite = sources.find(source => source.aggregateImages)?.key ?? '';
     // liveSources can be a partial set while workers and account sync start.
     // Match the full fingerprint on open; TTL and LRU retire unused sets.
@@ -688,7 +706,12 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         continue;
       }
       for (let index = 0; index < cursors.length; index++) cursors[index].source = sources[index];
-      if (session.coverSite === coverSite) continue;
+      const pendingChanged = Boolean(session.sourcesPending) !== Boolean(pending);
+      if (pendingChanged) session.sourcesPending = Boolean(pending);
+      if (session.coverSite === coverSite) {
+        if (pendingChanged) publish(session);
+        continue;
+      }
       session.coverSite = coverSite;
       session.lockedPosters = Object.create(null);
       if (session.loading && session.activeRun) {
@@ -699,6 +722,8 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         work.push(project(session, null, true).catch(error => {
           if (error?.code !== 'CANCELLED') throw error;
         }));
+      } else if (pendingChanged) {
+        publish(session);
       }
     }
     await settle(work);

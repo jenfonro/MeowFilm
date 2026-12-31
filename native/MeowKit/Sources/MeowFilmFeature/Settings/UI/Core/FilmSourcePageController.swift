@@ -10,6 +10,12 @@ func filmSourceState(_ raw: String) -> String {
     case "disabled": return "已停用"
     case "failed", "error": return "失败"
     case "success", "ok": return "成功"
+    case "valid": return "通过"
+    case "search_error": return "搜索异常"
+    case "category_error": return "分类异常"
+    case "invalid": return "失效"
+    case "skipped": return "跳过"
+    case "loading": return "加载中…"
     case "pending": return "等待中"
     case "updated": return "已更新"
     case "unchanged", "current": return "已是最新"
@@ -17,19 +23,24 @@ func filmSourceState(_ raw: String) -> String {
     case "updating": return "更新中"
     case "idle", "none", "never": return "未更新"
     case "stopping": return "停止中"
-    default: return raw
+    default: return "未知状态"
     }
 }
 
 func filmSourceStatusBadge(_ raw: String) -> (status: SettingsStatusBadge.Status, text: String) {
     switch raw {
-    case "ready", "success", "ok": return (.success, filmSourceState(raw))
-    case "starting", "pending", "checking", "updating", "stopping": return (.info, filmSourceState(raw))
+    case "ready", "success", "ok", "valid": return (.success, filmSourceState(raw))
+    case "starting", "pending", "checking", "updating", "stopping", "loading": return (.info, filmSourceState(raw))
     case "updated", "unchanged", "current": return (.success, filmSourceState(raw))
-    case "failed", "error": return (.danger, filmSourceState(raw))
+    case "failed", "error", "search_error", "category_error", "invalid": return (.danger, filmSourceState(raw))
     case "disabled": return (.warning, filmSourceState(raw))
+    case "skipped": return (.neutral, filmSourceState(raw))
     default: return (.neutral, filmSourceState(raw))
     }
+}
+
+func filmSourceOperationTitle(_ op: String) -> String {
+    FilmSourceProbeStep.localizedOperationTitle(op)
 }
 
 func filmSourceDate(_ milliseconds: Int64?) -> String {

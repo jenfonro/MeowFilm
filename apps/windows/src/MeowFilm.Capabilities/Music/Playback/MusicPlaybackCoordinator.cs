@@ -53,6 +53,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
     private CancellationTokenSource browseCancellation = new();
     private Task? qualitySwitch;
     private string? cachedFileName;
+    private PlaybackCache.MusicAudioFileCache.PreparedFile? cachedPrepared;
     private PlaybackCache.MusicAudioFileCache.PreparedFile? observedPrepared;
     private int cacheProgressQueued;
     private bool visible;
@@ -71,7 +72,9 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         internal string? EntryId { get; set; }
     }
     private bool IsCurrentPlayAttempt(PlayAttemptToken token) => ReferenceEquals(activePlay, token) && !token.Cancellation.IsCancellationRequested && !closed;
-    private double CurrentCacheFraction => !OwnsCurrent || current is null ? 0 : !current.IsOnline || cachedFileName is not null ? 1.0 : source?.PreparedFile?.BufferedFraction ?? 0;
+    private double CurrentCacheFraction => !OwnsCurrent || current is null ? 0 : !current.IsOnline || cachedFileName is not null ? 1.0 : (observedPrepared ?? source?.PreparedFile)?.BufferedFraction ?? 0;
+
+    private void ReleaseCachedPrepared() => Interlocked.Exchange(ref cachedPrepared, null)?.Dispose();
 
     private void ObservePreparedFile(PlaybackCache.MusicAudioFileCache.PreparedFile? next)
     {
@@ -102,6 +105,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         songs.SongMetadataChanged += MetadataChanged;
         audio.StateChanged += AudioChanged; audio.Started += AudioStarted; audio.Ended += AudioEnded; audio.Failed += AudioFailed;
         queue.QueueChanged += QueueArtworkChanged;
+        queue.QueueChanged += OnQueueChanged;
         sampling = Task.Run(SampleAsync);
     }
     public MusicPlaybackClock Clock { get; } = new();
@@ -351,7 +355,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
             token.ThrowIfCancellationRequested();
             RetireCurrentSource();
         }
-        else { ObservePreparedFile(null); source?.ReleasePrepared(); media = null; cachedFileName = null; }
+        else { ObservePreparedFile(null); ReleaseCachedPrepared(); source?.ReleasePrepared(); media = null; cachedFileName = null; }
         if (state?.CurrentId != next.CurrentId || !IsCurrentPlayAttempt(attempt)) return true;
         await ApplyQueueAsync(next);
         if (state?.CurrentId != next.CurrentId || !IsCurrentPlayAttempt(attempt)) return true;
@@ -369,12 +373,17 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
                     validateDuration: duration => ValidateDuration(selected.Record, duration));
             return false;
         }
-        var cachedAudio = await files.TryOpenBestForSongAsync(selected.Id,
+        var policy = await preferences.GetQualityPolicyAsync(token);
+        var cachedAudio = await files.TryOpenBestForSongAsync(selected.Id, policy.Settings,
             info => IsCachedMediaAuthorizedAsync(selected.Id, info, token), token);
         if (cachedAudio is not null)
         {
             if (!ReferenceEquals(current, selected) || !IsCurrentPlayAttempt(attempt))
-            { await cachedAudio.Lease.DisposeAsync(); return true; }
+            {
+                await cachedAudio.Lease.DisposeAsync();
+                cachedAudio.Prepared?.Dispose();
+                return true;
+            }
             string provider = cachedAudio.Info.Kind == "official" ? "official" : cachedAudio.Info.InstallationId!;
             string providerName = cachedAudio.Info.ProviderName ?? (provider == "official" ? MusicSourceRow.OfficialName(cachedAudio.Info.Platform!) : MusicPlatformInfo.DisplayName(cachedAudio.Info.Platform!));
             MusicAudioCandidate candidate = null!;
@@ -382,25 +391,63 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
                 cachedAudio.Info.ActualQuality is { Length: > 0 } actual ? actual : cachedAudio.Info.Quality!,
                 () => Task.FromResult(new ResolvedMusic(null, new Dictionary<string, string>(), candidate, cachedAudio.Scope,
                     cachedAudio.Signature, cachedAudio.Info, FileScope: cachedAudio.Scope, FileSignature: cachedAudio.Signature)), Cached: true);
-            media = new ResolvedMusic(null, new Dictionary<string, string>(), candidate, cachedAudio.Scope,
+            var cachedResolved = new ResolvedMusic(null, new Dictionary<string, string>(), candidate, cachedAudio.Scope,
                 cachedAudio.Signature, cachedAudio.Info, FileScope: cachedAudio.Scope, FileSignature: cachedAudio.Signature);
+            long? cachedLength = cachedAudio.Lease.Length is > 0 ? cachedAudio.Lease.Length : null;
+            media = cachedResolved;
             cachedFileName = cachedAudio.FileName;
-            ObservePreparedFile(null);
+            ReleaseCachedPrepared();
+            cachedPrepared = cachedAudio.Prepared;
+            ObservePreparedFile(cachedAudio.Prepared);
             Publish();
+            void ReleaseAttemptPrepared()
+            {
+                if (cachedAudio.Prepared is { } prepared &&
+                    ReferenceEquals(Interlocked.CompareExchange(ref cachedPrepared, null, prepared), prepared))
+                {
+                    if (ReferenceEquals(observedPrepared, prepared)) ObservePreparedFile(null);
+                    prepared.Dispose();
+                }
+            }
+            bool opened = false;
             try
             {
                 await audio.OpenReadAsync(selected.EntryId!, cachedAudio.Lease, selected.Title, token,
                     () => !desiredPlaying, duration => ValidateDuration(selected.Record, duration));
-                return false;
+                opened = true;
             }
             catch (Exception error) when (IsInvalidFile(MusicErrors.ErrorCode(error)))
             {
                 await cachedAudio.Lease.DisposeAsync();
+                ReleaseAttemptPrepared();
                 if (cachedAudio.FileName is { } fileName)
                     await files.EraseFailedAsync(cachedAudio.Scope, selected.Id, cachedAudio.Signature, fileName);
                 if (!ReferenceEquals(current, selected) || IsPlayQueueReplaced(attempt, next)) return true;
                 media = null;
                 cachedFileName = null;
+            }
+            catch
+            {
+                await cachedAudio.Lease.DisposeAsync();
+                ReleaseAttemptPrepared();
+                if (ReferenceEquals(media, cachedResolved))
+                {
+                    media = null;
+                    cachedFileName = null;
+                }
+                throw;
+            }
+            if (opened)
+            {
+                if (!ReferenceEquals(current, selected) || !IsCurrentPlayAttempt(attempt) || !ReferenceEquals(media, cachedResolved))
+                {
+                    ReleaseAttemptPrepared();
+                    return true;
+                }
+                media = ApplyMeasuredQuality(cachedResolved, cachedLength, source);
+                BackfillDuration(selected.Record);
+                Publish();
+                return false;
             }
         }
         var session = await EnsureSourceSessionAsync(selected, token: token);
@@ -436,22 +483,37 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         MusicErrors.ErrorCode(error) is "TRIAL_ONLY" or "PLAYBACK_RESTRICTED";
     private async Task<MusicQueueStateRecord?> SelectAfterRestrictedAsync(MusicQueueStateRecord current, HashSet<string> failed, PlayAttemptToken attempt)
     {
+        if (string.IsNullOrEmpty(current.CurrentId)) return null;
         var token = attempt.Token;
-        string? target = null;
-        if (current.Priority.Length > 0 && !failed.Contains(current.Priority[0])) target = current.Priority[0];
-        if (target is null && IsRecommendationContinueActive?.Invoke(current.Source?.Id) == true)
-            target = await NextRecommendationEntryAsync(current, failed, token);
+        string expectedCurrentId = current.CurrentId;
+        string? recommendedTarget = null;
+        bool hasPriorityCandidate = current.Priority.Length > 0 && !failed.Contains(current.Priority[0]);
+        if (!hasPriorityCandidate && IsRecommendationContinueActive?.Invoke(current.Source?.Id) == true)
+            recommendedTarget = await NextRecommendationEntryAsync(current, failed, token);
         if (!IsCurrentPlayAttempt(attempt)) return null;
-        if (target is null && IsRecommendationContinueActive?.Invoke(current.Source?.Id) != true)
-            target = NextStaticEntry(current, failed);
-        if (target is null || !IsCurrentPlayAttempt(attempt)) return null;
-        var latest = await queue.ReadQueueAsync(token);
-        if (!IsCurrentPlayAttempt(attempt) || latest.CurrentId != current.CurrentId || latest.Revision < current.Revision ||
-            latest.Source?.Id != current.Source?.Id || !latest.Entries.Any(item => item.EntryId == target) ||
-            (latest.Revision != current.Revision && current.Entries.Any(item => item.EntryId == target))) return null;
-        token.ThrowIfCancellationRequested();
-        var selected = await SelectAtRevisionAsync(latest, target, token);
-        return IsCurrentPlayAttempt(attempt) && selected?.CurrentId == target ? selected : null;
+        int playbackMode = mode;
+        var selected = await queue.AdvanceQueueAsync(expectedCurrentId, latest =>
+        {
+            if (latest.Entries.Length == 0 || latest.Source?.Id != current.Source?.Id) return null;
+            if (latest.Priority.Length > 0 && !failed.Contains(latest.Priority[0]) &&
+                latest.Entries.Any(item => item.EntryId == latest.Priority[0]))
+                return latest.Priority[0];
+            if (recommendedTarget is not null && !failed.Contains(recommendedTarget) &&
+                latest.Entries.Any(item => item.EntryId == recommendedTarget))
+                return recommendedTarget;
+            if (IsRecommendationContinueActive?.Invoke(latest.Source?.Id) == true)
+            {
+                int index = Array.FindIndex(latest.Entries, item => item.EntryId == latest.CurrentId);
+                for (int i = Math.Max(0, index + 1); i < latest.Entries.Length; i++)
+                {
+                    var candidate = latest.Entries[i].EntryId;
+                    if (!failed.Contains(candidate)) return candidate;
+                }
+                return null;
+            }
+            return NextStaticEntry(latest, failed, playbackMode);
+        }, token);
+        return IsCurrentPlayAttempt(attempt) ? selected : null;
     }
     private async Task<string?> NextRecommendationEntryAsync(MusicQueueStateRecord current, HashSet<string> failed, CancellationToken token)
     {
@@ -473,11 +535,11 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         token.ThrowIfCancellationRequested();
         return added is not null && !failed.Contains(added) ? added : null;
     }
-    private string? NextStaticEntry(MusicQueueStateRecord current, HashSet<string> failed)
+    private static string? NextStaticEntry(MusicQueueStateRecord current, HashSet<string> failed, int playbackMode)
     {
         var entries = current.Entries;
         if (entries.Length == 0) return null;
-        if (mode == 2)
+        if (playbackMode == 2)
         {
             var candidates = entries.Where(item => !failed.Contains(item.EntryId)).ToArray();
             return candidates.Length == 0 ? null : candidates[Random.Shared.Next(candidates.Length)].EntryId;
@@ -510,14 +572,22 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         if (state?.CurrentId != next.CurrentId) return;
         if (record is not null && current?.EntryId == entry!.EntryId && current.Record.ContentEquals(record)) { Publish(); return; }
         if (source is not null || sourceCreation is not null) RetireCurrentSource();
-        media = null; cachedFileName = null; ObservePreparedFile(null);
+        media = null; cachedFileName = null; ObservePreparedFile(null); ReleaseCachedPrepared();
         current = record is null ? null : SongRow.FromRecord(record, entry!.EntryId);
         var selectedCurrent = current;
         var pointer = record is null ? null : await resolver.ReadLatestConfirmedPointerAsync(record.SongId);
-        if (!ReferenceEquals(current, selectedCurrent) || state?.CurrentId != next.CurrentId) return;
+        if (closed || !ReferenceEquals(current, selectedCurrent) || state?.CurrentId != next.CurrentId) return;
         string? pointerQuality = pointer?.QualityVerified == true ? pointer.ActualQuality : null;
+        if (string.IsNullOrEmpty(pointerQuality) && selectedCurrent is { IsOnline: true } && record is not null)
+        {
+            var policy = await preferences.GetQualityPolicyAsync(lifetime.Token);
+            if (closed || !ReferenceEquals(current, selectedCurrent) || state?.CurrentId != next.CurrentId) return;
+            pointerQuality = await files.ReadLatestVerifiedQualityAsync(record.SongId, policy.Settings,
+                info => IsCachedMediaAuthorizedAsync(record.SongId, info, lifetime.Token), lifetime.Token);
+            if (closed || !ReferenceEquals(current, selectedCurrent) || state?.CurrentId != next.CurrentId) return;
+        }
         restoredQualityLabel = string.IsNullOrEmpty(pointerQuality) ? null : LocalizedQualityLabel(pointerQuality);
-        if (activePlay is null && selectedCurrent is { IsOnline: true } && (pointer?.QualityVerified != true || string.IsNullOrEmpty(pointer?.ActualQuality)))
+        if (activePlay is null && selectedCurrent is { IsOnline: true } && string.IsNullOrEmpty(pointerQuality))
             Track(MatchCurrentWithoutPlayingAsync(selectedCurrent));
         chorusStart = null; favorite = false;
         CurrentChanged?.Invoke(); Publish();
@@ -563,16 +633,17 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
             Publish();
         }
     }
-    private ResolvedMusic ApplyMeasuredQuality(ResolvedMusic resolved, long? cachedLength, MusicSourceSession session)
+    private ResolvedMusic ApplyMeasuredQuality(ResolvedMusic resolved, long? cachedLength, MusicSourceSession? session)
     {
+        var activePrepared = observedPrepared ?? session?.PreparedFile;
         long? totalBytes = resolved.Receipt.Size is > 0 ? resolved.Receipt.Size
-            : session.PreparedFile?.TotalLength is > 0 ? session.PreparedFile.TotalLength
+            : activePrepared?.TotalLength is > 0 ? activePrepared.TotalLength
             : cachedLength is > 0 ? cachedLength : null;
         double duration = audio.DurationSeconds > 0 ? audio.DurationSeconds : resolved.Receipt.Duration ?? 0;
         var measuredReceipt = MusicAudioQualityClassifier.ApplyMeasured(
             resolved.Receipt, audio.CurrentStreamInfo, totalBytes, duration, "decoded_stream");
         var measured = resolved with { Receipt = measuredReceipt };
-        session.Resolved.TryUpdate(measured.Candidate.Key, measured, resolved);
+        session?.Resolved.TryUpdate(measured.Candidate.Key, measured, resolved);
         return measured;
     }
     private static void ValidateDuration(MusicSongRecord song, double decoded)
@@ -640,6 +711,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
             }
             media = resolved;
             cachedFileName = cached?.FileName;
+            ReleaseCachedPrepared();
             ObservePreparedFile(nextPrepared);
             session.AdoptPrepared(nextPrepared);
             if (replacement && oldSource is not null)
@@ -765,7 +837,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         preload.Retire();
         recovery.Dispose();
         if (retireUnsettled) RetireCurrentSource();
-        else { ObservePreparedFile(null); source?.ReleasePrepared(); }
+        else { ObservePreparedFile(null); ReleaseCachedPrepared(); source?.ReleasePrepared(); }
         await audio.StopAsync();
         Finished?.Invoke("ui");
         Publish();
@@ -788,14 +860,17 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         if (media is not { } active || current is not { } selected) return current is { IsOnline: false };
         var candidate = active.Candidate;
         if (await IsExcludedAsync(selected.Id, candidate, token)) return false;
+        if (source is not null && source.IsExcluded(candidate)) return false;
         if (candidate.Provider == MusicExclusionService.OfficialProvider)
         {
             try { active.Authority?.Invoke(); }
             catch (MusicOperationException error) when (error.Code == "AUTH_CHANGED") { return false; }
-            return (source is null || !source.IsExcluded(candidate)) &&
-                (await preferences.GetOfficialSourcesAsync(token)).Enabled.Contains(candidate.Platform);
+            if (!(await preferences.GetOfficialSourcesAsync(token)).Enabled.Contains(candidate.Platform)) return false;
+            return active.Authority is not null ||
+                await resolver.IsOfficialScopeAuthorizedAsync(candidate.Platform, active.EffectiveFileScope, token);
         }
-        return (source is null || !source.IsExcluded(candidate)) && await resolver.ScriptEnabledAsync(candidate.Provider, token);
+        if (cachedFileName is not null || candidate.Cached) return true;
+        return await resolver.ScriptEnabledAsync(candidate.Provider, token);
     }
     private async Task<bool> IsCachedMediaAuthorizedAsync(string songId, AudioFileInfoRecord info, CancellationToken token)
     {
@@ -805,8 +880,12 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         if (provider.Length == 0 || await IsExcludedAsync(songId,
             new(provider, info.ProviderName ?? "", platform, info.SourceKey, info.Quality ?? "", () => throw new InvalidOperationException()), token)) return false;
         if (provider == MusicExclusionService.OfficialProvider)
-            return (await preferences.GetOfficialSourcesAsync(token)).Enabled.Contains(platform);
-        return await resolver.ScriptEnabledAsync(provider, token);
+        {
+            if (info.Scope is not { Length: > 0 } scope) return false;
+            return (await preferences.GetOfficialSourcesAsync(token)).Enabled.Contains(platform) &&
+                await resolver.IsOfficialScopeAuthorizedAsync(platform, scope, token);
+        }
+        return true;
     }
     private async Task<bool> IsExcludedAsync(string songId, MusicAudioCandidate candidate, CancellationToken token) =>
         (await exclusions.ListSourceExclusionsAsync(songId, null, token)).Items.Any(item =>
@@ -855,51 +934,55 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
     public async Task StepAsync(bool next, string reason = "manual")
     {
         var activeAttempt = activePlay;
-        if (state is not { } prior) return;
-        bool Current() => !closed && ReferenceEquals(activePlay, activeAttempt) && prior.CurrentId == state?.CurrentId;
-        var snapshot = await queue.ReadQueueAsync();
-        if (!Current() || snapshot.Entries.Length == 0 || snapshot.CurrentId != prior.CurrentId ||
-            snapshot.Revision < prior.Revision || state?.Revision != prior.Revision) return;
-        int index = Array.FindIndex(snapshot.Entries, item => item.EntryId == snapshot.CurrentId);
+        if (state is not { CurrentId: { Length: > 0 } expectedCurrentId }) return;
+        bool Current() => !closed && ReferenceEquals(activePlay, activeAttempt) && state?.CurrentId == expectedCurrentId;
+        var snapshot = await queue.ReadQueueAsync(lifetime.Token);
+        if (!Current() || snapshot.Entries.Length == 0 || snapshot.CurrentId != expectedCurrentId)
+        {
+            if (reason == "ended" && Current()) { desiredPlaying = false; Publish(); }
+            return;
+        }
+        int index = Array.FindIndex(snapshot.Entries, item => item.EntryId == expectedCurrentId);
         bool continuingRecommendation = IsRecommendationContinueActive?.Invoke(snapshot.Source?.Id) == true;
         string? added = null;
         if (next && snapshot.Priority.Length == 0 && continuingRecommendation && index == snapshot.Entries.Length - 1 &&
-            snapshot.CurrentId is { } selected && TryConsumeTailRecommendation is { } consume)
+            TryConsumeTailRecommendation is { } consume)
         {
-            added = await consume(selected);
+            added = await consume(expectedCurrentId);
             if (!Current()) return;
         }
-        var latest = await queue.ReadQueueAsync();
-        if (!Current() || latest.CurrentId != snapshot.CurrentId || latest.Source?.Id != snapshot.Source?.Id ||
-            latest.Revision < snapshot.Revision || (added is null
-                ? !snapshot.Entries.SequenceEqual(latest.Entries) || !snapshot.Priority.SequenceEqual(latest.Priority)
-                : !latest.Entries.Any(item => item.EntryId == added))) return;
-        string target;
-        if (added is not null) target = added;
-        else if (next && snapshot.Priority.Length > 0) target = snapshot.Priority[0];
-        else if (!continuingRecommendation && mode == 3 && reason == "ended" && snapshot.CurrentId is { } same) target = same;
-        else
+        int playbackMode = mode;
+        var result = await queue.AdvanceQueueAsync(expectedCurrentId,
+            latest => ComputeStepTarget(latest, next, reason, added, playbackMode), lifetime.Token);
+        if (!Current()) return;
+        if (result is not null)
         {
-            int targetIndex = !continuingRecommendation && mode == 2 && snapshot.Entries.Length > 1
-                ? Random.Shared.Next(snapshot.Entries.Length - 1) : index < 0 ? 0 :
-                    (index + (next ? 1 : -1) + snapshot.Entries.Length) % snapshot.Entries.Length;
-            if (!continuingRecommendation && mode == 2 && snapshot.Entries.Length > 1 && index >= 0 && targetIndex >= index) targetIndex++;
-            target = snapshot.Entries[targetIndex].EntryId;
+            await PlayQueueAsync(result);
+            return;
         }
-        var result = await SelectAtRevisionAsync(latest, target, lifetime.Token);
-        if (Current() && result is not null) await PlayQueueAsync(result);
+        if (reason == "ended")
+        {
+            desiredPlaying = false;
+            Publish();
+        }
     }
-    private async Task<MusicQueueStateRecord?> SelectAtRevisionAsync(MusicQueueStateRecord snapshot, string target, CancellationToken token)
+    private string? ComputeStepTarget(MusicQueueStateRecord latest, bool next, string reason, string? added, int playbackMode)
     {
-        try
-        {
-            return await queue.SaveQueueAsync(snapshot with
-            {
-                CurrentId = target,
-                Priority = snapshot.Priority.Where(key => key != target).ToArray()
-            }, snapshot.Revision, token);
-        }
-        catch (MusicLibraryException error) when (error.Code == "REVISION_CONFLICT") { return null; }
+        if (latest.Entries.Length == 0) return null;
+        if (added is not null && latest.Entries.Any(item => item.EntryId == added))
+            return added;
+        if (next && latest.Priority.Length > 0 && latest.Entries.Any(item => item.EntryId == latest.Priority[0]))
+            return latest.Priority[0];
+        bool continuingRecommendation = IsRecommendationContinueActive?.Invoke(latest.Source?.Id) == true;
+        if (!continuingRecommendation && playbackMode == 3 && reason == "ended" && latest.CurrentId is { } same)
+            return same;
+        int index = Array.FindIndex(latest.Entries, item => item.EntryId == latest.CurrentId);
+        int targetIndex = !continuingRecommendation && playbackMode == 2 && latest.Entries.Length > 1
+            ? Random.Shared.Next(latest.Entries.Length - 1)
+            : index < 0 ? 0 : (index + (next ? 1 : -1) + latest.Entries.Length) % latest.Entries.Length;
+        if (!continuingRecommendation && playbackMode == 2 && latest.Entries.Length > 1 && index >= 0 && targetIndex >= index)
+            targetIndex++;
+        return latest.Entries[targetIndex].EntryId;
     }
     public Task StepFromPresentationAsync(bool next, string key) => key == PlaybackPresentationKey ? StepAsync(next) : Task.CompletedTask;
     public async Task ChangeModeAsync(int value) { if (RetireRecommendationContinue is { } retire) await retire(); mode = await queue.SetPlaybackModeAsync(value); Publish(); }
@@ -1239,6 +1322,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
                 media = null;
                 cachedFileName = null;
                 ObservePreparedFile(null);
+                ReleaseCachedPrepared();
                 active.ReleasePrepared();
                 Publish();
             }
@@ -1328,6 +1412,15 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
     private readonly Dictionary<string, Neighbor?> neighbors = [];
     public byte[]? SystemArtwork => OwnsCurrent && neighbors.GetValueOrDefault(CurrentSongId) is { } item &&
         item.Address == CurrentArtwork ? item.Encoding : null;
+    private void OnQueueChanged(MusicQueueStateRecord saved) => Track(dispatcher.EnqueueAsync(() =>
+    {
+        if (closed) return;
+        if (saved.CurrentId == current?.EntryId && (state is null || saved.Revision > state.Revision))
+        {
+            state = saved;
+            Publish();
+        }
+    }));
     private void QueueArtworkChanged(MusicQueueStateRecord value) => Track(dispatcher.EnqueueAsync(async () =>
     {
         if (closed) return;
@@ -1423,13 +1516,13 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         if (!OwnsCurrent || current?.EntryId is not { } entry || recordedEntry == entry) return;
         recordedEntry = entry;
         if (current is { } startedSong && audio.DurationSeconds > 0) BackfillDuration(startedSong.Record);
-        source?.PreparedFile?.ConfirmPlayed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        (observedPrepared ?? source?.PreparedFile)?.ConfirmPlayed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         Started?.Invoke(entry, PositionSeconds, DurationSeconds, audio.Rate, mode);
         var accepted = media;
         await history.RecordPlayedHistoryAsync(entry, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         if (accepted is not null && media is { } playing && ReferenceEquals(playing.Candidate, accepted.Candidate) && current is { } selected && selected.EntryId == entry)
         {
-            if (source?.PreparedFile is null)
+            if ((observedPrepared ?? source?.PreparedFile) is null)
                 Track(files.TouchAsync(playing.EffectiveFileScope, selected.Id, playing.EffectiveFileSignature, CancellationToken.None));
             await resolver.ConfirmAsync(playing, selected.Record);
         }
@@ -1440,9 +1533,15 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         if (!OwnsCurrent || audio.HasMedia) return;
         var session = source;
         if (current is not { } selected || media is not { } failed)
-        { desiredPlaying = false; Publish(); Report(new MusicOperationException(audio.LastErrorCode ?? "PLAYBACK_UNAVAILABLE")); return; }
+        {
+            ObservePreparedFile(null);
+            ReleaseCachedPrepared();
+            desiredPlaying = false; Publish(); Report(new MusicOperationException(audio.LastErrorCode ?? "PLAYBACK_UNAVAILABLE")); return;
+        }
         try
         {
+            ObservePreparedFile(null);
+            ReleaseCachedPrepared();
             if (cachedFileName is { } fileName && IsInvalidFile(audio.LastErrorCode))
             {
                 await files.EraseFailedAsync(failed.EffectiveFileScope, selected.Id, failed.EffectiveFileSignature, fileName);
@@ -1456,7 +1555,6 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
             }
             if (!ReferenceEquals(source, session)) return;
             session.Reject(failed);
-            ObservePreparedFile(null);
             session.ReleasePrepared();
             // Handoff preserves an already-started occurrence; a failed startup still needs Started.
             await RecoverAsync(session, automatic: !failed.Candidate.Cached || recordedEntry == selected.EntryId);
@@ -1636,7 +1734,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         recovery.Dispose(); sourceCreation = null;
         browseCancellation.Cancel();
         SourceChoices.Clear(); sourceChoicesOpen = false; loadingSources = false; sourcesExhausted = false;
-        cachedFileName = null; ObservePreparedFile(null);
+        cachedFileName = null; ObservePreparedFile(null); ReleaseCachedPrepared();
         media = null;
         if (source is not { } previous) return;
         source = null; previous.Failed -= Report; previous.CandidateResolved -= OnSourceCandidateResolved;
@@ -1656,6 +1754,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         await Drain(sampling);
         preferences.AppearanceChanged -= AppearanceChanged;
         queue.QueueChanged -= QueueArtworkChanged;
+        queue.QueueChanged -= OnQueueChanged;
         foreach (var item in neighbors.Values) item?.Lease.Dispose();
         neighbors.Clear();
         collections.LocalCollectionsChanged -= CollectionsChanged;
@@ -1664,6 +1763,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         RetireCurrentSource();
         await Drain(audio.StopAsync());
         if (qualitySwitch is { } switching) await Drain(switching);
+        ReleaseCachedPrepared();
         await Drain(preload.DisposeAsync().AsTask());
         await Drain(Task.WhenAll(work.Keys.ToArray()));
         foreach (var pending in resolutions.Keys.ToArray())

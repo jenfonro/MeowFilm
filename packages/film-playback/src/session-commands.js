@@ -18,21 +18,27 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     });
   }
 
-  async function command(input) {
+  async function command(input, { signal } = {}) {
     requireValue(object(input) && text(input.action));
     const session = runtime.get(input.sessionId);
     switch (input.action) {
       case 'browse.source': {
         requireValue(text(input.sourceId));
-        session.browsing.userBrowsedSource = true;
-        if (session.playback.playIntent.sourceFilter && input.sourceId !== session.browsing.sourceId) delete session.playback.playIntent.sourceFilter;
-        const work = browsing.selectSource(session, input.sourceId, input.season !== undefined ? { season: input.season } : {});
-        detachedBrowsing(session, work);
+        requireValue(input.lineId == null || isIdentifier(input.lineId));
+        requireValue(input.season == null || (Number.isSafeInteger(input.season) && input.season >= 0));
+        await browsing.switchSource(session, input.sourceId, {
+          lineId: input.lineId ?? undefined,
+          season: input.season ?? undefined,
+          signal,
+        });
         break;
       }
       case 'browse.line': {
         requireValue(isIdentifier(input.lineId) && text(session.browsing.sourceId));
-        detachedBrowsing(session, browsing.selectSource(session, session.browsing.sourceId, { lineId: input.lineId }));
+        await browsing.switchSource(session, session.browsing.sourceId, {
+          lineId: input.lineId,
+          signal,
+        });
         break;
       }
       case 'browse.season': {
@@ -63,22 +69,25 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
           const attachmentId = session.sse.attachmentId;
           const token = {};
           session.candidates.activeSearch = token;
-          await session.entry.initialization;
-          if (!runtime.isActive(session, 'search', token) || !session.sse.attached ||
-              session.sse.attachmentId !== attachmentId || session.playback.stopped) return;
-          const sources = session.candidates.sources
-            .filter(value => value.enabled !== false && value.searchable !== false);
-          await Promise.all(sources.map(source => {
-            const canSchedule = () => runtime.isActive(session, 'search', token);
-            if (!canSchedule()) return undefined;
-            if (isManual) return candidates.searchPage(session, source, { canSchedule });
-            const deadline = Date.now() + 15_000;
-            return raceBudget(candidates.searchPage(session, source, { canSchedule, maxPages: 3 }),
-              deadline - Date.now(), runtime.closeSignal);
-          }));
-          if (runtime.isActive(session, 'search', token) && session.metadata.sources.length === 0 &&
-              !session.browsing.userBrowsedSource && browsing.hasSmartList(session) && session.browsing.sourceId !== 'smart') {
-            await browsing.selectSource(session, 'smart');
+          try {
+            await session.entry.initialization;
+            if (!runtime.isActive(session, 'search', token) || !session.sse.attached ||
+                session.sse.attachmentId !== attachmentId || session.playback.stopped) return;
+            const sources = session.candidates.sources
+              .filter(value => value.enabled !== false && value.searchable !== false);
+            await Promise.all(sources.map(source => {
+              const canSchedule = () => runtime.isActive(session, 'search', token);
+              if (!canSchedule()) return undefined;
+              if (isManual) return candidates.searchPage(session, source, { canSchedule });
+              const deadline = Date.now() + 15_000;
+              return raceBudget(candidates.searchPage(session, source, { canSchedule, maxPages: 3 }),
+                deadline - Date.now(), runtime.closeSignal);
+            }));
+            if (runtime.isActive(session, 'search', token) && !session.browsing.userBrowsedSource) {
+              await browsing.handoffEmptyDirectory(session);
+            }
+          } finally {
+            if (session.candidates.activeSearch === token) session.candidates.activeSearch = null;
           }
         })());
         break;
@@ -182,5 +191,12 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     return recognizeChapters(input.chapters);
   }
 
-  return { command, reportProgress, blockSource, recognizeMediaChapters };
+  async function inspectBrowse(input, { signal } = {}) {
+    requireValue(object(input) && text(input.sessionId) && text(input.sourceId));
+    requireValue(input.refresh === undefined || typeof input.refresh === 'boolean');
+    const session = runtime.get(input.sessionId);
+    return browsing.inspectSource(session, input.sourceId, { refresh: input.refresh === true, signal });
+  }
+
+  return { command, inspectBrowse, reportProgress, blockSource, recognizeMediaChapters };
 }

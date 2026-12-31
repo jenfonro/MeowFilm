@@ -206,7 +206,11 @@ final class FilmVideoDetailController: FilmSourcePageController {
             sections.append(SettingsListSection(id: "detection", title: "检测结果", rows: [
                 SettingsListRow(id: "film.video.result", title: filmSourceState(result.result), detail: filmSourceDate(result.checkedAt)),
             ] + result.steps.enumerated().map { index, step in
-                SettingsListRow(id: "film.video.step.\(index)", title: "\(step.operation) · \(filmSourceState(step.state))", detail: step.error)
+                SettingsListRow(
+                    id: "film.video.step.\(index)",
+                    title: "\(filmSourceOperationTitle(step.operation)) · \(filmSourceState(step.state))",
+                    detail: step.error.map { FilmSourceError.localizedMessage(for: $0) }
+                )
             }))
         }
         applySections(sections)
@@ -227,7 +231,7 @@ final class FilmVideoDetailController: FilmSourcePageController {
         dialog.submit = { [weak self] in
             guard let self else { return false }
             guard let order = Int((input.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                throw FilmSourceError(code: "排序必须是整数")
+                throw FilmSourceError(code: "INVALID_ARGUMENT", message: "排序必须是整数")
             }
             try await self.service.saveVideoOptions(video.key, options: video.options, order: order)
             return true

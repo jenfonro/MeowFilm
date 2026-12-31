@@ -249,7 +249,7 @@ public enum FilmHomeError: Error, Equatable, Sendable, LocalizedError, Cancellat
             case "NOT_CONFIGURED": return "尚未完成数据源配置"
             case "AUTH_FAILED": return "数据源认证失败，请检查凭据"
             case "WEB_INTERACTION_REQUIRED": return "需要完成网页验证，请在数据源设置中检查 Cookie 或代理后重试"
-            default: return "影视数据加载失败（\(code)）"
+            default: return FilmPlaybackError.knownMessage(for: code) ?? "影视数据加载失败"
             }
         }
     }

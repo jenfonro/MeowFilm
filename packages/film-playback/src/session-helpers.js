@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { fields, identity } from './identity.js';
 import { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey } from './rules.js';
 
@@ -7,18 +8,20 @@ export { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey };
 export const addressLifetime = 3 * 60_000;
 
 export function createSessionRecord({ id, registryKey, sessionKey, targetId, keyword, fallbackTitle,
-  fallbackPoster, kind, year, requestedSeason, requestedEpisode, restoreOnly, rules: capturedRules,
-  sources: liveSources, playIntent }) {
+  fallbackTitleSeason = null, fallbackPoster, kind, year, requestedSeason, requestedEpisode, restoreOnly,
+  rules: capturedRules, sources: liveSources, sourcesPending = false, playIntent }) {
   return {
-    identity: { id, registryKey, sessionKey, targetId, keyword, fallbackTitle, fallbackPoster, kind, year,
-      requestedSeason, requestedEpisode, restoreOnly },
+    identity: { id, registryKey, sessionKey, targetId, keyword, fallbackTitle,
+      fallbackTitleSeason: Number.isSafeInteger(fallbackTitleSeason) && fallbackTitleSeason > 0 ? fallbackTitleSeason : null,
+      fallbackPoster, kind, year, requestedSeason, requestedEpisode, restoreOnly },
     entry: { siteEntryKey: null, resolution: 'loading', initializationError: null, activeInit: null, initialization: null },
     metadata: { tmdbSlot: null, doubanSlot: null, sources: [], views: new Map(), playbackSourceId: null,
       error: null, activeTask: null },
     browsing: { sourceId: null, lineId: null, season: requestedSeason ?? null, loading: true, refreshing: false,
-      loadingMoreToken: null, error: null, userBrowsedSource: false, activeBrowse: null, browseWork: null },
-    candidates: { rules: capturedRules, sources: liveSources, noSources: false, results: [], resultKeys: new Set(),
-      items: new Map(), excluded: new Set(), search: new Map(), discoveryComplete: false, activeSearch: null },
+      loadingMoreToken: null, error: null, userBrowsedSource: false, activeBrowse: null, pendingBrowse: null, browseWork: null },
+    candidates: { rules: capturedRules, sources: liveSources, sourcesPending: Boolean(sourcesPending), noSources: false,
+      results: [], resultKeys: new Set(), items: new Map(), excluded: new Set(), search: new Map(),
+      discoveryComplete: false, activeSearch: null },
     playback: { stage: 'loading', error: null, errorStage: null, selectionError: null, reportError: null,
       feedbackFailure: null, userSelected: false, playIntent, activePlayIntent: null, affinity: null,
       currentSource: null, stopped: false, released: false, current: null, lastFailed: null,
@@ -63,6 +66,32 @@ export function mergeSeason(provider, metadata, season, value) {
   else rows[index] = row;
   rows.sort((a, b) => (a.season_number ?? a.season) - (b.season_number ?? b.season));
   return { ...metadata, [key]: rows };
+}
+
+export function isUnexpandedShareEpisode(ep, { isManual = false, lineExpanded = false } = {}) {
+  if (lineExpanded === true) return false;
+  if (isManual === true) return Boolean(ep?.share);
+  return Boolean(ep?.share && parseShare(ep.playId) !== null);
+}
+
+export function lineHasUnexpandedShare(line, isManual = false) {
+  return Boolean(line && !line.expanded && line.episodes?.some(ep =>
+    isUnexpandedShareEpisode(ep, { isManual, lineExpanded: false })));
+}
+
+export function mergeExpandedLines(previousDetail, baseDetail) {
+  if (!previousDetail?.lines?.length || !baseDetail?.lines?.length) {
+    return { ...baseDetail, lines: [...(baseDetail?.lines ?? [])] };
+  }
+  const expandedById = new Map();
+  for (const line of previousDetail.lines) {
+    if (line?.expanded === true) expandedById.set(String(line.id), line);
+  }
+  if (!expandedById.size) {
+    return { ...baseDetail, lines: [...baseDetail.lines] };
+  }
+  const lines = baseDetail.lines.map(line => expandedById.get(String(line.id)) ?? line);
+  return { ...baseDetail, lines };
 }
 
 export function replaceLine(result, detail, index, line) {

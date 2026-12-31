@@ -127,6 +127,38 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
             return current with { CurrentId = id, Priority = current.Priority.Where(key => key != id).ToArray() };
         }, null, cancellationToken);
 
+    public async Task<MusicQueueStateRecord?> AdvanceQueueAsync(string expectedCurrentId,
+        Func<MusicQueueStateRecord, string?> selectTarget, CancellationToken cancellationToken = default)
+    {
+        MusicQueueStateRecord? nextQueue = null;
+        var saved = await database.WriteAsync<MusicQueueStateRecord?>(db =>
+        {
+            Load(db);
+            var current = queue!;
+            if (!string.Equals(current.CurrentId, expectedCurrentId, StringComparison.Ordinal))
+                return null;
+            var target = selectTarget(current);
+            if (string.IsNullOrEmpty(target) || !current.Entries.Any(entry => entry.EntryId == target))
+                return null;
+            var next = current with
+            {
+                CurrentId = target,
+                Priority = current.Priority.Where(key => key != target).ToArray(),
+                Revision = checked(current.Revision + 1)
+            };
+            Validate(next);
+            Persist(db, next, recommendationSession, checkpoints);
+            nextQueue = next;
+            return next;
+        }, cancellationToken, commit: commit =>
+        {
+            commit();
+            if (nextQueue is not null) queue = nextQueue;
+        }).ConfigureAwait(false);
+        if (saved is not null) QueueChanged?.Invoke(saved);
+        return saved;
+    }
+
     public Task<MusicQueueStateRecord> RemoveQueueEntryAsync(string id, CancellationToken cancellationToken = default) =>
         MutateAsync((_, current) =>
         {

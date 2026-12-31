@@ -317,7 +317,7 @@ final class MusicFullPlayerView: MusicPlayerBackgroundView, UIScrollViewDelegate
         controls.setRendering(rendering)
         if rendering { readRecordSongs(); synchronizeRecords() }
         updateLyricBackdrop()
-        updateLyricClock()
+        updateLyricClock(forceCalibrate: rendering)
         updateLyricPreview(force: true)
         updateRotation()
     }

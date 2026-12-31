@@ -7,6 +7,7 @@ import UIKit
 @MainActor
 public final class FilmEpisodeListViewController: PageViewController, FilmPlaybackPage, UITableViewDelegate {
     public let filmPlaybackModel: FilmPlaybackModel?
+    public var onPresentPlayback: (() -> Void)?
 
     public var renderedRowCount: Int { rows.count }
     public var renderedItems: [FilmDirectoryItem] { rows }
@@ -37,6 +38,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     }
     private var lastScrollIdentity: ScrollIdentity?
     private var pendingScrollRow: Int?
+    private var programmaticRangeTargetBucket: Int?
     private var renderScheduled = false
 
     public init(
@@ -190,8 +192,11 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         let update = projection.update(section: 0, items: rows, id: \.id)
         dataSource.applyIfNeeded(update)
         updateHeader(snapshot)
-        rangeBar.configure(items: items, mode: snapshot.directory.mode, theme: theme) { [weak self] firstItemID in
-            self?.scrollToEpisode(id: firstItemID)
+        rangeBar.configure(items: items, mode: snapshot.directory.mode, theme: theme) { [weak self] bucket, firstItemID in
+            guard let self else { return }
+            self.programmaticRangeTargetBucket = bucket
+            self.rangeBar.setHighlightedBucket(bucket, animated: true)
+            self.scrollToEpisode(id: firstItemID)
         }
         updateFooter()
         updateVisiblePlaybackState()
@@ -308,11 +313,41 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     }
 
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        guard rows.indices.contains(indexPath.row) else { return }
         let row = rows[indexPath.row]
         guard row.isPlayable else { return }
         tableView.deselectRow(at: indexPath, animated: true)
-        filmPlaybackModel?.previewSelectItem(row.id)
-        navigationController?.popViewController(animated: true)
+        if row.active {
+            guard let model = filmPlaybackModel, model.canStartPlayback else { return }
+            model.playSelection()
+            onPresentPlayback?()
+        } else {
+            filmPlaybackModel?.previewSelectItem(row.id)
+        }
+    }
+
+    public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        programmaticRangeTargetBucket = nil
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateRangeHighlightForVisibleRows()
+    }
+
+    public func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        programmaticRangeTargetBucket = nil
+        updateRangeHighlightForVisibleRows()
+    }
+
+    private func updateRangeHighlightForVisibleRows() {
+        guard let topIndexPath = table.indexPathsForVisibleRows?.min(),
+              rows.indices.contains(topIndexPath.row) else { return }
+        let bucket = FilmEpisodeRangeBarView.bucket(for: rows[topIndexPath.row])
+        if let target = programmaticRangeTargetBucket {
+            guard bucket == target else { return }
+            programmaticRangeTargetBucket = nil
+        }
+        rangeBar.setHighlightedBucket(bucket, animated: true)
     }
 
 }

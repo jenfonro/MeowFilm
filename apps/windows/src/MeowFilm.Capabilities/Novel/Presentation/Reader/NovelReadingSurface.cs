@@ -6,7 +6,6 @@ using Windows.Foundation;
 using Windows.UI;
 using Microsoft.UI.Text;
 using Windows.UI.ViewManagement;
-using System.IO;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Input;
@@ -17,35 +16,69 @@ using MeowFilm.Core.Debug;
 using MeowFilm.Desktop;
 using Xaml = Microsoft.UI.Xaml;
 using XamlMedia = Microsoft.UI.Xaml.Media;
-using XamlAnimation = Microsoft.UI.Xaml.Media.Animation;
 using WinSize = Windows.Foundation.Size;
 
 namespace MeowFilm.Capabilities;
 
-/// <summary>Native paragraph/UTF-16 layout. The current chapter retains images admitted by its viewport.</summary>
+/// <summary>Native paragraph/UTF-16 layout supporting multi-chapter continuous scroll and cross-chapter/intro paging.</summary>
 public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Grid, IDisposable
 {
     private const double BaseHorizontalGutter = 28, BaseTopPadding = 44, BaseBottomPadding = 30,
-        ChapterTitleTopSpacing = 12, ChapterTitleBottomSpacing = 26;
+        ChapterTitleTopSpacing = 12, ChapterTitleBottomSpacing = 26,
+        ScrollPreloadBottomThreshold = 240, AutoScrollPreloadBottomThreshold = 480,
+        TopPullTriggerDistance = 88, TopPullMaxDistance = 140, TopPullDamping = 0.65,
+        StreamFooterHeight = 52;
+
     private double PadX => BaseHorizontalGutter + appearance.Margin;
     private double PadTop => BaseTopPadding + appearance.TopMargin;
     private double PadBottom => BaseBottomPadding + appearance.BottomMargin;
-    private sealed record Row(int Block, int Offset, double Y, double Height, CanvasTextLayout? Layout = null, double TextY = 0, string Image = "", double Width = 0, double ImageOffset = 0, double ImageHeight = 0);
+
+    private sealed record Row(
+        int ChapterIndex,
+        string ChapterUrl,
+        int Block,
+        int Offset,
+        double Y,
+        double Height,
+        CanvasTextLayout? Layout = null,
+        double TextY = 0,
+        string Image = "",
+        double Width = 0,
+        double ImageOffset = 0,
+        double ImageHeight = 0);
+
+    private sealed record ChapterSegment(
+        int ChapterIndex,
+        NovelChapter? Chapter,
+        string Title,
+        IReadOnlyList<NovelBlock> Blocks,
+        string ImageStyle,
+        double StartY,
+        double EndY,
+        int FirstRowIndex,
+        int RowCount,
+        double[] ContentPositions);
+
     private sealed class ImageLease
     {
         internal bool Released;
         internal CanvasBitmap? Bitmap;
         internal Task Task = System.Threading.Tasks.Task.CompletedTask;
     }
+
+    internal delegate void BoundaryIntroDragHandler(int direction, double displacement, double width, bool active);
+    internal delegate void BoundaryIntroFinishHandler(int direction, double displacement, double width, bool commit);
+
     private readonly NovelSourceService sources;
     private readonly CanvasDevice device = CanvasDevice.GetSharedDevice();
     private readonly List<CanvasTextLayout> layouts = [];
     private readonly List<Row> rows = [];
-    private readonly List<double> pages = [];
-    private readonly Dictionary<int, ImageLease> images = [];
-    private readonly Dictionary<int, (int Width, int Height)> dimensions = [];
+    private readonly List<ChapterSegment> segments = [];
+    private readonly Dictionary<int, List<double>> chapterPages = [];
+    private List<double> pages = [];
+    private readonly Dictionary<(string ChapterUrl, int Block), ImageLease> images = [];
+    private readonly Dictionary<(string ChapterUrl, int Block), (int Width, int Height)> dimensions = [];
     private readonly HashSet<Task> releasing = [];
-    private double[] contentPositions = [0];
     private CancellationTokenSource? backgroundRequest;
     private byte[]? backgroundBytes;
     private readonly HashSet<Task> backgrounds = [];
@@ -53,8 +86,10 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
     private NovelAppearance? rawAppearance;
     private NovelAppearance appearance = new();
     private NovelAnchor anchor = new();
-    private double offset, totalHeight, textWidth;
-    private int page;
+    private double offset, totalHeight, textWidth, introHeight;
+    private int page, activeChapterIndex = -1;
+    private int renderChapterIndex = -1, renderPageIndex;
+    private bool renderLoadingFrame;
     private bool dirty = true, disposed, resourcesPaused, highContrast;
     private Color background = Microsoft.UI.Colors.White, foreground = Microsoft.UI.Colors.Black;
     private CanvasBitmap? backgroundImage;
@@ -73,7 +108,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             EndPoint = new Point(1, 0),
             GradientStops =
             {
-                new XamlMedia.GradientStop { Color = Windows.UI.Color.FromArgb(0x28, 0, 0, 0), Offset = 0 },
+                new XamlMedia.GradientStop { Color = Windows.UI.Color.FromArgb(0x66, 0, 0, 0), Offset = 0 },
                 new XamlMedia.GradientStop { Color = Windows.UI.Color.FromArgb(0, 0, 0, 0), Offset = 1 }
             }
         }
@@ -82,7 +117,6 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
     private readonly XamlMedia.RectangleGeometry surfaceClip = new();
     private readonly IDisposable contrastObservation;
     private readonly NovelPageRaster raster = new();
-    private XamlAnimation.Storyboard? turnAnimation;
     private Xaml.XamlRoot? xamlRoot;
     private bool renderQueued;
     private bool resizePending;
@@ -96,9 +130,14 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
     private double dragStartX, dragDisplacement, dragLastX, dragLastTime, dragVelocity;
     private double scrollVelocity;
     private bool momentumActive;
+    private double topPullDistance;
+    private bool topPullTriggered;
+    private bool pendingWheelNudgeUp;
     private const double TileHeight = 512d;
-    private int dragDirection, dragOriginalPage;
-    private bool pageDragging;
+    private int dragDirection, dragOriginalPage, dragOriginalChapterIndex;
+    private int dragTargetChapterIndex, dragTargetPage;
+    private bool dragTargetIsLoading;
+    private bool pageDragging, introBoundaryDragging;
     private readonly Stopwatch dragClock = new();
     private uint? pressedPointer;
     private double PixelsPerDip => XamlRoot?.RasterizationScale ?? 1;
@@ -106,18 +145,37 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
     private bool dragged;
     private NovelAnchor? pendingAnchor;
     private bool restoreRatio;
+    private bool preserveScroll;
+    private int preserveScrollChapterIndex = int.MinValue;
+    private double preserveScrollWithinSeg, preserveScrollOldSegStartY;
+    private bool suppressSelfSessionPresent;
+    private string? displayedSourceKey;
     private string? displayedChapterUrl;
+    private bool displayedIntroStage;
     private IReadOnlyList<NovelBlock>? displayedBlocks;
+    private string displayedStreamSignature = "";
+    private bool deferredStreamRefresh;
+
     internal bool IsLayoutDirty => dirty;
+    internal double CurrentOffset => offset;
+    internal double IntroSegmentHeight => segments.Count > 0 && segments[0].ChapterIndex == -1 ? segments[0].EndY - segments[0].StartY : 0;
+    internal bool IsAutoScrolling { get; set; }
+
     public event EventHandler? PositionChanged;
     public event EventHandler? LayoutCompleted;
     public event EventHandler? ControlsRequested;
     public event EventHandler? TransientMotionInteracted;
+    internal event Action<double, double>? ScrollOffsetChanged;
+    internal event Action<int>? ActiveStreamChapterChanged;
+    internal event BoundaryIntroDragHandler? BoundaryIntroDragging;
+    internal event BoundaryIntroFinishHandler? BoundaryIntroFinished;
+    internal event Action? BoundaryTurnToIntroRequested;
     public Func<bool>? InterceptCanvasTap;
     internal Func<Point, (Point Point, WinSize Size)>? MapToViewport;
     public Func<int, Task>? CrossChapterAsync { get; set; }
     public Action<Func<Task>>? RunInteraction { get; set; }
     public Action<string>? ReportError { get; set; }
+
     public NovelReadingSurface(NovelSourceService sources)
     {
         this.sources = sources; IsTabStop = true;
@@ -154,45 +212,89 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             resizePending = true;
             resizeTimer.Stop();
             resizeTimer.Start();
-            resizeNeedsLayout = appearance.Mode != "scroll" || nextTextWidth != textWidth;
+            resizeNeedsLayout = appearance.Mode != "scroll" || Math.Abs(nextTextWidth - textWidth) > 0.5;
             if (!resizeNeedsLayout)
             {
                 InvalidateVisual();
                 return;
             }
-            Reflow();
+            if (appearance.Mode == "scroll") ReflowPreservingScroll();
+            else Reflow();
         };
         resizeTimer.Tick += (_, _) =>
         {
             resizeTimer.Stop();
             resizePending = false;
             if (disposed || resourcesPaused) return;
-            if (resizeNeedsLayout) Reflow();
+            if (resizeNeedsLayout)
+            {
+                if (appearance.Mode == "scroll") ReflowPreservingScroll();
+                else Reflow();
+            }
             else InvalidateVisual();
         };
         PointerPressed += Pressed; PointerReleased += Released; PointerMoved += Moved;
-        PointerCaptureLost += (_, _) => { pressed = null; pressedPointer = null; dragged = false; };
+        PointerCaptureLost += (_, _) =>
+        {
+            if (introBoundaryDragging)
+            {
+                introBoundaryDragging = false;
+                BoundaryIntroFinished?.Invoke(dragDirection, dragDisplacement, Math.Max(1, ActualWidth), false);
+            }
+            pressed = null; pressedPointer = null; dragged = false; topPullDistance = 0; topPullTriggered = false;
+        };
         KeyDown += KeyPressed;
     }
+
     private void HighContrastChanged(object? sender, EventArgs args) =>
         DispatcherQueue.TryEnqueue(() => { if (!disposed) Reflow(); });
+
     private void RootChanged(Xaml.XamlRoot sender, Xaml.XamlRootChangedEventArgs args)
     { if (Math.Abs(PixelsPerDip - raster.Scale) > .001) Reflow(); }
+
     protected override AutomationPeer OnCreateAutomationPeer() => new FrameworkElementAutomationPeer(this);
+
     private void DetachRoot()
     { if (xamlRoot is not null) xamlRoot.Changed -= RootChanged; xamlRoot = null; }
+
     private void SourcesChanged(object? sender, EventArgs e)
     {
         if (disposed) return;
         if (DispatcherQueue.HasThreadAccess) ApplySourcesChanged();
         else _ = DispatcherQueue.TryEnqueue(() => { if (!disposed) ApplySourcesChanged(); });
     }
+
     private void ApplySourcesChanged()
     {
         if (session is null || sources.Sources.Any(s => s.Enabled &&
             s.InstallationId == session.Book.InstallationId && s.Revision == session.Book.Revision)) return;
         ReleaseAllImages(); InvalidateVisual();
     }
+
+    internal void SetIntroHeight(double height)
+    {
+        double normalized = double.IsFinite(height) && height > 0 ? height : 0;
+        if (Math.Abs(normalized - introHeight) < 0.5) return;
+        introHeight = normalized;
+        if (appearance.Mode == "scroll" && session?.HasStreamIntro == true)
+            ReflowPreservingScroll();
+    }
+
+    private static string ComputeStreamSignature(NovelBookSession value)
+    {
+        var stream = value.StreamChapters;
+        if (stream.Count == 0) return value.IntroStage ? "intro" : (value.Chapter?.ChapterUrl ?? "");
+        var sb = new System.Text.StringBuilder(stream.Count * 24);
+        foreach (var item in stream)
+        {
+            sb.Append(item.Index).Append(':')
+              .Append(item.Chapter?.ChapterUrl ?? "intro").Append(':')
+              .Append(item.Blocks.Count).Append(':')
+              .Append(item.Title.Length).Append('|');
+        }
+        return sb.ToString();
+    }
+
     public void Present(NovelBookSession value, NovelAppearance settings)
     {
         NovelAppearance normalized;
@@ -203,53 +305,264 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             rawAppearance = settings;
             normalized = settings.ForReading();
         }
-        string? chapterUrl = value.Chapter?.ChapterUrl;
-        bool chapterChanged = !ReferenceEquals(session, value) || displayedChapterUrl != chapterUrl;
-        bool contentChanged = chapterChanged || !ReferenceEquals(displayedBlocks, value.Blocks);
+
+        string sourceKey = $"{value.Entry.BookId}|{value.Book.InstallationId}|{value.Book.Revision}";
+        bool sourceChanged = !ReferenceEquals(session, value) || displayedSourceKey != sourceKey;
+        string? chapterUrl = value.IntroStage ? null : value.Chapter?.ChapterUrl;
+        string streamSignature = ComputeStreamSignature(value);
+        bool streamChanged = displayedStreamSignature != streamSignature;
+        bool chapterChanged = sourceChanged || displayedIntroStage != value.IntroStage || displayedChapterUrl != chapterUrl;
+        bool contentChanged = chapterChanged || (!value.IntroStage && !ReferenceEquals(displayedBlocks, value.Blocks));
+        bool appearanceChanged = appearance != normalized;
+
         session = value;
+
+        if (suppressSelfSessionPresent && !sourceChanged && !appearanceChanged)
+        {
+            displayedChapterUrl = chapterUrl;
+            displayedIntroStage = value.IntroStage;
+            displayedBlocks = value.Blocks;
+            displayedStreamSignature = streamSignature;
+            if (streamChanged)
+            {
+                PruneImagesForStream();
+                if (appearance.Mode == "scroll") ReflowPreservingScroll();
+                else if (pageDragging || pendingTurn != 0) deferredStreamRefresh = true;
+                else ReflowPreservingPage();
+            }
+            return;
+        }
+
+        if (sourceChanged)
+        {
+            displayedSourceKey = sourceKey;
+            ReleaseAllImages();
+            dimensions.Clear();
+        }
+        else if (streamChanged)
+        {
+            PruneImagesForStream();
+        }
+
         if (contentChanged)
         {
             displayedChapterUrl = chapterUrl;
-            ReleaseAllImages(); dimensions.Clear();
-            pendingAnchor = value.Entry.Anchor ?? new(); displayedBlocks = value.Blocks; dirty = true;
+            displayedIntroStage = value.IntroStage;
+            displayedBlocks = value.Blocks;
+            displayedStreamSignature = streamSignature;
+            pendingAnchor = value.IntroStage ? null : (value.Entry.Anchor ?? new());
+            preserveScroll = false;
+            dirty = true;
             bool nextRestore = value.ConsumeRatioRestore();
             restoreRatio = chapterChanged ? nextRestore : restoreRatio || nextRestore;
-            contentPositions = new double[value.Blocks.Count + 1];
-            for (int i = 0; i < value.Blocks.Count; i++)
-                contentPositions[i + 1] = contentPositions[i] + (value.Blocks[i].Type == "text" ? Math.Max(1, value.Blocks[i].Text.Length) : 1);
+            activeChapterIndex = value.IntroStage ? -1 : (value.Chapter?.Index ?? 0);
         }
-        else if (value.RestoreByRatio)
+        else
         {
-            restoreRatio |= value.ConsumeRatioRestore();
+            if (value.RestoreByRatio)
+                restoreRatio |= value.ConsumeRatioRestore();
+            if (streamChanged)
+            {
+                displayedStreamSignature = streamSignature;
+                if (appearance.Mode == "scroll")
+                {
+                    CapturePreserveScrollAnchor();
+                    dirty = true;
+                }
+                else if (pageDragging || pendingTurn != 0)
+                {
+                    deferredStreamRefresh = true;
+                }
+                else
+                {
+                    ReflowPreservingPage();
+                }
+            }
         }
-        if (appearance != normalized)
+
+        if (appearanceChanged)
         {
-            if (!contentChanged) pendingAnchor = CaptureAnchor();
-            appearance = normalized; dirty = true; LoadBackground();
+            bool modeChanged = appearance.Mode != normalized.Mode;
+            if (!contentChanged)
+            {
+                pendingAnchor = value.IntroStage ? null : CaptureAnchor();
+                preserveScroll = false;
+            }
+            appearance = normalized;
+            dirty = true;
+            if (modeChanged) bufferValid = false;
+            LoadBackground();
         }
-        if (dirty) { StopTurn(); InvalidateMeasure(); InvalidateVisual(); }
+
+        if (dirty)
+        {
+            if (!pageDragging && !introBoundaryDragging) StopTurn();
+            InvalidateMeasure();
+            InvalidateVisual();
+        }
+        else if (appearance.Mode == "scroll")
+        {
+            ScrollOffsetChanged?.Invoke(offset, IntroSegmentHeight);
+        }
     }
+
+    internal void PrepareIntroNextPreview(NovelBookSession value, NovelAppearance settings)
+    {
+        Present(value, settings);
+        EnsureLayout();
+        if (chapterPages.TryGetValue(0, out var firstPages) && firstPages.Count > 0)
+        {
+            renderChapterIndex = 0;
+            renderPageIndex = 0;
+            renderLoadingFrame = false;
+            RenderPagedFrame(0, 0);
+            LoadVisibleImages(allowIntroPreview: true);
+        }
+        else if (ActualWidth < 1 || ActualHeight < 1)
+        {
+            renderChapterIndex = 0;
+            renderPageIndex = 0;
+            renderLoadingFrame = !value.HasPreloadedChapter(0);
+            if (renderLoadingFrame) RequestPreloadChapter(0);
+            InvalidateVisual();
+        }
+        else
+        {
+            renderChapterIndex = 0;
+            renderPageIndex = 0;
+            renderLoadingFrame = true;
+            RenderLoadingPageFrame();
+            RequestPreloadChapter(0);
+        }
+    }
+
+    internal bool ScrollToChapterTop(int chapterIndex)
+    {
+        if (appearance.Mode != "scroll") return false;
+        EnsureLayout();
+        var seg = FindSegment(chapterIndex);
+        if (seg is null) return false;
+        offset = Math.Clamp(seg.StartY, 0, Math.Max(0, totalHeight - ActualHeight));
+        wheelTarget = offset;
+        scrollVelocity = 0;
+        momentumActive = false;
+        PublishPosition();
+        return true;
+    }
+
+    private void PruneImagesForStream()
+    {
+        if (session is null || images.Count == 0) return;
+        var keep = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in session.StreamChapters)
+        {
+            if (item.Chapter is { ChapterUrl.Length: > 0 } ch) keep.Add(ch.ChapterUrl);
+        }
+        if (session.Chapter is { ChapterUrl.Length: > 0 } active) keep.Add(active.ChapterUrl);
+        foreach (var key in images.Keys.ToArray())
+        {
+            if (!keep.Contains(key.ChapterUrl))
+            {
+                ReleaseImage(key);
+                dimensions.Remove(key);
+            }
+        }
+    }
+
+    private void CapturePreserveScrollAnchor()
+    {
+        if (segments.Count == 0 || dirty)
+        {
+            preserveScroll = false;
+            return;
+        }
+        var current = SegmentAtY(offset + 0.5) ?? segments[0];
+        preserveScroll = true;
+        preserveScrollChapterIndex = current.ChapterIndex;
+        preserveScrollOldSegStartY = current.StartY;
+        preserveScrollWithinSeg = offset - current.StartY;
+    }
+
+    private void ReflowPreservingScroll()
+    {
+        if (disposed) return;
+        if (!dirty && segments.Count > 0) CapturePreserveScrollAnchor();
+        StopTurn();
+        bufferValid = false;
+        dirty = true;
+        InvalidateVisual();
+    }
+
+    private void ReflowPreservingPage()
+    {
+        if (disposed) return;
+        if (!dirty && !pageDragging && !introBoundaryDragging)
+        {
+            if (session?.IntroStage == true) pendingAnchor = null;
+            else
+            {
+                CaptureViewportAnchor();
+                pendingAnchor = anchor;
+            }
+        }
+        bufferValid = false;
+        dirty = true;
+        InvalidateVisual();
+    }
+
     public NovelAnchor CaptureAnchor() => pendingAnchor ?? anchor;
+
     public NovelAnchor MaterializeScrollPosition()
     {
         wheelTarget = offset;
         if (!dirty) CaptureViewportAnchor();
         return CaptureAnchor();
     }
+
     private int RowAt(double y)
     {
+        if (rows.Count == 0) return -1;
         int lo = 0, hi = rows.Count;
         while (lo < hi) { int mid = lo + (hi - lo) / 2; if (rows[mid].Y + rows[mid].Height <= y) lo = mid + 1; else hi = mid; }
         return Math.Min(lo, rows.Count - 1);
     }
+
+    private ChapterSegment? FindSegment(int chapterIndex)
+    {
+        for (int i = 0; i < segments.Count; i++)
+            if (segments[i].ChapterIndex == chapterIndex) return segments[i];
+        return null;
+    }
+
+    private ChapterSegment? SegmentAtY(double y)
+    {
+        if (segments.Count == 0) return null;
+        for (int i = 0; i < segments.Count; i++)
+        {
+            var seg = segments[i];
+            if (y < seg.EndY || i == segments.Count - 1) return seg;
+        }
+        return segments[^1];
+    }
+
+    private ChapterSegment? ActiveContentSegment()
+    {
+        if (activeChapterIndex >= 0 && FindSegment(activeChapterIndex) is { } hit) return hit;
+        if (session?.Chapter is { } ch && FindSegment(ch.Index) is { } bySession) return bySession;
+        for (int i = 0; i < segments.Count; i++)
+            if (segments[i].ChapterIndex >= 0) return segments[i];
+        return null;
+    }
+
     private void Rendering(object? sender, object e)
     {
         double now = frameClock.Elapsed.TotalSeconds, dt = Math.Clamp(now - lastFrameTime, 0, .1); lastFrameTime = now;
         if (appearance.Mode != "scroll" || dirty || pressedPointer is not null || !DesktopVisual.IsVisible(this)) return;
         bool changed = false;
+        double maxOffset = Math.Max(0, totalHeight - ActualHeight);
         if (momentumActive)
         {
-            offset = Math.Clamp(offset + scrollVelocity * dt, 0, Math.Max(0, totalHeight - ActualHeight));
+            offset = Math.Clamp(offset + scrollVelocity * dt, 0, maxOffset);
             scrollVelocity *= Math.Pow(0.035, dt);
             changed = true;
             if (Math.Abs(scrollVelocity) < 2) { scrollVelocity = 0; momentumActive = false; }
@@ -258,112 +571,337 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         if (Math.Abs(distance) >= .05)
         {
             offset += Math.Abs(distance) < .5 ? distance : distance * Math.Min(1, dt * 18);
+            offset = Math.Clamp(offset, 0, maxOffset);
             changed = true;
         }
         if (changed) PublishPosition();
         if (!momentumActive && Math.Abs(wheelTarget - offset) < .05) StopRendering();
     }
+
     private void StartRendering() { if (!IsLoaded) return; XamlMedia.CompositionTarget.Rendering -= Rendering; XamlMedia.CompositionTarget.Rendering += Rendering; }
     private void StopRendering() { XamlMedia.CompositionTarget.Rendering -= Rendering; }
 
+    private void SyncActiveStreamChapterFromReadingLine()
+    {
+        if (appearance.Mode != "scroll" || session is null || segments.Count == 0) return;
+        double readingLineY = offset + Math.Clamp(ActualHeight * 0.35, 48, 180);
+        var hit = SegmentAtY(readingLineY);
+        if (hit is null) return;
+        if (hit.ChapterIndex == activeChapterIndex && (hit.ChapterIndex == -1) == session.IntroStage) return;
+
+        activeChapterIndex = hit.ChapterIndex;
+        suppressSelfSessionPresent = true;
+        bool activated;
+        try { activated = session.ActivateStreamChapter(hit.ChapterIndex); }
+        finally { suppressSelfSessionPresent = false; }
+
+        displayedIntroStage = session.IntroStage;
+        displayedChapterUrl = session.IntroStage ? null : session.Chapter?.ChapterUrl;
+        displayedBlocks = session.Blocks;
+
+        string nextSig = ComputeStreamSignature(session);
+        if (nextSig != displayedStreamSignature)
+        {
+            displayedStreamSignature = nextSig;
+            PruneImagesForStream();
+            ReflowPreservingScroll();
+        }
+        if (activated)
+            ActiveStreamChapterChanged?.Invoke(hit.ChapterIndex);
+    }
+
+    private void CheckScrollBoundaries()
+    {
+        if (appearance.Mode != "scroll" || session is null || segments.Count == 0) return;
+        double bottomThreshold = IsAutoScrolling ? Math.Max(AutoScrollPreloadBottomThreshold, ActualHeight * 0.8) : ScrollPreloadBottomThreshold;
+        double remaining = totalHeight - ActualHeight - offset;
+        if (remaining <= bottomThreshold)
+        {
+            ChapterSegment? lastContent = null;
+            for (int i = segments.Count - 1; i >= 0; i--)
+            {
+                if (segments[i].ChapterIndex >= 0) { lastContent = segments[i]; break; }
+            }
+            int nextIndex = lastContent is not null ? lastContent.ChapterIndex + 1 : 0;
+            if (nextIndex >= 0 && nextIndex < session.Chapters.Count)
+                RequestPreloadChapter(nextIndex);
+        }
+    }
+
+    private void RequestPreloadChapter(int index)
+    {
+        if (session is null || index < 0 || index >= session.Chapters.Count) return;
+        if (session.HasMountedChapter(index) || session.IsPreloadingChapter(index)) return;
+        _ = session.PreloadChapterAsync(index);
+    }
+
     private void CaptureViewportAnchor()
     {
-        if (session?.Chapter is not { } chapter) return;
-        if (rows.Count == 0) return;
-        double top = offset + PadTop;
-        int index = RowAt(top + .01);
+        var seg = ActiveContentSegment();
+        if (seg is null || seg.Chapter is not { } chapter || seg.RowCount == 0) return;
+        double top = appearance.Mode == "scroll"
+            ? Math.Clamp(offset + PadTop, seg.StartY + PadTop, Math.Max(seg.StartY + PadTop, seg.EndY - 0.5))
+            : offset + PadTop;
+        int index = RowAtInSegment(seg, top + .01);
+        if (index < 0 || index >= rows.Count) return;
         var first = rows[index];
         if (first.Block < 0)
         {
             int lastTitle = index;
-            while (lastTitle + 1 < rows.Count && rows[lastTitle + 1].Block < 0) lastTitle++;
+            int segEndRow = seg.FirstRowIndex + seg.RowCount;
+            while (lastTitle + 1 < segEndRow && rows[lastTitle + 1].Block < 0) lastTitle++;
+            double titleStart = seg.StartY + PadTop;
             double titleEnd = rows[lastTitle].Y + rows[lastTitle].Height;
             anchor = new(chapter.ChapterUrl, chapter.Name, chapter.Index, 0, 0, 0,
-                Math.Clamp((top - PadTop) / Math.Max(1, titleEnd - PadTop), 0, 1), true);
+                Math.Clamp((top - titleStart) / Math.Max(1, titleEnd - titleStart), 0, 1), true);
             return;
         }
         double fraction = first.Image.Length > 0
-            ? Math.Clamp((top - ImageStart(first.Block)) / first.ImageHeight, 0, 1) : 0;
+            ? Math.Clamp((top - ImageStartInSegment(seg, first.Block)) / Math.Max(1, first.ImageHeight), 0, 1) : 0;
         anchor = new(chapter.ChapterUrl, chapter.Name, chapter.Index, Math.Max(0, first.Block), Math.Max(0, first.Offset),
-            Math.Clamp(ContentRatio(first.Block, first.Offset, fraction), 0, 1),
+            Math.Clamp(ContentRatio(seg, first.Block, first.Offset, fraction), 0, 1),
             Math.Clamp((top - first.Y) / Math.Max(1, first.Height), 0, 1), false);
     }
-    // Ratio uses stable content weights, not layout pixels. Together with blockIndex
-    // it encodes an image-relative position without extending the public anchor.
-    private double ContentRatio(int block, int utf16, double imageFraction = 0) => contentPositions[^1] == 0 ? 0 :
-        Math.Clamp((contentPositions[block] + (session!.Blocks[block].Type == "text" ? utf16 : imageFraction)) / contentPositions[^1], 0, 1);
-    private int FirstBlockRow(int block)
+
+    private static double ContentRatio(ChapterSegment seg, int block, int utf16, double imageFraction = 0)
     {
-        int lo = 0, hi = rows.Count;
-        while (lo < hi) { int mid = lo + (hi - lo) / 2; if (rows[mid].Block < block) lo = mid + 1; else hi = mid; }
-        return Math.Min(lo, rows.Count - 1);
+        if (seg.ContentPositions.Length <= 1 || seg.ContentPositions[^1] == 0 || block < 0 || block >= seg.Blocks.Count) return 0;
+        return Math.Clamp((seg.ContentPositions[block] + (seg.Blocks[block].Type == "text" ? utf16 : imageFraction)) / seg.ContentPositions[^1], 0, 1);
     }
-    private double ImageStart(int block) => rows[FirstBlockRow(block)].Y;
-    private NovelAnchor AnchorAtRatio(double ratio) =>
-        session?.Chapter is not { } chapter ? new() :
-        ratio <= 0 ? new NovelAnchor(chapter.ChapterUrl, chapter.Name, chapter.Index, 0, 0, 0, 0, true) :
-        NovelAnchorResolver.RatioAnchor(ratio, session.Blocks, chapter);
-    private double PositionOf(NovelAnchor saved)
+
+    private int RowAtInSegment(ChapterSegment seg, double y)
     {
-        if (session is null || session.Blocks.Count == 0) return 0;
-        if (rows.Count == 0) return 0;
-        if (saved.InTitleZone && rows[0].Block < 0)
+        int lo = seg.FirstRowIndex, hi = seg.FirstRowIndex + seg.RowCount;
+        if (lo >= hi) return -1;
+        while (lo < hi) { int mid = lo + (hi - lo) / 2; if (rows[mid].Y + rows[mid].Height <= y) lo = mid + 1; else hi = mid; }
+        return Math.Min(lo, seg.FirstRowIndex + seg.RowCount - 1);
+    }
+
+    private int FirstBlockRowInSegment(ChapterSegment seg, int block)
+    {
+        int lo = seg.FirstRowIndex, hi = seg.FirstRowIndex + seg.RowCount;
+        if (lo >= hi) return -1;
+        while (lo < hi) { int mid = lo + (hi - lo) / 2; if (rows[mid].Block < block) lo = mid + 1; else hi = mid; }
+        return Math.Min(lo, seg.FirstRowIndex + seg.RowCount - 1);
+    }
+
+    private double ImageStartInSegment(ChapterSegment seg, int block)
+    {
+        int idx = FirstBlockRowInSegment(seg, block);
+        return idx >= 0 ? rows[idx].Y : seg.StartY;
+    }
+
+    private static NovelAnchor AnchorAtRatio(double ratio, ChapterSegment? seg) =>
+        seg?.Chapter is not { } chapter ? new() :
+        ratio <= 0 ? new NovelAnchor(chapter.ChapterUrl, chapter.Name, chapter.Index, 0, 0, 0, 0, true) :
+        NovelAnchorResolver.RatioAnchor(ratio, seg.Blocks, chapter);
+
+    private double PositionOf(NovelAnchor saved, ChapterSegment? seg)
+    {
+        if (seg is null || seg.RowCount == 0 || seg.Blocks.Count == 0) return seg?.StartY ?? 0;
+        int segEndRow = seg.FirstRowIndex + seg.RowCount;
+        if (saved.InTitleZone && rows[seg.FirstRowIndex].Block < 0)
         {
-            int end = FirstBlockRow(0);
-            double bottom = end > 0 ? rows[end - 1].Y + rows[end - 1].Height : rows[0].Y + rows[0].Height;
-            return Math.Max(0, saved.SublineRatio * (bottom - PadTop));
+            int end = FirstBlockRowInSegment(seg, 0);
+            double titleStart = seg.StartY + PadTop;
+            double bottom = end > seg.FirstRowIndex ? rows[end - 1].Y + rows[end - 1].Height : rows[seg.FirstRowIndex].Y + rows[seg.FirstRowIndex].Height;
+            return Math.Max(seg.StartY, seg.StartY + saved.SublineRatio * Math.Max(0, bottom - titleStart));
         }
-        int block = Math.Clamp(saved.BlockIndex, 0, session.Blocks.Count - 1);
-        int lo = FirstBlockRow(block), hi = FirstBlockRow(block + 1);
-        if (hi < rows.Count && rows[hi].Block == block) hi++;
+        int block = Math.Clamp(saved.BlockIndex, 0, seg.Blocks.Count - 1);
+        int lo = FirstBlockRowInSegment(seg, block);
+        int hi = FirstBlockRowInSegment(seg, block + 1);
+        if (lo < 0) return seg.StartY;
+        if (hi < 0 || hi >= segEndRow) hi = segEndRow;
+        else if (rows[hi].Block == block) hi = Math.Min(segEndRow, hi + 1);
         int first = lo;
         while (lo < hi) { int mid = lo + (hi - lo) / 2; if (rows[mid].Block == block && rows[mid].Offset <= saved.Utf16Offset) lo = mid + 1; else hi = mid; }
         var target = rows[Math.Max(first, lo - 1)];
-        if (target.Image.Length > 0)
+        if (target.Image.Length > 0 && seg.ContentPositions.Length > target.Block)
         {
-            double fraction = Math.Clamp(saved.Ratio * contentPositions[^1] - contentPositions[target.Block], 0, 1);
-            return ImageStart(target.Block) + fraction * target.ImageHeight - PadTop;
+            double fraction = Math.Clamp(saved.Ratio * seg.ContentPositions[^1] - seg.ContentPositions[target.Block], 0, 1);
+            return ImageStartInSegment(seg, target.Block) + fraction * target.ImageHeight - PadTop;
         }
         return target.Y + saved.SublineRatio * target.Height - PadTop;
     }
-    public string PageStatus => appearance.Mode == "scroll" ? $"{CaptureAnchor().Ratio:P0}" : $"{page + 1} / {Math.Max(1, pages.Count)}";
+
+    public string PageStatus => appearance.Mode == "scroll"
+        ? (session?.IntroStage == true ? "0%" : $"{CaptureAnchor().Ratio:P0}")
+        : (session?.IntroStage == true ? "封面" : $"{page + 1} / {Math.Max(1, pages.Count)}");
+
     public void Seek(double ratio)
     {
         TransientMotionInteracted?.Invoke(this, EventArgs.Empty); EnsureLayout();
-        double target = PositionOf(AnchorAtRatio(ratio));
-        if (appearance.Mode == "scroll") offset = Math.Clamp(target, 0, Math.Max(0, totalHeight - ActualHeight));
-        else if (pages.Count == 0) { page = 0; offset = 0; pendingAnchor = AnchorAtRatio(ratio); }
+        var seg = ActiveContentSegment();
+        if (seg is null) return;
+        double target = PositionOf(AnchorAtRatio(ratio, seg), seg);
+        if (appearance.Mode == "scroll") offset = Math.Clamp(target, seg.StartY, Math.Max(seg.StartY, Math.Min(seg.EndY - ActualHeight, totalHeight - ActualHeight)));
+        else if (pages.Count == 0) { page = 0; offset = seg.StartY; pendingAnchor = AnchorAtRatio(ratio, seg); }
         else { page = Math.Max(0, pages.FindLastIndex(p => p <= target + .1)); offset = pages[page]; }
         wheelTarget = offset;
         PublishPosition();
     }
+
     public async Task<bool> TurnAsync(int delta)
     {
         EnsureLayout();
-        if (session?.IntroStage == true && delta > 0) { await session.ReadAsync(0); return true; }
+        if (session is null || delta == 0) return false;
+        if (session.IntroStage)
+        {
+            if (delta < 0) return false;
+            if (appearance.Mode == "scroll")
+            {
+                double next = Math.Clamp(offset + Math.Max(1, ActualHeight * .85), 0, Math.Max(0, totalHeight - ActualHeight));
+                if (next > offset + .1) { offset = next; wheelTarget = offset; PublishPosition(); return true; }
+            }
+            if (session.Chapters.Count > 0) { await session.ReadAsync(0); return true; }
+            return false;
+        }
+
         if (appearance.Mode == "scroll")
         {
-            double next = Math.Clamp(offset + delta * Math.Max(1, ActualHeight * .85), 0, Math.Max(0, totalHeight - ActualHeight));
+            double maxOffset = Math.Max(0, totalHeight - ActualHeight);
+            double next = Math.Clamp(offset + delta * Math.Max(1, ActualHeight * .85), 0, maxOffset);
             if (Math.Abs(next - offset) > .1) { offset = next; wheelTarget = offset; PublishPosition(); return true; }
+            if (delta > 0)
+            {
+                var lastContent = segments.LastOrDefault(s => s.ChapterIndex >= 0);
+                int nextIdx = (lastContent?.ChapterIndex ?? session.Chapter?.Index ?? -1) + 1;
+                if (nextIdx >= 0 && nextIdx < session.Chapters.Count)
+                {
+                    var preloaded = await session.PreloadChapterAsync(nextIdx);
+                    if (preloaded is not null)
+                    {
+                        EnsureLayout();
+                        return true;
+                    }
+                    if (CrossChapterAsync is not null) { await CrossChapterAsync(nextIdx); return true; }
+                }
+            }
+            else if (delta < 0)
+            {
+                var firstSeg = segments.FirstOrDefault();
+                if (firstSeg is { ChapterIndex: > 0 })
+                {
+                    var preloaded = await session.PreloadChapterAsync(firstSeg.ChapterIndex - 1);
+                    if (preloaded is not null) return true;
+                    if (CrossChapterAsync is not null) { await CrossChapterAsync(firstSeg.ChapterIndex - 1); return true; }
+                }
+            }
+            return false;
         }
-        else if (page + delta >= 0 && page + delta < pages.Count)
+
+        if (page + delta >= 0 && page + delta < pages.Count)
         {
-            AnimateTurn(delta); page += delta; offset = pages[page]; PublishPosition(); return true;
+            AnimateTurn(delta);
+            page += delta;
+            offset = pages[page];
+            renderChapterIndex = activeChapterIndex;
+            renderPageIndex = page;
+            renderLoadingFrame = false;
+            EnsurePagedAdjacentPreload();
+            PublishPosition();
+            return true;
         }
-        if (session?.Chapter is { } chapter && chapter.Index + delta >= -1 && chapter.Index + delta < session.Chapters.Count && CrossChapterAsync is not null)
-        { await CrossChapterAsync(chapter.Index + delta); return true; }
+
+        int currentIdx = session.Chapter?.Index ?? activeChapterIndex;
+        int targetIdx = currentIdx + delta;
+        if (targetIdx == -1 && delta < 0)
+        {
+            if (BoundaryTurnToIntroRequested is not null)
+            {
+                BoundaryTurnToIntroRequested.Invoke();
+                return true;
+            }
+            if (CrossChapterAsync is not null) { await CrossChapterAsync(-1); return true; }
+            return false;
+        }
+        if (targetIdx >= 0 && targetIdx < session.Chapters.Count)
+        {
+            if (chapterPages.TryGetValue(targetIdx, out var targetPages) && targetPages.Count > 0 && session.HasPreloadedChapter(targetIdx))
+            {
+                AnimateTurn(delta);
+                int landPage = delta < 0 ? targetPages.Count - 1 : 0;
+                CommitPagedStreamChapter(targetIdx, landPage);
+                return true;
+            }
+            if (CrossChapterAsync is not null) { await CrossChapterAsync(targetIdx); return true; }
+        }
         return false;
     }
+
+    private void CommitPagedStreamChapter(int targetIdx, int targetPage)
+    {
+        if (session is null) return;
+        activeChapterIndex = targetIdx;
+        pendingAnchor = null;
+        restoreRatio = false;
+        if (chapterPages.TryGetValue(targetIdx, out var targetPages) && targetPages.Count > 0)
+        {
+            pages = targetPages;
+            page = Math.Clamp(targetPage, 0, pages.Count - 1);
+            offset = pages[page];
+            wheelTarget = offset;
+            renderChapterIndex = targetIdx;
+            renderPageIndex = page;
+            renderLoadingFrame = false;
+            CaptureViewportAnchor();
+        }
+
+        suppressSelfSessionPresent = true;
+        bool activated;
+        try { activated = session.ActivateStreamChapter(targetIdx); }
+        finally { suppressSelfSessionPresent = false; }
+
+        displayedIntroStage = session.IntroStage;
+        displayedChapterUrl = session.IntroStage ? null : session.Chapter?.ChapterUrl;
+        displayedBlocks = session.Blocks;
+
+        EnsurePagedAdjacentPreload();
+        PublishPosition();
+        if (activated) ActiveStreamChapterChanged?.Invoke(targetIdx);
+
+        string nextSig = ComputeStreamSignature(session);
+        if (nextSig != displayedStreamSignature)
+        {
+            displayedStreamSignature = nextSig;
+            PruneImagesForStream();
+            deferredStreamRefresh = true;
+            if (pendingTurn == 0 && !pageDragging)
+            {
+                deferredStreamRefresh = false;
+                ReflowPreservingPage();
+            }
+        }
+    }
+
+    private void EnsurePagedAdjacentPreload()
+    {
+        if (appearance.Mode == "scroll" || session is null || activeChapterIndex < 0) return;
+        if (page >= Math.Max(0, pages.Count - 2) && activeChapterIndex + 1 < session.Chapters.Count)
+            RequestPreloadChapter(activeChapterIndex + 1);
+        if (page <= 1 && activeChapterIndex > 0)
+            RequestPreloadChapter(activeChapterIndex - 1);
+    }
+
     public bool AdvanceScroll(double distance)
     {
         EnsureLayout();
+        CheckScrollBoundaries();
         double next = Math.Clamp(offset + distance, 0, Math.Max(0, totalHeight - ActualHeight));
         if (next <= offset + .01) return false;
         offset = next; wheelTarget = offset; PublishPosition(); return true;
     }
+
     private void PublishPosition()
     {
-        CaptureViewportAnchor(); LoadVisibleImages();
+        if (appearance.Mode == "scroll")
+        {
+            SyncActiveStreamChapterFromReadingLine();
+            CheckScrollBoundaries();
+            ScrollOffsetChanged?.Invoke(offset, IntroSegmentHeight);
+        }
+        CaptureViewportAnchor();
+        LoadVisibleImages();
         if (appearance.Mode == "scroll" && bufferValid && offset >= bufferOriginY && offset + ActualHeight <= bufferOriginY + drawHeight &&
             (bufferOriginY == 0 || offset - bufferOriginY >= TileHeight * .5) &&
             (bufferOriginY + drawHeight >= totalHeight || bufferOriginY + drawHeight - offset - ActualHeight >= TileHeight * .5))
@@ -371,11 +909,17 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         else InvalidateVisual();
         PositionChanged?.Invoke(this, EventArgs.Empty);
     }
+
     internal void Reflow()
     {
         if (disposed) return;
-        StopTurn(); bufferValid = false; pendingAnchor ??= CaptureAnchor(); dirty = true; InvalidateVisual();
+        StopTurn(); bufferValid = false;
+        if (appearance.Mode != "scroll" || session?.IntroStage != true)
+            pendingAnchor ??= CaptureAnchor();
+        preserveScroll = false;
+        dirty = true; InvalidateVisual();
     }
+
     protected override WinSize MeasureOverride(WinSize availableSize)
     {
         var size = new WinSize(double.IsInfinity(availableSize.Width) ? 700 : availableSize.Width,
@@ -386,6 +930,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         frame.Measure(new WinSize(size.Width, frameHeight));
         return size;
     }
+
     protected override WinSize ArrangeOverride(WinSize finalSize)
     {
         surfaceClip.Rect = new(0, 0, finalSize.Width, finalSize.Height);
@@ -395,17 +940,38 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         frame.Arrange(new Rect(0, 0, finalSize.Width, frameHeight));
         return finalSize;
     }
+
+    private IReadOnlyList<NovelStreamChapter> BuildStreamItemsForLayout()
+    {
+        if (session is null) return [];
+        if (session.StreamChapters.Count > 0) return session.StreamChapters;
+        if (session.HasContent && session.Chapter is not null)
+        {
+            return [new NovelStreamChapter(session.Chapter.Index, session.Chapter, session.ContentTitle,
+                session.Blocks, session.ImageStyle, session.Book.InstallationId, session.Book.Revision)];
+        }
+        if (session.IntroStage)
+            return [new NovelStreamChapter(-1, null, session.Book.Name, [], "", session.Book.InstallationId, session.Book.Revision)];
+        return [];
+    }
+
     private void EnsureLayout()
     {
         if (!dirty || ActualWidth < 1 || ActualHeight < 1) return;
-        var saved = pendingAnchor ?? CaptureAnchor(); pendingAnchor = null;
-        foreach (var layout in layouts) layout.Dispose(); layouts.Clear(); rows.Clear(); pages.Clear();
+        var saved = pendingAnchor ?? CaptureAnchor();
+        bool hadPendingAnchor = pendingAnchor is not null;
+        pendingAnchor = null;
+
+        foreach (var layout in layouts) layout.Dispose();
+        layouts.Clear(); rows.Clear(); segments.Clear(); chapterPages.Clear(); pages = [];
+
         textWidth = Math.Max(1, ActualWidth - PadX * 2);
-        double height = Math.Max(1, ActualHeight - PadTop - PadBottom), y = PadTop, pageStart = 0;
+        double viewportContentHeight = Math.Max(1, ActualHeight - PadTop - PadBottom);
         highContrast = DesktopTheme.GetIsHighContrast(this);
         foreground = highContrast ? SystemAppearance.GetElementColor(UIElementType.WindowText) : NovelTextStyle.Color(appearance.Foreground);
         background = highContrast ? SystemAppearance.GetElementColor(UIElementType.Window) : NovelTextStyle.Color(appearance.Background);
-        CanvasTextFormat CreateFormat(string family, double size, bool bold) => new()
+
+        CanvasTextFormat CreateFormat(string family, double size) => new()
         {
             FontFamily = family, FontSize = (float)size,
             FontWeight = new Windows.UI.Text.FontWeight { Weight = (ushort)appearance.FontWeight },
@@ -415,89 +981,231 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             LineSpacing = (float)(size * appearance.LineHeight),
             LineSpacingBaseline = (float)(size * (appearance.LineHeight - 1) / 2 + size * .8)
         };
-        if (session?.ContentTitle is { Length: > 0 } title)
-        {
-            y += ChapterTitleTopSpacing;
-            using var titleFormat = CreateFormat(appearance.FontFamily, Math.Max(24, appearance.FontSize + 6), false);
-            titleFormat.HorizontalAlignment = CanvasHorizontalAlignment.Center;
-            Text(title, -1, titleFormat);
-            y += ChapterTitleBottomSpacing;
-        }
-        using var bodyFormat = CreateFormat(appearance.FontFamily, appearance.FontSize, true);
-        int blockIndex = -1;
-        foreach (var block in session?.Blocks ?? [])
-        {
-            blockIndex++;
-            if (block.Type == "image")
-            {
-                var size = dimensions.GetValueOrDefault(blockIndex);
-                double imageWidth = textWidth, imageHeight = size.Width > 0 ? textWidth * size.Height / size.Width : Math.Min(height, textWidth * .65);
-                if (appearance.Mode != "scroll" && imageHeight > height && session?.ImageStyle != "FULL")
-                { imageWidth *= height / imageHeight; imageHeight = height; }
-                double used = 0;
-                do
-                {
-                    double slice = appearance.Mode == "scroll" ? imageHeight : Math.Min(height, imageHeight - used);
-                    Add(new(blockIndex, 0, y, slice, Image: block.Src, Width: imageWidth, ImageOffset: used, ImageHeight: imageHeight));
-                    y += slice; used += slice;
-                } while (used < imageHeight - .1);
-                y += appearance.ParagraphSpacing; continue;
-            }
-            if (block.Type == "text") { Text(block.Text, blockIndex, bodyFormat); y += appearance.ParagraphSpacing; }
-        }
-        void Text(string text, int index, CanvasTextFormat format)
-        {
-            if (text.Length == 0) return;
-            int rawLead = 0, indentCount = 0;
-            string displayText = text;
-            if (index >= 0)
-            {
-                while (rawLead < text.Length && (char.IsWhiteSpace(text[rawLead]) || text[rawLead] == '\u3000')) rawLead++;
-                if (rawLead == text.Length) return;
-                indentCount = 2;
-                displayText = "\u3000\u3000" + text[rawLead..];
-            }
-            var layout = new CanvasTextLayout(device, displayText, format, (float)textWidth, 0);
 
-            layouts.Add(layout);
-            int start = 0; double textY = 0;
-            foreach (var line in layout.LineMetrics)
-            {
-                double lineHeight = line.Height;
-                int rawOffset = index < 0 ? start : start <= indentCount ? 0 : Math.Min(text.Length, rawLead + (start - indentCount));
-                Add(new(index, rawOffset, y, lineHeight, layout, textY));
-                y += lineHeight; textY += lineHeight; start += line.CharacterCount;
-            }
-        }
-        if (pages.Count == 0) pages.Add(0);
-        totalHeight = Math.Max(ActualHeight, y + PadBottom);
-        if (restoreRatio) saved = AnchorAtRatio(saved.Ratio);
-        double targetY = PositionOf(saved);
-        bool restoreFromRatio = restoreRatio; restoreRatio = false;
-        if (appearance.Mode == "scroll") offset = Math.Clamp(targetY, 0, Math.Max(0, totalHeight - ActualHeight));
-        else { page = Math.Max(0, pages.FindLastIndex(p => p <= targetY + .1)); offset = pages[page]; }
-        dirty = false; bufferValid = false; wheelTarget = offset;
-        if (restoreFromRatio) CaptureViewportAnchor();
-        else if (session?.Chapter is { } current)
+        using var titleFormat = CreateFormat(appearance.FontFamily, Math.Max(24, appearance.FontSize + 6));
+        titleFormat.HorizontalAlignment = CanvasHorizontalAlignment.Center;
+        using var bodyFormat = CreateFormat(appearance.FontFamily, appearance.FontSize);
+
+        var streamItems = BuildStreamItemsForLayout();
+        double y = 0;
+
+        foreach (var item in streamItems)
         {
-            int block = Math.Clamp(saved.BlockIndex, 0, Math.Max(0, session.Blocks.Count - 1));
-            int textOffset = block < session.Blocks.Count && session.Blocks[block].Type == "text"
-                ? NovelAnchorResolver.AlignUtf16Offset(saved.Utf16Offset, session.Blocks[block].Text) : 0;
-            anchor = saved with { ChapterUrl = current.ChapterUrl, ChapterTitle = current.Name, ChapterIndex = current.Index,
-                BlockIndex = block, Utf16Offset = textOffset };
+            if (item.Index == -1)
+            {
+                double segHeight = appearance.Mode == "scroll" ? Math.Max(ActualHeight, introHeight) : ActualHeight;
+                segments.Add(new ChapterSegment(-1, null, item.Title, [], "", y, y + segHeight, rows.Count, 0, [0]));
+                if (appearance.Mode == "scroll") y += segHeight;
+                continue;
+            }
+
+            double segStart = y;
+            int firstRow = rows.Count;
+            double pageStart = segStart;
+            var segPages = new List<double> { segStart };
+            string chapterUrl = item.Chapter?.ChapterUrl ?? "";
+
+            y += PadTop;
+            if (item.Title.Length > 0)
+            {
+                y += ChapterTitleTopSpacing;
+                AddText(item.Index, chapterUrl, item.Title, -1, titleFormat, segPages, ref pageStart, ref y);
+                y += ChapterTitleBottomSpacing;
+            }
+
+            var positions = new double[item.Blocks.Count + 1];
+            for (int blockIndex = 0; blockIndex < item.Blocks.Count; blockIndex++)
+            {
+                var block = item.Blocks[blockIndex];
+                positions[blockIndex + 1] = positions[blockIndex] + (block.Type == "text" ? Math.Max(1, block.Text.Length) : 1);
+                if (block.Type == "image")
+                {
+                    var key = (chapterUrl, blockIndex);
+                    var size = dimensions.GetValueOrDefault(key);
+                    double imageWidth = textWidth;
+                    double imageHeight = size.Width > 0 ? textWidth * size.Height / size.Width : Math.Min(viewportContentHeight, textWidth * .65);
+                    if (appearance.Mode != "scroll" && imageHeight > viewportContentHeight && item.ImageStyle != "FULL")
+                    { imageWidth *= viewportContentHeight / imageHeight; imageHeight = viewportContentHeight; }
+                    double used = 0;
+                    do
+                    {
+                        double slice = appearance.Mode == "scroll" ? imageHeight : Math.Min(viewportContentHeight, imageHeight - used);
+                        AddRow(new Row(item.Index, chapterUrl, blockIndex, 0, y, slice, Image: block.Src, Width: imageWidth, ImageOffset: used, ImageHeight: imageHeight), segPages, ref pageStart);
+                        y += slice; used += slice;
+                    } while (used < imageHeight - .1);
+                    y += appearance.ParagraphSpacing;
+                    continue;
+                }
+                if (block.Type == "text")
+                {
+                    AddText(item.Index, chapterUrl, block.Text, blockIndex, bodyFormat, segPages, ref pageStart, ref y);
+                    y += appearance.ParagraphSpacing;
+                }
+            }
+
+            y += PadBottom;
+            double segEnd = y;
+            chapterPages[item.Index] = segPages;
+            segments.Add(new ChapterSegment(item.Index, item.Chapter, item.Title, item.Blocks, item.ImageStyle,
+                segStart, segEnd, firstRow, rows.Count - firstRow, positions));
         }
+
+        double footerPadding = 0;
+        if (appearance.Mode == "scroll" && session is not null)
+        {
+            var lastContent = segments.LastOrDefault(s => s.ChapterIndex >= 0);
+            int nextIdx = lastContent is not null ? lastContent.ChapterIndex + 1 : 0;
+            if (nextIdx >= 0 && nextIdx < session.Chapters.Count && session.IsPreloadingChapter(nextIdx))
+                footerPadding = StreamFooterHeight;
+        }
+        totalHeight = Math.Max(ActualHeight, y + footerPadding);
+
+        activeChapterIndex = session?.IntroStage == true ? -1 : (session?.Chapter?.Index ?? (segments.FirstOrDefault(s => s.ChapterIndex >= 0)?.ChapterIndex ?? -1));
+        var activeSeg = ActiveContentSegment();
+        if (activeSeg is not null && chapterPages.TryGetValue(activeSeg.ChapterIndex, out var activePages))
+            pages = activePages;
+        else
+            pages = [0];
+
+        bool restoreFromRatio = restoreRatio;
+        restoreRatio = false;
+        double maxOffset = Math.Max(0, totalHeight - ActualHeight);
+
+        if (appearance.Mode == "scroll")
+        {
+            if (preserveScroll && FindSegment(preserveScrollChapterIndex) is { } preservedSeg)
+            {
+                double deltaY = preservedSeg.StartY - preserveScrollOldSegStartY;
+                offset = Math.Clamp(preservedSeg.StartY + preserveScrollWithinSeg, 0, maxOffset);
+                wheelTarget = Math.Clamp(wheelTarget + deltaY, 0, maxOffset);
+                if (pendingWheelNudgeUp && deltaY > 0.5)
+                {
+                    pendingWheelNudgeUp = false;
+                    wheelTarget = Math.Clamp(offset - Math.Min(deltaY, 120), 0, maxOffset);
+                    StartRendering();
+                }
+            }
+            else if (session?.IntroStage == true && !hadPendingAnchor)
+            {
+                offset = 0;
+                wheelTarget = 0;
+            }
+            else if (activeSeg is not null)
+            {
+                if (restoreFromRatio) saved = AnchorAtRatio(saved.Ratio, activeSeg);
+                double targetY = PositionOf(saved, activeSeg);
+                offset = Math.Clamp(targetY, 0, maxOffset);
+                wheelTarget = offset;
+            }
+            else
+            {
+                offset = 0;
+                wheelTarget = 0;
+            }
+            preserveScroll = false;
+        }
+        else
+        {
+            preserveScroll = false;
+            if (activeSeg is not null && pages.Count > 0)
+            {
+                if (activeChapterIndex < 0)
+                {
+                    page = 0;
+                    offset = pages[0];
+                    renderChapterIndex = activeSeg.ChapterIndex;
+                    renderPageIndex = 0;
+                    renderLoadingFrame = false;
+                }
+                else
+                {
+                    if (restoreFromRatio) saved = AnchorAtRatio(saved.Ratio, activeSeg);
+                    double targetY = PositionOf(saved, activeSeg);
+                    page = Math.Max(0, pages.FindLastIndex(p => p <= targetY + .1));
+                    offset = pages[page];
+                    renderChapterIndex = activeSeg.ChapterIndex;
+                    renderPageIndex = page;
+                    renderLoadingFrame = false;
+                }
+            }
+            else
+            {
+                page = 0;
+                offset = 0;
+                renderChapterIndex = activeChapterIndex;
+                renderPageIndex = 0;
+                if (activeChapterIndex >= 0 || session?.HasPreloadedChapter(0) == true)
+                    renderLoadingFrame = false;
+            }
+            wheelTarget = offset;
+        }
+
+        dirty = false;
+        bufferValid = false;
+
+        if (restoreFromRatio || appearance.Mode == "scroll")
+        {
+            CaptureViewportAnchor();
+        }
+        else if (activeSeg?.Chapter is { } current)
+        {
+            int block = Math.Clamp(saved.BlockIndex, 0, Math.Max(0, activeSeg.Blocks.Count - 1));
+            int textOffset = block < activeSeg.Blocks.Count && activeSeg.Blocks[block].Type == "text"
+                ? NovelAnchorResolver.AlignUtf16Offset(saved.Utf16Offset, activeSeg.Blocks[block].Text) : 0;
+            anchor = saved with
+            {
+                ChapterUrl = current.ChapterUrl,
+                ChapterTitle = current.Name,
+                ChapterIndex = current.Index,
+                BlockIndex = block,
+                Utf16Offset = textOffset
+            };
+        }
+
+        if (appearance.Mode == "scroll")
+            ScrollOffsetChanged?.Invoke(offset, IntroSegmentHeight);
+        else
+            EnsurePagedAdjacentPreload();
+
         LoadVisibleImages();
         LayoutCompleted?.Invoke(this, EventArgs.Empty);
-        void Add(Row row)
+    }
+
+    private void AddText(int chapterIndex, string chapterUrl, string text, int blockIndex, CanvasTextFormat format,
+        List<double> segPages, ref double pageStart, ref double y)
+    {
+        if (text.Length == 0) return;
+        int rawLead = 0, indentCount = 0;
+        string displayText = text;
+        if (blockIndex >= 0)
         {
-            if (pages.Count == 0) pages.Add(0);
-            if (appearance.Mode != "scroll" && row.Y + row.Height > pageStart + ActualHeight - PadBottom && row.Y > pageStart + PadTop)
-            {
-                pageStart = row.Y - PadTop; pages.Add(pageStart);
-            }
-            rows.Add(row);
+            while (rawLead < text.Length && (char.IsWhiteSpace(text[rawLead]) || text[rawLead] == '\u3000')) rawLead++;
+            if (rawLead == text.Length) return;
+            indentCount = 2;
+            displayText = "\u3000\u3000" + text[rawLead..];
+        }
+        var layout = new CanvasTextLayout(device, displayText, format, (float)textWidth, 0);
+        layouts.Add(layout);
+        int start = 0; double textY = 0;
+        foreach (var line in layout.LineMetrics)
+        {
+            double lineHeight = line.Height;
+            int rawOffset = blockIndex < 0 ? start : start <= indentCount ? 0 : Math.Min(text.Length, rawLead + (start - indentCount));
+            AddRow(new Row(chapterIndex, chapterUrl, blockIndex, rawOffset, y, lineHeight, layout, textY), segPages, ref pageStart);
+            y += lineHeight; textY += lineHeight; start += line.CharacterCount;
         }
     }
+
+    private void AddRow(Row row, List<double> segPages, ref double pageStart)
+    {
+        if (appearance.Mode != "scroll" && row.Y + row.Height > pageStart + ActualHeight - PadBottom && row.Y > pageStart + PadTop)
+        {
+            pageStart = row.Y - PadTop;
+            segPages.Add(pageStart);
+        }
+        rows.Add(row);
+    }
+
     private void InvalidateVisual()
     {
         if (renderQueued || disposed) return;
@@ -509,6 +1217,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             if (pendingTurn != 0) StartTurn();
         });
     }
+
     private void RenderFrame()
     {
         if (disposed || resourcesPaused) return;
@@ -516,9 +1225,37 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         EnsureLayout();
         if (ActualWidth < 1 || ActualHeight < 1) return;
         bool scroll = appearance.Mode == "scroll";
-        drawHeight = scroll ? ActualHeight + TileHeight * 2 : ActualHeight;
-        bufferOriginY = scroll ? Math.Max(0, offset - TileHeight) : offset;
-        drawOffset = bufferOriginY;
+        if (!scroll)
+        {
+            int targetIdx = activeChapterIndex >= 0 ? activeChapterIndex : (ActiveContentSegment()?.ChapterIndex ?? -1);
+            if (targetIdx >= 0 && chapterPages.TryGetValue(targetIdx, out var targetPages) && targetPages.Count > 0)
+            {
+                renderChapterIndex = targetIdx;
+                renderPageIndex = targetIdx == activeChapterIndex ? Math.Clamp(page, 0, targetPages.Count - 1) : 0;
+                renderLoadingFrame = false;
+                bufferOriginY = targetPages[renderPageIndex];
+                drawOffset = bufferOriginY;
+            }
+            else
+            {
+                if (renderLoadingFrame)
+                {
+                    RenderLoadingPageFrame();
+                    return;
+                }
+                renderChapterIndex = activeChapterIndex;
+                renderPageIndex = page;
+                bufferOriginY = offset;
+                drawOffset = bufferOriginY;
+            }
+            drawHeight = ActualHeight;
+        }
+        else
+        {
+            drawHeight = ActualHeight + TileHeight * 2;
+            bufferOriginY = Math.Max(0, offset - TileHeight);
+            drawOffset = bufferOriginY;
+        }
         frame.Height = drawHeight; frame.VerticalAlignment = Xaml.VerticalAlignment.Top;
         if (Math.Abs(frame.ActualHeight - drawHeight) > 0.5)
         {
@@ -529,6 +1266,56 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         frameTransform.Y = scroll ? -(offset - bufferOriginY) : 0;
         bufferValid = true;
     }
+
+    private void RenderPagedFrame(int targetChapterIdx, int targetPageIdx)
+    {
+        if (disposed || resourcesPaused || ActualWidth < 1 || ActualHeight < 1) return;
+        if (!chapterPages.TryGetValue(targetChapterIdx, out var targetPages) || targetPages.Count == 0)
+        {
+            RenderLoadingPageFrame();
+            return;
+        }
+        int clampedPage = Math.Clamp(targetPageIdx, 0, targetPages.Count - 1);
+        renderChapterIndex = targetChapterIdx;
+        renderPageIndex = clampedPage;
+        renderLoadingFrame = false;
+        drawHeight = ActualHeight;
+        bufferOriginY = targetPages[clampedPage];
+        drawOffset = bufferOriginY;
+        frame.Height = drawHeight; frame.VerticalAlignment = Xaml.VerticalAlignment.Top;
+        frame.Source = raster.Render(new(ActualWidth, drawHeight), PixelsPerDip, DrawPage);
+        frameTransform.Y = 0;
+        bufferValid = true;
+    }
+
+    private void RenderLoadingPageFrame()
+    {
+        if (disposed || resourcesPaused || ActualWidth < 1 || ActualHeight < 1) return;
+        renderLoadingFrame = true;
+        drawHeight = ActualHeight;
+        frame.Height = drawHeight; frame.VerticalAlignment = Xaml.VerticalAlignment.Top;
+        frame.Source = raster.Render(new(ActualWidth, drawHeight), PixelsPerDip, DrawLoadingCanvas);
+        frameTransform.Y = 0;
+        bufferValid = false;
+    }
+
+    private void DrawLoadingCanvas(CanvasDrawingSession context)
+    {
+        var bounds = new Rect(0, 0, ActualWidth, drawHeight);
+        context.FillRectangle(bounds, background);
+        if (backgroundImage is not null && !highContrast) context.DrawImage(backgroundImage, bounds);
+        using var format = new CanvasTextFormat
+        {
+            FontFamily = appearance.FontFamily,
+            FontSize = 15,
+            FontWeight = FontWeights.Normal,
+            HorizontalAlignment = CanvasHorizontalAlignment.Center,
+            VerticalAlignment = CanvasVerticalAlignment.Center
+        };
+        var muted = Color.FromArgb(0x99, foreground.R, foreground.G, foreground.B);
+        context.DrawText("正在加载", bounds, muted, format);
+    }
+
     private void DrawPage(CanvasDrawingSession context)
     {
         var bounds = new Rect(0, 0, ActualWidth, drawHeight);
@@ -539,16 +1326,31 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         double topClip = scroll ? 0 : PadTop;
         double bottomClip = scroll ? 0 : PadBottom;
         double start = drawOffset + topClip;
-        double end = !scroll && page + 1 < pages.Count ? pages[page + 1] + PadTop : drawOffset + drawHeight - bottomClip;
-        double clipHeight = Math.Max(0, Math.Min(drawHeight - bottomClip, end - drawOffset) - topClip);
+        double end = drawOffset + drawHeight - bottomClip;
+        if (!scroll)
+        {
+            var seg = FindSegment(renderChapterIndex);
+            if (seg is not null && chapterPages.TryGetValue(renderChapterIndex, out var targetPages))
+            {
+                double nextPageEnd = renderPageIndex + 1 < targetPages.Count ? targetPages[renderPageIndex + 1] + PadTop : seg.EndY;
+                end = Math.Min(end, Math.Min(seg.EndY, nextPageEnd));
+            }
+        }
+        double clipHeight = Math.Max(0, end - drawOffset - topClip);
         using var clip = scroll ? null : context.CreateLayer(1, new Rect(0, topClip, ActualWidth, clipHeight));
         CanvasTextLayout? lastLayout = null;
         CanvasTextFormat? placeholderFormat = null;
         try
         {
-            for (int i = Math.Max(0, RowAt(start)); i < rows.Count; i++)
+            int startRow = Math.Max(0, RowAt(start));
+            for (int i = startRow; i < rows.Count; i++)
             {
                 var row = rows[i];
+                if (!scroll && row.ChapterIndex != renderChapterIndex)
+                {
+                    if (row.Y >= end) break;
+                    continue;
+                }
                 if (row.Y + row.Height <= start) continue;
                 if (row.Y >= end) break;
                 if (row.Layout is { } layout)
@@ -561,42 +1363,75 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                 }
                 else if (row.Image.Length > 0)
                 {
-                    if (images.TryGetValue(row.Block, out var image) && image.Bitmap is { } bitmap)
+                    var key = (row.ChapterUrl, row.Block);
+                    if (images.TryGetValue(key, out var image) && image.Bitmap is { } bitmap)
                         context.DrawImage(bitmap, new Rect((ActualWidth - row.Width) / 2, row.Y - drawOffset - row.ImageOffset, row.Width, row.ImageHeight));
                     else
                     {
-                        placeholderFormat ??= new CanvasTextFormat { FontFamily = "Segoe UI", FontSize = (float)appearance.FontSize };
-                        context.DrawText(session?.Blocks[row.Block].Alt ?? "图片", (float)x, (float)(row.Y - drawOffset), foreground, placeholderFormat);
+                        placeholderFormat ??= new CanvasTextFormat { FontFamily = "Segoe UI", FontSize = (float)appearance.FontSize, FontWeight = FontWeights.Normal };
+                        var seg = FindSegment(row.ChapterIndex);
+                        string alt = seg is not null && row.Block >= 0 && row.Block < seg.Blocks.Count ? seg.Blocks[row.Block].Alt : "";
+                        context.DrawText(alt.Length > 0 ? alt : "图片", (float)x, (float)(row.Y - drawOffset), foreground, placeholderFormat);
+                    }
+                }
+            }
+
+            if (scroll && session is not null)
+            {
+                var lastContent = segments.LastOrDefault(s => s.ChapterIndex >= 0);
+                int nextIdx = lastContent is not null ? lastContent.ChapterIndex + 1 : 0;
+                if (nextIdx >= 0 && nextIdx < session.Chapters.Count && session.IsPreloadingChapter(nextIdx))
+                {
+                    double footerY = totalHeight - StreamFooterHeight - drawOffset;
+                    if (footerY < drawHeight && footerY + StreamFooterHeight > 0)
+                    {
+                        using var footerFormat = new CanvasTextFormat
+                        {
+                            FontFamily = appearance.FontFamily,
+                            FontSize = 14,
+                            FontWeight = FontWeights.Normal,
+                            HorizontalAlignment = CanvasHorizontalAlignment.Center,
+                            VerticalAlignment = CanvasVerticalAlignment.Center
+                        };
+                        var muted = Color.FromArgb(0x99, foreground.R, foreground.G, foreground.B);
+                        context.DrawText("正在加载", new Rect(0, footerY, ActualWidth, StreamFooterHeight), muted, footerFormat);
                     }
                 }
             }
         }
         finally { placeholderFormat?.Dispose(); }
     }
+
     private void StopTurn()
     {
-        turnAnimation?.Stop(); turnAnimation = null; pendingTurn = 0;
+        pendingTurn = 0;
         if (!disposed && IsLoaded && XamlRoot is { IsHostVisible: true })
         {
             var fv = ElementCompositionPreview.GetElementVisual(frame);
             var pv = ElementCompositionPreview.GetElementVisual(previous);
+            var sv = ElementCompositionPreview.GetElementVisual(coverShadow);
             fv.StopAnimation("Offset");
             pv.StopAnimation("Offset");
+            sv.StopAnimation("Offset");
             fv.Offset = Vector3.Zero;
             pv.Offset = Vector3.Zero;
+            sv.Offset = Vector3.Zero;
         }
         previous.Source = null; frameTransform.X = previousTransform.X = 0;
-        coverShadow.Visibility = Xaml.Visibility.Collapsed; coverShadowTransform.X = 0;
+        coverShadow.Visibility = Xaml.Visibility.Collapsed; coverShadowTransform.X = 0; coverShadow.Opacity = 1;
     }
+
     private void ClearFrame()
     {
         StopTurn(); frame.Source = null; raster.Clear();
     }
+
     internal void ApplyAnchor(NovelAnchor nextAnchor)
     {
         StopTurn();
         anchor = nextAnchor;
         pendingAnchor = nextAnchor;
+        preserveScroll = false;
         dirty = true;
         bufferValid = false;
         if (!resourcesPaused && IsLoaded && DesktopVisual.IsVisible(this))
@@ -611,46 +1446,96 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         resizePending = false;
         ClearFrame();
     }
+
     private void AnimateTurn(int delta)
     {
         StopTurn();
         if (disposed || resourcesPaused || !IsLoaded || !DesktopVisual.IsVisible(this) ||
             appearance.Mode is "none" or "scroll" || !SystemAppearance.AnimationsEnabled || ActualWidth < 1) return;
         RenderFrame();
-        previous.Source = raster.Snapshot(); pendingTurn = delta;
+        previous.Source = raster.Snapshot();
+        Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(previous, appearance.Mode == "cover" && delta > 0 ? 2 : 0);
+        Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(frame, appearance.Mode == "cover" && delta > 0 ? 0 : 2);
+        Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(coverShadow, 3);
+        pendingTurn = delta;
     }
-    private void StartTurn()
+
+    private void StartTurn(Action? onCompleted = null)
     {
         int direction = pendingTurn; pendingTurn = 0;
         if (disposed || resourcesPaused || !IsLoaded || !DesktopVisual.IsVisible(this) ||
             appearance.Mode is "none" or "scroll" || !SystemAppearance.AnimationsEnabled || ActualWidth < 1)
-        { StopTurn(); return; }
+        {
+            dragDisplacement = 0;
+            StopTurn();
+            onCompleted?.Invoke();
+            return;
+        }
         var compositor = ElementCompositionPreview.GetElementVisual(this).Compositor;
         var frameVisual = ElementCompositionPreview.GetElementVisual(frame);
         var previousVisual = ElementCompositionPreview.GetElementVisual(previous);
+        var shadowVisual = ElementCompositionPreview.GetElementVisual(coverShadow);
         float width = (float)ActualWidth;
-        float fromFrame = appearance.Mode == "cover" && direction > 0 ? 0 : direction * width + (float)dragDisplacement;
-        float toFrame = appearance.Mode == "cover" && direction > 0 ? 0 : 0;
-        float fromPrevious = appearance.Mode == "cover" && direction > 0 ? (float)(-ActualWidth + dragDisplacement) : (float)dragDisplacement;
-        float toPrevious = direction * -width;
+        float fromFrame = appearance.Mode == "cover"
+            ? (direction < 0 ? -width + (float)dragDisplacement : 0)
+            : direction * width + (float)dragDisplacement;
+        float toFrame = 0;
+        float fromPrevious = appearance.Mode == "cover"
+            ? (direction > 0 ? (float)dragDisplacement : 0)
+            : (float)dragDisplacement;
+        float toPrevious = appearance.Mode == "cover"
+            ? (direction > 0 ? -width : 0)
+            : direction * -width;
+
+        frameTransform.X = 0;
+        previousTransform.X = 0;
+        coverShadowTransform.X = 0;
+
         var easing = compositor.CreateCubicBezierEasingFunction(new Vector2(.22f, .61f), new Vector2(.36f, 1f));
         var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
         var duration = TimeSpan.FromMilliseconds(Math.Max(1, appearance.AnimateMs));
-        var a = compositor.CreateVector3KeyFrameAnimation(); a.InsertKeyFrame(0, new Vector3(fromFrame, 0, 0)); a.InsertKeyFrame(1, new Vector3(toFrame, 0, 0), easing); a.Duration = duration;
-        var b = compositor.CreateVector3KeyFrameAnimation(); b.InsertKeyFrame(0, new Vector3(fromPrevious, 0, 0)); b.InsertKeyFrame(1, new Vector3(toPrevious, 0, 0), easing); b.Duration = duration;
-        frameVisual.StartAnimation("Offset", a); previousVisual.StartAnimation("Offset", b);
-        turnAnimation = null; dragDisplacement = 0;
+
+        var a = compositor.CreateVector3KeyFrameAnimation();
+        a.InsertKeyFrame(0, new Vector3(fromFrame, 0, 0));
+        a.InsertKeyFrame(1, new Vector3(toFrame, 0, 0), easing);
+        a.Duration = duration;
+
+        var b = compositor.CreateVector3KeyFrameAnimation();
+        b.InsertKeyFrame(0, new Vector3(fromPrevious, 0, 0));
+        b.InsertKeyFrame(1, new Vector3(toPrevious, 0, 0), easing);
+        b.Duration = duration;
+
+        frameVisual.StartAnimation("Offset", a);
+        previousVisual.StartAnimation("Offset", b);
+
+        if (appearance.Mode == "cover")
+        {
+            coverShadow.Visibility = Xaml.Visibility.Visible;
+            coverShadow.Opacity = 0.6;
+            float fromShadow = direction > 0 ? width + (float)dragDisplacement : (float)dragDisplacement;
+            float toShadow = direction > 0 ? 0 : width;
+            var s = compositor.CreateVector3KeyFrameAnimation();
+            s.InsertKeyFrame(0, new Vector3(fromShadow, 0, 0));
+            s.InsertKeyFrame(1, new Vector3(toShadow, 0, 0), easing);
+            s.Duration = duration;
+            shadowVisual.StartAnimation("Offset", s);
+        }
+
+        dragDisplacement = 0;
         batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
             if (disposed || resourcesPaused || !IsLoaded || XamlRoot is not { IsHostVisible: true }) return;
-            frameVisual.StopAnimation("Offset");
-            previousVisual.StopAnimation("Offset");
-            frameVisual.Offset = Vector3.Zero;
-            previousVisual.Offset = Vector3.Zero;
             StopTurn();
+            onCompleted?.Invoke();
+            if (deferredStreamRefresh)
+            {
+                deferredStreamRefresh = false;
+                ReflowPreservingPage();
+            }
         });
         batch.End();
     }
+
     private void LoadBackground()
     {
         if (!ReferenceEquals(backgroundBytes, appearance.BackgroundImage))
@@ -682,18 +1567,31 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             finally { if (ReferenceEquals(owner, backgroundRequest)) backgroundRequest = null; owner.Dispose(); }
         }
     }
-    private void LoadVisibleImages()
+
+    private void LoadVisibleImages(bool allowIntroPreview = false)
     {
-        if (session is null || !DesktopVisual.IsVisible(this) || disposed || resourcesPaused || dirty) return;
+        if (session is null || !DesktopVisual.IsVisible(this) || disposed || resourcesPaused || dirty || rows.Count == 0) return;
+        if (appearance.Mode != "scroll" && session.IntroStage && !allowIntroPreview) return;
         if (!sources.Sources.Any(s => s.Enabled && s.InstallationId == session.Book.InstallationId &&
             s.Revision == session.Book.Revision)) return;
-        var visible = new HashSet<int>();
-        for (int i = Math.Max(0, RowAt(offset)); i < rows.Count && rows[i].Y < offset + ActualHeight; i++)
-            if (rows[i].Image.Length > 0 && !images.ContainsKey(rows[i].Block)) visible.Add(rows[i].Block);
-        foreach (int index in visible)
+        var visible = new Dictionary<(string ChapterUrl, int Block), string>();
+        double startY = offset;
+        double endY = offset + ActualHeight;
+        int startRow = Math.Max(0, RowAt(startY));
+        for (int i = startRow; i < rows.Count && rows[i].Y < endY; i++)
         {
-            var lease = new ImageLease(); images.Add(index, lease);
-            var book = session.Book; string url = session.Blocks[index].Src;
+            var row = rows[i];
+            if (appearance.Mode != "scroll" && row.ChapterIndex != renderChapterIndex) continue;
+            if (row.Image.Length > 0 && row.ChapterUrl.Length > 0)
+            {
+                var key = (row.ChapterUrl, row.Block);
+                if (!images.ContainsKey(key)) visible[key] = row.Image;
+            }
+        }
+        foreach (var (key, url) in visible)
+        {
+            var lease = new ImageLease(); images.Add(key, lease);
+            var book = session.Book;
             lease.Task = LoadTracked();
             async Task LoadTracked()
             {
@@ -709,11 +1607,13 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             {
                 byte[] bytes;
                 string? reference = null;
+                bool readSucceeded = false;
                 try
                 {
                     var source = await sources.RequireAsync(book, ct);
                     reference = await sources.ImageAsync(source, url, book.BookUrl, "content", ct);
                     bytes = await sources.ReadImageAsync(reference, ct);
+                    readSucceeded = true;
                 }
                 catch (OperationCanceledException) { return; }
                 catch (Exception error)
@@ -729,8 +1629,19 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                         try { await sources.ReleaseImageAsync(reference); }
                         catch (Exception error)
                         {
-                            DebugLog.Warn(DebugCategories.Novel, "reader.image", "release.failed", new { reference }, error: error);
-                            ReportError?.Invoke("图片资源释放失败");
+                            if (!readSucceeded)
+                            {
+                                DebugLog.Warn(DebugCategories.Novel, "reader.image", "release.after_read_error", new { reference }, error: error);
+                            }
+                            else if (NovelSourceService.IsTransportEndedReleaseError(error))
+                            {
+                                DebugLog.Warn(DebugCategories.Novel, "reader.image", "release.transport_ended", new { reference }, error: error);
+                            }
+                            else
+                            {
+                                DebugLog.Warn(DebugCategories.Novel, "reader.image", "release.failed", new { reference }, error: error);
+                                if (!lease.Released) ReportError?.Invoke("图片资源释放失败");
+                            }
                         }
                     }
                 }
@@ -738,8 +1649,11 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                 {
                     var bitmap = await Task.Run(() => ReaderImagePixels.Decode(bytes, 0), ct);
                     ct.ThrowIfCancellationRequested();
-                    if (!images.TryGetValue(index, out var current) || !ReferenceEquals(current, lease)) return;
-                    lease.Bitmap = bitmap.CreateBitmap(device); dimensions[index] = (bitmap.PixelWidth, bitmap.PixelHeight); Reflow();
+                    if (!images.TryGetValue(key, out var current) || !ReferenceEquals(current, lease)) return;
+                    lease.Bitmap = bitmap.CreateBitmap(device);
+                    dimensions[key] = (bitmap.PixelWidth, bitmap.PixelHeight);
+                    if (appearance.Mode == "scroll") ReflowPreservingScroll();
+                    else ReflowPreservingPage();
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception error)
@@ -750,118 +1664,372 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             }
         }
     }
-    private void ReleaseImage(int index)
+
+    private void ReleaseImage((string ChapterUrl, int Block) key)
     {
-        if (!images.Remove(index, out var lease)) return;
+        if (!images.Remove(key, out var lease)) return;
         lease.Bitmap?.Dispose(); lease.Bitmap = null;
         var task = Release(); releasing.Add(task); _ = Observe();
         async Task Observe() { try { await task; } finally { releasing.Remove(task); } }
         async Task Release()
         {
             try { await lease.Task; }
+            catch (OperationCanceledException) { }
             catch (Exception error)
             {
-                DebugLog.Warn(DebugCategories.Novel, "reader.image", "drain.failed", new { index }, error: error);
-                ReportError?.Invoke("图片资源释放失败");
+                DebugLog.Warn(DebugCategories.Novel, "reader.image", "drain.failed", new { chapterUrl = key.ChapterUrl, block = key.Block }, error: error);
             }
             finally { lease.Released = true; }
         }
     }
-    private void ReleaseAllImages() { foreach (int index in images.Keys.ToArray()) ReleaseImage(index); }
+
+    private void ReleaseAllImages() { foreach (var key in images.Keys.ToArray()) ReleaseImage(key); }
+
     public async Task DrainImagesAsync()
     {
         resourcesPaused = true; ClearFrame(); backgroundRequest?.Cancel(); backgroundRequest = null; backgroundImage?.Dispose(); backgroundImage = null; ReleaseAllImages();
         await Task.WhenAll(releasing.Concat(backgrounds).ToArray());
     }
+
     internal void ResumeImages() { resourcesPaused = false; LoadBackground(); LoadVisibleImages(); InvalidateVisual(); }
+
     private void BeginPointerContact(Point point)
     {
         wheelTarget = offset; StopTurn();
         dragStartX = dragLastX = point.X; dragLastTime = 0; dragVelocity = 0; dragClock.Restart();
         dragged = false; pressed = new(point.X, point.Y);
+        topPullDistance = 0; topPullTriggered = false;
     }
+
+    private bool ResolvePagedDragTarget(int direction, out int targetChapterIdx, out int targetPageIdx, out bool isLoading)
+    {
+        targetChapterIdx = activeChapterIndex;
+        targetPageIdx = page;
+        isLoading = false;
+        if (session is null) return false;
+
+        if (direction > 0)
+        {
+            if (page + 1 < pages.Count)
+            {
+                targetChapterIdx = activeChapterIndex;
+                targetPageIdx = page + 1;
+                return true;
+            }
+            int nextIdx = activeChapterIndex + 1;
+            if (nextIdx >= session.Chapters.Count) return false;
+            targetChapterIdx = nextIdx;
+            if (chapterPages.TryGetValue(nextIdx, out var nextPages) && nextPages.Count > 0 && session.HasPreloadedChapter(nextIdx))
+            {
+                targetPageIdx = 0;
+                isLoading = false;
+            }
+            else
+            {
+                targetPageIdx = 0;
+                isLoading = true;
+                RequestPreloadChapter(nextIdx);
+            }
+            return true;
+        }
+        else
+        {
+            if (page > 0)
+            {
+                targetChapterIdx = activeChapterIndex;
+                targetPageIdx = page - 1;
+                return true;
+            }
+            int prevIdx = activeChapterIndex - 1;
+            if (prevIdx == -1)
+            {
+                targetChapterIdx = -1;
+                targetPageIdx = 0;
+                return true;
+            }
+            if (prevIdx < 0) return false;
+            targetChapterIdx = prevIdx;
+            if (chapterPages.TryGetValue(prevIdx, out var prevPages) && prevPages.Count > 0 && session.HasPreloadedChapter(prevIdx))
+            {
+                targetPageIdx = prevPages.Count - 1;
+                isLoading = false;
+            }
+            else
+            {
+                targetPageIdx = -1;
+                isLoading = true;
+                RequestPreloadChapter(prevIdx);
+            }
+            return true;
+        }
+    }
+
     private void EndPointerContact(Point end)
     {
         if (pressed is not { } start) return;
         bool moved = dragged; pressed = null;
+
+        if (introBoundaryDragging)
+        {
+            introBoundaryDragging = false;
+            double width = Math.Max(1, ActualWidth);
+            bool commit = Math.Abs(dragDisplacement) >= Math.Max(56, width * .18) || Math.Abs(dragVelocity) >= .45;
+            BoundaryIntroFinished?.Invoke(dragDirection, dragDisplacement, width, commit);
+            dragDisplacement = 0;
+            return;
+        }
+
         if (pageDragging)
         {
             pageDragging = false;
-            bool commit = Math.Abs(dragDisplacement) >= ActualWidth * .18 || Math.Abs(dragVelocity) >= .45;
-            if (commit) { pendingTurn = dragDirection; StartTurn(); PublishPosition(); }
+            double width = Math.Max(1, ActualWidth);
+            bool commit = Math.Abs(dragDisplacement) >= Math.Max(56, width * .18) || Math.Abs(dragVelocity) >= .45;
+            if (commit)
+            {
+                int committedChapter = dragTargetChapterIndex;
+                int committedPage = dragTargetPage;
+                bool targetLoading = dragTargetIsLoading;
+                int committedDir = dragDirection;
+                pendingTurn = dragDirection;
+                StartTurn(() =>
+                {
+                    if (committedChapter == dragOriginalChapterIndex)
+                    {
+                        page = committedPage;
+                        offset = pages[page];
+                        renderChapterIndex = activeChapterIndex;
+                        renderPageIndex = page;
+                        renderLoadingFrame = false;
+                        EnsurePagedAdjacentPreload();
+                        PublishPosition();
+                    }
+                    else if (!targetLoading && session?.HasPreloadedChapter(committedChapter) == true)
+                    {
+                        CommitPagedStreamChapter(committedChapter, committedPage);
+                    }
+                    else if (CrossChapterAsync is not null)
+                    {
+                        RunCrossChapter(committedChapter, committedDir);
+                    }
+                });
+            }
             else
             {
                 pendingTurn = 0;
+                if (appearance.Mode == "none" || !SystemAppearance.AnimationsEnabled)
+                {
+                    RestoreOriginalPageAfterCancel();
+                    return;
+                }
                 var compositor = ElementCompositionPreview.GetElementVisual(this).Compositor;
                 var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
                 var easing = compositor.CreateCubicBezierEasingFunction(new Vector2(.22f, .61f), new Vector2(.36f, 1f));
                 var duration = TimeSpan.FromMilliseconds(Math.Max(1, appearance.AnimateMs));
-                var fv = ElementCompositionPreview.GetElementVisual(frame); var pv = ElementCompositionPreview.GetElementVisual(previous);
-                var fa = compositor.CreateVector3KeyFrameAnimation(); fa.InsertKeyFrame(0, new Vector3((float)frameTransform.X,0,0)); fa.InsertKeyFrame(1, Vector3.Zero, easing); fa.Duration = duration;
-                var pa = compositor.CreateVector3KeyFrameAnimation(); pa.InsertKeyFrame(0, new Vector3((float)previousTransform.X,0,0)); pa.InsertKeyFrame(1, Vector3.Zero, easing); pa.Duration = duration;
-                fv.StartAnimation("Offset", fa); pv.StartAnimation("Offset", pa);
-                batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+                var fv = ElementCompositionPreview.GetElementVisual(frame);
+                var pv = ElementCompositionPreview.GetElementVisual(previous);
+                var sv = ElementCompositionPreview.GetElementVisual(coverShadow);
+                float curFrameX = (float)frameTransform.X;
+                float curPrevX = (float)previousTransform.X;
+                float curShadowX = (float)coverShadowTransform.X;
+                float targetFrameX = appearance.Mode == "cover"
+                    ? (dragDirection < 0 ? -(float)width : 0)
+                    : dragDirection * (float)width;
+                frameTransform.X = 0;
+                previousTransform.X = 0;
+                coverShadowTransform.X = 0;
+                var fa = compositor.CreateVector3KeyFrameAnimation();
+                fa.InsertKeyFrame(0, new Vector3(curFrameX, 0, 0));
+                fa.InsertKeyFrame(1, new Vector3(targetFrameX, 0, 0), easing);
+                fa.Duration = duration;
+                var pa = compositor.CreateVector3KeyFrameAnimation();
+                pa.InsertKeyFrame(0, new Vector3(curPrevX, 0, 0));
+                pa.InsertKeyFrame(1, Vector3.Zero, easing);
+                pa.Duration = duration;
+                fv.StartAnimation("Offset", fa);
+                pv.StartAnimation("Offset", pa);
+                if (appearance.Mode == "cover")
                 {
-                    if (disposed || resourcesPaused || !IsLoaded || XamlRoot is null || dragOriginalPage < 0 || dragOriginalPage >= pages.Count) return;
-                    page = dragOriginalPage;
-                    offset = pages[page];
-                    StopTurn();
-                    InvalidateVisual();
-                }); batch.End();
+                    float targetShadowX = dragDirection > 0 ? (float)width : 0;
+                    var sa = compositor.CreateVector3KeyFrameAnimation();
+                    sa.InsertKeyFrame(0, new Vector3(curShadowX, 0, 0));
+                    sa.InsertKeyFrame(1, new Vector3(targetShadowX, 0, 0), easing);
+                    sa.Duration = duration;
+                    sv.StartAnimation("Offset", sa);
+                }
+                batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(RestoreOriginalPageAfterCancel);
+                batch.End();
+            }
+            return;
+        }
+
+        if (!moved)
+        {
+            scrollVelocity = 0; momentumActive = false;
+            topPullDistance = 0; topPullTriggered = false;
+            HandleClick(end);
+            return;
+        }
+
+        if (appearance.Mode == "scroll")
+        {
+            if (topPullTriggered && segments.FirstOrDefault() is { ChapterIndex: > 0 } firstSeg)
+            {
+                pendingWheelNudgeUp = false;
+                RequestPreloadChapter(firstSeg.ChapterIndex - 1);
+            }
+            topPullDistance = 0;
+            topPullTriggered = false;
+            momentumActive = Math.Abs(scrollVelocity) > 2;
+            if (momentumActive) StartRendering();
+            return;
+        }
+
+        double dx = end.X - dragStartX;
+        if (Math.Abs(dx) > Math.Max(56, ActualWidth * .18))
+            Turn(dx < 0 ? 1 : -1);
+    }
+
+    private void RestoreOriginalPageAfterCancel()
+    {
+        if (disposed || resourcesPaused || !IsLoaded || XamlRoot is null) return;
+        activeChapterIndex = dragOriginalChapterIndex;
+        if (chapterPages.TryGetValue(activeChapterIndex, out var restoredPages) && restoredPages.Count > 0)
+        {
+            pages = restoredPages;
+            page = Math.Clamp(dragOriginalPage, 0, pages.Count - 1);
+            offset = pages[page];
+        }
+        renderChapterIndex = activeChapterIndex;
+        renderPageIndex = page;
+        renderLoadingFrame = false;
+        dragDisplacement = 0;
+        StopTurn();
+        InvalidateVisual();
+        if (deferredStreamRefresh)
+        {
+            deferredStreamRefresh = false;
+            ReflowPreservingPage();
+        }
+    }
+
+    private void RunCrossChapter(int targetChapterIndex, int direction)
+    {
+        if (CrossChapterAsync is null) return;
+        if (RunInteraction is { } run) run(() => CrossChapterAsync(targetChapterIndex));
+        else _ = Observe();
+        async Task Observe()
+        {
+            try { await CrossChapterAsync(targetChapterIndex); }
+            catch (OperationCanceledException) { }
+            catch (Exception error)
+            {
+                DebugLog.Warn(DebugCategories.Novel, "reader", "cross_chapter.failed", new { targetChapterIndex, direction }, error: error);
+                ReportError?.Invoke("章节加载失败");
             }
         }
-        else if (!moved) { scrollVelocity = 0; momentumActive = false; HandleClick(end); }
-        else if (appearance.Mode == "scroll")
-        {
-            double dy = end.Y - start.Y;
-            double max = Math.Max(0, totalHeight - ActualHeight);
-            if (Math.Abs(dy) >= 64 && ((dy > 0 && offset <= .5) || (dy < 0 && offset >= max - .5)))
-                Turn(dy > 0 ? -1 : 1);
-            else { momentumActive = Math.Abs(scrollVelocity) > 2; if (momentumActive) StartRendering(); }
-        }
-        else if (Math.Abs(end.X - dragStartX) > ActualWidth * .18) Turn(end.X < dragStartX ? 1 : -1);
     }
+
     private bool UpdatePointerContact(Point point)
     {
         if (pressed is not { } start) return false;
         if (appearance.Mode == "scroll")
         {
-            if (Math.Abs(point.Y - start.Y) < 3 && !dragged) return false;
-            ScrollDrag(start.Y - point.Y); pressed = point; dragged = true; return true;
+            double dy = start.Y - point.Y;
+            if (Math.Abs(dy) < 3 && !dragged) return false;
+            if (dy < 0 && offset <= 0.5 && segments.FirstOrDefault() is { ChapterIndex: > 0 } firstSeg)
+            {
+                topPullDistance = Math.Min(TopPullMaxDistance, topPullDistance + (-dy) * TopPullDamping);
+                if (!topPullTriggered && topPullDistance >= TopPullTriggerDistance)
+                {
+                    topPullTriggered = true;
+                    RequestPreloadChapter(firstSeg.ChapterIndex - 1);
+                }
+            }
+            else
+            {
+                topPullDistance = 0;
+            }
+            ScrollDrag(dy); pressed = point; dragged = true; return true;
         }
-        if (appearance.Mode is not ("cover" or "slide")) return false;
+
         double displacement = point.X - dragStartX;
         if (!dragged && Math.Abs(displacement) < 8) return false;
         dragged = true;
         DragStarted?.Invoke(this, EventArgs.Empty);
         double now = dragClock.Elapsed.TotalMilliseconds;
         dragVelocity = (point.X - dragLastX) / Math.Max(1, now - dragLastTime); dragLastX = point.X; dragLastTime = now;
-        if (!pageDragging)
+
+        if (appearance.Mode == "none") return true;
+        if (appearance.Mode is not ("cover" or "slide")) return false;
+
+        if (!pageDragging && !introBoundaryDragging)
         {
             TransientMotionInteracted?.Invoke(this, EventArgs.Empty);
-            EnsureLayout(); dragDirection = displacement < 0 ? 1 : -1;
-            if (page + dragDirection < 0 || page + dragDirection >= pages.Count) return false;
-            dragOriginalPage = page; RenderFrame(); previous.Source = raster.Snapshot();
-            page += dragDirection; offset = pages[page]; RenderFrame(); pageDragging = true;
+            EnsureLayout();
+            dragDirection = displacement < 0 ? 1 : -1;
+            if (!ResolvePagedDragTarget(dragDirection, out int targetIdx, out int targetPg, out bool isLoading))
+                return false;
+
+            if (targetIdx == -1)
+            {
+                introBoundaryDragging = true;
+                dragOriginalChapterIndex = activeChapterIndex;
+                dragOriginalPage = page;
+                dragTargetChapterIndex = -1;
+                dragTargetPage = 0;
+                dragDisplacement = Math.Clamp(displacement, 0, ActualWidth);
+                BoundaryIntroDragging?.Invoke(-1, dragDisplacement, Math.Max(1, ActualWidth), true);
+                return true;
+            }
+
+            dragOriginalChapterIndex = activeChapterIndex;
+            dragOriginalPage = page;
+            dragTargetChapterIndex = targetIdx;
+            dragTargetPage = targetPg;
+            dragTargetIsLoading = isLoading;
+
+            RenderFrame();
+            previous.Source = raster.Snapshot();
+
+            if (isLoading)
+                RenderLoadingPageFrame();
+            else
+                RenderPagedFrame(targetIdx, targetPg);
+
+            pageDragging = true;
             Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(previous, appearance.Mode == "cover" && dragDirection > 0 ? 2 : 0);
+            Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(frame, appearance.Mode == "cover" && dragDirection > 0 ? 0 : 2);
             Microsoft.UI.Xaml.Controls.Canvas.SetZIndex(coverShadow, 3);
         }
-        dragDisplacement = dragDirection > 0 ? Math.Clamp(displacement, -ActualWidth, 0) : Math.Clamp(displacement, 0, ActualWidth);
+
+        if (introBoundaryDragging)
+        {
+            dragDisplacement = Math.Clamp(displacement, 0, ActualWidth);
+            BoundaryIntroDragging?.Invoke(-1, dragDisplacement, Math.Max(1, ActualWidth), true);
+            return true;
+        }
+
+        double width = Math.Max(1, ActualWidth);
+        dragDisplacement = dragDirection > 0 ? Math.Clamp(displacement, -width, 0) : Math.Clamp(displacement, 0, width);
+        double progress = Math.Clamp(Math.Abs(dragDisplacement) / width, 0, 1);
+
         if (appearance.Mode == "cover")
         {
             coverShadow.Visibility = Xaml.Visibility.Visible;
+            coverShadow.Opacity = 0.24 + progress * 0.36;
             previousTransform.X = dragDirection > 0 ? dragDisplacement : 0;
-            frameTransform.X = dragDirection < 0 ? -ActualWidth + dragDisplacement : 0;
-            coverShadowTransform.X = dragDirection > 0 ? dragDisplacement + ActualWidth : dragDisplacement;
+            frameTransform.X = dragDirection < 0 ? -width + dragDisplacement : 0;
+            coverShadowTransform.X = dragDirection > 0 ? dragDisplacement + width : dragDisplacement;
         }
         else
         {
             coverShadow.Visibility = Xaml.Visibility.Collapsed;
             previousTransform.X = dragDisplacement;
-            frameTransform.X = dragDirection * ActualWidth + dragDisplacement;
+            frameTransform.X = dragDirection * width + dragDisplacement;
         }
         return true;
     }
+
     internal void DebugSimulatePointerDrag(Point start, Point end, int steps)
     {
         EnsureLayout();
@@ -874,6 +2042,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         }
         EndPointerContact(end);
     }
+
     private void Pressed(object sender, PointerRoutedEventArgs e)
     {
         var point = e.GetCurrentPoint(this);
@@ -886,6 +2055,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         BeginPointerContact(new Point(point.Position.X, point.Position.Y));
         e.Handled = true;
     }
+
     private void Released(object sender, PointerRoutedEventArgs e)
     {
         if (pressedPointer != e.Pointer.PointerId || pressed is null) return;
@@ -894,20 +2064,33 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         EndPointerContact(end);
         e.Handled = true;
     }
+
     private void Moved(object sender, PointerRoutedEventArgs e)
     {
         if (pressedPointer != e.Pointer.PointerId || pressed is null) return;
         if (UpdatePointerContact(e.GetCurrentPoint(this).Position)) e.Handled = true;
     }
+
     private void ScrollDrag(double distance)
     {
         TransientMotionInteracted?.Invoke(this, EventArgs.Empty);
-        EnsureLayout(); offset = Math.Clamp(offset + distance, 0, Math.Max(0, totalHeight - ActualHeight)); wheelTarget = offset; scrollVelocity = distance / Math.Max(.001, dragClock.Elapsed.TotalSeconds); dragClock.Restart(); PublishPosition();
+        EnsureLayout();
+        offset = Math.Clamp(offset + distance, 0, Math.Max(0, totalHeight - ActualHeight));
+        wheelTarget = offset;
+        scrollVelocity = distance / Math.Max(.001, dragClock.Elapsed.TotalSeconds);
+        dragClock.Restart();
+        PublishPosition();
     }
+
     internal void HandleViewportClick(Point viewportPoint, WinSize viewportSize)
     {
         if (InterceptCanvasTap?.Invoke() == true) return;
         wheelTarget = offset;
+        if (session?.IntroStage == true || (appearance.Mode == "scroll" && IntroSegmentHeight > 0 && offset + viewportPoint.Y < IntroSegmentHeight))
+        {
+            ControlsRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         double w = Math.Max(1, viewportSize.Width);
         double h = Math.Max(1, viewportSize.Height);
         int row = Math.Clamp((int)(viewportPoint.Y / h * 3), 0, 2);
@@ -925,29 +2108,78 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         else if (action == "next") Turn(1);
         else if (action == "menu") ControlsRequested?.Invoke(this, EventArgs.Empty);
     }
+
     private void HandleClick(Point point)
     {
         var (vpPoint, vpSize) = MapToViewport?.Invoke(point) ?? (point, new WinSize(ActualWidth, ActualHeight));
         HandleViewportClick(vpPoint, vpSize);
     }
+
     internal void HandleWheel(int delta)
     {
         TransientMotionInteracted?.Invoke(this, EventArgs.Empty);
         if (appearance.Mode == "scroll")
         {
+            EnsureLayout();
             double maximum = Math.Max(0, totalHeight - ActualHeight);
-            bool atRest = Math.Abs(wheelTarget - offset) < .1;
-            if (atRest && (delta < 0 && offset >= maximum - .1 || delta > 0 && offset <= .1)) Turn(delta < 0 ? 1 : -1);
-            else { wheelTarget = Math.Clamp(wheelTarget - delta, 0, maximum); StartRendering(); }
+            bool atRest = Math.Abs(wheelTarget - offset) < .5;
+            if (delta > 0 && offset <= .5 && atRest)
+            {
+                if (segments.FirstOrDefault() is { ChapterIndex: > 0 } firstSeg)
+                {
+                    pendingWheelNudgeUp = true;
+                    RequestPreloadChapter(firstSeg.ChapterIndex - 1);
+                }
+                return;
+            }
+            if (delta < 0 && offset >= maximum - .5 && atRest)
+            {
+                CheckScrollBoundaries();
+                return;
+            }
+            wheelTarget = Math.Clamp(wheelTarget - delta, 0, maximum);
+            StartRendering();
         }
         else Turn(delta < 0 ? 1 : -1);
     }
+
+    internal void HandleWheelImmediate(int delta)
+    {
+        TransientMotionInteracted?.Invoke(this, EventArgs.Empty);
+        if (appearance.Mode == "scroll")
+        {
+            EnsureLayout();
+            double maximum = Math.Max(0, totalHeight - ActualHeight);
+            if (delta > 0 && offset <= .5)
+            {
+                if (segments.FirstOrDefault() is { ChapterIndex: > 0 } firstSeg)
+                {
+                    pendingWheelNudgeUp = true;
+                    RequestPreloadChapter(firstSeg.ChapterIndex - 1);
+                }
+                return;
+            }
+            if (delta < 0 && offset >= maximum - .5)
+            {
+                CheckScrollBoundaries();
+                return;
+            }
+            offset = Math.Clamp(offset - delta, 0, maximum);
+            wheelTarget = offset;
+            scrollVelocity = 0;
+            momentumActive = false;
+            PublishPosition();
+        }
+        else Turn(delta < 0 ? 1 : -1);
+    }
+
     private void KeyPressed(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key is VirtualKey.Right or VirtualKey.PageDown or VirtualKey.Space or VirtualKey.Down) { TransientMotionInteracted?.Invoke(this, EventArgs.Empty); Turn(1); e.Handled = true; }
         if (e.Key is VirtualKey.Left or VirtualKey.PageUp or VirtualKey.Up) { TransientMotionInteracted?.Invoke(this, EventArgs.Empty); Turn(-1); e.Handled = true; }
         if (e.Key == VirtualKey.Escape) { ControlsRequested?.Invoke(this, EventArgs.Empty); e.Handled = true; }
     }
+
     private void Turn(int direction)
     {
         if (RunInteraction is { } run) run(async () => { await TurnAsync(direction); });
@@ -963,6 +2195,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             }
         }
     }
+
     public void Dispose()
     {
         if (disposed) return; disposed = true; resizeTimer.Stop(); sources.Changed -= SourcesChanged;
@@ -971,6 +2204,6 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         SystemAppearance.Changed -= HighContrastChanged;
         contrastObservation.Dispose();
         backgroundRequest?.Cancel(); ReleaseAllImages();
-        foreach (var layout in layouts) layout.Dispose(); layouts.Clear(); rows.Clear(); backgroundImage?.Dispose(); backgroundImage = null;
+        foreach (var layout in layouts) layout.Dispose(); layouts.Clear(); rows.Clear(); segments.Clear(); chapterPages.Clear(); backgroundImage?.Dispose(); backgroundImage = null;
     }
 }

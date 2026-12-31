@@ -768,10 +768,18 @@ public final class FilmPlaybackModel: ObservableObject {
         guard value.sessionID == allocatedSessionID else { return }
         if let current = snapshot, current.sessionID == value.sessionID, value.sequence <= current.sequence { return }
         let wasShortVideo = snapshot?.player.shortVideo == true
+        let sourcesRecovered = (snapshot?.noSources == true && !value.noSources)
+            || (snapshot?.sourcesPending == true && !value.sourcesPending)
         if value.lineMenu.options != snapshot?.lineMenu.options {
             for provider in Set(value.lineMenu.options.compactMap(\.provider)) { panAccounts?.verifyIfNeeded(provider) }
         }
         snapshot = value
+        if sourcesRecovered {
+            if let code = actionError?.code, code == "NO_VIDEO_SOURCES" || code == "NO_MATCH" {
+                actionError = nil
+            }
+            prewarmAttemptedTarget = nil
+        }
         if let previous = restorePresentation {
             if !value.directory.loading {
                 restorePresentation = nil
@@ -1378,6 +1386,45 @@ extension FilmPlaybackModel {
         let value = try FilmPlaybackSnapshot(value: await transport.call("session.command", parameters: .object(fields)))
         guard value.sessionID == sessionID else { throw FilmPlaybackError.invalidResponse }
         return value
+    }
+
+    public func inspectSource(sourceID: String, refresh: Bool = false) async throws -> FilmSourceInspectResult {
+        guard let sessionID = allocatedSessionID, hasActivePlaybackSession else {
+            throw FilmPlaybackError(code: "SESSION_NOT_FOUND")
+        }
+        try Task.checkCancellation()
+        let fields: RuntimeObject = [
+            "sessionId": .string(sessionID.uuidString.lowercased()),
+            "sourceId": .string(sourceID),
+            "refresh": .bool(refresh),
+        ]
+        let value = try await transport.call("browse.inspect", parameters: .object(fields))
+        try Task.checkCancellation()
+        let result = try FilmSourceInspectResult(value: value)
+        guard result.sessionID == sessionID else { throw FilmPlaybackError.invalidResponse }
+        return result
+    }
+
+    public func commitBrowseSource(sourceID: String, lineID: String? = nil, season: Int? = nil) async throws {
+        guard let sessionID = allocatedSessionID, hasActivePlaybackSession else {
+            throw FilmPlaybackError(code: "SESSION_NOT_FOUND")
+        }
+        try Task.checkCancellation()
+        var fields: RuntimeObject = [
+            "sourceId": .string(sourceID),
+        ]
+        if let lineID, !lineID.isEmpty {
+            fields["lineId"] = .string(lineID)
+        }
+        if let season {
+            fields["season"] = .number(Double(season))
+        }
+        let next = try await callCommand("browse.source", fields: fields, sessionID: sessionID)
+        try Task.checkCancellation()
+        guard allocatedSessionID == sessionID, !closed || retained else {
+            throw FilmPlaybackError(code: "CANCELLED")
+        }
+        accept(next, reconcileMedia: false)
     }
 
     @discardableResult

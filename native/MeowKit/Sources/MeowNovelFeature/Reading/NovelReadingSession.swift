@@ -11,11 +11,34 @@ struct NovelReaderImageIdentity: Hashable, Sendable {
 }
 #endif
 
+public struct NovelStreamChapter: Equatable, Sendable {
+    public let index: Int
+    public let chapter: NovelChapter?
+    public let content: NovelContent?
+    public let rawContent: NovelContent?
+    public let appliedInput: NovelReadingSession.ProcessingInput?
+    public let source: NovelSource
+    public var isIntro: Bool { index == -1 }
+    public init(index: Int, chapter: NovelChapter?, content: NovelContent?, rawContent: NovelContent?,
+                appliedInput: NovelReadingSession.ProcessingInput?, source: NovelSource) {
+        self.index = index
+        self.chapter = chapter
+        self.content = content
+        self.rawContent = rawContent
+        self.appliedInput = appliedInput
+        self.source = source
+    }
+}
+
 @MainActor
 public final class NovelReadingSession: ObservableObject {
-    private struct ProcessingInput: Equatable {
-        let rules: [NovelRule]
-        let conversion: String
+    public struct ProcessingInput: Equatable, Sendable {
+        public let rules: [NovelRule]
+        public let conversion: String
+        public init(rules: [NovelRule], conversion: String) {
+            self.rules = rules
+            self.conversion = conversion
+        }
     }
     private enum InitialLoad {
         case start
@@ -39,8 +62,11 @@ public final class NovelReadingSession: ObservableObject {
     @Published public private(set) var chapterIndex = -1
     @Published public private(set) var anchor: NovelAnchor?
     @Published public private(set) var loading = false
+    @Published public private(set) var initialLoadFailed = false
     @Published public var error: String?
     @Published public var automatic = false
+    @Published public private(set) var streamChapters: [NovelStreamChapter] = []
+    @Published public private(set) var prefetchingIndices: Set<Int> = []
     @Published public private(set) var sourceSelection: (book: NovelBook, chapters: [NovelChapter], source: NovelSource)?
     @Published public private(set) var sourceConfirmation: NovelBook?
     public private(set) var closed = false
@@ -54,6 +80,13 @@ public final class NovelReadingSession: ObservableObject {
     private var appliedInput: ProcessingInput?
     private var suspended = false
     private var processingInput: ProcessingInput { .init(rules: feature.local.rules, conversion: feature.local.settings.conversion) }
+    private var cachedChapters: [Int: NovelStreamChapter] = [:]
+    private var cachedSourceKey: (id: String, revision: Int)?
+    private var prefetchTasks: [Int: Task<NovelStreamChapter, Error>] = [:]
+    private var prefetchOwners: [Int: UUID] = [:]
+    private var drainingPrefetches: [UUID: Task<Void, Never>] = [:]
+    private var prefetchFailures: Set<Int> = []
+    private var prefetchAdmissionOpen = true
     private struct OperationTarget: Equatable, Sendable {
         enum Kind: Equatable, Sendable { case start, chapter, catalog, source, sourceChapter, purchase, process }
         let kind: Kind
@@ -278,12 +311,398 @@ public final class NovelReadingSession: ObservableObject {
         automatic = false
         try await finishPositionSave()
         try check(source: source)
-        #if os(iOS)
-        retainImages(for: nil, book: target, source: source)
-        #endif
-        initialLoad = nil; original = nil; content = nil; chapterIndex = -1
+        let sourceChanged = cachedSourceKey?.id != source.id || cachedSourceKey?.revision != source.revision || book.bookUrl != target.bookUrl
+        if sourceChanged {
+            stopAllPrefetches(cancelTasks: true, clearCache: true)
+            cachedSourceKey = (source.id, source.revision)
+        }
+        initialLoad = nil; initialLoadFailed = false; original = nil; content = nil; chapterIndex = -1
         activeSource = source; bookIdentity = identity; book = target; self.chapters = chapters
         placement = .start; anchor = nil; lastDisplayedAnchor = nil
+        var nextStream = [introStreamChapter(source: source)]
+        if chapters.indices.contains(0),
+           let cachedFirst = validCachedChapter(at: 0, source: source),
+           cachedFirst.chapter?.chapterUrl == chapters[0].chapterUrl {
+            nextStream.append(cachedFirst)
+        }
+        streamChapters = nextStream
+        #if os(iOS)
+        retainImagesForStream()
+        #endif
+        if chapters.indices.contains(0), nextStream.count == 1 {
+            preloadChapter(0)
+        }
+    }
+    public func hasPrefetchFailed(for index: Int) -> Bool {
+        prefetchFailures.contains(index)
+    }
+    public func cachedChapter(at index: Int) -> NovelStreamChapter? {
+        guard let source = activeSource, feature.accepts(source) else { return nil }
+        return validCachedChapter(at: index, source: source)
+    }
+    @discardableResult
+    public func preloadChapter(_ index: Int) -> Task<NovelStreamChapter, Error>? {
+        guard !closed, !suspended, prefetchAdmissionOpen,
+              chapters.indices.contains(index),
+              let source = activeSource, feature.accepts(source) else { return nil }
+        if cachedSourceKey?.id != source.id || cachedSourceKey?.revision != source.revision {
+            stopAllPrefetches(cancelTasks: true, clearCache: true)
+            cachedSourceKey = (source.id, source.revision)
+        }
+        if let cached = validCachedChapter(at: index, source: source),
+           cached.chapter?.chapterUrl == chapters[index].chapterUrl {
+            mountStreamChapterIfEligible(cached)
+            return nil
+        }
+        if let existing = prefetchTasks[index] { return existing }
+        if prefetchFailures.contains(index) { return nil }
+        let chapter = chapters[index]
+        let nextChapterURL = chapters.indices.contains(index + 1) ? chapters[index + 1].chapterUrl : nil
+        let targetBook = book
+        let ownerID = UUID()
+        let drainID = UUID()
+        prefetchOwners[index] = ownerID
+        prefetchingIndices.insert(index)
+        feature.web.setActive(true, owner: ownerID, installationIDs: [source.id], allowInteractive: false)
+        let web = feature.web
+        let task = Task<NovelStreamChapter, Error> { @MainActor [weak self, web] in
+            defer {
+                web.setActive(false, owner: ownerID)
+                if let self {
+                    if self.prefetchOwners[index] == ownerID { self.prefetchOwners[index] = nil }
+                    self.prefetchingIndices.remove(index)
+                }
+            }
+            guard let self else { throw CancellationError() }
+            do {
+                return try await NovelWebBroker.$currentOwner.withValue(ownerID) {
+                    try self.checkPrefetch(source: source, index: index, expectedUrl: chapter.chapterUrl)
+                    let response = try await self.feature.sourcesClient.content(targetBook, source: source, chapter: chapter,
+                                                                                nextChapterURL: nextChapterURL)
+                    try self.checkPrefetch(source: source, index: index, expectedUrl: chapter.chapterUrl)
+                    var enrichedBook = targetBook
+                    if response.chapter.variable != .null { enrichedBook.variable = response.chapter.variable }
+                    let transformed = try await self.transformLatestForPrefetch(response.content, book: enrichedBook, source: source,
+                                                                                index: index, expectedUrl: chapter.chapterUrl)
+                    try self.checkPrefetch(source: source, index: index, expectedUrl: chapter.chapterUrl)
+                    let item = NovelStreamChapter(index: index, chapter: response.chapter, content: transformed.content,
+                                                  rawContent: response.content, appliedInput: transformed.input, source: source)
+                    if self.chapters.indices.contains(index), self.chapters[index].chapterUrl == chapter.chapterUrl {
+                        self.chapters[index] = response.chapter
+                    }
+                    self.cachedChapters[index] = item
+                    self.prefetchFailures.remove(index)
+                    self.mountStreamChapterIfEligible(item)
+                    DebugRuntime.log(.novel, sub: "reader", event: "prefetch.ready", level: .debug, data: .object([
+                        "index": .int(index),
+                        "title": .string(response.chapter.name)
+                    ]))
+                    return item
+                }
+            } catch {
+                if !self.closed, !NovelError.isCancelled(error), !(error is SourceInvalidationError) {
+                    self.prefetchFailures.insert(index)
+                    DebugRuntime.logError(.novel, sub: "reader", event: "prefetch.failed", error: error, data: .object([
+                        "index": .int(index)
+                    ]), level: .warn)
+                }
+                throw error
+            }
+        }
+        prefetchTasks[index] = task
+        let drain = Task { @MainActor [weak self] in
+            _ = await task.result
+            guard let self else { return }
+            if self.prefetchTasks[index] == task { self.prefetchTasks[index] = nil }
+            self.drainingPrefetches[drainID] = nil
+        }
+        drainingPrefetches[drainID] = drain
+        return task
+    }
+    @discardableResult
+    public func commitChapter(_ index: Int, placement: ChapterPlacement = .start, continuingAutomatic: Bool = false) -> Bool {
+        guard !closed else { return false }
+        if index == -1 {
+            guard let source = activeSource else { return false }
+            automatic = false
+            savePosition()
+            initialLoad = nil; original = nil; content = nil; chapterIndex = -1
+            self.placement = .start; anchor = nil; lastDisplayedAnchor = nil
+            mountIntroInStream(source: source)
+            #if os(iOS)
+            retainImagesForStream()
+            #endif
+            return true
+        }
+        guard chapters.indices.contains(index) else { return false }
+        prefetchFailures.remove(index)
+        let chapter = chapters[index]
+        if let source = activeSource, feature.accepts(source),
+           acceptedPurchase(for: book, source: source)?.matches(chapterUrl: chapter.chapterUrl) != true,
+           let item = validCachedChapter(at: index, source: source),
+           let itemContent = item.content,
+           let itemChapter = item.chapter,
+           itemChapter.chapterUrl == chapter.chapterUrl {
+            savePosition()
+            initialLoad = nil; initialLoadFailed = false
+            if itemChapter.variable != .null { book.variable = itemChapter.variable }
+            chapterIndex = index
+            activeSource = item.source
+            original = item.rawContent
+            content = itemContent
+            appliedInput = item.appliedInput
+            let resolved = NovelAnchor(chapterUrl: itemChapter.chapterUrl, chapterTitle: itemChapter.name, chapterIndex: index,
+                                       blockIndex: 0, ratio: placement == .end ? 1 : 0, inTitleZone: placement == .start)
+            self.placement = placement
+            anchor = resolved
+            lastDisplayedAnchor = nil
+            positionDirty = false
+            automatic = continuingAutomatic
+            syncStreamAround(index: index, activeItem: item)
+            ensureAdjacentPreloaded(for: index, direction: 1)
+            return true
+        }
+        if let inFlight = prefetchTasks[index], let identity = bookIdentity {
+            initialLoad = nil
+            run(kind: .chapter, chapterURL: chapter.chapterUrl, resumeAutomatic: continuingAutomatic) { session in
+                let source = try session.feature.source(for: session.book)
+                session.activeLoadingSource = source
+                if let paid = session.acceptedPurchase(for: session.book, source: source),
+                   paid.matches(chapterUrl: chapter.chapterUrl) {
+                    try await session.refreshPurchasedChapter(paid, restore: NovelAnchor(
+                        chapterUrl: chapter.chapterUrl, chapterTitle: chapter.name, chapterIndex: index,
+                        blockIndex: placement == .end ? -1 : 0, ratio: placement == .end ? 1 : 0, inTitleZone: placement == .start))
+                    session.placement = placement
+                    return
+                }
+                if case .success(let item) = await inFlight.result,
+                   item.source.id == source.id, item.source.revision == source.revision,
+                   item.appliedInput == session.processingInput,
+                   let itemContent = item.content, let itemChapter = item.chapter,
+                   itemChapter.chapterUrl == chapter.chapterUrl {
+                    try await session.finishPositionSave()
+                    try session.check(source: source)
+                    var target = session.book
+                    if itemChapter.variable != .null { target.variable = itemChapter.variable }
+                    session.bookIdentity = identity
+                    session.book = target
+                    session.chapterIndex = index
+                    session.activeSource = item.source
+                    session.original = item.rawContent
+                    session.content = itemContent
+                    session.appliedInput = item.appliedInput
+                    let resolved = NovelAnchor(chapterUrl: itemChapter.chapterUrl, chapterTitle: itemChapter.name, chapterIndex: index,
+                                               blockIndex: 0, ratio: placement == .end ? 1 : 0, inTitleZone: placement == .start)
+                    session.placement = placement
+                    session.anchor = resolved
+                    session.lastDisplayedAnchor = nil
+                    session.positionDirty = false
+                    session.initialLoad = nil
+                    session.initialLoadFailed = false
+                    session.syncStreamAround(index: index, activeItem: item)
+                    session.ensureAdjacentPreloaded(for: index, direction: 1)
+                    return
+                }
+                try session.check(source: source)
+                let fallbackAnchor = NovelAnchor(chapterUrl: chapter.chapterUrl, chapterTitle: chapter.name, chapterIndex: index,
+                                                 blockIndex: placement == .end ? -1 : 0, ratio: placement == .end ? 1 : 0,
+                                                 inTitleZone: placement == .start)
+                try await session.load(index, book: session.book, identity: identity, source: source,
+                                       chapters: session.chapters, restore: fallbackAnchor)
+                session.placement = placement
+            }
+            return true
+        }
+        jump(index, placement: placement, continuingAutomatic: continuingAutomatic)
+        return true
+    }
+    public func ensureAdjacentPreloaded(for index: Int, direction: Int) {
+        guard !closed, !suspended, prefetchAdmissionOpen,
+              let source = activeSource, feature.accepts(source) else { return }
+        if direction == 0 {
+            ensureAdjacentPreloaded(for: index, direction: 1)
+            ensureAdjacentPreloaded(for: index, direction: -1)
+            return
+        }
+        let target = index + direction
+        if target == -1 {
+            mountIntroInStream(source: source)
+            return
+        }
+        guard chapters.indices.contains(target) else { return }
+        preloadChapter(target)
+    }
+    public func activateStreamChapter(_ index: Int, initialAnchor: NovelAnchor? = nil) {
+        guard !closed, index != chapterIndex else { return }
+        if index == -1 {
+            savePosition()
+            chapterIndex = -1
+            content = nil
+            original = nil
+            anchor = nil
+            lastDisplayedAnchor = nil
+            return
+        }
+        guard let item = streamChapters.first(where: { $0.index == index }) ?? cachedChapters[index],
+              let itemContent = item.content,
+              let itemChapter = item.chapter else { return }
+        savePosition()
+        chapterIndex = index
+        content = itemContent
+        original = item.rawContent
+        appliedInput = item.appliedInput
+        activeSource = item.source
+        let resolved = initialAnchor ?? NovelAnchor(chapterUrl: itemChapter.chapterUrl, chapterTitle: itemChapter.name,
+                                                    chapterIndex: index, blockIndex: 0, ratio: 0, inTitleZone: true)
+        anchor = resolved
+        lastDisplayedAnchor = nil
+        display(resolved)
+        ensureAdjacentPreloaded(for: index, direction: 1)
+    }
+    public func pruneStreamWindow(around index: Int) {
+        let lower = index <= 0 ? -1 : max(0, index - 1)
+        let upper = max(0, index) + 2
+        let pruned = streamChapters.filter { $0.index == index || (lower...upper).contains($0.index) }
+        if pruned != streamChapters {
+            streamChapters = pruned
+        }
+        let cacheLower = max(0, index - 2)
+        let cacheUpper = max(0, index) + 3
+        cachedChapters = cachedChapters.filter { key, _ in key == index || (cacheLower...cacheUpper).contains(key) }
+        #if os(iOS)
+        retainImagesForStream()
+        #endif
+    }
+    private func introStreamChapter(source: NovelSource) -> NovelStreamChapter {
+        NovelStreamChapter(index: -1, chapter: nil, content: nil, rawContent: nil, appliedInput: nil, source: source)
+    }
+    private func validCachedChapter(at index: Int, source: NovelSource) -> NovelStreamChapter? {
+        guard let item = cachedChapters[index],
+              item.source.id == source.id,
+              item.source.revision == source.revision,
+              item.appliedInput == processingInput else { return nil }
+        return item
+    }
+    private func mountIntroInStream(source: NovelSource) {
+        let introItem = introStreamChapter(source: source)
+        if let existingIdx = streamChapters.firstIndex(where: { $0.index == -1 }) {
+            if streamChapters[existingIdx] != introItem {
+                var next = streamChapters
+                next[existingIdx] = introItem
+                streamChapters = next
+            }
+            return
+        }
+        var next = streamChapters
+        next.insert(introItem, at: 0)
+        next.sort { $0.index < $1.index }
+        streamChapters = next
+    }
+    private func mountStreamChapterIfEligible(_ item: NovelStreamChapter) {
+        if let existingIdx = streamChapters.firstIndex(where: { $0.index == item.index }) {
+            if streamChapters[existingIdx] != item {
+                var next = streamChapters
+                next[existingIdx] = item
+                streamChapters = next
+                #if os(iOS)
+                retainImagesForStream()
+                #endif
+            }
+            return
+        }
+        let minIdx = streamChapters.map(\.index).min()
+        let maxIdx = streamChapters.map(\.index).max()
+        let eligible: Bool
+        if chapterIndex == -1 && item.index == 0 {
+            eligible = true
+        } else if let minIdx, let maxIdx, item.index == maxIdx + 1 || item.index == minIdx - 1 {
+            eligible = true
+        } else if abs(item.index - chapterIndex) <= 1 {
+            eligible = true
+        } else {
+            eligible = false
+        }
+        guard eligible else { return }
+        var next = streamChapters
+        next.append(item)
+        next.sort { $0.index < $1.index }
+        streamChapters = next
+        #if os(iOS)
+        retainImagesForStream()
+        #endif
+    }
+    private func syncStreamAround(index: Int, activeItem: NovelStreamChapter) {
+        var byIndex: [Int: NovelStreamChapter] = [:]
+        for existing in streamChapters where existing.source.id == activeItem.source.id && existing.source.revision == activeItem.source.revision {
+            if existing.index == -1 || existing.appliedInput == processingInput {
+                byIndex[existing.index] = existing
+            }
+        }
+        byIndex[index] = activeItem
+        if index == 0 {
+            byIndex[-1] = introStreamChapter(source: activeItem.source)
+        }
+        if index > 0, let prev = validCachedChapter(at: index - 1, source: activeItem.source) {
+            byIndex[index - 1] = prev
+        }
+        if let next = validCachedChapter(at: index + 1, source: activeItem.source) {
+            byIndex[index + 1] = next
+        }
+        // Keep only the contiguous run containing `index` so scrolling never skips chapters.
+        var contiguous: [NovelStreamChapter] = [activeItem]
+        var cursor = index - 1
+        while let prev = byIndex[cursor] {
+            contiguous.insert(prev, at: 0)
+            cursor -= 1
+        }
+        cursor = index + 1
+        while let next = byIndex[cursor] {
+            contiguous.append(next)
+            cursor += 1
+        }
+        streamChapters = contiguous
+        pruneStreamWindow(around: index)
+    }
+    private func checkPrefetch(source: NovelSource, index: Int, expectedUrl: String) throws {
+        try Task.checkCancellation()
+        guard !closed, !suspended, prefetchAdmissionOpen,
+              activeSource?.id == source.id, activeSource?.revision == source.revision,
+              chapters.indices.contains(index), chapters[index].chapterUrl == expectedUrl else {
+            throw CancellationError()
+        }
+        guard feature.accepts(source) else { throw SourceInvalidationError.invalidated }
+    }
+    private func transformLatestForPrefetch(_ raw: NovelContent, book: NovelBook, source: NovelSource,
+                                            index: Int, expectedUrl: String) async throws -> (content: NovelContent, input: ProcessingInput) {
+        while true {
+            try checkPrefetch(source: source, index: index, expectedUrl: expectedUrl)
+            let input = processingInput
+            do {
+                let content = try await feature.rules.transform(raw, book: book, source: source, rules: input.rules, conversion: input.conversion)
+                try checkPrefetch(source: source, index: index, expectedUrl: expectedUrl)
+                if input == processingInput { return (content, input) }
+            } catch {
+                try checkPrefetch(source: source, index: index, expectedUrl: expectedUrl)
+                if input == processingInput { throw error }
+            }
+        }
+    }
+    private func releaseAllPrefetchOwners() {
+        for owner in prefetchOwners.values {
+            feature.web.setActive(false, owner: owner)
+        }
+        prefetchOwners.removeAll()
+    }
+    private func stopAllPrefetches(cancelTasks: Bool, clearCache: Bool) {
+        if cancelTasks {
+            for task in prefetchTasks.values { task.cancel() }
+        }
+        releaseAllPrefetchOwners()
+        prefetchingIndices.removeAll()
+        if clearCache {
+            cachedChapters.removeAll()
+            prefetchFailures.removeAll()
+        }
     }
     public func jump(_ index: Int, ratio: Double = 0, placement: ChapterPlacement = .start, continuingAutomatic: Bool = false) {
         DebugRuntime.log(.novel, sub: "reader", event: "chapter.jump", level: .debug, data: .object([
@@ -357,13 +776,20 @@ public final class NovelReadingSession: ObservableObject {
                 "chapterUrl": .string(response.chapter.chapterUrl)
             ]))
         }
+        let sourceChanged = cachedSourceKey?.id != source.id || cachedSourceKey?.revision != source.revision || book.bookUrl != target.bookUrl
+        if sourceChanged {
+            stopAllPrefetches(cancelTasks: true, clearCache: true)
+            cachedSourceKey = (source.id, source.revision)
+        }
         bookIdentity = identity; book = target
         self.chapters = updated; chapterIndex = index
-        #if os(iOS)
-        retainImages(for: processed, book: target, source: source)
-        #endif
         activeSource = source; original = raw; content = processed
         appliedInput = input
+        let loadedItem = NovelStreamChapter(index: index, chapter: resolvedChapter, content: processed,
+                                            rawContent: raw, appliedInput: input, source: source)
+        cachedChapters[index] = loadedItem
+        prefetchFailures.remove(index)
+        syncStreamAround(index: index, activeItem: loadedItem)
         var resolved = restore ?? .init(chapterUrl: resolvedChapter.chapterUrl, chapterTitle: resolvedChapter.name, chapterIndex: index)
         // A shortened catalog must finish restoring against the actual chapter.
         if resolved.chapterUrl != chapter.chapterUrl && resolved.chapterUrl != resolvedChapter.chapterUrl {
@@ -381,7 +807,8 @@ public final class NovelReadingSession: ObservableObject {
             "ratio": .number(resolved.ratio)
         ]))
         placement = .start; anchor = resolved; lastDisplayedAnchor = nil; positionDirty = false
-        initialLoad = nil
+        initialLoad = nil; initialLoadFailed = false
+        ensureAdjacentPreloaded(for: index, direction: 1)
     }
     public func display(_ value: NovelAnchor) {
         guard !closed, let content, chapters.indices.contains(chapterIndex),
@@ -531,11 +958,22 @@ public final class NovelReadingSession: ObservableObject {
         if chapterIndex == -1 { anchor = nil }
     }
     #if os(iOS)
-    private func retainImages(for content: NovelContent?, book: NovelBook, source: NovelSource) {
-        imageKeys = Set((content?.blocks ?? []).compactMap { block in
-            guard block.type == "image", let url = block.src else { return nil }
-            return NovelImageStore.Key(source: source, bookUrl: book.bookUrl, url: url, kind: "content")
-        })
+    private func retainImagesForStream() {
+        var keys = Set<NovelImageStore.Key>()
+        for item in streamChapters {
+            guard let itemContent = item.content else { continue }
+            for block in itemContent.blocks where block.type == "image" {
+                guard let url = block.src else { continue }
+                keys.insert(NovelImageStore.Key(source: item.source, bookUrl: book.bookUrl, url: url, kind: "content"))
+            }
+        }
+        if let content, let source = activeSource {
+            for block in content.blocks where block.type == "image" {
+                guard let url = block.src else { continue }
+                keys.insert(NovelImageStore.Key(source: source, bookUrl: book.bookUrl, url: url, kind: "content"))
+            }
+        }
+        imageKeys = keys
         imageCache = imageCache.filter { imageKeys.contains($0.key) }
     }
     func image(for key: NovelImageStore.Key) -> UIImage? { imageCache[key] }
@@ -722,6 +1160,21 @@ public final class NovelReadingSession: ObservableObject {
                 ]))
             }
             session.content = result.content; session.appliedInput = result.input
+            let currentInput = result.input
+            session.cachedChapters = session.cachedChapters.filter { $0.value.appliedInput == currentInput }
+            if session.chapters.indices.contains(session.chapterIndex) {
+                let updatedItem = NovelStreamChapter(index: session.chapterIndex, chapter: session.chapters[session.chapterIndex],
+                                                     content: result.content, rawContent: raw, appliedInput: result.input, source: source)
+                session.cachedChapters[session.chapterIndex] = updatedItem
+                session.streamChapters = session.streamChapters.compactMap { entry in
+                    if entry.index == -1 { return entry }
+                    if entry.index == session.chapterIndex { return updatedItem }
+                    return entry.appliedInput == currentInput ? entry : nil
+                }
+                #if os(iOS)
+                session.retainImagesForStream()
+                #endif
+            }
         }
     }
     func sourcesChanged() {
@@ -739,6 +1192,12 @@ public final class NovelReadingSession: ObservableObject {
         }
         if (source != nil && !feature.accepts(source!)) || initialStartInvalidated {
             initialLoad = nil
+            stopAllPrefetches(cancelTasks: true, clearCache: true)
+            streamChapters.removeAll()
+            cachedSourceKey = nil
+            #if os(iOS)
+            retainImagesForStream()
+            #endif
             operationTarget = nil; pending = nil; loading = false; releaseWebOwner(); automatic = false; error = "当前书源已更新或停用，请重新载入"
         }
     }
@@ -761,19 +1220,24 @@ public final class NovelReadingSession: ObservableObject {
     }
     public func pauseAutomatic() { automatic = false; savePosition() }
     public func suspend() {
-        suspended = true; pauseAutomatic(); releaseWebOwner()
+        suspended = true; prefetchAdmissionOpen = false; pauseAutomatic(); releaseWebOwner(); releaseAllPrefetchOwners()
         operationTarget = nil; pending = nil; loading = false; activeLoadingSource = nil
     }
     public func resume() {
         guard !closed else { return }
-        suspended = false
+        suspended = false; prefetchAdmissionOpen = true
         if let initialLoad {
             guard !loading else { return }
             switch initialLoad {
             case .start: start()
             case let .chapter(book, source, chapters, index): loadSelectedChapter(book, source: source, chapters: chapters, index: index)
             }
-        } else { reprocess() }
+        } else {
+            reprocess()
+            if chapterIndex == -1, chapters.indices.contains(0), activeSource != nil, cachedChapter(at: 0) == nil {
+                preloadChapter(0)
+            }
+        }
     }
     private func run(kind: OperationTarget.Kind, targetBook: NovelBook? = nil, chapterURL: String? = nil,
                      resumeAutomatic: Bool = false, reprocessOnCompletion: Bool = true,
@@ -786,7 +1250,7 @@ public final class NovelReadingSession: ObservableObject {
         if pending != nil, operationTarget == target { return }
         releaseWebOwner()
         operationTarget = target
-        pauseAutomatic(); suspended = false
+        pauseAutomatic(); suspended = false; prefetchAdmissionOpen = true; initialLoadFailed = false
         let taskID = UUID(); loading = true
         webOwner = taskID
         feature.web.setActive(true, owner: taskID, installationIDs: [targetBook.installationId])
@@ -817,13 +1281,17 @@ public final class NovelReadingSession: ObservableObject {
             catch is SourceInvalidationError {
                 if !closed, webOwner == taskID, !Task.isCancelled {
                     initialLoad = nil
+                    initialLoadFailed = chapters.isEmpty
                     self.error = "当前书源已更新或停用，请重新载入"
                 }
             }
             catch {
                 if !closed, webOwner == taskID, !Task.isCancelled {
                     initialLoad = nil
-                    if !NovelError.isCancelled(error) { self.error = NovelDiscoverySession.errorText(error) }
+                    if !NovelError.isCancelled(error) {
+                        initialLoadFailed = chapters.isEmpty
+                        self.error = NovelDiscoverySession.errorText(error)
+                    }
                 }
             }
         }
@@ -845,11 +1313,16 @@ public final class NovelReadingSession: ObservableObject {
         releaseWebOwner()
     }
     public func leave() async {
-        closed = true; imageAdmissionOpen = false; initialLoad = nil; operationTarget = nil; pending = nil; releaseWebOwner()
+        closed = true; imageAdmissionOpen = false; prefetchAdmissionOpen = false
+        initialLoad = nil; operationTarget = nil; pending = nil
+        releaseWebOwner(); releaseAllPrefetchOwners()
         await flush()
         let runningTasks = Array(running.values)
+        let prefetchDrains = Array(drainingPrefetches.values)
+        let activePrefetches = Array(prefetchTasks.values)
         saveDelay?.cancel(); saveDelay = nil
         var childTasks = runningTasks
+        childTasks.append(contentsOf: prefetchDrains)
 #if os(iOS)
         let imageTasks = Array(taskState.imageTasks.values)
         childTasks.append(contentsOf: imageTasks)
@@ -858,11 +1331,13 @@ public final class NovelReadingSession: ObservableObject {
         let drains = childTasks
         closeTask = Task {
             for task in drains { await task.value }
+            for task in activePrefetches { _ = await task.result }
             feature.releaseReader(self)
         }
 #if os(iOS)
         imageCache.removeAll()
 #endif
+        cachedChapters.removeAll(); streamChapters.removeAll(); prefetchingIndices.removeAll(); prefetchFailures.removeAll()
         content = nil; original = nil; paidContext = nil
     }
     func cancelPendingPositionSave() {
@@ -870,18 +1345,27 @@ public final class NovelReadingSession: ObservableObject {
     }
     public func close() async {
         if let closeTask { await closeTask.value; return }
-        suspend(); closed = true; imageAdmissionOpen = false; initialLoad = nil; cancel()
+        suspend(); closed = true; imageAdmissionOpen = false; prefetchAdmissionOpen = false
+        initialLoad = nil; cancel()
+        let activePrefetches = Array(prefetchTasks.values)
+        let prefetchDrains = Array(drainingPrefetches.values)
+        stopAllPrefetches(cancelTasks: true, clearCache: true)
         await flush()
         await flushSettings()
         var tasks = Array(running.values)
+        tasks.append(contentsOf: prefetchDrains)
 #if os(iOS)
         let images = Array(taskState.imageTasks.values)
         for task in images { task.cancel() }
         tasks.append(contentsOf: images)
 #endif
-        let task = Task { for item in tasks { await item.value } }
+        let task = Task {
+            for item in tasks { await item.value }
+            for item in activePrefetches { _ = await item.result }
+        }
         closeTask = task; await task.value
-        running.removeAll()
+        running.removeAll(); prefetchTasks.removeAll(); drainingPrefetches.removeAll()
+        streamChapters.removeAll()
 #if os(iOS)
         taskState.imageTasks.removeAll(); imageCache.removeAll()
 #endif

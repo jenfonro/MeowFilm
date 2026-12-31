@@ -3,16 +3,15 @@ import UIKit
 import MeowUI
 
 @MainActor
-final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
-    private var dragStartedNearBottom = false
-    private var bottomOffset: CGFloat { max(0, contentSize.height - bounds.height) }
+final class NovelReaderIntroView: UIScrollView {
     private let cover = NovelCoverView()
     private let name = UILabel(), author = UILabel(), latest = UILabel()
     private let summary = UILabel(), kinds = UILabel(), shelf = UIButton(type: .custom)
     private let start = UIButton(type: .custom)
     private let startSpinner = UIActivityIndicatorView(style: .medium)
     private var isModal = false
-    private var topInset: CGFloat = 20
+    private var embeddedInScrollStream = false
+    private var topInset: CGFloat = 24
     private var bottomInset: CGFloat = 24
     private var stackView: UIStackView?
     private var topConstraint: NSLayoutConstraint!
@@ -26,7 +25,6 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
         accessibilityIdentifier = "novel.reader.intro"
         contentInsetAdjustmentBehavior = .never
         alwaysBounceVertical = true
-        delegate = self
         let stack = UIStackView()
         stackView = stack
         stack.axis = .vertical; stack.spacing = 12; stack.alignment = .center
@@ -56,6 +54,7 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
         start.setTitleColor(UIColor.white.withAlphaComponent(0.82), for: .highlighted)
         start.setTitleColor(UIColor.white.withAlphaComponent(0.75), for: .disabled)
         start.accessibilityIdentifier = "novel.reader.start"
+        start.accessibilityLabel = "开始阅读"
         start.addAction(UIAction { [weak self] _ in self?.onStart?() }, for: .touchUpInside)
         startSpinner.color = .white
         startSpinner.hidesWhenStopped = true
@@ -74,11 +73,30 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
             stack.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor, constant: -48),
             cover.widthAnchor.constraint(equalToConstant: 132), cover.heightAnchor.constraint(equalToConstant: 176),
             start.heightAnchor.constraint(equalToConstant: 44), shelf.heightAnchor.constraint(equalToConstant: 44),
-            startSpinner.trailingAnchor.constraint(equalTo: start.trailingAnchor, constant: -14),
+            startSpinner.centerXAnchor.constraint(equalTo: start.centerXAnchor),
             startSpinner.centerYAnchor.constraint(equalTo: start.centerYAnchor)
         ])
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func setEmbeddedInScrollStream(_ embedded: Bool) {
+        guard embeddedInScrollStream != embedded else { return }
+        embeddedInScrollStream = embedded
+        isScrollEnabled = !embedded
+        alwaysBounceVertical = !embedded
+        showsVerticalScrollIndicator = !embedded
+        if embedded { contentOffset = .zero }
+        setNeedsLayout()
+    }
+
+    func measuredHeight(forWidth width: CGFloat, minimumHeight: CGFloat) -> CGFloat {
+        guard let stackView, width > 0 else { return max(1, minimumHeight) }
+        let size = stackView.systemLayoutSizeFitting(
+            CGSize(width: max(0, width - 48), height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        return max(minimumHeight, ceil(size.height + 48))
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         guard !isModal, let stackView, bounds.width > 0 else { return }
@@ -86,25 +104,19 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
             CGSize(width: max(0, bounds.width - 48), height: UIView.layoutFittingCompressedSize.height),
             withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
         let nextTop: CGFloat, nextBottom: CGFloat
-        if size.height + 44 <= bounds.height {
-            nextTop = (bounds.height - size.height) / 2
+        if size.height + 48 <= bounds.height {
+            nextTop = floor((bounds.height - size.height) / 2)
             nextBottom = nextTop
         } else {
-            nextTop = 20; nextBottom = 24
+            nextTop = 24; nextBottom = 24
         }
         guard topInset != nextTop || bottomInset != nextBottom else { return }
         topInset = nextTop; bottomInset = nextBottom
         topConstraint.constant = nextTop; bottomConstraint.constant = -nextBottom
     }
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        dragStartedNearBottom = !isDecelerating && abs(bottomOffset - contentOffset.y) <= 24
-    }
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        defer { dragStartedNearBottom = false }
-        guard dragStartedNearBottom, contentOffset.y - bottomOffset >= 56, start.isEnabled else { return }
-        onStart?()
-    }
-    func update(session: NovelReadingSession, theme: PageTheme, ink: UIColor, isNight: Bool = false, visible: Bool) {
+
+    func update(session: NovelReadingSession, theme: PageTheme, ink: UIColor, isNight: Bool = false, visible: Bool,
+                isStarting: Bool = false, canRetry: Bool = false) {
         let book = session.book
         cover.applyTheme(theme)
         cover.configure(book: book, source: session.contentSource, fallback: session.fallbackCover,
@@ -121,17 +133,36 @@ final class NovelReaderIntroView: UIScrollView, UIScrollViewDelegate {
         shelf.setTitle(session.shelfRetained ? "移出书架" : "加入书架", for: .normal)
         shelf.backgroundColor = session.shelfRetained ? UIColor.systemRed.withAlphaComponent(isNight ? 0.22 : 0.12) : ink.withAlphaComponent(0.08)
         shelf.setTitleColor(session.shelfRetained ? .systemRed : ink, for: .normal)
-        let canStart = !session.chapters.isEmpty && !session.loading
-        start.isEnabled = canStart
         let baseFill = isNight ? UIColor(white: 0.26, alpha: 1) : UIColor(red: 0.13, green: 0.13, blue: 0.14, alpha: 1)
-        start.backgroundColor = canStart ? baseFill : baseFill.withAlphaComponent(0.55)
-        if session.loading {
+        let isBusy = session.loading || isStarting
+        let shouldRetry = canRetry && session.chapters.isEmpty
+        if isBusy {
+            start.setTitle("", for: .normal)
+            start.setTitle("", for: .disabled)
+            start.setTitle("", for: .highlighted)
+            start.accessibilityLabel = "开始阅读"
+            start.isEnabled = false
+            start.backgroundColor = baseFill.withAlphaComponent(0.55)
             startSpinner.startAnimating()
         } else {
             startSpinner.stopAnimating()
+            let title = shouldRetry ? "重新加载" : "开始阅读"
+            start.setTitle(title, for: .normal)
+            start.setTitle(title, for: .disabled)
+            start.setTitle(title, for: .highlighted)
+            start.accessibilityLabel = title
+            let canStart = !session.chapters.isEmpty || shouldRetry
+            start.isEnabled = canStart
+            start.backgroundColor = canStart ? baseFill : baseFill.withAlphaComponent(0.55)
         }
+        setNeedsLayout()
     }
-    func useAsModal() { isModal = true; start.isHidden = true; contentInset.top = 8 }
+    func useAsModal() {
+        isModal = true
+        setEmbeddedInScrollStream(false)
+        start.isHidden = true
+        contentInset.top = 8
+    }
 }
 
 @MainActor

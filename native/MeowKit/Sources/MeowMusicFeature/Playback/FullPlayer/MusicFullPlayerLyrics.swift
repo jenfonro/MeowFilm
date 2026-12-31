@@ -282,6 +282,8 @@ extension MusicFullPlayerView {
         guard rendering && !lyricExpanded else {
             timedPreview.reset()
             timedPreview.isHidden = true
+            lyricPreviewLabels[1].isHidden = false
+            previewIdentity = []
             return
         }
         let activeIndex = presentation.metadata.currentLyricIndex

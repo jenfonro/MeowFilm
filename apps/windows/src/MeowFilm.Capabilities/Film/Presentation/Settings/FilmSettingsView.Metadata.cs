@@ -36,7 +36,12 @@ public partial class FilmSettingsView
             SiteCleanKeywords.Text = string.Join(",", siteCleanPreferences.SiteCleanKeywords);
             Notify("设置已保存");
         }
-        catch (Exception error) { DebugLog.Warn(DebugCategories.FilmPlayback, "film.settings", "site-clean.error", error: error); Notify("保存失败：" + error.Message); }
+        catch (Exception error)
+        {
+            DebugLog.Warn(DebugCategories.FilmPlayback, "film.settings", "site-clean.error", error: error);
+            if (!FilmPlaybackError.IsCancelled(error))
+                Notify(FilmPlaybackError.Message(error, "保存失败"));
+        }
         finally { siteCleanBusy = false; Changed(nameof(SiteCleanIdle)); }
     }
 
@@ -146,12 +151,18 @@ public partial class FilmSettingsView
                 if (Active && provider is not null) Notify("设置已保存");
             }
             catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
-            catch
+            catch (Exception error)
             {
                 if (Active)
                 {
                     metadataFailed = !metadataLoaded;
-                    Notify("数据源设置操作失败");
+                    if (!FilmPlaybackError.IsCancelled(error))
+                    {
+                        string message = FilmPlaybackError.Code(error) == "NOT_CONFIGURED"
+                            ? "尚未完成数据源配置"
+                            : FilmPlaybackError.Message(error, "数据源设置操作失败");
+                        Notify(message);
+                    }
                 }
             }
             finally

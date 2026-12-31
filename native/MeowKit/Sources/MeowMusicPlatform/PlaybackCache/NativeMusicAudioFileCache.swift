@@ -194,6 +194,65 @@ public actor NativeMusicAudioFileCache {
         return nil
     }
 
+    public func lookupBest(scopes: [String], songID: String, authorization: MusicQueueAuthorization,
+                           rank: @escaping @Sendable (MusicAudioFileCacheIdentity, String) -> Int?) async throws -> MusicAudioFileCacheEntry? {
+        try authorization.check()
+        guard database.isAvailable, !scopes.isEmpty else { return nil }
+        let directory = try await open(); try await prune(directory)
+        let scopeSet = Set(scopes)
+        let entries = try await rows(" WHERE song_id=? AND expires_at_ms>? ORDER BY last_played_at_ms DESC,cache_key DESC",
+                                     [.text(songID), .epochMillis(Date())])
+        var invalidRows: [MusicAudioFileIndexRow] = []
+        var best: (rank: Int, row: MusicAudioFileIndexRow)?
+        for entry in entries where scopeSet.contains(entry.identity.scope) {
+            guard let score = rank(entry.identity, entry.quality) else { continue }
+            guard directory.matches(entry.file, expectedSize: entry.fileSize) else {
+                invalidRows.append(entry)
+                continue
+            }
+            if best == nil || score < best!.rank {
+                best = (score, entry)
+            }
+        }
+        if !invalidRows.isEmpty {
+            try await removeRows(invalidRows, directory: directory)
+        }
+        guard let selected = best?.row else { return nil }
+        try authorization.check()
+        return .init(identity: selected.identity, fileURL: directory.url.appendingPathComponent(selected.file),
+            duration: selected.inspection.duration, measuredQuality: selected.quality, expiresAt: selected.expiresAt,
+            readLease: issueReadLease(selected.file), cacheKey: selected.key, fileSize: selected.fileSize,
+            lastPlayedAt: selected.lastPlayedAt, container: selected.inspection.container, codec: selected.inspection.codec,
+            decodedFrames: selected.inspection.decodedFrames, sampleRate: selected.inspection.sampleRate,
+            channels: selected.inspection.channels, bitrate: selected.inspection.bitrate,
+            bitDepth: selected.inspection.bitDepth, lossless: selected.inspection.lossless)
+    }
+
+    /// Re-attaches a fresh playback reader to the highest-ranked in-flight capture
+    /// matching `scopes` and `songID`, or waits for a sealing/publishing capture to
+    /// finish publishing so the caller can hit the committed file via `lookupBest`.
+    public func pendingPlayback(scopes: [String], songID: String, authorization: MusicQueueAuthorization,
+                                rank: @escaping @Sendable (MusicAudioFileCacheIdentity, String?) -> Int?) async throws -> NativeMusicAudioPendingPlayback? {
+        try authorization.check()
+        guard !scopes.isEmpty else { return nil }
+        let scopeSet = Set(scopes)
+        let candidates = pending.values.compactMap { value -> (rank: Int, value: Pending)? in
+            guard scopeSet.contains(value.identity.scope), value.identity.songID == songID,
+                  let score = rank(value.identity, value.delivery?.quality) else { return nil }
+            return (score, value)
+        }.sorted { $0.rank < $1.rank }
+        for candidate in candidates {
+            let value = candidate.value
+            if let reader = value.sink.rebindPlayback(authorization) {
+                return NativeMusicAudioPendingPlayback(identity: value.identity, url: value.url, headers: value.headers,
+                    delivery: value.delivery, expiresAt: value.expiresAt, reader: reader,
+                    playbackAuthorization: authorization)
+            }
+            if value.sink.isPublishing, let task = value.task { _ = await task.value }
+        }
+        return nil
+    }
+
     /// Re-attaches a fresh playback reader to an in-flight capture for the same
     /// identity so a repeat play reads from the active sink instead of searching
     /// or downloading again.
@@ -281,22 +340,25 @@ public actor NativeMusicAudioFileCache {
     private func publish(_ id: UUID, confirmedAt: Date, inspection: NativeMusicAudioCacheInspection, quality requested: String) async throws -> String? {
         guard let value = pending[id] else { return nil }
         try value.authorization.check()
+        guard let expectedSize = value.sink.sealedFileSize else { throw NativeMusicAudioCacheFailure.miss }
         let expires = confirmedAt.addingTimeInterval(Self.lifetime)
         guard confirmedAt <= Date(), expires > Date() else { throw NativeMusicAudioCacheFailure.miss }
         let directory = try await open(), quality = try inspection.quality(for: requested)
         let name = UUID().uuidString.lowercased() + "." + inspection.container
         let replaced = try await rows(" WHERE cache_key=?", [.text(value.key)])
-        guard pending[id] != nil else { return nil }
-        try value.authorization.check()
-        let size = try value.sink.publish(as: name)
-        let entry = MusicAudioFileIndexRow(key: value.key, identity: value.identity, file: name, fileSize: size,
+        guard let beforeRoom = pending[id] else { return nil }
+        try beforeRoom.authorization.check()
+        let replacedBytes = replaced.filter { activeReadLeases[$0.file, default: 0] == 0 }.reduce(0) { $0 + $1.fileSize }
+        let reserved = pending.filter { $0.key != id }.values.reduce(0) { $0 + $1.reserved }
+        try await makeRoom(expectedSize - replacedBytes + reserved, excluding: beforeRoom.key, directory: directory)
+        guard let current = pending[id] else { return nil }
+        try current.authorization.check()
+        let size = try current.sink.publish(as: name)
+        let entry = MusicAudioFileIndexRow(key: current.key, identity: current.identity, file: name, fileSize: size,
             inspection: inspection, quality: quality, lastPlayedAt: confirmedAt, expiresAt: expires)
         let entryCells = entry.cells
-        let authorization = value.authorization
+        let authorization = current.authorization
         do {
-            let replacedBytes = replaced.filter { activeReadLeases[$0.file, default: 0] == 0 }.reduce(0) { $0 + $1.fileSize }
-            let reserved = pending.filter { $0.key != id }.values.reduce(0) { $0 + $1.reserved }
-            try await makeRoom(size - replacedBytes + reserved, excluding: value.key, directory: directory)
             try await database.transaction { db in
                 _ = try authorization.perform {
                     try db.upsert("ios_music_audio_files", columns: MusicAudioFileIndexRow.columns, values: entryCells, key: ["cache_key"])
@@ -758,6 +820,8 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
         }
     }
 
+    var sealedFileSize: Int64? { lock.withLock { sealedSize } }
+
     func publish(as targetName: String) throws -> Int64 {
         lock.lock(); defer { lock.unlock() }
         guard descriptor >= 0, sealed, !published, let directory, let sealedSize else {
@@ -1011,10 +1075,10 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     }
 
     /// Binds a fresh playback capability to this live capture and re-enables the
-    /// reader, or reports `false` when the sink can no longer serve a new playback.
+    /// reader, or returns `nil` when the sink can no longer serve a new playback.
     func rebindPlayback(_ authorization: MusicQueueAuthorization) -> NativeMusicAudioCacheReader? {
         lock.lock()
-        guard !cancelled, !published, confirmedAt != nil else { lock.unlock(); return nil }
+        guard !cancelled, !sealed, !published, confirmedAt != nil else { lock.unlock(); return nil }
         playbackAuthorization = authorization
         readerRetired = false
         lock.unlock()

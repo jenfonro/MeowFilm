@@ -379,6 +379,14 @@ function stripDirectives(rule) {
   return source;
 }
 
+export function splitLeadingRuleFlag(rule) {
+  let raw = stripDirectives(rule);
+  let reverse = false;
+  if (raw.startsWith('-')) { reverse = true; raw = raw.slice(1).trim(); }
+  if (raw.startsWith('+')) raw = raw.slice(1).trim();
+  return { rule: raw, reverse };
+}
+
 function directiveObject(source, name) {
   const prefix = `@${name}:`;
   if (!source.toLowerCase().startsWith(prefix)) return null;
@@ -506,10 +514,7 @@ function readStaticRuleValuesCore(raw, content, context) {
 }
 
 export function readStaticRuleValues(rule, content, context = {}) {
-  let raw = stripDirectives(rule);
-  let reverse = false;
-  if (raw.startsWith('-')) { reverse = true; raw = raw.slice(1); }
-  if (raw.startsWith('+')) raw = raw.slice(1);
+  const { rule: raw, reverse } = splitLeadingRuleFlag(rule);
   const values = readStaticRuleValuesCore(raw, content, context);
   return reverse ? [...values].reverse() : values;
 }
@@ -569,10 +574,7 @@ async function readRuleValuesCore(raw, content, context) {
 
 export async function readRuleValues(rule, content, context = {}) {
   sourceRequire(typeof context.evaluateScript === 'function');
-  let raw = stripDirectives(rule);
-  let reverse = false;
-  if (raw.startsWith('-')) { reverse = true; raw = raw.slice(1); }
-  if (raw.startsWith('+')) raw = raw.slice(1);
+  const { rule: raw, reverse } = splitLeadingRuleFlag(rule);
   const values = await readRuleValuesCore(raw, content, context);
   return reverse ? [...values].reverse() : values;
 }
