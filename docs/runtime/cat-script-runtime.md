@@ -212,8 +212,8 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 
 - 聚合 Cat origin，不发布或要求访问 token；
 - 每个 instance 始终包含 `installationId,generation,state,version,sourceHash,error,sites`，并增加 `name,sourceType,sourceUrl,enabled,importedAt,updatedAt,updateState,updateError`。state 为 `disabled`／`starting`／`ready`／`failed`；enabled 是独立的持久启用意图，不从 state 或更新结果反推。
-- sites 保留 `key/name/api/actions/methods` 及已有 discovery；未就绪或停用时返回最后成功保存的描述，首次尚无成功发现时为空。候选未提交时不发布其 sourceHash/sites；运行中的端口、generation 不作为持久安装或站点主键。
-- 仅 ready instance 另有当前实际 endpoints 和可用的 managementUrl。
+- sites 保留 `key/name/api/actions/methods` 及已有 discovery，并派生暴露 `isConfigSite`：依据 `api` 路径段及规范化后的 `siteKey` 识别配置站点，不依赖显示名；该标记不新增持久化 schema 列。未就绪或停用时返回最后成功保存的描述，首次尚无成功发现时为空。候选未提交时不发布其 sourceHash/sites；运行中的端口、generation 不作为持久安装或站点主键。
+- 仅 ready instance 另有当前实际 endpoints；`managementUrl` 仅在实例就绪后，对通过本地 `/website` 可达性探测的实际服务端点发布，且地址直连脚本本机 `127.0.0.1` listener，不经 `/proxy/...`。未提供 `/website` 管理页的脚本不发布 `managementUrl`。
 
 ### 媒体代理
 
@@ -225,7 +225,7 @@ TLS 证书链可保留循环引用，缓存的真实 KeyObject 可跨请求使�
 
 ### 管理页面
 
-脚本管理页面的 `managementUrl` 直接指向实际 listener 的 `/website`，没有 cookie bootstrap、管理 Cookie 或 Origin／Sec-Fetch-Site 检查；listener 与 aggregate 均提供开放 CORS。只有携带 `Access-Control-Request-Method` 的 OPTIONS 是预检，普通 OPTIONS 动作仍交给脚本已声明的路由。页面按原路径加载 HTML、JS、CSS 和 AJAX，运行器不解析或重写页面正文，也不剥离源自己的 Cookie／Set-Cookie。来源自行实现的账号认证不因此变成运行器访问门禁。
+脚本管理页面的 `managementUrl` 只在就绪后发现可达的实际 `/website` 端点时发布，并直接指向脚本本机 `127.0.0.1` listener，不经过聚合 `/proxy/...` 路由。没有管理页的脚本不发布该字段。该 URL 没有 cookie bootstrap、管理 Cookie 或 Origin／Sec-Fetch-Site 检查；listener 与 aggregate 均提供开放 CORS。只有携带 `Access-Control-Request-Method` 的 OPTIONS 是预检，普通 OPTIONS 动作仍交给脚本已声明的路由。页面按原路径加载 HTML、JS、CSS 和 AJAX，运行器不解析或重写页面正文，也不剥离源自己的 Cookie／Set-Cookie。来源自行实现的账号认证不因此变成运行器访问门禁。
 
 ## Cat 输出与 provider 拦截
 
@@ -286,7 +286,7 @@ Cat status 还提供非敏感 `routing:{providers,mappings}`。五盘有效开�
 
 更新先停止该 installation 的旧 generation，再装载并启动新 generation，避免两个 generation 并发写同一私有卷。若脚本 stop 返回 Promise，运行器在有界清理时限内等待其完成，以便关闭服务并落盘；超时或失败后仍强制回收实例自有资源。停用、卸载和关闭回收 listener、socket、timer、流、fd、代理身份和 Worker 内存。
 
-卸载或刷新时脚本从配置移除，实例停止、资源回收后在同一次调用内递归删除 `volumes/<installationId>`，并删除不再被任何 installation 引用的 `sources/<importhash>.js`；更新成功后也清理不再引用的旧源码文件，返回时删除已完成。删除依据设置中的原始文件引用，不使用 host 的实际执行内容摘要；冷启动后未执行过的 disabled 记录同样保留该引用，外部删除设置项后的 refresh 也会完成上述清理。状态中的 `sourceHash` 在已有 host revision 时报告该实际摘要，手工编辑后可与设置引用不同。共享引用仍保留，未知文件不扫描删除。App 提供的 `dataRoot` 以及运行器自有 `sources` 接受系统／App 管理的目录或文件链接，保留格式、资源大小、I/O 及原子提交语义，不做祖先目录或文件身份审查。脚本私有卷仍保留目录身份、卷内路径、符号链接和硬链接隔离检查。卸载后同一 installationId 再次安装从空卷开始；尚未卸载的同 ID 明确重新导入保留私有卷。若上次删除失败留有残卷，新的安装先删除，仍失败则安装失败、不启动。停止、停用、更新、端口变化、进程重启均保留私有卷。删除失败如实进入 `failures`，实例仍算已卸载，不影响其他实例；删除只作用于已校验的卷目录，不跟随符号链接。运行器启动和冷启动不扫描或清理 `volumes`。
+卸载或刷新时脚本从配置移除，实例停止、资源回收后在同一次调用内递归删除 `volumes/<installationId>`，并删除不再被任何 installation 引用的 `sources/<importhash>.js`；更新成功后也清理不再引用的旧源码文件，返回时删除已完成。删除依据设置中的原始文件引用，不使用 host 的实际执行内容摘要；冷启动后未执行过的 disabled 记录同样保留该引用，外部删除设置项后的 refresh 也会完成上述清理。状态中的 `sourceHash` 在已有 host revision 时报告该实际摘要，手工编辑后可与设置引用不同。共享引用仍保留，未知文件不扫描删除。App 提供的 `dataRoot` 以及运行器自有 `sources` 接受系统／App 管理的目录或文件链接，保留格式、资源大小、I/O 及原子提交语义，不做祖先目录或文件身份审查。脚本私有卷仍保留目录身份、卷内路径、符号链接和硬链接隔离检查。卸载后同一 installationId 再次安装从空卷开始；尚未卸载的同 ID 明确重新导入保留私有卷。若上次删除失败留有残卷，新的安装先删除，仍失败则安装失败、不启动。停止、停用、更新、端口变化、进程重启均保留私有卷；脚本通过管理页面修改的私有卷配置跨重启持久保留，不进入多端云同步，也不反向写入主程序 `pan_accounts`。主程序保存或清除网盘账号仍按既有机制覆盖脚本侧对应托管网盘配置。删除失败如实进入 `failures`，实例仍算已卸载，不影响其他实例；删除只作用于已校验的卷目录，不跟随符号链接。运行器启动和冷启动不扫描或清理 `volumes`。
 
 ### 管理回执与关闭
 

@@ -199,6 +199,13 @@
         <Button Content="重启" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanRestart, Mode=OneWay}" Click="RestartCat_Click"
                 desktop:DesktopButton.IsBusy="{x:Bind IsRestarting, Mode=OneWay}" AutomationProperties.Name="{x:Bind RestartAccessibleName, Mode=OneWay}" />
         <Button Content="删除" Style="{StaticResource MeowFilm.ManagementRowButton.Danger}" Padding="8,0" Click="DeleteCat_Click" AutomationProperties.Name="{x:Bind DeleteAccessibleName, Mode=OneWay}" />
+        <Button Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" AutomationProperties.Name="{x:Bind local:FilmCatConfigLauncher.MoreAccessibleName(Source.Name), Mode=OneWay}"><desktop:DesktopIcon Kind="More" Size="14"/>
+         <Button.Flyout>
+          <MenuFlyout Placement="BottomEdgeAlignedLeft">
+           <MenuFlyoutItem Text="配置" Tag="{x:Bind Source.InstallationId, Mode=OneWay}" IsEnabled="{x:Bind Source.CanConfigure, Mode=OneWay}" Click="ConfigureCat_Click" />
+          </MenuFlyout>
+         </Button.Flyout>
+        </Button>
        </StackPanel>
       </Grid>
      </DataTemplate>

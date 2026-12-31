@@ -94,6 +94,7 @@ export class CatSession {
     this.proxyMappings = new Map();
     this.pendingProxies = new Set();
     this.stopNotified = false;
+    this.managementListener = null;
 
   }
   applySettings(value) {
@@ -178,6 +179,7 @@ export class CatSession {
       }
       this.configOrigin = configOrigin;
       this.config = config;
+      await this.probeManagementListener(configOrigin);
       this.endpointsChanged();
       return this;
     } catch (error) {
@@ -187,6 +189,70 @@ export class CatSession {
     } finally { clearTimeout(timeout); }
   }
 
+  async probeManagementListener(configOrigin) {
+    this.managementListener = null;
+    const origins = [...new Set([configOrigin, ...this.services.endpoints().map(endpoint => endpoint.origin)])];
+    for (const origin of origins) {
+      const target = new URL('/website', origin);
+      const secure = target.protocol === 'https:';
+      const port = Number(target.port || (secure ? 443 : 80));
+      const scope = new ResourceScope(this.root.signal, Math.min(3000, this.limits.requestTimeoutMs));
+      const token = this.services.withScope(scope);
+      let guard;
+      try {
+        const task = new Promise(resolve => {
+          let settled = false;
+          let activeResponse = null;
+          let statusCode = 0;
+          const finish = code => {
+            if (settled) return;
+            settled = true;
+            resolve(code);
+          };
+          const request = (secure ? https : http).request(target, {
+            method: 'GET', agent: this.adapterAgents[target.protocol],
+            headers: { 'x-meow-request-scope': token.id },
+            ...(secure ? { rejectUnauthorized: false } : {}),
+          }, response => {
+            activeResponse = response;
+            statusCode = response.statusCode ?? 0;
+            let bytes = 0;
+            response.on('data', chunk => {
+              bytes += chunk.length;
+              if (bytes > 256 * 1024) {
+                finish(statusCode);
+                activeResponse?.destroy();
+              }
+            });
+            response.once('error', () => finish(0));
+            response.once('end', () => finish(statusCode));
+            response.once('close', () => finish(statusCode));
+            response.resume();
+          });
+          guard = guardClientRequestErrors(request);
+          request.once('error', () => finish(0));
+          request.once('close', () => finish(statusCode));
+          scope.add(() => {
+            finish(0);
+            try { activeResponse?.destroy(); } catch {}
+            try { request.destroy(); } catch {}
+          });
+          request.end();
+        });
+        const status = await scope.race(this.trackAdapter(task));
+        if ((status >= 200 && status < 400) || status === 401 || status === 403) {
+          this.managementListener = this.services.listener(port);
+          if (this.managementListener) return;
+        }
+      } catch {
+        // A missing configuration page is not a script startup failure.
+      } finally {
+        try { guard?.closed?.(); } catch {}
+        token.release();
+        scope.close();
+      }
+    }
+  }
   scope() { return this.contextScope.getStore() ?? this.root; }
   resourceScope() { return this.scriptResources; }
   isCleanupScope(scope) {
@@ -514,9 +580,20 @@ export class CatSession {
     this.pendingProxies.clear();
     return entries.map(({ id, origin }) => ({ id, origin }));
   }
+  managementOrigin() {
+    const listener = this.managementListener;
+    if (!listener?.meowStarted || !listener.listening) return null;
+    const address = listener.address();
+    if (!address || typeof address === 'string' || !address.port) return null;
+    return `${listener.meowSecure ? 'https' : 'http'}://127.0.0.1:${address.port}`;
+  }
   proxyEndpoints() {
+    const managementOrigin = this.managementOrigin();
     return this.services.endpoints().map(endpoint => ({
-      ...endpoint, proxyId: this.proxyForOrigin(endpoint.origin).id,
+      ...endpoint,
+      managementUrl: managementOrigin && endpoint.origin === managementOrigin
+        ? `${managementOrigin}/website` : null,
+      proxyId: this.proxyForOrigin(endpoint.origin).id,
     }));
   }
   ensureSiteInited(siteId, site) {
@@ -673,7 +750,12 @@ export class CatSession {
     try { this.onNetwork?.(event); }
     catch { /* Network observation cannot change script networking. */ }
   }
-  endpoint() { return clone(this.services.endpoint()); }
+  endpoint() {
+    const base = clone(this.services.endpoint());
+    const origin = this.managementOrigin();
+    base.managementUrl = origin ? `${origin}/website` : null;
+    return base;
+  }
   stats() {
     return { live: this.live, timers: this.timers.size, invocations: this.invocations.size,
       pendingAdapterTasks: this.adapterTasks.size, networkRequests: this.nativeRequests.size,
@@ -702,6 +784,7 @@ export class CatSession {
     const wasLive = this.live;
     this.live = false;
     this.activated = false;
+    this.managementListener = null;
     this.ready.reject(reason);
     // Start real I/O cancellation before a cooperative stop hook waits for
     // close. Keep the root/volume open until that hook has flushed its writes.

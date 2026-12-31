@@ -95,7 +95,12 @@ public final class FilmHomeModel: ObservableObject {
             if case .douban = key { return true }
             return available.contains(key)
         }
-        if selectedSource == nil { selectedSourceID = sources.first?.id }
+        let selectedVideo = selectedSourceID.flatMap { selectedID in
+            homeVideos.first { Self.sourceID(for: $0.key).utf8.elementsEqual(selectedID.utf8) }
+        }
+        if selectedSource == nil || selectedVideo?.isConfigSite == true {
+            selectedSourceID = homeVideos.first(where: { !$0.isConfigSite }).map { Self.sourceID(for: $0.key) }
+        }
         if !hasLoadedSources { hasLoadedSources = true }
         if previous == selectedSource {
             if let source = selectedSource,
@@ -155,9 +160,12 @@ public final class FilmHomeModel: ObservableObject {
         return startLoad(refresh: true)
     }
 
+    public func videoSource(forSourceID id: String) -> FilmVideoSource? { homeVideos.first { Self.sourceID(for: $0.key).utf8.elementsEqual(id.utf8) } }
+    public func catSource(for installationId: String) -> FilmCatSource? { catsByID[installationId] }
+
     @discardableResult
     public func selectSource(id: String) -> Task<Void, Never>? {
-        guard !isClosed, sources.contains(where: { $0.id.utf8.elementsEqual(id.utf8) }) else { return nil }
+        guard !isClosed, sources.contains(where: { $0.id.utf8.elementsEqual(id.utf8) }), videoSource(forSourceID: id)?.isConfigSite != true else { return nil }
         if selectedSourceID?.utf8.elementsEqual(id.utf8) != true {
             selectedSourceID = id
             restoreSnapshot()

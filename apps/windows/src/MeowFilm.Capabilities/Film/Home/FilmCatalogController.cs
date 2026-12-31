@@ -87,8 +87,8 @@ public sealed class FilmCatalogController : ICatalogBrowseController
             if (catStamps.TryGetValue(video.Key, out var previous) && previous != stamp) catSnapshots.Remove(video.Key);
             catStamps[video.Key] = stamp;
         }
-        var selected = available.FirstOrDefault(video => video.Key == SelectedSourceKey);
-        if (selected is null) selected = available.FirstOrDefault();
+        var selected = available.FirstOrDefault(video => !video.IsConfigSite && video.Key == SelectedSourceKey)
+            ?? available.FirstOrDefault(video => !video.IsConfigSite);
         if (selected is null)
         {
             SelectedSourceKey = null;
@@ -134,7 +134,7 @@ public sealed class FilmCatalogController : ICatalogBrowseController
     internal async Task SelectSourceAsync(FilmSourceKey key)
     {
         var video = sources.Videos.FirstOrDefault(item => item.Key == key && item.Options.Enabled && item.Options.HomeVisible);
-        if (video is null) return;
+        if (video is null || video.IsConfigSite) return;
         SelectedSourceKey = key; Changed(nameof(SelectedSourceKey));
         RetireRequests();
         if (video.IsBuiltin)

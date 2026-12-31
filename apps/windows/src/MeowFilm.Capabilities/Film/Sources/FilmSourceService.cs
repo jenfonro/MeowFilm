@@ -1058,7 +1058,8 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                 State = current ? value.State : !input.Enabled ? "disabled" : RuntimeActive ? "starting" : "stopped",
                 Error = current ? value.Error : null,
                 UpdateState = current || cached?.InputRevision == input.InputRevision ? value.UpdateState : "idle",
-                UpdateError = current || cached?.InputRevision == input.InputRevision ? value.UpdateError : null
+                UpdateError = current || cached?.InputRevision == input.InputRevision ? value.UpdateError : null,
+                ManagementUrl = current && value.State == "ready" ? value.ManagementUrl : null
             };
         }).ToArray();
     }
@@ -1126,7 +1127,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         {
             InvalidateCat(id);
             Volatile.Write(ref snapshot, new Snapshot(Freeze(Cats.Select(cat => cat.InstallationId == id
-                ? cat with { Generation = 0, State = "starting" } : cat)), Videos));
+                ? cat with { Generation = 0, State = "starting", ManagementUrl = null } : cat)), Videos));
             return Task.CompletedTask;
         }, CancellationToken.None).ConfigureAwait(false);
         using var owner = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, pending.Token);
@@ -1195,7 +1196,9 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                     if (index < 0)
                     {
                         int order = videos.Count == 0 ? 0 : (int)Math.Min((long)videos.Max(video => video.Order) + 1, int.MaxValue);
-                        videos.Add(new(key, site.Name, site.Api, site.Actions, site.Methods, new(), order));
+                        videos.Add(new(key, site.Name, site.Api, site.Actions, site.Methods, site.IsConfigSite
+                            ? new FilmVideoOptions(Enabled: true, HomeVisible: true, SearchEnabled: false, AggregateImages: false)
+                            : new FilmVideoOptions(), order));
                     }
                     else
                     {
@@ -1219,7 +1222,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         foreach (var key in probes.Keys.ToArray()) InvalidateProbe(key);
         Volatile.Write(ref runtimeError, code);
         Volatile.Write(ref snapshot, new Snapshot(Freeze(Cats.Select(cat => cat with
-            { Generation = 0, State = cat.Enabled ? "failed" : "disabled", Error = code })), Videos));
+            { Generation = 0, State = cat.Enabled ? "failed" : "disabled", Error = code, ManagementUrl = null })), Videos));
         return Task.CompletedTask;
     }, CancellationToken.None);
 
@@ -1399,7 +1402,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         return new FilmCatSource(id, name, type, Optional("sourceUrl"), value.GetProperty("enabled").GetBoolean(),
             Timestamp("importedAt"), Timestamp("updatedAt"), update, Optional("updateError"),
             CatScriptTransport.Integer(value, "generation"), Text("state"), Optional("sourceHash"), Optional("error"), Freeze(described))
-            { InputRevision = FilmJson.Member(value, "inputRevision") is { ValueKind: JsonValueKind.Number } revision &&
+            { ManagementUrl = Optional("managementUrl"), InputRevision = FilmJson.Member(value, "inputRevision") is { ValueKind: JsonValueKind.Number } revision &&
                 revision.TryGetInt64(out long number) && number is > 0 and <= BridgeCodec.MaximumSafeInteger ? number : 0 };
     }
 }
