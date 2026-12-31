@@ -18,6 +18,7 @@ public final class NovelSearchSession: ObservableObject {
     @Published public private(set) var rawMode = false
     private var lockedPosters: [String: String] = [:]
     var consumerCount = 0
+    private(set) var displayedRawMode = false
     private var displayedRules: [NovelSearchPurifyRule] = []
     @Published public private(set) var states: [NovelSearchSourceState] = []
     @Published public private(set) var loading = false
@@ -91,7 +92,7 @@ public final class NovelSearchSession: ObservableObject {
         if states.contains(where: { $0.status == .cancelled || $0.status == .idle }) { startWave(onlyPending: true) }
     }
     private func configure(_ keyword: String, sources: [NovelSource], start: Bool) {
-        cancel(); query = keyword; cards = []; lockedPosters = [:]; raw = []; mergeDirty = false; error = nil
+        cancel(); query = keyword; displayedRawMode = rawMode; cards = []; lockedPosters = [:]; raw = []; mergeDirty = false; error = nil
         stateIndexByID = Dictionary(uniqueKeysWithValues: sources.enumerated().map { ($0.element.id, $0.offset) })
         states = sources.map { .init(source: $0) }
         active = start
@@ -313,7 +314,7 @@ public final class NovelSearchSession: ObservableObject {
                 guard !closed, activeWaveID == waveID else { return }
                 lockedPosters = result.lockedPosters
                 if mode != rawMode { continue }
-                displayedRules = rules; cards = result.cards
+                displayedRules = rules; displayedRawMode = mode; cards = result.cards
                 DebugRuntime.log(.search, sub: "novel", event: "merge.flush", level: .debug, data: .object([
                     "rawCount": .int(snapshot.count),
                     "mergedCount": .int(cards.count)

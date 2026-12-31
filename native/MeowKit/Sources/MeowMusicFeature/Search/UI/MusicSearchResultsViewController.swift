@@ -92,6 +92,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         guard let self, self.kinds.indices.contains(index) else { return }
         self.select(self.kinds[index], animated: true)
     }
+    private let historyOverlay = SearchHistoryOverlayView()
+    var isSearchHistoryOpen: Bool { historyOverlay.isPresented }
     private let tabRow = UIView()
     private let trailingAccessoryHost = MusicSearchTrailingAccessoryHost()
     private var categoriesTrailingToRow: NSLayoutConstraint!
@@ -199,6 +201,25 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
             pager.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         pager.didMove(toParent: self)
+        view.addSubview(historyOverlay)
+        historyOverlay.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            historyOverlay.topAnchor.constraint(equalTo: contentTopAnchor),
+            historyOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            historyOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            historyOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        historyOverlay.onSelect = { [weak self] in self?.selectSearchHistory($0) }
+        historyOverlay.onRemove = { [weak self] in self?.removeSearchHistory($0) }
+        historyOverlay.onClear = { [weak self] in self?.clearSearchHistory() }
+        historyOverlay.onDismiss = { [weak self] in self?.closeSearchHistory(resignFocus: true) }
+        historyOverlay.setItems(history.entries.map(\.text))
+        observeDistinct(history.$entries.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
+            self?.refreshSearchHistory()
+        }
+        observeDistinct(history.$persistenceError.eraseToAnyPublisher(), whenVisible: true) { [weak self] message in
+            self?.syncErrorSource("history", message: message)
+        }
         pager.willSelect = { [weak self] _, duration in
             self?.isAnimatingPager = duration > 0
             self?.results.holdPagination()
@@ -267,6 +288,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         super.applyTheme()
         guard isViewLoaded else { return }
         categories.applyTheme(theme)
+        historyOverlay.applyTheme(theme)
         for content in additionalContents.values { content.applyTheme(theme) }
         for label in emptyStateLabels.values { label.textColor = UIColor(theme.muted) }
         for spinner in emptyStateSpinners.values { spinner.color = UIColor(theme.muted) }
@@ -283,7 +305,67 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
 
     public override func shouldBeginInteractiveBack(at point: CGPoint, in view: UIView) -> Bool {
         guard super.shouldBeginInteractiveBack(at: point, in: view) else { return false }
-        return kinds.first == selected || self.view.convert(point, from: view).x <= 28
+        return (!isSearchHistoryOpen && kinds.first == selected) || self.view.convert(point, from: view).x <= 28
+    }
+
+    public override func searchFieldDidBeginEditing() { openSearchHistory() }
+    public override func searchFieldDidTapWhileEditing() { openSearchHistory() }
+    public override func searchFieldDidEndEditing() { closeSearchHistory(resignFocus: false) }
+    public override func searchTargetMenuWillOpen() { closeSearchHistory(resignFocus: false) }
+    public override func searchPresentationWillDisappear() {
+        closeSearchHistory(resignFocus: true, animated: false)
+    }
+
+    public override var keyCommands: [UIKeyCommand]? {
+        guard isSearchHistoryOpen else { return super.keyCommands }
+        let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(dismissSearchHistory))
+        escape.wantsPriorityOverSystemBehavior = true
+        return (super.keyCommands ?? []) + [escape]
+    }
+
+    @objc private func dismissSearchHistory() { closeSearchHistory(resignFocus: true) }
+
+    var canOpenSearchHistory: Bool {
+        isViewLoaded && isPageVisible && presentedViewController == nil
+            && navigationController?.presentedViewController == nil
+            && view.window?.rootViewController?.presentedViewController == nil
+            && !history.entries.isEmpty
+    }
+
+    func openSearchHistory(animated: Bool = true) {
+        guard canOpenSearchHistory else { return }
+        if PagePopupMenu.isPresented { PagePopupMenu.dismissActive(animated: false) }
+        refreshSearchHistory()
+        historyOverlay.applyTheme(theme)
+        historyOverlay.setPresented(true, animated: animated)
+    }
+
+    func closeSearchHistory(resignFocus: Bool, animated: Bool = true) {
+        historyOverlay.setPresented(false, animated: animated)
+        if resignFocus, searchField.isFirstResponder { searchField.resignFirstResponder() }
+    }
+
+    func selectSearchHistory(_ keyword: String) {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        closeSearchHistory(resignFocus: true)
+        query = trimmed
+        submit()
+    }
+
+    private func removeSearchHistory(_ keyword: String) {
+        runPageTask { [history] in await history.remove(keyword) }
+    }
+
+    private func clearSearchHistory() {
+        runPageTask { [history] in await history.clear() }
+    }
+
+    func refreshSearchHistory(animated: Bool = true) {
+        historyOverlay.setItems(history.entries.map(\.text))
+        if history.entries.isEmpty, isSearchHistoryOpen {
+            closeSearchHistory(resignFocus: false, animated: animated)
+        }
     }
 
     private func syncSearchTarget(_ id: String) {

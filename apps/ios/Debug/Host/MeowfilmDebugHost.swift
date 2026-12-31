@@ -155,6 +155,7 @@ final class MeowfilmDebugHost: DebugControlDelegate, @unchecked Sendable {
         let actions = [
             "menu.open", "menu.action", "menu.reorder", "menu.close", "section.item.invoke", "section.more", "tab.select",
             "list.item.invoke", "list.load_more", "search.submit",
+            "search.history.open", "search.history.close", "search.history.select", "search.history.remove", "search.history.clear",
             "dialog.action", "setting.set", "setting.action", "app.quit",
             "sync.profile.get", "sync.profile.save", "sync.server.setup",
             "sync.connect.resolveInitial", "sync.connect.cancelPending", "sync.password.change",

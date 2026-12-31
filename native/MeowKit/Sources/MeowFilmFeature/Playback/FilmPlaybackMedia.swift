@@ -77,6 +77,8 @@ public final class FilmPlaybackMedia {
     private let playback: VideoPlaybackCoordinator
     private let preferences: FilmPlayerPreferencesStore
     #if os(iOS)
+    let detailPresentationCache = FilmDetailPresentationCache()
+    let episodeFocalCache = FilmEpisodeFocalCache()
     private let surface = PlaybackVideoSurface()
     private var stagedWarmOutputs: [ObjectIdentifier: any PlaybackVideoOutput] = [:]
     #endif
@@ -477,6 +479,10 @@ public final class FilmPlaybackMedia {
         try await lease.close()
         warmRecords.removeAll()
         pending = nil; current = nil; lastAttempt = nil
+        #if os(iOS)
+        detailPresentationCache.clear()
+        episodeFocalCache.clear()
+        #endif
     }
 
 }
