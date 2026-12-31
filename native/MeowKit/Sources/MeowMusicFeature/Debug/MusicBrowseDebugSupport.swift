@@ -565,6 +565,28 @@ extension MusicSearchResultsViewController: DebugPageInspectable, DebugPageActio
         )
     }
 
+    private var debugSearchHistoryItems: DebugJSONValue {
+        .array(history.entries.map { .string($0.text) })
+    }
+
+    private func debugSearchHistoryKeyword(_ params: [String: DebugJSONValue]) throws -> String {
+        let entries = history.entries
+        if let keyword = ["query", "value", "text"].lazy.compactMap({ params[$0]?.stringValue }).first,
+           !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let entry = entries.first(where: { $0.text.utf8.elementsEqual(keyword.utf8) }) else {
+                throw DebugAPIError.notFound("Search history query not found: \(keyword)")
+            }
+            return entry.text
+        }
+        if let index = params["index"]?.intValue ?? params["itemIndex"]?.intValue {
+            guard entries.indices.contains(index) else {
+                throw DebugAPIError.notFound("Search history row index \(index) out of range")
+            }
+            return entries[index].text
+        }
+        throw DebugAPIError.invalidArgument("Search history action requires query or index")
+    }
+
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
         let pendingActivation = !submittedKeyword.isEmpty && !playback.isClosed && !results.query.utf8.elementsEqual(submittedKeyword.utf8)
         let tabs = kinds.enumerated().map { idx, kind -> DebugTabItem in
@@ -579,6 +601,11 @@ extension MusicSearchResultsViewController: DebugPageInspectable, DebugPageActio
             }
             return DebugTabItem(group: "search-tab", index: idx, id: id, title: title, selected: kind == selected)
         }
+        let historyExtra: [String: DebugJSONValue] = [
+            "searchHistoryOpen": .bool(isSearchHistoryOpen),
+            "searchHistoryCount": .int(history.entries.count),
+            "searchHistoryItems": debugSearchHistoryItems,
+        ]
         if case .additional(let id) = selected,
            let inspectable = additionalContents[id] as? DebugPageInspectable {
             var snap = inspectable.debugContent(maxItems: maxItems, includeRaw: includeRaw)
@@ -587,6 +614,7 @@ extension MusicSearchResultsViewController: DebugPageInspectable, DebugPageActio
             snap.tabs = tabs
             snap.extra["query"] = .string(submittedKeyword)
             snap.extra["searchTarget"] = .string(id)
+            snap.extra.merge(historyExtra) { _, historyValue in historyValue }
             return snap
         }
         let projectedRows: [DebugContentRow]
@@ -606,12 +634,41 @@ extension MusicSearchResultsViewController: DebugPageInspectable, DebugPageActio
         return DebugContentSnapshot(
             target: "search", kind: "search", loading: pendingActivation || results.songsLoading || results.playlistsLoading,
             tabs: tabs, rows: projectedRows,
-            extra: ["query": .string(submittedKeyword), "searchTarget": .string(searchTargetID)]
+            extra: historyExtra.merging(["query": .string(submittedKeyword), "searchTarget": .string(searchTargetID)]) { _, resultValue in resultValue }
         )
     }
 
     public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
         switch request.action {
+        case "search.history.open":
+            guard canOpenSearchHistory else {
+                throw DebugAPIError.invalidState("Search history could not be opened")
+            }
+            _ = searchField.becomeFirstResponder()
+            if canOpenSearchHistory { openSearchHistory(animated: false) }
+            guard isSearchHistoryOpen else {
+                throw DebugAPIError.invalidState("Search history could not be opened")
+            }
+            return .object(["open": .bool(true), "count": .int(history.entries.count), "items": debugSearchHistoryItems])
+        case "search.history.close":
+            let wasOpen = isSearchHistoryOpen
+            closeSearchHistory(resignFocus: true, animated: false)
+            return .object(["closed": .bool(wasOpen)])
+        case "search.history.select":
+            let keyword = try debugSearchHistoryKeyword(request.params)
+            selectSearchHistory(keyword)
+            return .object(["selected": .string(keyword)])
+        case "search.history.remove":
+            let keyword = try debugSearchHistoryKeyword(request.params)
+            await history.remove(keyword)
+            if let error = history.persistenceError { throw DebugAPIError.internalError(error) }
+            refreshSearchHistory(animated: false)
+            return .object(["removed": .string(keyword), "count": .int(history.entries.count), "open": .bool(isSearchHistoryOpen)])
+        case "search.history.clear":
+            await history.clear()
+            if let error = history.persistenceError { throw DebugAPIError.internalError(error) }
+            refreshSearchHistory(animated: false)
+            return .object(["cleared": .bool(true), "count": .int(history.entries.count), "open": .bool(isSearchHistoryOpen)])
         case "search.submit":
             guard let keyword = request.params["query"]?.stringValue, !keyword.isEmpty else {
                 throw DebugAPIError.invalidArgument("Missing 'query'")
