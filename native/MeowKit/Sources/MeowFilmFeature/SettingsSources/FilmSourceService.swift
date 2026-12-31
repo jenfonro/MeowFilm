@@ -449,7 +449,7 @@ public actor FilmSourceService {
                 state: current ? value.state : input.enabled ? "stopped" : "disabled",
                 sourceHash: value.sourceHash, error: current ? value.error : nil,
                 sites: current && value.canDetect ? value.sites : cached?.sites ?? value.sites,
-                inputRevision: input.inputRevision)
+                inputRevision: input.inputRevision, managementUrl: current && value.state == "ready" ? value.managementUrl : nil)
         }
     }
 
@@ -579,7 +579,7 @@ public actor FilmSourceService {
                     let highest = videos.map(\.order).max()
                     let order = highest.map { $0 == Int.max ? $0 : $0 + 1 } ?? 0
                     videos.append(.init(key: key, name: site.name, api: site.api, actions: site.actions,
-                        methods: site.methods, options: .init(), order: order))
+                        methods: site.methods, options: site.isConfigSite ? .init(enabled: true, homeVisible: true, searchEnabled: false, aggregateImages: false) : .init(), order: order))
                 }
             }
         }
@@ -622,7 +622,7 @@ public actor FilmSourceService {
         cancelDetections()
         let code = (error as? FilmSourceError)?.code ?? "RUNTIME_UNAVAILABLE"
         let cats = snapshot.cats.map { original in
-            var cat = original; cat.generation = 0; cat.state = cat.enabled ? "failed" : "disabled"; cat.error = code
+            var cat = original; cat.generation = 0; cat.state = cat.enabled ? "failed" : "disabled"; cat.managementUrl = nil; cat.error = code
             return cat
         }
         publish(.init(cats: cats, videos: snapshot.videos, runtimeError: code))

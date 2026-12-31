@@ -337,12 +337,41 @@ extension FilmHomeViewController: DebugPageInspectable, DebugPageActionable, Deb
             loading: model.isLoading,
             error: model.error?.localizedDescription,
             sections: projectedSections,
-            extra: ["selectedSourceId": .optional(model.selectedSourceID), "sourcesCount": .int(model.sources.count)]
+            extra: ["selectedSourceId": .optional(model.selectedSourceID), "sourcesCount": .int(model.sources.count), "homeVideos": .array(model.homeVideos.map { video in .object(["id": .string(FilmHomeModel.sourceID(for: video.key)), "installationId": .string(video.key.installationId), "siteKey": .string(video.key.siteKey), "name": .string(video.name), "isConfigSite": .bool(video.isConfigSite), "canConfigure": .bool(model.catSource(for: video.key.installationId)?.canConfigure == true), "selected": .bool(model.selectedSourceID == FilmHomeModel.sourceID(for: video.key))]) })]
         )
     }
 
     public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
         switch request.action {
+        case "source.select":
+            let video: FilmVideoSource
+            if let id = request.params["id"]?.stringValue {
+                guard let found = model.videoSource(forSourceID: id) else {
+                    throw DebugAPIError.notFound("Video source not found: \(id)")
+                }
+                video = found
+            } else if let siteKey = request.params["siteKey"]?.stringValue {
+                guard let found = model.homeVideos.first(where: { $0.key.siteKey == siteKey }) else {
+                    throw DebugAPIError.notFound("Video source not found: \(siteKey)")
+                }
+                video = found
+            } else {
+                let index = request.params["index"]?.intValue ?? 0
+                guard model.homeVideos.indices.contains(index) else {
+                    throw DebugAPIError.invalidArgument("Video source index \(index) out of range (0..<\(model.homeVideos.count))")
+                }
+                video = model.homeVideos[index]
+            }
+            let sourceID = FilmHomeModel.sourceID(for: video.key)
+            let opened = openSourceSelection(id: sourceID)
+            let cat = model.catSource(for: video.key.installationId)
+            return .object([
+                "selectedSourceId": .optional(model.selectedSourceID),
+                "isConfigSite": .bool(video.isConfigSite),
+                "openedConfigWeb": .bool(video.isConfigSite && opened),
+                "installationId": .string(video.key.installationId),
+                "managementUrl": .optional(cat?.managementUrl),
+            ])
         case "section.item.invoke":
             let sec = try resolveSection(request.params)
             let item = try DebugLookup.sectionItem(request.params, in: sec.items, label: "Film item") { $0.id == $1 || $0.targetID == $1 }

@@ -22,7 +22,7 @@ public sealed partial class FilmSidebarView : UserControl
             .OrderBy(video => video.Order).ToArray();
         var current = Items.Select(item => item.Name).ToArray();
         var next = desired.Select(video => video.Name).ToArray();
-        var selected = desired.Select(video => video.Key == module.Catalog.SelectedSourceKey).ToArray();
+        var selected = desired.Select(video => !video.IsConfigSite && video.Key == module.Catalog.SelectedSourceKey).ToArray();
         if (current.SequenceEqual(next) && Items.Select((item, i) => item.SelectedVisibility == (selected[i] ? Visibility.Visible : Visibility.Collapsed)).All(v => v))
             return;
         Items.Clear();
@@ -43,6 +43,13 @@ public sealed partial class FilmSidebarView : UserControl
         if (item is null || !keys.TryGetValue(item, out var key)) return;
         try
         {
+            var video = module.Sources.Videos.FirstOrDefault(value => value.Key == key);
+            if (video is { IsConfigSite: true })
+            {
+                var result = await module.OpenCatConfigAsync(video.Key.InstallationId);
+                if (!result.Launched) NoticeOutlet.Post(this, result.ErrorMessage ?? "无法打开配置页");
+                return;
+            }
             await module.Catalog.SelectSourceAsync(key);
             if (module.Route != FilmCapability.HomeRoute) module.RequestHome();
             Present();
