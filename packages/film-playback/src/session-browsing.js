@@ -42,7 +42,11 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
   }
 
   function hasSmartList(session) {
-    if (session.candidates.noSources || session.metadata.sources.length > 0 || session.identity.kind === 'movie') return false;
+    const displayIdentity = session.entry.displayIdentity;
+    if (session.candidates.noSources || session.identity.kind === 'movie') return false;
+    if (displayIdentity?.kind === 'metadata') return false;
+    if (displayIdentity?.kind !== 'smart' && session.browsing.sourceId !== 'smart' &&
+        session.metadata.sources.length > 0) return false;
     const blocks = library.read().blocks;
     for (const result of session.candidates.results) {
       if (!visibleResult(session, result, blocks) || !eligibleSmartResult(session, result)) continue;
@@ -129,9 +133,11 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     if (!selected) return false;
     if (selected.startsWith('meta:')) {
       if (session.metadata.sources.some(row => row.id === selected)) return false;
+      const displayIdentity = session.entry.displayIdentity;
+      if (displayIdentity?.kind === 'metadata' && displayIdentity.sourceId === selected) return false;
     } else if (selected === 'smart') {
       if (hasSmartList(session)) return false;
-      if (session.metadata.sources.length) {
+      if (session.entry.displayIdentity?.kind !== 'smart' && session.metadata.sources.length) {
         // selectSource installs the new owner and its loading state before its
         // first await. Initialization owns the first read for a hydrated menu.
         if (!session.entry.hydrated && !session.playback.stopped) {
@@ -344,12 +350,6 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     const populated = orderedSeasons.find(season => seasonEpisodes.get(season).size);
     if (populated) {
       session.browsing.season = populated;
-      return;
-    }
-    const site = displayableResult(session, visibleResults(session));
-    if (site) {
-      session.browsing.sourceId = site.result.id;
-      session.browsing.lineId = site.line.id;
     }
   }
 
@@ -552,8 +552,44 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
 
     try {
       if (sourceId.startsWith('meta:')) {
-        const metaRow = session.metadata.sources.find(r => r.id === sourceId);
-        requireValue(metaRow, 'NOT_FOUND');
+        let metaRow = session.metadata.sources.find(r => r.id === sourceId);
+        if (!metaRow) {
+          const displayIdentity = session.entry.displayIdentity;
+          requireValue(displayIdentity?.kind === 'metadata' && displayIdentity.sourceId === sourceId, 'NOT_FOUND');
+          displayIdentity.state = 'loading';
+          displayIdentity.error = null;
+          runtime.publish(session);
+          try {
+            const fresh = await raceSuperseded(data.targetMetadataEntry(
+              { kind: displayIdentity.metadataKind, metadataProvider: displayIdentity.provider, metadataId: displayIdentity.metadataId },
+              { rules: session.candidates.rules, canSchedule: admitted, refresh: true },
+            ));
+            if (!admitted()) throw fail('CANCELLED');
+            requireValue(fresh?.value, 'NOT_FOUND');
+            metaRow = metadata.installMetadataRow(
+              session,
+              displayIdentity.provider,
+              displayIdentity.metadataKind,
+              displayIdentity.metadataId,
+              fresh.value,
+              displayIdentity.provider === 'tmdb' ? fresh.value.seasons : fresh.value.doubanSeasons,
+            );
+            metadata.acceptMetadataCache(session, metaRow.id, fresh);
+            displayIdentity.state = 'ready';
+            displayIdentity.error = null;
+          } catch (error) {
+            if (!cancelled(error) && session.entry.displayIdentity === displayIdentity) {
+              const code = codeOf(error);
+              displayIdentity.state = 'failed';
+              displayIdentity.error = code;
+              if (session.browsing.sourceId === sourceId) {
+                session.browsing = { ...session.browsing, loading: false, refreshing: false, error: code };
+              }
+              runtime.publish(session);
+            }
+            throw error;
+          }
+        }
         const display = session.metadata.views.get(metaRow.id)?.display ?? metadata.metadataDisplay(session, metaRow);
         const seasons = (display?.doubanSeasons ?? display?.seasons ?? [])
           .map(s => s.season_number ?? s.season)
@@ -690,23 +726,27 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
 
   async function handoffEmptyDirectory(session) {
     if (session.browsing.userBrowsedSource || session.candidates.noSources) return false;
-    const currentId = session.browsing.sourceId;
-    const isEmptyMeta = Boolean(currentId?.startsWith('meta:') &&
-      buildDirectorySnapshot(session, currentId).mode === 'empty');
-    if (session.metadata.sources.length === 0 && hasSmartList(session) && currentId !== 'smart') {
+    if (session.browsing.sourceId || session.entry.displayIdentity) return false;
+    if (hasSmartList(session)) {
+      session.entry.displayIdentity = {
+        kind: 'smart',
+        sourceId: 'smart',
+        state: 'ready',
+        error: null,
+      };
       await selectSource(session, 'smart');
       return true;
     }
-    if (!currentId || isEmptyMeta) {
-      if (hasSmartList(session)) {
-        await selectSource(session, 'smart');
-        return true;
-      }
-      const site = initialSite(session, visibleResults(session).filter(item => !item.attachedDisplayOnly));
-      if (site && site.result.id !== currentId) {
-        await selectSource(session, site.result.id, { lineId: site.line?.id });
-        return true;
-      }
+    const site = initialSite(session, visibleResults(session).filter(item => !item.attachedDisplayOnly));
+    if (site) {
+      session.entry.displayIdentity = {
+        kind: 'site',
+        sourceId: site.result.id,
+        state: 'ready',
+        error: null,
+      };
+      await selectSource(session, site.result.id, { lineId: site.line?.id });
+      return true;
     }
     return false;
   }
@@ -844,8 +884,79 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     const admitted = () => runtime.isActive(session, 'browsing', token);
 
     if (typeof sourceId === 'string' && sourceId.startsWith('meta:')) {
-      const metaRow = session.metadata.sources.find(r => r.id === sourceId);
-      requireValue(metaRow, 'NOT_FOUND');
+      let metaRow = session.metadata.sources.find(r => r.id === sourceId);
+      if (!metaRow) {
+        const displayIdentity = session.entry.displayIdentity;
+        requireValue(displayIdentity?.kind === 'metadata' && displayIdentity.sourceId === sourceId, 'NOT_FOUND');
+        displayIdentity.state = 'loading';
+        displayIdentity.error = null;
+        session.browsing = {
+          ...session.browsing,
+          sourceId,
+          lineId: null,
+          ...(season !== undefined ? { season } : {}),
+          loading: true,
+          refreshing: false,
+          error: null,
+        };
+        runtime.publish(session);
+        try {
+          const fresh = await data.targetMetadataEntry(
+            { kind: displayIdentity.metadataKind, metadataProvider: displayIdentity.provider, metadataId: displayIdentity.metadataId },
+            { rules: session.candidates.rules, canSchedule: admitted, refresh: true },
+          );
+          if (!admitted()) return;
+          requireValue(fresh?.value, 'NOT_FOUND');
+          metaRow = metadata.installMetadataRow(
+            session,
+            displayIdentity.provider,
+            displayIdentity.metadataKind,
+            displayIdentity.metadataId,
+            fresh.value,
+            displayIdentity.provider === 'tmdb' ? fresh.value.seasons : fresh.value.doubanSeasons,
+          );
+          metadata.acceptMetadataCache(session, metaRow.id, fresh);
+          displayIdentity.state = 'ready';
+          displayIdentity.error = null;
+          if (!session.playback.userSelected && !session.playback.current &&
+              !session.playback.activeResolution && !session.playback.affinity &&
+              !session.playback.playIntent?.sourceFilter) {
+            metadata.initializePlayIntentFromMetadata(session, session.entry.initialHistory);
+          }
+          const display = session.metadata.views.get(metaRow.id)?.display ?? metadata.metadataDisplay(session, metaRow);
+          const seasons = (display?.doubanSeasons ?? display?.seasons ?? [])
+            .map(s => s.season_number ?? s.season)
+            .filter(n => Number.isSafeInteger(n) && n > 0)
+            .sort((a, b) => a - b);
+          const nextSeason = seasons.length === 0
+            ? null
+            : (season ?? (seasons.includes(session.browsing.season) ? session.browsing.season : seasons[0]));
+          if (metaRow.kind === 'tv' && nextSeason !== null) {
+            await metadata.ensureSeasonLoaded(session, metaRow, nextSeason, { canSchedule: admitted, refresh: true });
+          }
+          if (!admitted()) return;
+          session.browsing = {
+            ...session.browsing,
+            sourceId: metaRow.id,
+            lineId: null,
+            season: nextSeason,
+            loading: false,
+            refreshing: false,
+            error: null,
+          };
+        } catch (error) {
+          if (!admitted()) return;
+          const code = codeOf(error);
+          if (session.entry.displayIdentity === displayIdentity &&
+              !session.metadata.sources.some(r => r.id === sourceId)) {
+            displayIdentity.state = 'failed';
+            displayIdentity.error = code;
+          }
+          session.browsing = { ...session.browsing, loading: false, refreshing: false, error: code };
+        }
+        runtime.publish(session);
+        return;
+      }
       const display = session.metadata.views.get(metaRow.id)?.display ?? metadata.metadataDisplay(session, metaRow);
       const seasons = (display?.doubanSeasons ?? display?.seasons ?? [])
         .map(s => s.season_number ?? s.season)
@@ -885,7 +996,17 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
             { rules: session.candidates.rules, canSchedule: admitted, refresh: true },
           );
           if (!admitted()) return;
-          if (fresh?.value) metadata.installMetadataRow(session, metaRow.provider, metaRow.kind, metaRow.metadataId, fresh.value);
+          if (fresh?.value) {
+            const updated = metadata.installMetadataRow(
+              session,
+              metaRow.provider,
+              metaRow.kind,
+              metaRow.metadataId,
+              fresh.value,
+              metaRow.provider === 'tmdb' ? fresh.value.seasons : fresh.value.doubanSeasons,
+            );
+            metadata.acceptMetadataCache(session, updated.id, fresh);
+          }
         }
         if (metaRow.kind === 'tv' && nextSeason !== null) {
           await metadata.ensureSeasonLoaded(session, metaRow, nextSeason, { canSchedule: admitted, refresh });

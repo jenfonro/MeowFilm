@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createRecognitionRules, providerFamily } from './rules.js';
 import { codeOf, fields, identity, isIdentifier, normalizeWorkKey, object,
   requireValue, text, workTargetId } from './identity.js';
-import { createSessionRecord, historyPosition, raceBudget } from './session-helpers.js';
+import { createSessionRecord, historyPosition, metadataIdentity, parseMetadataSourceId, raceBudget } from './session-helpers.js';
 import { isItemBlocked } from './policy.js';
 
 export function createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot }) {
@@ -101,6 +101,199 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     return groups;
   }
 
+  async function isProviderConfigured(provider, options) {
+    return provider === 'tmdb'
+      ? data.isMetadataConfigured('tmdb', options)
+      : data.hasDoubanCookie(options);
+  }
+
+  async function resolveMetadataDisplayIdentity(session) {
+    const slots = [];
+    if (session.metadata.tmdbSlot) {
+      slots.push({
+        provider: 'tmdb',
+        metadataKind: session.metadata.tmdbSlot.kind,
+        metadataId: String(session.metadata.tmdbSlot.id),
+      });
+    }
+    if (session.metadata.doubanSlot) {
+      slots.push({
+        provider: 'douban',
+        metadataKind: session.metadata.doubanSlot.kind,
+        metadataId: String(session.metadata.doubanSlot.id),
+      });
+    }
+    if (!slots.length) return null;
+    const preferredProvider = runtime.preferences().metadataViewProvider;
+    slots.sort((a, b) => Number(b.provider === preferredProvider) - Number(a.provider === preferredProvider));
+
+    for (const slot of slots) {
+      const sourceId = metadataIdentity({ provider: slot.provider, kind: slot.metadataKind, metadataId: slot.metadataId });
+      const installed = session.metadata.sources.find(row => row.id === sourceId);
+      if (installed) {
+        return {
+          kind: 'metadata',
+          sourceId,
+          state: 'ready',
+          error: null,
+          provider: slot.provider,
+          metadataKind: slot.metadataKind,
+          metadataId: slot.metadataId,
+        };
+      }
+      if (/^[1-9]\d*$/.test(slot.metadataId)) {
+        const cached = await data.cachedTargetMetadataEntry({
+          kind: slot.metadataKind,
+          metadataProvider: slot.provider,
+          metadataId: slot.metadataId,
+        });
+        if (cached?.value) {
+          const row = metadata.installMetadataRow(
+            session,
+            slot.provider,
+            slot.metadataKind,
+            slot.metadataId,
+            cached.value,
+            slot.provider === 'tmdb' ? cached.value.seasons : cached.value.doubanSeasons,
+          );
+          metadata.acceptMetadataCache(session, row.id, cached);
+          const needsFullDetail = slot.provider === 'tmdb' && slot.metadataKind === 'tv' && !Array.isArray(cached.value.seasons);
+          const state = needsFullDetail && await isProviderConfigured(slot.provider) ? 'loading' : 'ready';
+          return {
+            kind: 'metadata',
+            sourceId: row.id,
+            state,
+            error: null,
+            provider: slot.provider,
+            metadataKind: slot.metadataKind,
+            metadataId: slot.metadataId,
+          };
+        }
+      }
+      if (await isProviderConfigured(slot.provider)) {
+        return {
+          kind: 'metadata',
+          sourceId,
+          state: 'loading',
+          error: null,
+          provider: slot.provider,
+          metadataKind: slot.metadataKind,
+          metadataId: slot.metadataId,
+        };
+      }
+    }
+    return null;
+  }
+
+  async function lockHydratedDisplayIdentity(session) {
+    const sourceId = session.browsing.sourceId;
+    if (!sourceId) return;
+    if (sourceId === 'smart') {
+      session.entry.displayIdentity = {
+        kind: 'smart',
+        sourceId: 'smart',
+        state: 'ready',
+        error: null,
+      };
+      return;
+    }
+    if (sourceId.startsWith('meta:')) {
+      const parsed = parseMetadataSourceId(sourceId);
+      if (!parsed) return;
+      if (session.metadata.sources.some(row => row.id === sourceId)) {
+        session.entry.displayIdentity = {
+          kind: 'metadata',
+          sourceId,
+          state: 'ready',
+          error: null,
+          provider: parsed.provider,
+          metadataKind: parsed.kind,
+          metadataId: parsed.metadataId,
+        };
+        return;
+      }
+      if (/^[1-9]\d*$/.test(parsed.metadataId)) {
+        const cached = await data.cachedTargetMetadataEntry({
+          kind: parsed.kind,
+          metadataProvider: parsed.provider,
+          metadataId: parsed.metadataId,
+        });
+        if (cached?.value) {
+          const row = metadata.installMetadataRow(
+            session,
+            parsed.provider,
+            parsed.kind,
+            parsed.metadataId,
+            cached.value,
+            parsed.provider === 'tmdb' ? cached.value.seasons : cached.value.doubanSeasons,
+          );
+          metadata.acceptMetadataCache(session, row.id, cached);
+          session.entry.displayIdentity = {
+            kind: 'metadata',
+            sourceId: row.id,
+            state: 'ready',
+            error: null,
+            provider: parsed.provider,
+            metadataKind: parsed.kind,
+            metadataId: parsed.metadataId,
+          };
+          return;
+        }
+      }
+      if (await isProviderConfigured(parsed.provider)) {
+        if (parsed.provider === 'tmdb' && !session.metadata.tmdbSlot && /^[1-9]\d*$/.test(parsed.metadataId)) {
+          session.metadata.tmdbSlot = { kind: parsed.kind, id: Number(parsed.metadataId) };
+        } else if (parsed.provider === 'douban' && !session.metadata.doubanSlot) {
+          session.metadata.doubanSlot = { kind: parsed.kind, id: parsed.metadataId };
+        }
+        session.entry.displayIdentity = {
+          kind: 'metadata',
+          sourceId,
+          state: 'loading',
+          error: null,
+          provider: parsed.provider,
+          metadataKind: parsed.kind,
+          metadataId: parsed.metadataId,
+        };
+        session.browsing.loading = true;
+        session.browsing.error = null;
+      }
+      return;
+    }
+    if (session.candidates.results.some(item => item.id === sourceId)) {
+      session.entry.displayIdentity = {
+        kind: 'site',
+        sourceId,
+        state: 'ready',
+        error: null,
+      };
+    }
+  }
+
+  function displayIdentityFromSourceId(session, sourceId) {
+    if (!sourceId) return null;
+    if (sourceId === 'smart') {
+      return { kind: 'smart', sourceId: 'smart', state: 'ready', error: null };
+    }
+    if (sourceId.startsWith('meta:')) {
+      const row = session.metadata.sources.find(item => item.id === sourceId);
+      const parsed = row
+        ? { provider: row.provider, kind: row.kind, metadataId: row.metadataId }
+        : parseMetadataSourceId(sourceId);
+      if (!parsed) return null;
+      return {
+        kind: 'metadata',
+        sourceId,
+        state: row ? 'ready' : 'loading',
+        error: null,
+        provider: parsed.provider,
+        metadataKind: parsed.kind,
+        metadataId: parsed.metadataId,
+      };
+    }
+    return { kind: 'site', sourceId, state: 'ready', error: null };
+  }
+
   async function ingestEntryContext(session, entry, searchEntry, { isReentry = false } = {}) {
     if (entry.title && (!isReentry || !session.identity.fallbackTitle)) session.identity.fallbackTitle = text(entry.title);
     if (entry.poster && (!isReentry || !session.identity.fallbackPoster)) session.identity.fallbackPoster = text(entry.poster);
@@ -175,10 +368,106 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       }
     }
 
+    const isRawSearchCard = Boolean(searchEntry?.isRaw);
+    const isSingleSiteCategoryCard = Boolean(!searchEntry && entry.siteEntry && clickedResultId);
+    const clickedResult = clickedResultId ? session.candidates.results.find(r => r.id === clickedResultId) : null;
+
+    // 6. Lock fixed external display identity for frame 1 (hydrate takes precedence)
+    if (session.entry.hydrated && session.browsing.sourceId) {
+      await lockHydratedDisplayIdentity(session);
+    } else if (isSingleSiteCategoryCard && clickedResult) {
+      session.entry.displayIdentity = {
+        kind: 'site',
+        sourceId: clickedResult.id,
+        state: 'ready',
+        error: null,
+      };
+      session.browsing.sourceId = clickedResult.id;
+      session.browsing.lineId = null;
+      session.browsing.loading = true;
+      session.browsing.error = null;
+    } else if (isRawSearchCard && clickedResult) {
+      const metaIdentity = await resolveMetadataDisplayIdentity(session);
+      if (metaIdentity) {
+        session.entry.displayIdentity = {
+          kind: 'site',
+          sourceId: clickedResult.id,
+          state: 'ready',
+          error: null,
+        };
+        session.browsing.sourceId = clickedResult.id;
+        session.browsing.lineId = null;
+        session.browsing.loading = true;
+        session.browsing.error = null;
+      } else if (browsing.hasSmartList(session)) {
+        session.entry.displayIdentity = {
+          kind: 'smart',
+          sourceId: 'smart',
+          state: 'ready',
+          error: null,
+        };
+        session.browsing.sourceId = 'smart';
+        session.browsing.lineId = null;
+        session.browsing.loading = true;
+        session.browsing.error = null;
+      } else {
+        session.entry.displayIdentity = {
+          kind: 'site',
+          sourceId: clickedResult.id,
+          state: 'ready',
+          error: null,
+        };
+        session.browsing.sourceId = clickedResult.id;
+        session.browsing.lineId = null;
+        session.browsing.loading = true;
+        session.browsing.error = null;
+      }
+    } else {
+      const metaIdentity = await resolveMetadataDisplayIdentity(session);
+      if (metaIdentity) {
+        session.entry.displayIdentity = metaIdentity;
+        session.browsing.sourceId = metaIdentity.sourceId;
+        session.browsing.lineId = null;
+        session.browsing.loading = true;
+        session.browsing.error = null;
+      } else if (!computeNoSources(session)) {
+        if (browsing.hasSmartList(session)) {
+          session.entry.displayIdentity = {
+            kind: 'smart',
+            sourceId: 'smart',
+            state: 'ready',
+            error: null,
+          };
+          session.browsing.sourceId = 'smart';
+          session.browsing.lineId = null;
+          session.browsing.loading = true;
+          session.browsing.error = null;
+        } else {
+          const firstSite = browsing.initialSite(session);
+          if (firstSite) {
+            session.entry.displayIdentity = {
+              kind: 'site',
+              sourceId: firstSite.result.id,
+              state: 'ready',
+              error: null,
+            };
+            session.browsing.sourceId = firstSite.result.id;
+            session.browsing.lineId = firstSite.line?.id ?? null;
+            session.browsing.loading = true;
+            session.browsing.error = null;
+          } else {
+            session.entry.displayIdentity = null;
+            session.browsing.sourceId = null;
+            session.browsing.lineId = null;
+          }
+        }
+      }
+    }
+
     return {
       clickedResultId,
-      isRawSearchCard: Boolean(searchEntry?.isRaw),
-      isSingleSiteCategoryCard: Boolean(!searchEntry && entry.siteEntry && clickedResultId),
+      isRawSearchCard,
+      isSingleSiteCategoryCard,
     };
   }
 
@@ -197,45 +486,85 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     }
   }
 
-  async function enrichMetadata(session, admitted) {
+  async function enrichMetadataProvider(session, provider, slot, admitted) {
     const options = { rules: session.candidates.rules, canSchedule: admitted };
-    const { tmdbSlot, doubanSlot } = session.metadata;
     const title = session.identity.keyword || session.identity.fallbackTitle;
-    const lookup = async (provider, slot) => {
-      try {
-        const configured = provider === 'tmdb' ? await data.isMetadataConfigured(provider, { checkSchedule: admitted })
-          : await data.hasDoubanCookie({ checkSchedule: admitted });
-        if (!configured || !admitted()) return;
-        let target, entry;
-        if (slot) {
-          target = { kind: slot.kind, title, metadataProvider: provider, metadataId: slot.id };
-          entry = await data.targetMetadataEntry(target, options);
-        } else {
-          const match = provider === 'tmdb'
-            ? await data.tmdbTargetEntry({ kind: session.identity.kind, title,
-              ...(session.identity.year ? { year: session.identity.year } : {}) }, options)
-            : await data.doubanTargetEntry({
-              kind: session.identity.kind,
-              title,
-              ...(session.identity.requestedSeason ? { season: session.identity.requestedSeason } : {}),
-            }, options);
-          target = match?.target;
-          entry = match?.entry;
-        }
-        if (!entry?.value || !admitted()) return;
-        const row = metadata.installMetadataRow(session, provider, target.kind, target.metadataId, entry.value,
-          provider === 'tmdb' ? entry.value.seasons : entry.value.doubanSeasons);
-        metadata.acceptMetadataCache(session, row.id, entry);
-        // The first provider may finish well before the other one. Transfer the
-        // smart browse now without making either provider wait for directory I/O.
-        if (session.browsing.sourceId === 'smart') {
-          runtime.detached(session, browsing.selectMetadataDirectory(session));
-        }
-      } catch (error) {
-        if (admitted()) recordSupplementalMetadataError(session, error, provider);
-      }
+    const isLockedPrimary = () => {
+      const di = session.entry.displayIdentity;
+      return Boolean(di?.kind === 'metadata' && di.provider === provider &&
+        (!slot || di.sourceId === metadataIdentity({ provider, kind: slot.kind, metadataId: slot.id })));
     };
-    await Promise.all([lookup('tmdb', tmdbSlot), lookup('douban', doubanSlot)]);
+    try {
+      const configured = await isProviderConfigured(provider, { checkSchedule: admitted });
+      if (!admitted()) return;
+      if (!configured) {
+        if (isLockedPrimary() && session.entry.displayIdentity.state === 'loading' &&
+            !session.metadata.sources.some(row => row.id === session.entry.displayIdentity.sourceId)) {
+          session.entry.displayIdentity = null;
+        }
+        return;
+      }
+      let target, entry;
+      if (slot) {
+        target = { kind: slot.kind, title, metadataProvider: provider, metadataId: slot.id };
+        entry = await data.targetMetadataEntry(target, options);
+      } else {
+        const match = provider === 'tmdb'
+          ? await data.tmdbTargetEntry({ kind: session.identity.kind, title,
+            ...(session.identity.year ? { year: session.identity.year } : {}) }, options)
+          : await data.doubanTargetEntry({
+            kind: session.identity.kind,
+            title,
+            ...(session.identity.requestedSeason ? { season: session.identity.requestedSeason } : {}),
+          }, options);
+        target = match?.target;
+        entry = match?.entry;
+      }
+      if (!admitted()) return;
+      if (!entry?.value) {
+        if (isLockedPrimary() && session.entry.displayIdentity.state === 'loading' &&
+            !session.metadata.sources.some(row => row.id === session.entry.displayIdentity.sourceId)) {
+          session.entry.displayIdentity = null;
+        }
+        return;
+      }
+      const row = metadata.installMetadataRow(session, provider, target.kind, target.metadataId, entry.value,
+        provider === 'tmdb' ? entry.value.seasons : entry.value.doubanSeasons);
+      metadata.acceptMetadataCache(session, row.id, entry);
+      if (session.entry.displayIdentity?.kind === 'metadata' && session.entry.displayIdentity.sourceId === row.id) {
+        session.entry.displayIdentity.state = 'ready';
+        session.entry.displayIdentity.error = null;
+      }
+    } catch (error) {
+      if (!admitted()) return;
+      const code = codeOf(error);
+      if (isLockedPrimary() && !['CANCELLED', 'CLOSED', 'NOT_CONFIGURED'].includes(code)) {
+        const di = session.entry.displayIdentity;
+        di.state = 'failed';
+        di.error = code;
+        if (session.browsing.sourceId === di.sourceId) {
+          session.browsing = { ...session.browsing, loading: false, refreshing: false, error: code };
+        }
+        debug?.emit({ level: 'warn', cat: 'film-playback', sub: 'film.metadata', event: 'metadata.enrichment_error',
+          data: { sessionId: session.identity.id, provider, code }, error });
+        runtime.publish(session);
+        return;
+      }
+      if (isLockedPrimary() && code === 'NOT_CONFIGURED' &&
+          !session.metadata.sources.some(row => row.id === session.entry.displayIdentity.sourceId)) {
+        session.entry.displayIdentity = null;
+        return;
+      }
+      recordSupplementalMetadataError(session, error, provider);
+    }
+  }
+
+  async function enrichMetadata(session, admitted) {
+    const { tmdbSlot, doubanSlot } = session.metadata;
+    await Promise.all([
+      enrichMetadataProvider(session, 'tmdb', tmdbSlot, admitted),
+      enrichMetadataProvider(session, 'douban', doubanSlot, admitted),
+    ]);
   }
 
   async function initialize(session, entryIntent) {
@@ -278,22 +607,42 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         if (!session.metadata.tmdbSlot) session.identity.kind = previousHistory.douban.kind;
       }
       session.candidates.noSources = computeNoSources(session);
-      const enrichment = enrichMetadata(session, admitted);
-      const backgroundMetadata = session.candidates.results.length > 0;
-      const hadMetadata = session.metadata.sources.length > 0;
-      if (backgroundMetadata) {
-        // A site can be browsed and played before a slow metadata service answers.
-        runtime.detached(session, enrichment.then(async () => {
-          if (!admitted() || !session.metadata.sources.length) return;
-          if (!hadMetadata) await browsing.selectMetadataDirectory(session);
-          if (admitted()) {
-            runtime.publish(session);
-            await metadata.discoverAssociations(session, browsing.selectMetadataDirectory);
-          }
-        }));
-      } else {
-        await enrichment;
+      const lockedMetaLoading = session.entry.displayIdentity?.kind === 'metadata' &&
+        session.entry.displayIdentity.state === 'loading';
+      let backgroundMetadata = false;
+      let secondaryEnrichment = null;
+      if (lockedMetaLoading) {
+        const primaryProvider = session.entry.displayIdentity.provider;
+        const secondaryProvider = primaryProvider === 'tmdb' ? 'douban' : 'tmdb';
+        const primarySlot = primaryProvider === 'tmdb'
+          ? (session.metadata.tmdbSlot ?? { kind: session.entry.displayIdentity.metadataKind, id: Number(session.entry.displayIdentity.metadataId) })
+          : (session.metadata.doubanSlot ?? { kind: session.entry.displayIdentity.metadataKind, id: session.entry.displayIdentity.metadataId });
+        const secondarySlot = secondaryProvider === 'tmdb' ? session.metadata.tmdbSlot : session.metadata.doubanSlot;
+        const primaryWork = enrichMetadataProvider(session, primaryProvider, primarySlot, admitted);
+        const secondaryWork = enrichMetadataProvider(session, secondaryProvider, secondarySlot, admitted);
+        await primaryWork;
         if (!admitted()) return;
+        if (session.candidates.results.length > 0) {
+          backgroundMetadata = true;
+          secondaryEnrichment = secondaryWork;
+        } else {
+          await secondaryWork;
+          if (!admitted()) return;
+        }
+      } else {
+        const enrichment = enrichMetadata(session, admitted);
+        backgroundMetadata = session.candidates.results.length > 0;
+        if (backgroundMetadata) {
+          // A site can be browsed and played before a slow metadata service answers.
+          runtime.detached(session, enrichment.then(async () => {
+            if (!admitted() || !session.metadata.sources.length) return;
+            runtime.publish(session);
+            await metadata.discoverAssociations(session);
+          }));
+        } else {
+          await enrichment;
+          if (!admitted()) return;
+        }
       }
 
       // Step 2: Determine initial playIntent & resumePosition
@@ -341,35 +690,94 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         session.playback.affinity = { sourceKey: clickedResult.source.key, detailId: clickedResult.source.detailId };
       }
 
-      // Step 3: Choose & load initial directory source!
+      // Step 3: Choose & load initial directory source (honoring fixed displayIdentity)!
       if (runtime.isActive(session, 'browsing', browseToken)) {
+        const displayIdentity = session.entry.displayIdentity;
         if (session.candidates.noSources) {
           // Still display Douban/TMDB episodes in directory even when no video sources are configured!
-          const metaRow = session.metadata.sources[0] ?? null;
-          session.browsing = {
-            ...session.browsing,
-            sourceId: metaRow?.id ?? null,
-            loading: false,
-            refreshing: false,
-            error: null,
-          };
-        } else if (isSingleSiteCategoryCard && clickedResult) {
-          await browsing.selectSource(session, clickedResult.id, { season: session.browsing.season ?? undefined });
-        } else if (isRawSearchCard && clickedResult) {
-          if (session.metadata.sources.length > 0) {
-            // Has TMDB/Douban: raw card selects the clicked site directly without touching Site #1!
-            await browsing.selectSource(session, clickedResult.id, { season: session.browsing.season ?? undefined });
-          } else if (browsing.hasSmartList(session)) {
-            // No TMDB/Douban: raw card selects 智能列表 + jumps to card's season + fetches ONLY clickedResult!
+          const displayMeta = displayIdentity?.kind === 'metadata'
+            ? session.metadata.sources.find(row => row.id === displayIdentity.sourceId) ?? null
+            : session.metadata.sources[0] ?? null;
+          if (displayMeta && displayMeta.kind === 'tv' && session.browsing.season !== null) {
+            try {
+              await metadata.ensureSeasonLoaded(session, displayMeta, session.browsing.season, { canSchedule: admitted });
+            } catch (error) {
+              if (admitted()) recordSupplementalMetadataError(session, error, displayMeta.provider);
+            }
+            if (!admitted()) return;
+          }
+          if (displayMeta && !displayIdentity) {
+            session.entry.displayIdentity = displayIdentityFromSourceId(session, displayMeta.id);
+          }
+          if (displayIdentity?.kind === 'metadata' && displayIdentity.state === 'failed') {
+            session.browsing = {
+              ...session.browsing,
+              sourceId: displayIdentity.sourceId,
+              loading: false,
+              refreshing: false,
+              error: displayIdentity.error,
+            };
+          } else {
+            session.browsing = {
+              ...session.browsing,
+              sourceId: displayMeta?.id ?? null,
+              loading: false,
+              refreshing: false,
+              error: null,
+            };
+          }
+        } else if (displayIdentity?.kind === 'metadata') {
+          if (displayIdentity.state === 'failed') {
+            session.browsing = {
+              ...session.browsing,
+              sourceId: displayIdentity.sourceId,
+              lineId: null,
+              loading: false,
+              refreshing: false,
+              error: displayIdentity.error,
+            };
+          } else {
+            await browsing.selectSource(session, displayIdentity.sourceId, { season: session.browsing.season });
+          }
+        } else if (displayIdentity?.kind === 'site' &&
+            session.candidates.results.some(r => r.id === displayIdentity.sourceId)) {
+          await browsing.selectSource(session, displayIdentity.sourceId, {
+            lineId: session.browsing.lineId ?? undefined,
+            season: session.browsing.season ?? undefined,
+          });
+        } else if (displayIdentity?.kind === 'smart') {
+          if (isRawSearchCard && clickedResult) {
             const rawSeason = session.identity.requestedSeason ?? (clickedResult.seasonHint > 0 ? clickedResult.seasonHint : 1);
             session.browsing.season = rawSeason;
             session.playback.playIntent = { ...session.playback.playIntent, kind: 'tv', season: rawSeason, episode: session.identity.requestedEpisode ?? 1 };
             await selectSmartDirectory(session, rawSeason, clickedResult.id);
           } else {
+            const histResult = previousHistory?.sourceKey && previousHistory?.detailId
+              ? session.candidates.results.find(result => result.source.key === previousHistory.sourceKey &&
+                String(result.source.detailId) === String(previousHistory.detailId))
+              : null;
+            await selectSmartDirectory(session, session.browsing.season ?? undefined, histResult?.id);
+          }
+        } else if (isSingleSiteCategoryCard && clickedResult) {
+          session.entry.displayIdentity = displayIdentityFromSourceId(session, clickedResult.id);
+          await browsing.selectSource(session, clickedResult.id, { season: session.browsing.season ?? undefined });
+        } else if (isRawSearchCard && clickedResult) {
+          if (session.metadata.sources.length > 0) {
+            session.entry.displayIdentity = displayIdentityFromSourceId(session, clickedResult.id);
+            await browsing.selectSource(session, clickedResult.id, { season: session.browsing.season ?? undefined });
+          } else if (browsing.hasSmartList(session)) {
+            const rawSeason = session.identity.requestedSeason ?? (clickedResult.seasonHint > 0 ? clickedResult.seasonHint : 1);
+            session.browsing.season = rawSeason;
+            session.playback.playIntent = { ...session.playback.playIntent, kind: 'tv', season: rawSeason, episode: session.identity.requestedEpisode ?? 1 };
+            session.entry.displayIdentity = displayIdentityFromSourceId(session, 'smart');
+            await selectSmartDirectory(session, rawSeason, clickedResult.id);
+          } else {
+            session.entry.displayIdentity = displayIdentityFromSourceId(session, clickedResult.id);
             await browsing.selectSource(session, clickedResult.id);
           }
         } else if (session.metadata.sources.length > 0) {
           const { sourceId, lineId } = browsing.metadataDirectory(session);
+          session.entry.displayIdentity = displayIdentityFromSourceId(session, sourceId);
           await browsing.selectSource(session, sourceId, { lineId, season: session.browsing.season });
         } else if (previousHistory?.sourceKey && previousHistory?.detailId) {
           const histSource = session.candidates.sources.find(source => source.key === previousHistory.sourceKey && source.enabled !== false);
@@ -385,18 +793,24 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
             }
             if (!runtime.isActive(session, 'browsing', browseToken)) histResult = null;
             if (histResult && browsing.hasSmartList(session)) {
+              session.entry.displayIdentity = displayIdentityFromSourceId(session, 'smart');
               await browsing.selectSource(session, 'smart', { season: session.browsing.season ?? undefined,
                 preferredSmartResultId: histResult.id });
             } else if (histResult) {
+              session.entry.displayIdentity = displayIdentityFromSourceId(session, histResult.id);
               if (previousHistory.lineId != null) session.browsing.lineId = previousHistory.lineId;
               await browsing.selectSource(session, histResult.id);
             }
           }
         } else if (browsing.hasSmartList(session)) {
+          session.entry.displayIdentity = displayIdentityFromSourceId(session, 'smart');
           await selectSmartDirectory(session, session.browsing.season ?? undefined);
         } else {
           const firstSite = browsing.initialSite(session);
-          if (firstSite) await browsing.selectSource(session, firstSite.result.id, { lineId: firstSite.line?.id });
+          if (firstSite) {
+            session.entry.displayIdentity = displayIdentityFromSourceId(session, firstSite.result.id);
+            await browsing.selectSource(session, firstSite.result.id, { lineId: firstSite.line?.id });
+          }
         }
         if (runtime.isActive(session, 'browsing', browseToken)) browsing.endBrowse(session);
       }
@@ -404,8 +818,14 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       if (!admitted()) return;
 
       // Kick off background association discovery (only runs if Cookie Douban / configured TMDB applies)
-      if (!backgroundMetadata && session.metadata.sources.length > 0) {
-        runtime.detached(session, metadata.discoverAssociations(session, browsing.selectMetadataDirectory));
+      if (secondaryEnrichment) {
+        runtime.detached(session, secondaryEnrichment.then(async () => {
+          if (!admitted()) return;
+          runtime.publish(session);
+          if (session.metadata.sources.length > 0) await metadata.discoverAssociations(session);
+        }));
+      } else if (!backgroundMetadata && session.metadata.sources.length > 0) {
+        runtime.detached(session, metadata.discoverAssociations(session));
       }
 
       session.entry.resolution = session.metadata.sources.length || session.candidates.results.length ? 'matched' : 'unmatched';
@@ -548,8 +968,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       existing.playback.activeResolution = null;
       existing.candidates.activeSearch = null;
       browsing.endBrowse(existing);
+      existing.entry.displayIdentity = null;
       existing.browsing.sourceId = null;
       existing.browsing.lineId = null;
+      existing.browsing.error = null;
 
       const entryIntent = await ingestEntryContext(existing, rawEntry, searchEntry, { isReentry: true });
       existing.candidates.noSources = computeNoSources(existing);
@@ -603,7 +1025,11 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         if (!object(slot) || !['movie', 'tv'].includes(slot.kind) || !isIdentifier(slot.id)) continue;
         const target = { kind: slot.kind, metadataProvider: provider, metadataId: String(slot.id) };
         const cached = await data.cachedTargetMetadataEntry(target);
-        if (cached?.value) metadata.installMetadataRow(session, provider, slot.kind, slot.id, cached.value, cached.value.seasons);
+        if (cached?.value) {
+          const row = metadata.installMetadataRow(session, provider, slot.kind, slot.id, cached.value,
+            provider === 'tmdb' ? cached.value.seasons : cached.value.doubanSeasons);
+          metadata.acceptMetadataCache(session, row.id, cached);
+        }
       }
       if (object(hydrate.browsing)) {
         if (typeof hydrate.browsing.sourceId === 'string') session.browsing.sourceId = hydrate.browsing.sourceId;
@@ -899,6 +1325,9 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       if (['tmdb', 'douban'].includes(domain)) {
         session.metadata.views.clear();
         session.metadata.sources = session.metadata.sources.filter(r => r.provider !== domain);
+        if (session.entry.displayIdentity?.kind === 'metadata' && session.entry.displayIdentity.provider === domain) {
+          session.entry.displayIdentity = null;
+        }
         if (browsing.reconcileSource(session)) runtime.publish(session);
       }
       await drainShortVideoNeighbors(session, entry => matchesSource(entry.candidate.source) || matchesAccount(entry.candidate.panProvider));
@@ -911,6 +1340,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       if (affectedResults.length) {
         session.candidates.results = session.candidates.results.filter(r => !matchesSource(r.source));
         session.candidates.resultKeys = new Set(session.candidates.results.map(r => r.id));
+        if (session.entry.displayIdentity?.kind === 'site' &&
+            affectedResults.some(r => r.id === session.entry.displayIdentity.sourceId)) {
+          session.entry.displayIdentity = null;
+        }
         if (browsing.reconcileSource(session)) runtime.publish(session);
       }
       for (const [id, cand] of session.candidates.items) {

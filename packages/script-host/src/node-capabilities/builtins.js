@@ -26,6 +26,85 @@ import { dnsFacade } from '../network-boundary.js';
 
 const { Request, Response } = loadCatWebValues();
 
+function isRsaPkcs1RevertError(error) {
+  const code = String(error?.code ?? '');
+  const message = String(error?.message ?? '');
+  return code === 'ERR_OSSL_RSA_PKCS1_PADDING' ||
+    message.includes('CVE-2023-46809') ||
+    message.includes('RSA_PKCS1_PADDING');
+}
+
+function toCipherBuffer(input) {
+  if (Buffer.isBuffer(input)) return input;
+  if (ArrayBuffer.isView(input)) return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  if (input instanceof ArrayBuffer) return Buffer.from(input);
+  throw Object.assign(new TypeError('Invalid ciphertext buffer'), { code: 'ERR_INVALID_ARG_TYPE' });
+}
+
+function resolvePrivateKeyObject(privateKey) {
+  if (privateKey instanceof crypto.KeyObject) return privateKey;
+  if (privateKey && typeof privateKey === 'object' &&
+    !Buffer.isBuffer(privateKey) && !ArrayBuffer.isView(privateKey) &&
+    !(privateKey instanceof ArrayBuffer)) {
+    if (privateKey.key instanceof crypto.KeyObject) return privateKey.key;
+  }
+  return crypto.createPrivateKey(privateKey);
+}
+
+function privateDecryptPkcs1Compat(privateKey, buffer) {
+  const keyObj = resolvePrivateKeyObject(privateKey);
+  const modulusLength = keyObj.asymmetricKeyDetails?.modulusLength;
+  const modulusBytes = Number.isInteger(modulusLength) && modulusLength > 0
+    ? Math.ceil(modulusLength / 8) : 0;
+  if (modulusBytes < 11) {
+    throw Object.assign(new Error('Invalid RSA private key modulus length'), {
+      code: 'ERR_OSSL_RSA_KEY_SIZE_TOO_SMALL',
+    });
+  }
+  const cipherBuf = toCipherBuffer(buffer);
+  if (cipherBuf.length > modulusBytes) {
+    throw Object.assign(new Error('Ciphertext length exceeds RSA modulus length'), {
+      code: 'ERR_OSSL_RSA_DATA_GREATER_THAN_MOD_LEN',
+    });
+  }
+  let padded = cipherBuf;
+  if (cipherBuf.length < modulusBytes) {
+    padded = Buffer.alloc(modulusBytes);
+    cipherBuf.copy(padded, modulusBytes - cipherBuf.length);
+  }
+  const out = crypto.privateDecrypt({ key: keyObj, padding: crypto.constants.RSA_NO_PADDING }, padded);
+  if (out.length !== modulusBytes || out[0] !== 0x00 || out[1] !== 0x02) {
+    throw Object.assign(new Error('RSA PKCS#1 v1.5 decryption padding check failed'), {
+      code: 'ERR_OSSL_RSA_PADDING_CHECK_FAILED',
+    });
+  }
+  const sep = out.indexOf(0x00, 2);
+  if (sep < 10) {
+    throw Object.assign(new Error('RSA PKCS#1 v1.5 decryption padding check failed'), {
+      code: 'ERR_OSSL_RSA_PADDING_CHECK_FAILED',
+    });
+  }
+  return out.subarray(sep + 1);
+}
+
+function privateDecryptCompat(privateKey, buffer) {
+  try {
+    return crypto.privateDecrypt(privateKey, buffer);
+  } catch (error) {
+    const wantsPkcs1Padding = Boolean(
+      privateKey &&
+      typeof privateKey === 'object' &&
+      !Buffer.isBuffer(privateKey) &&
+      !ArrayBuffer.isView(privateKey) &&
+      !(privateKey instanceof ArrayBuffer) &&
+      !(privateKey instanceof crypto.KeyObject) &&
+      privateKey.padding === crypto.constants.RSA_PKCS1_PADDING,
+    );
+    if (!wantsPkcs1Padding || !isRsaPkcs1RevertError(error)) throw error;
+    return privateDecryptPkcs1Compat(privateKey, buffer);
+  }
+}
+
 export function installBuiltins() {
     this.fs = this.volume.facade();
     for (const [name, method] of Object.entries(this.fs)) {
@@ -116,7 +195,7 @@ export function installBuiltins() {
       'unzip', 'brotliCompress', 'brotliDecompress', 'zstdCompress', 'zstdDecompress'])
       if (typeof zlib[name] === 'function')
         zlibs[name] = (...args) => this.nativeCall(zlib[name], zlib, args);
-    const cryptos = { ...crypto };
+    const cryptos = { ...crypto, privateDecrypt: privateDecryptCompat };
     for (const name of ['randomBytes', 'randomFill', 'pbkdf2', 'scrypt', 'generateKey',
       'generateKeyPair', 'generatePrime', 'checkPrime', 'sign', 'verify'])
       cryptos[name] = (...args) => this.nativeCall(crypto[name], crypto, args);

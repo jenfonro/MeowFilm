@@ -53,6 +53,8 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 
 猫源的进程内代次只约束活跃会话。持久查询按脚本内容、可搜索站点及顺序、已同步账号版本等计算来源指纹，恢复时绑定当前代次。启动期间来源分批就绪、账号初次同步和临时不完整的站点集合不清除其他指纹的缓存。只有匹配当前指纹且未过期的查询可恢复；真实路由或账号变更仍撤销旧查询。
 
+活体视频源注册表在存在已保存的 `film_video_sources` 配置表时，按配置表装配后同步读取 `film_source_deletions`，并将所有处于 `ready` 态、所属安装已启用、既不在已保存配置中也不在显式删除集合内的活体猫源站点补齐纳入可用来源（默认启用并按站点声明的搜索能力决定是否可搜），使后就绪站点立即可用于搜索与详情而不必等待配置表回写。当来源状态、代次或可用集合发生变化时，除按游标命中失效对应搜索会话外，还核对全部仍存活且未失效的搜索会话：凡处于 `sourcesPending` 或其来源集合与最新活体可搜索源不一致的会话，均标记为 `invalidated: true`，由仍可见且持有查询的客户端重开 `search.open` 获取完整新来源集合，不在原会话内原地篡改游标。
+
 搜索 snapshot 包含 `sessionId/query/queryKey/rulesRevision/round/sequence/siteState/sitesCompleted/sitesTotal/metadataState/metadataError/error/loading/hasMore/noSources/sourcesPending/sourcesFingerprint/invalidated/cards/rawCards`。`query` 保留会话展示词，`queryKey` 为稳定归一键，`sourcesPending` 表达是否仍有已启用猫源处于启动中，`sourcesFingerprint` 为本会话绑定可搜索来源指纹。每卡仅带纯展示字段、轻量 entry 和 selectionId，不暴露来源配置或 raw。原生选数组与转发动作，聚合和排序遵循[搜索契约](../common/film/search.md)。仅改封面来源时原位投影；其他来源资格变化使旧搜索失效。有效 `searchReference` 在 `session.open` 内部交接规则、详情、游标和组成员；失效引用按输入 entry 打开。
 
 ## 数据与目录读取
@@ -61,17 +63,26 @@ data owner 统一合并相同请求，在 32 MiB 有界内存缓存中管理成�
 
 元数据组件区分 `ready/empty/missing/failed`，摘要不能冒充详情，季概要不能冒充逐集响应；正常空值是成功。`cache.status` 为 `fresh/stale`，可带 `error:{code}` 和 components，各组件保留自己的 fetchedAt。刷新失败保留旧展示与真实错误，不把旧值续期。电影稳定详情十四天，TV 按状态、排期及所需组件判断；搜索六小时，豆瓣热门列表一小时。`refresh:true` 仅绕过准确请求的有效期。
 
-猫源单条目详情锚定调用方的 typed `detailId`，正常空列表、缺失或空播放字段以及尾随空分段归一化为空线路，不归类为 `UPSTREAM_FORMAT`；非对象响应、多条目列表无法匹配或播放结构损坏仍以 `UPSTREAM_FORMAT` 拒绝。
+公开 CatVod／CatVodOpen／TVBox 协议响应遵循宽松消费语义：
+
+- **空返回与分页解包**：`search`、`category` 与 `home` 遇到 `null`、`undefined`、空或纯空白字符串、`{}`、`{ list: null }` 等合法空形态时归一化为空结果，不归类为 `UPSTREAM_FORMAT`；字符串解析前去除首 UTF-8 BOM；分页列表统一兼容顶层数组、`list`/`items`/`vod_list` 与 `data` 嵌套包装，`page`/`pagecount`/`limit`/`total` 兼容正整数与数字字符串。
+- **多条详情与多级目录展开**：`detail` 兼容顶层数组、`list`/`items`、`data` 嵌套包装及单对象顶层；支持返回多条详情并按顺序归并全部有效可播线路（按线路标识与集数签名去重），不要求多条目列表必须存在与请求 `detailId` 一致的单条记录。识别三类可导航子节点：显式 `vod_navigation`、`vod_tag: "folder"` 目录项，以及无可播线路但携带有效且不同于当前请求 ID 的 `vod_id` 的中间分组／条目节点。展开按显式 `vod_navigation` → `vod_tag: "folder"`（优先 `category`，站点不支持或返回空时回退 `detail`）→ 无 `vod_tag` 中间项（调 `detail`）路由，以 `${action}:${canonicalPayload}` 防环，受深度（6 级）、并发度（8）、单分组子节点数（24）与总展开次数（64）预算约束；分组优先级优先直连／采集线路与已启用托管网盘分组、延后未托管网盘分组；归并后的网盘分享线路按 `(provider, shareId)` 去重并保留上游可读备注，同时保留根标题与备注以保证缓存二次归一化幂等。多级目录展开在详情共享单飞缓存的 producer 内仅受共享 producer 信号驱动，单调用方离页仅脱离自身等待而不截断共享展开结果写入缓存。
+- **线路与播放包全形态容错**：`vod_play_from`/`vod_play_url` 兼容缺失线路名（补默认序号名）、段数不齐（按较大长度对齐并跳过空段）、`|||` 二级子线路分隔、无 `$` 纯地址与多 `$` 片段（含分享链接附带提取码）、空 `#` 碎片跳过及标量／数组归一化。`play` 兼容 `{ data: ... }` 包装、单地址字符串、交替数组 `[label, url, ...]`、纯地址数组、对象映射 `{ label: url }`、单对象 `{ url, header }` 与对象数组 `[{ name, url, header }]`，跳过数组中的无效地址项并保留有效项；`header`/`headers` 接受对象或 JSON 字符串，忽略 `null`/`undefined` 并将数字／布尔标量化（本地流清洗头归一化遵循相同标量化与 CRLF 控制字符拒绝边界）；兼容透传弹幕与字幕等扩展协议字段。
 
 `browse.inspect` 仅针对具体站点或人工源拉取并缓存详情线路清单，绝不触发 `data.expand` 或修改 `session.browsing`；命中内存缓存或并发单飞时零重复上游请求。`browse.source`（支持具体站点／人工源的可选 `lineId`）与 `browse.line` 采用阶段化等待原子提交：先复用或读取详情、仅对选定目标线路按需列盘并完成识别，确认存在可播条目后再一次性更新 `session.browsing` 并返回最新 snapshot；目标线路或智能列表无有效可播内容时返回 `EMPTY_DIRECTORY`，任何失败、空目录或调用方取消均保持原 `session.browsing` 与已展示目录不变，并释放未提交切换令牌。`browse.season` 按真实资料读取季集；`browse.refresh` 刷新当前目录，`refresh:false` 只检查缺失／过期。目录读取不改变正在播放的 occurrence。已成功目录刷新期间以 `refreshing:true` 保留条目，失败保留展示，成功删除的文件不因后续展开失败复活。
 
 智能目录自动补季时，符合条件的结果并发读取。目标季首次识别出剧集即返回，不再发起本轮后续详情或分享请求；已发出的短请求自然结算并按原规则入缓存。选择指定站点和主动加载更多独立于自动补季。详情缺失、当前详情尚未完成识别或仍有可展开分享的结果可继续处理；已展开的线路不因其他线路待展开而重新读取。播放与浏览共享详情和识别结果，各自保留操作错误，只有当前详情读取者能结束该结果的加载状态。
 
-来源菜单、线路与目录使用同一浏览选择。智能目录只需一个有效剧集站点；自动展开后仍无识别集数或当前站点失效时，结束该选择的等待，并从菜单可见结果中复用已有可展示文件的未屏蔽线路，优先保留有效指定站点；没有可展示线路则清空选择并结束加载，不自动重读失败站点。加载更多接替补季时只表示加载更多，不继承上一操作的加载态。
+来源菜单、线路与目录使用同一浏览选择。会话在 `session.open` 进入上下文时即按卡片入参确定并锁定外部展示身份（`displayIdentity`，分为 `metadata`、`smart` 与 `site` 三类，状态为 `loading`、`ready` 或 `failed`）：
+- `hydrate` 恢复优先保留已恢复的 `browsing.sourceId` 并反推锁定 `displayIdentity`（例如已恢复 `smart` 时即使同含元数据槽位亦保持智能列表），不覆写已恢复选择；热重入携带新覆写入参时重置 `displayIdentity`。
+- 单站分类卡锁定该指定站点；原始搜索拆卡存在可用元数据槽位时锁定点击站点，无元数据且具备智能列表条件时锁定 `smart`，否则锁定点击站点。
+- 携带 TMDB／豆瓣元数据槽位的卡片按偏好择优，并先核验本地缓存与提供方配置：命中缓存时当场安装元数据并锁定为 `ready`；缓存未命中但对应提供方已配置时，首帧即锁定为 `loading`（`sourceMenu` 同步输出该元数据项加载态，初始化阶段直接等待该主展示槽位拉取；拉取失败转为 `failed` 并呈现错误状态，允许通过 `browse.refresh` 重拉该槽位）；对应提供方未配置且无缓存时静默跳过，不锁定该元数据槽位，也不报 `NOT_CONFIGURED`。
+- 无可用元数据的非单站聚合卡在剧集具备候选时锁定 `smart`，电影或单结果锁定历史站／首个可见站点；冷启动尚无缓存候选时于读取历史或首次空目录落地时一次性确立并锁定，之后不再被二次改写。
+- 当 `tmdb`/`douban` 元数据配置被撤权（`invalidate`）时，若当前固定展示身份归属该元数据提供方，先解除其锁定再执行目录对账回退；无视频源（`noSources`）时菜单禁用与元数据目录展示契约保持不变。
 
-智能目录的单站详情或识别错误按来源记录，不中断其他站点的补季或加载更多；首选站点未命中时可继续尝试其余合资格结果。直接浏览具体站点时，目录返回该次操作的错误。自动切换到关联资料目录与手动选择使用相同的浏览生命周期，不继承前一目录的线路、加载任务或错误，也不改写正在解析或播放的选集意图。
+播放预热（`prewarm`）、并发选源、后台搜索与后台元数据关联发现对外部展示来源严格只读，仅维护候选池、元数据选项与播放状态，绝不改写 `session.browsing`（包括展示来源、线路与浏览选季）。后台补齐或关联发现的新元数据仅增补至 `sourceMenu` 供用户主动选择，不自动切走当前展示来源，也不因后台补入关联元数据而驱逐已锁定的智能列表。
 
-异步资料使智能目录不再可选时，按[入口选源规则](../common/film/search.md)交接目录：保留有效手选和原始卡指定站点；有 TMDB 时按资料偏好选择，只有豆瓣时优先可用视频站点，无可用站点再选资料目录。接管站点的详情尚未展开时发布加载态，不把交接过程报告为 `NOT_FOUND`。实际读取失败仍由当前目录报告。
+智能目录只需一个有效剧集站点；自动展开后仍无识别集数或当前站点失效时结束该选择的等待，不借后台刷新或预热静默将已锁定的智能列表改写为其他站点。加载更多接替补季时只表示加载更多，不继承上一操作的加载态。智能目录的单站详情或识别错误按来源记录，不中断其他站点的补季或加载更多；首选站点未命中时可继续尝试其余合资格结果。直接浏览具体站点时，目录返回该次操作的错误。
 
 跨词 `attachedDisplayOnly` 可供手动浏览、不参与自动匹配。内容其他季度可保留菜单，智能选源另核对目标季集；历史／人工关联不自动获得独立内容证明。人工 bootstrap 失败计数与候选排序见[播放契约](../common/film/playback.md)。
 
@@ -81,7 +92,7 @@ data owner 统一合并相同请求，在 32 MiB 有界内存缓存中管理成�
 
 会话固定关键词；`session.release` 会把会话标记为已脱离并记录脱离时间，脱离超过 30 分钟或超出 24 个脱离热会话上限（按最近脱离顺序淘汰最久者）时销毁并撤销执行与清洗流。`session.open` 命中同关键词热会话时清除脱离标记并恢复附着；该会话已 `matched` 或 `unmatched` 且新入参没有覆写目标季集、类型、年份、元数据槽位或搜索交接内容时直接返回热会话快照，不重置阶段、不清空排除集合、不重跑初始化。恢复资料失败不构造旧文件权限，显式刷新可重跑业务初始化；初始化失败没有可重试的媒体候选。
 
-初始化时并发读取已配置的 TMDB／豆瓣槽，未配置时跳过，不报告 `NOT_CONFIGURED`。有站点候选时不等待补充资料；真实补拉失败各自隔离：只写入 `metadataError` 与告警日志，不中断主初始化，也不污染 `browsing.error` 或 `playback.error`。进入入口上下文时若搜索期已缓存第 1 页站点结果，会在发布首帧前同步灌入并推进该源游标。
+初始化时并发读取已配置的 TMDB／豆瓣槽，未配置且无缓存时跳过，不报告 `NOT_CONFIGURED`。当固定进页展示身份为尚未命中缓存的已配置元数据主槽位时，初始化直接等待该主槽位拉取，主槽位真实失败更新 `displayIdentity` 失败状态与 `browsing.error`；其余补充资料在已有站点候选时不阻塞主初始化，真实补拉失败各自隔离，只写入 `metadataError` 与告警日志，不污染 `browsing.error` 或 `playback.error`。进入入口上下文时若搜索期已缓存第 1 页站点结果，会在发布首帧前同步灌入并推进该源游标。
 
 ## 观察与媒体反馈
 
@@ -124,14 +135,18 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 | `CLOSED/CANCELLED/TIMEOUT/RESOURCE_LIMIT` | 关闭、取消、计算截止或资源预算失败 |
 | `CAPABILITY_UNAVAILABLE/UNSUPPORTED_OPERATION` | 缺能力或来源不支持该动作，搜索游标可结束 |
 | `CORRUPT_STORAGE/STORAGE_ERROR/STORAGE_CONFLICT` | 存储损坏、读写失败或 CAS 冲突 |
-
-仅 `SESSION_NOT_FOUND` 触发播放详情的静默回灌。搜索在 `SESSION_NOT_FOUND` 或配置失效的 `STALE_SESSION` 时，仅对仍可见且持有查询的消费者重新 `search.open` 取得新附着。停止、释放、隐藏时不重开；不把旧 occurrence 当作会话丢失，不吞掉资源 `NOT_FOUND`。
-| `SCRIPT_FAILURE/UPSTREAM_ERROR` | 脚本／上游真实失败；其他 provider 码按其契约传播 |
+| `SHARE_EXPIRED/SHARE_NOT_FOUND/SHARE_PASSWORD_REQUIRED/SHARE_PASSWORD_INVALID` | 网盘分享取消／过期、不存在／已删除、缺少提取码或提取码错误，从 `pan.runtime.v1` 原样透传 |
+| `AUTH_REQUIRED/AUTH_FAILED/CHALLENGE_REQUIRED/RATE_LIMITED` | 网盘账号未登录、凭据失效、安全验证或上游频控，从 `pan.runtime.v1` 原样透传 |
+| `NETWORK_ERROR/UPSTREAM_HTTP/UPSTREAM_ERROR/SCRIPT_FAILURE` | 网络连接失败、上游 HTTP／业务异常或脚本失败；不把具体分享错误码坍缩为通用 `UPSTREAM_HTTP` |
 | `PAN_INTERCEPTION_UNSUPPORTED` | 已开启接管但无法完成准确分享交接 |
 | `MEDIA_INVALID_PLAY/MEDIA_INVALID_URL/MEDIA_INVALID_HEADERS` | 清洗器播放输入、地址或头不合法 |
 | `MEDIA_INPUT_INVALID/MEDIA_CENC_*` | ClearKey 材料、CENC 结构、密钥或初始化不可用／不支持 |
 | `MEDIA_MANIFEST_INVALID/MEDIA_MANIFEST_UNSUPPORTED/MEDIA_BODY_LIMIT` | 清单格式、编码或清单读取预算失败 |
 | `MEDIA_UPSTREAM_ERROR/MEDIA_UPSTREAM_TIMEOUT/MEDIA_REDIRECT_ERROR/MEDIA_INVALID_RANGE` | 本地流上游、截止、重定向或范围失败 |
+
+网盘分享展开与取址完整透传[网盘能力契约](pan-runtime.md#错误边界)定义的全部闭集细分错误码（`SHARE_EXPIRED`、`SHARE_NOT_FOUND`、`SHARE_PASSWORD_REQUIRED`、`SHARE_PASSWORD_INVALID`、`PERMISSION_DENIED`、`CHALLENGE_REQUIRED`、`AUTH_REQUIRED`、`AUTH_FAILED`、`RATE_LIMITED`、`NETWORK_ERROR`、`TIMEOUT`、`UPSTREAM_HTTP`、`UPSTREAM_ERROR`），不在中间层吞码或覆写为通用错误。
+
+仅 `SESSION_NOT_FOUND` 触发播放详情的静默回灌。搜索在 `SESSION_NOT_FOUND` 或配置失效的 `STALE_SESSION` 时，仅对仍可见且持有查询的消费者重新 `search.open` 取得新附着。停止、释放、隐藏时不重开；不把旧 occurrence 当作会话丢失，不吞掉资源 `NOT_FOUND`。
 
 清洗 HTTP 还使用 `MEDIA_METHOD_NOT_ALLOWED/MEDIA_NOT_FOUND/MEDIA_CLOSED/MEDIA_CANCELLED` 表达方法、路由及生命周期状态。原生解码／输出错误在客户端呈现；智能模式媒体失败通过准确 failedCandidateId 请求 switch，首帧后用户 seek 失败保持确认位置，详见[共同故障边界](../common/film/playback.md#首帧前后故障边界)。
 

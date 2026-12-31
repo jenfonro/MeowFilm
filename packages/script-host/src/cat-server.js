@@ -9,7 +9,6 @@ import * as runtimeTransport from '@meowfilm/runtime-bridge/transport';
 import { fault, requireValue, safeError } from './errors.js';
 import { ResourceScope } from './scope.js';
 import { afterCloseDispatch } from './resource-close.js';
-import { MAX_REQUEST_BODY_BYTES, stripRedirectHeaders } from './http-transport.js';
 import {
   CatProxyResources, clearProxyManifests, proxyPlaylistInput, readProxyPlaylist,
   proxyPlaylistBody, proxyManifestLocation, resolveProxyManifest,
@@ -171,14 +170,9 @@ export async function handleCatRequest(runtime, request, response) {
     bodyScope.add(() => {
       if (!request.complete && !request.destroyed) request.destroy();
     });
-    let bodyBytes = 0;
     try {
       await bodyScope.race((async () => {
-        for await (const chunk of request) {
-          bodyBytes += chunk.byteLength;
-          requireValue(bodyBytes <= MAX_REQUEST_BODY_BYTES, 'RESOURCE_LIMIT');
-          chunks.push(chunk);
-        }
+        for await (const chunk of request) chunks.push(chunk);
       })());
     } finally { bodyScope.close(); }
     let payload;
@@ -250,12 +244,6 @@ async function streamCatProxy(runtime, request, response, { entry, snapshot, pat
     // supplied virtual Host belongs to this media request and stays intact.
     const caller = new URL(request.url, proxyOrigin);
     if (headers.host?.toLowerCase() === caller.host.toLowerCase()) deleteHeader(headers, 'host');
-    if (upstreamURL) {
-      stripRedirectHeaders(headers, new URL(entry.origin), target, {
-        resetToGet: false,
-        stripCrossOriginCookie: true,
-      });
-    }
     headers['accept-encoding'] = 'identity';
     if (request.aborted || response.destroyed) abort();
     scope.assertOpen();

@@ -80,9 +80,11 @@ export function checkSource(source) {
 }
 
 export function parseSourceValue(value) {
+  if (value === null || value === undefined) return null;
   if (typeof value === 'string') {
-    try { value = parseJSONText(value); } catch { throw fail('UPSTREAM_FORMAT'); }
+    const cleaned = value.replace(/^\uFEFF/, '');
+    if (cleaned.trim() === '') return null;
+    try { return parseJSONText(cleaned); } catch { return cleaned; }
   }
-  requireValue(object(value), 'UPSTREAM_FORMAT');
   return value;
 }
