@@ -10,7 +10,7 @@ import {
 
 const startupStages = new Set([
   'arguments', 'bootstrap-channel', 'configuration', 'assembly',
-  'music', 'cat', 'source', 'pan', 'tmdb', 'douban', 'film', 'netease', 'music-platform', 'listen', 'endpoint',
+  'sync', 'music', 'cat', 'source', 'pan', 'tmdb', 'douban', 'film', 'netease', 'music-platform', 'listen', 'endpoint',
 ]);
 
 /** The only launch argument is an App-owned, connected private descriptor. */

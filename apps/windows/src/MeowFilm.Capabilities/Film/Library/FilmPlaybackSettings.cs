@@ -96,6 +96,7 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
         CachedPreferences = saved;
         if (changed)
         {
+            SyncOutboxHelper.NotifyCommitted("film_preferences", "singleton");
             var fields = new List<string>();
             if (!previous.RuleOrder.SequenceEqual(saved.RuleOrder)) fields.Add("ruleOrder");
             if (!previous.PanOrder.SequenceEqual(saved.PanOrder)) fields.Add("panOrder");

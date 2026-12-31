@@ -87,6 +87,7 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
             ? await notifications.NotifySettingsChangedWithResultAsync(RuntimeSettingsChange.PanAccounts([provider], action), token).ConfigureAwait(false)
             : new RuntimeSettingsDelivery.RuntimeNotStarted();
         Invalidate(provider);
+        SyncOutboxHelper.NotifyCommitted("film_pan_accounts", provider);
         return new(ToSnapshot(provider, savedRows.FirstOrDefault(r => r.Provider == provider)), delivery);
     }
 

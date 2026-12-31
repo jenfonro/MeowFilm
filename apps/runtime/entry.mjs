@@ -7,10 +7,11 @@ import { createTMDBDataModule, createDoubanDataModule } from './modules/metadata
 import { createFilmPlaybackModule } from './modules/film-playback.mjs';
 import { createMusicPlatformModule } from './modules/music-platform.mjs';
 import { createNeteaseTokenModule } from './modules/netease-token.mjs';
+import { createSyncModule } from './modules/sync.mjs';
 
 export { createAppRuntime } from './bootstrap.mjs';
 
-/** Shared nine-module App assembly used by both iOS and Windows aggregate entries. */
+/** Shared ten-module App assembly used by both iOS and Windows aggregate entries. */
 export async function assembleAppModules({
   dataRoot,
   debug = null,
@@ -24,10 +25,12 @@ export async function assembleAppModules({
   let stage = 'music';
   const mark = value => { stage = value; onStage?.(value); };
   try {
+    mark('sync');
+    const sync = own(createSyncModule({ dataRoot, openDatabase, platform, debug }));
     mark('music');
-    const music = own(createMusicScriptModule({ dataRoot, openDatabase, debug }));
+    const music = own(createMusicScriptModule({ dataRoot, openDatabase, debug, syncOutbox: true }));
     mark('pan');
-    const pan = own(createPanRuntimeModule({ dataRoot, openDatabase, debug }));
+    const pan = own(createPanRuntimeModule({ dataRoot, openDatabase, debug, syncContext: sync.panContext }));
     mark('cat');
     const cat = own(createCatScriptModule({ dataRoot, configurationOwner: 'native', accounts: pan.accounts, openDatabase, debug }));
     mark('source');
@@ -38,12 +41,12 @@ export async function assembleAppModules({
     const douban = own(createDoubanDataModule({ dataRoot, openDatabase, debug }));
     mark('film');
     const film = own(createFilmPlaybackModule({ dataRoot, providers: Object.freeze({ cat: cat.port,
-      pan: pan.port, tmdb: tmdb.port, douban: douban.port }), openDatabase, debug }));
+      pan: pan.port, tmdb: tmdb.port, douban: douban.port }), openDatabase, debug, syncHooks: sync.filmHooks }));
     mark('netease');
     const netease = own(createNeteaseTokenModule({ debug }));
     mark('music-platform');
     const musicPlatform = own(createMusicPlatformModule({ dataRoot, openDatabase, tokenProvider: netease.tokenProvider, debug }));
-    const modules = [music, cat, source, pan, tmdb, douban, film, netease, musicPlatform];
+    const modules = [music, cat, source, pan, tmdb, douban, film, netease, musicPlatform, sync];
     const owners = new Map(modules.map(module => [module.id, module]));
     return { modules, owners, settingsChanged: createAppSettingsChanged(owners, debug, platform) };
   } catch (error) {

@@ -125,6 +125,7 @@ final class MeowfilmAssembly: ObservableObject {
     var initializedFilmImagesForDiagnostics: ArtworkImages? { initializedFilmImages }
     let musicImages = MusicArtworkImages()
     @Published var music: MusicFeature?
+    @Published private(set) var sync: SyncCoordinator?
     private(set) var filmSettings: FilmSettingsModel?
     private(set) var filmHistory: FilmHistoryModel?
     private(set) var filmSearch: FilmSearchService?
@@ -360,6 +361,9 @@ final class MeowfilmAssembly: ObservableObject {
         Task { @MainActor [weak self] in await self?.networkAccess.ensureInitialPermissionSettled() }
         guard !closed, !Task.isCancelled else { return }
         music = model
+        let syncCoordinator = SyncCoordinator(assembly: self, resources: resources)
+        sync = syncCoordinator
+        syncCoordinator.start()
         refreshCommands()
         refreshAutomaticSync()
         loading = Task {
@@ -420,6 +424,7 @@ final class MeowfilmAssembly: ObservableObject {
             await initializedSettingsTransfer?.waitForIdle()
             guard let self else { return }
             self.networkAccess.stop()
+            await self.sync?.close()
             self.music?.prepareForClose()
             await self.initializedFilmHome?.close()
             await self.filmSettings?.close()

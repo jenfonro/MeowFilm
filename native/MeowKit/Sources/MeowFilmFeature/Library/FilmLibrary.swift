@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import MeowDebug
+import MeowRuntime
 import MeowStorage
 
 public enum FilmLibraryError: Error, Equatable, LocalizedError {
@@ -57,6 +58,16 @@ public final class FilmLibrary: ObservableObject {
         return false
     }
 
+    public func reloadFromDatabase() async throws {
+        guard let database, !closed else { return }
+        let records = try await database.snapshot { try FilmFavoriteRepository.load($0) }
+        let projected = try Self.projectRecords(records)
+        guard !closed else { return }
+        favorites = projected.identities
+        favoriteItems = projected.items
+        loadError = nil
+    }
+
     public func contains(_ item: FilmItem) -> Bool { favorites.contains(item.identity) }
 
     public func contains(targetID: String) async throws -> Bool {
@@ -80,6 +91,7 @@ public final class FilmLibrary: ObservableObject {
         let added: Bool
         if let database {
             added = try await database.transaction { db in try FilmFavoriteRepository.toggle(record, db) }
+            SyncOutboxWriter.notifyReady(domain: "film_favorite")
         } else {
             added = !favorites.contains(identity)
         }

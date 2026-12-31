@@ -14,7 +14,7 @@ const uploadStatus = reply => reply.ok ? 200 : ({ INVALID_REQUEST: 400, NOT_FOUN
   TIMEOUT: 504, PAYLOAD_TOO_LARGE: 413, STORAGE_BUSY: 503, SCRIPT_INTEGRITY: 422 })[reply.code] ?? 502;
 const failureCode = id => ({ music: 'SCRIPT_FAILURE', source: 'SOURCE_FAILURE',
   cat: 'SCRIPT_EXCEPTION', pan: 'PAN_FAILURE', tmdb: 'UPSTREAM_FORMAT', douban: 'UPSTREAM_FORMAT',
-  film: 'UPSTREAM_ERROR', netease: 'SDK_FAILURE', 'music-platform': 'INVALID_RESPONSE' })[id];
+  film: 'UPSTREAM_ERROR', netease: 'SDK_FAILURE', 'music-platform': 'INVALID_RESPONSE', sync: 'SYNC_FAILURE' })[id];
 function failureReply(error, contract, moduleId) {
   const code = moduleId === undefined ? (publicCodes.has(error?.code) ? error.code : 'INVALID_RESPONSE')
     : (validCode(error?.code) ? error.code : failureCode(moduleId));
@@ -55,6 +55,7 @@ export async function closeModulesInOrder(modules, { debug } = {}) {
   const stage1 = list.filter(module => module?.id === 'film' || module?.id === 'music-platform');
   const stage3 = list.filter(module => ['pan', 'tmdb', 'douban', 'netease'].includes(module?.id));
   const staged = new Set([...stage1, ...stage3]);
+  // Stage 2 includes music, cat, source, and sync (after Stage 1 film stops/flushes, before Stage 3).
   const stage2 = list.filter(module => !staged.has(module));
   const results = [];
   for (const group of [stage1, stage2, stage3]) {
@@ -428,7 +429,11 @@ export function createAppRuntime({ sessionId, sessionToken,
         } catch (error) {
           if (debug) {
             debug.emit({ level: 'error', cat: 'runtime-node', sub: rpcMethod,
-              event: 'module.method.exception', data: { moduleId: module.id, rpcMethod, input }, error });
+              event: 'module.method.exception',
+              data: module.id === 'sync'
+                ? { moduleId: module.id, rpcMethod, inputKeys: input && typeof input === 'object' ? Object.keys(input) : [] }
+                : { moduleId: module.id, rpcMethod, input },
+              error });
           }
           return failureReply(error, contract.contract, module.id);
         }

@@ -8,7 +8,12 @@ import MeowDebug
 import MeowUI
 
 @MainActor
-public final class MusicBrowseViewController: MusicPageViewController, UICollectionViewDelegate {
+public final class MusicBrowseViewController: MusicPageViewController, UICollectionViewDelegate, MusicHandoffEligiblePage {
+    public var isMusicHandoffEligible: Bool {
+        guard embedded, let request = page?.request else { return false }
+        if case .discovery(.home) = request { return true }
+        return false
+    }
     static let sectionHorizontalInset: CGFloat = 16
     let catalog: MusicCatalogService
     let preferences: MusicPreferencesService

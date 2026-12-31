@@ -2,6 +2,7 @@ import Foundation
 import MeowContracts
 import MeowJSON
 import MeowMusicPlatform
+import MeowRuntime
 import MeowStorage
 import Synchronization
 
@@ -93,23 +94,33 @@ public final class MusicExclusionService: Sendable {
         guard !provider.isEmpty, MusicPlatformID(rawValue: platform) != nil else { throw MusicServiceError.invalidRequest }
         try await dataDatabase.transaction { [self] db in
             try insertAndRevise(db, song: song, provider: MusicSourceExclusion.providerID(provider, platform: platform), platform: platform, sourceKey: nil)
+            try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
         }
         _ = try await sourceExclusions()
         publishChange()
+        SyncOutboxWriter.notifyReady(domain: "music_settings")
     }
 
     public func excludeRecordingSource(songID: String, sourceKey: String) async throws {
         let song = try await songs.readSong(songID)
-        try await dataDatabase.transaction { [self] db in try excludeRecordingSource(db, song: song, sourceKey: sourceKey, revise: true) }
+        try await dataDatabase.transaction { [self] db in
+            try excludeRecordingSource(db, song: song, sourceKey: sourceKey, revise: true)
+            try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
+        }
         _ = try await sourceExclusions()
         publishChange()
+        SyncOutboxWriter.notifyReady(domain: "music_settings")
     }
 
     func excludeRecordingSourceSync(songID: String, sourceKey: String) throws {
         let song = try songs.readSongSync(songID)
-        try dataDatabase.transactionSync { db in try excludeRecordingSource(db, song: song, sourceKey: sourceKey, revise: true) }
+        try dataDatabase.transactionSync { db in
+            try excludeRecordingSource(db, song: song, sourceKey: sourceKey, revise: true)
+            try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
+        }
         _ = try sourceExclusionsSync()
         publishChange()
+        SyncOutboxWriter.notifyReady(domain: "music_settings")
     }
 
     private func excludeRecordingSource(_ db: SQLiteConnection, song: MusicSong, sourceKey: String, revise: Bool = false) throws {
@@ -131,9 +142,13 @@ public final class MusicExclusionService: Sendable {
     }
 
     public func restoreSourceExclusion(id: String) async throws {
-        try await dataDatabase.transaction { [self] db in try restore(db, id: id) }
+        try await dataDatabase.transaction { [self] db in
+            try restore(db, id: id)
+            try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
+        }
         _ = try await sourceExclusions()
         publishChange()
+        SyncOutboxWriter.notifyReady(domain: "music_settings")
     }
 
     private func restore(_ db: SQLiteConnection, id: String) throws {

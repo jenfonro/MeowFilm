@@ -271,8 +271,11 @@ internal static class MusicCollectionsStore
             var nextIds = new HashSet<string>(next.Select(c => c.CollectionId), StringComparer.Ordinal);
             foreach (var col in previous)
                 if (!nextIds.Contains(col.CollectionId))
+                {
                     db.Execute("DELETE FROM music_collections WHERE scope=$scope AND collection_id=$cid",
                         ("$scope", scope), ("$cid", col.CollectionId));
+                    SyncOutboxHelper.EnqueueInTransaction(db, "music_collection", col.CollectionId, "delete");
+                }
         }
 
         for (int cIdx = 0; cIdx < next.Length; cIdx++)
@@ -287,6 +290,8 @@ internal static class MusicCollectionsStore
                 oldPos = matchedEntry.Position;
                 oldCol = matchedEntry.Col;
             }
+            bool collectionMutated = oldCol is null || oldPos != cIdx || !col.HeaderEquals(oldCol) ||
+                !col.Order.SequenceEqual(oldCol.Order, StringComparer.Ordinal) || !col.BindingsEqual(oldCol);
 
             if (oldCol is null || oldPos != cIdx || !col.HeaderEquals(oldCol))
             {
@@ -383,6 +388,9 @@ internal static class MusicCollectionsStore
                     }
                 }
             }
+
+            if (collectionMutated)
+                SyncOutboxHelper.EnqueueInTransaction(db, "music_collection", col.CollectionId, col.Deleted ? "delete" : "upsert");
         }
     }
 

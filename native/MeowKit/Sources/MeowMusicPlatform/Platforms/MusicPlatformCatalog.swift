@@ -116,11 +116,14 @@ public final class MusicPlatformCatalog: Sendable {
         guard let start = point[music: "start"].musicNumber, let end = point[music: "end"].musicNumber else { throw MusicServiceError.upstreamInvalid }
         return .init(start: start, end: end)
     }
-    public func officialOptions(platform: MusicAccountPlatform, nativeID: String) async throws -> [String] {
-        try await call(platform.rawValue, "audio.options", ["id": .string(nativeID)])[music: "qualities"].musicRequiredArray().map { try $0.musicRequiredText() }
+    public func officialOptions(platform: MusicAccountPlatform, nativeID: String, candidate: RuntimeValue? = nil) async throws -> [String] {
+        try await client.request(platform: platform.rawValue, operation: "audio.options",
+                                 parameters: ["id": .string(nativeID)], candidate: candidate)[music: "qualities"].musicRequiredArray().map { try $0.musicRequiredText() }
     }
-    public func officialAudio(platform: MusicAccountPlatform, nativeID: String, quality: String) async throws -> MusicAudioDeliveryResult {
-        let value = try await call(platform.rawValue, "audio", ["id": .string(nativeID), "quality": .string(quality)])
+    public func officialAudio(platform: MusicAccountPlatform, nativeID: String, quality: String, candidate: RuntimeValue? = nil) async throws -> MusicAudioDeliveryResult {
+        let value = try await client.request(platform: platform.rawValue, operation: "audio",
+                                             parameters: ["id": .string(nativeID), "quality": .string(quality)],
+                                             candidate: candidate)
         guard let url = URL(string: try value[music: "url"].musicRequiredText()) else { throw MusicServiceError.upstreamInvalid }
         let measured = value[music: "actualQuality"].stringValue.flatMap { $0.isEmpty ? nil : $0 }
         return .init(url: url, expiresAt: MusicWireCodec.date(value[music: "expiresAt"]), fileCachePolicy: value[music: "full"] != .bool(false),

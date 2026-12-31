@@ -77,6 +77,7 @@ public sealed class MusicExclusionService(IStorageDatabase database, MusicSongSe
         long nextRev = checked(savedRev + 1);
         MusicSettingsStore.WriteSourceExclusionsRevision(doc, scope, nextRev);
         MusicSettingsStore.ApplySourceExclusionMutation(doc, scope, new MusicSourceExclusionMutation(exclusionId, next, nextOrdinal));
+        SyncOutboxHelper.EnqueueInTransaction(doc, "music_settings", "singleton", "upsert");
         return (new MusicSourceExclusionChangeResult(nextRev, true), true);
     }
 
@@ -146,8 +147,12 @@ public sealed class MusicExclusionService(IStorageDatabase database, MusicSongSe
         return result;
     }
 
-    private async Task<MusicSourceExclusionChangeResult> WriteAsync(Func<DatabaseSession, (MusicSourceExclusionChangeResult Result, bool Mutate)> write, CancellationToken token) =>
-        (await database.WriteAsync(write, token).ConfigureAwait(false)).Result;
+    private async Task<MusicSourceExclusionChangeResult> WriteAsync(Func<DatabaseSession, (MusicSourceExclusionChangeResult Result, bool Mutate)> write, CancellationToken token)
+    {
+        var saved = await database.WriteAsync(write, token).ConfigureAwait(false);
+        if (saved.Mutate) SyncOutboxHelper.NotifyCommitted("music_settings", "singleton");
+        return saved.Result;
+    }
 
     public async Task<JsonArray> ExportTransferJsonAsync(CancellationToken token = default)
     {
@@ -164,8 +169,10 @@ public sealed class MusicExclusionService(IStorageDatabase database, MusicSongSe
         {
             db.Execute("DELETE FROM music_source_exclusions WHERE scope=$scope", ("$scope", scope));
             MusicSettingsStore.WriteSourceExclusionsRevision(db, scope, checked((MusicSettingsStore.ReadSourceExclusionsRevision(db, scope) ?? 0) + 1));
+            SyncOutboxHelper.EnqueueInTransaction(db, "music_settings", "singleton", "upsert");
             return true;
         }, token).ConfigureAwait(false);
+        SyncOutboxHelper.NotifyCommitted("music_settings", "singleton");
         SourceExclusionsChanged?.Invoke();
     }
 
@@ -251,6 +258,7 @@ public sealed class MusicExclusionService(IStorageDatabase database, MusicSongSe
                     MusicSettingsStore.ApplySourceExclusionMutation(db, scope, new(item.ExclusionId, item with { Ordinal = position }, position));
                 }
                 MusicSettingsStore.WriteSourceExclusionsRevision(db, scope, checked(revision + 1));
+                SyncOutboxHelper.EnqueueInTransaction(db, "music_settings", "singleton", "upsert");
             }
             group.Applied = plan.Applied + movedUnchanged;
             group.Removed = removedRows;
@@ -259,7 +267,11 @@ public sealed class MusicExclusionService(IStorageDatabase database, MusicSongSe
             group.ExplicitlyCleared = plan.ExplicitlyCleared;
             return changed;
         }, token).ConfigureAwait(false);
-        if (changed) SourceExclusionsChanged?.Invoke();
+        if (changed)
+        {
+            SyncOutboxHelper.NotifyCommitted("music_settings", "singleton");
+            SourceExclusionsChanged?.Invoke();
+        }
         return group;
     }
 

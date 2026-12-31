@@ -10,6 +10,44 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   const releases = new WeakMap();
   const WARM_SESSION_IDLE_MS = 30 * 60_000;
   const WARM_SESSION_LIMIT = 24;
+  const FILM_SYNC_INTERVAL_MS = 60_000;
+
+  function cancelSyncTimer(session) {
+    if (session.playback.syncTimer) {
+      clearTimeout(session.playback.syncTimer);
+      session.playback.syncTimer = null;
+    }
+    session.playback.syncCycleEndMs = 0;
+    session.playback.pendingPauseFinalSync = false;
+  }
+
+  function scheduleSyncTimer(session) {
+    if (session.playback.syncTimer) return session.playback.syncCycleEndMs;
+    const targetId = session.identity.targetId;
+    const endMs = Date.now() + FILM_SYNC_INTERVAL_MS;
+    session.playback.syncCycleEndMs = endMs;
+    const timer = setTimeout(() => {
+      if (session.playback.syncTimer !== timer) return;
+      session.playback.syncTimer = null;
+      session.playback.syncCycleEndMs = 0;
+      if (runtime.isClosed() || session.playback.released) {
+        session.playback.pendingPauseFinalSync = false;
+        return;
+      }
+      void runtime.syncHooks?.releaseHistoryOutbox?.(targetId);
+      if (session.playback.pendingPauseFinalSync || session.playback.paused) {
+        // Paused: synced once at cycle point, now stop timer and clear flag.
+        session.playback.pendingPauseFinalSync = false;
+        return;
+      }
+      if (session.playback.current && !session.playback.stopped) {
+        scheduleSyncTimer(session);
+      }
+    }, FILM_SYNC_INTERVAL_MS);
+    timer.unref?.();
+    session.playback.syncTimer = timer;
+    return endMs;
+  }
 
   function normalizeSiteEntryKey(rawSite, liveSources) {
     if (!object(rawSite) || !isIdentifier(rawSite.detailId)) return null;
@@ -596,7 +634,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     return { ...snapshot.build(session), attachmentId: session.sse.attachmentId };
   }
 
-  async function saveHistory(session, selected = session.playback.current, ended = false) {
+  async function saveHistory(session, selected = session.playback.current, ended = false, syncOptions = {}) {
     if (!selected || !selected.hasProgress) return;
     const candidate = selected.candidate;
     const work = metadata.buildWorkInfo(session);
@@ -630,7 +668,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       ended,
       updatedAt: Date.now(),
     };
-    await library.saveHistory(history);
+    await library.saveHistory(history, syncOptions);
     session.entry.initialHistory = history;
   }
 
@@ -660,6 +698,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   }
 
   async function stop(session) {
+    cancelSyncTimer(session);
     await drainShortVideoNeighbors(session);
     session.playback.shortVideo = false;
     session.playback.shortVideoPrefetchKey = null;
@@ -674,7 +713,31 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     session.entry.activeInit = null;
     session.metadata.activeTask = null;
     let error;
-    try { await release; await saveHistory(session, current); } catch (caught) { error = caught; }
+    try {
+      await release;
+      // F9: ended/stop coalescing — preserve ended=true on same occurrenceId and skip duplicate save/push if state unchanged.
+      if (current?.endedRecorded) {
+        const last = current.lastCommittedState;
+        const unchanged = Boolean(last &&
+          last.position === session.playback.position &&
+          last.duration === session.playback.duration &&
+          last.paused === session.playback.paused);
+        if (!unchanged) {
+          await saveHistory(session, current, true, { immediate: true });
+          current.lastCommittedState = {
+            position: session.playback.position,
+            duration: session.playback.duration,
+            paused: session.playback.paused,
+            ended: true,
+          };
+        }
+      } else {
+        await saveHistory(session, current, false, { immediate: true });
+        if (current?.hasProgress) {
+          await runtime.syncHooks?.releaseHistoryOutbox?.(session.identity.targetId);
+        }
+      }
+    } catch (caught) { error = caught; }
     report(session, 'stopped', current, true);
     if (error) session.playback.error = codeOf(error);
     runtime.publish(session);
@@ -683,6 +746,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
 
   async function destroySession(session) {
     if (releases.has(session)) return releases.get(session);
+    cancelSyncTimer(session);
     session.playback.released = true;
     if (sessionsByKey.get(session.identity.registryKey) === session) {
       sessionsByKey.delete(session.identity.registryKey);
@@ -843,6 +907,8 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     open,
     initialize,
     saveHistory,
+    cancelSyncTimer,
+    scheduleSyncTimer,
     report,
     stop,
     releaseSession,

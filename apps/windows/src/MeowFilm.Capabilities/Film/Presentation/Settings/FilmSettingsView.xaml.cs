@@ -113,6 +113,13 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
 
     internal async Task RefreshAfterExternalImportAsync()
     {
+        // BUG-03: always hop onto the UI DispatcherQueue before touching FrameworkElement.IsLoaded / UI controls.
+        if (!dispatcher.HasThreadAccess)
+        {
+            if (dispatcher.IsClosing) return;
+            await dispatcher.EnqueueAsync(() => RefreshAfterExternalImportAsync()).ConfigureAwait(false);
+            return;
+        }
         rulesLoaded = false;
         metadataLoaded = false;
         sourcesLoaded = false;
@@ -234,6 +241,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
             _ => ""
         };
         if (normalized.Length == 0) return false;
+        if (normalized == "metadata" && !HasMetadataSettings) return false;
         var radio = SettingsNavigation.Children.OfType<RadioButton>()
             .FirstOrDefault(r => string.Equals(r.Tag as string, normalized, StringComparison.OrdinalIgnoreCase));
         if (radio is null) return false;

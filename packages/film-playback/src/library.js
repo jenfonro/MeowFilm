@@ -176,7 +176,7 @@ export function validateBlock(row, code = 'INVALID_REQUEST') {
 }
 
 /** Playback library uses owner-revision CAS for each targeted mutation. */
-export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
+export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks = null } = {}) {
   requireValue(typeof dataRoot === 'string' && dataRoot.length > 0 && typeof openDatabase === 'function', 'INVALID_REQUEST');
   const database = openDatabase(dataRoot);
   let closed = false, disposal, tail = Promise.resolve(), revision = 0;
@@ -274,17 +274,24 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
     return typeof result === 'function' ? result() : result;
   }
   const targetId = value => { const raw = text(value); requireValue(raw.length > 0); return raw.startsWith('work:') ? `work:${normalizeWorkKey(raw.slice(5))}` : workTargetId(raw); };
+  const preferencesOutboxStatements = nowMs => syncHooks ? [{
+    sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+          SELECT 'film_preferences', 'singleton', 'upsert', 'pending', 0, ?
+          WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
+    params: [nowMs],
+  }] : [];
   function removeBlock({ id = null, block = null }) {
     id ??= block?.id;
-    if (id == null && block == null) return mutate([{ sql: 'DELETE FROM film_blocked_sources' }]);
+    const nowMs = Date.now();
+    if (id == null && block == null) return mutate([{ sql: 'DELETE FROM film_blocked_sources' }, ...preferencesOutboxStatements(nowMs)]);
     return mutate([{ sql: 'DELETE FROM film_blocked_sources WHERE block_id=?',
-      params: [id ?? identity(fields(block, ['targetId', 'sourceKey', 'detailId', 'lineId']))] }]);
+      params: [id ?? identity(fields(block, ['targetId', 'sourceKey', 'detailId', 'lineId']))] }, ...preferencesOutboxStatements(nowMs)]);
   }
   return {
     ready, read, history,
     async reloadPreferences() { await reload(); },
     normalizeTargetId: targetId,
-    saveHistory(value) {
+    saveHistory(value, syncOptions = {}) {
       return serialize(async () => {
         value = historyInput(value);
         const posterURL = parseURL(value.poster.startsWith('//') ? 'https:' + value.poster : value.poster);
@@ -293,26 +300,126 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
           value.poster = normalizeDoubanImageURL(value.poster);
         }
         validateHistory(value);
-        const [old] = await database.query('SELECT row_revision FROM film_history WHERE target_id=?', [value.targetId]);
-        const values = historyValues(value, (old?.row_revision ?? 0) + 1);
-        return database.transaction([old ? { sql: `UPDATE film_history SET ${historyColumns.slice(1).map(key => key + '=?').join(',')} WHERE target_id=? AND row_revision=?`, params: [...values.slice(1), value.targetId, old.row_revision], expectChanges: 1 } : { sql: `INSERT INTO film_history(${historyColumns.join(',')}) VALUES(${values.map(() => '?').join(',')}) ON CONFLICT(target_id) DO NOTHING`, params: values, expectChanges: 1 }]);
+        const nowMs = value.updatedAt;
+        const immediate = syncOptions.immediate === true || value.ended === true;
+        const availableAtMs = Number.isSafeInteger(syncOptions.availableAtMs) && syncOptions.availableAtMs >= 0
+          ? syncOptions.availableAtMs : 0;
+        const values = historyValues(value, 1);
+        const updateSet = historyColumns.slice(1, -1).map(col => `${col}=excluded.${col}`).join(',');
+        const statements = [
+          { sql: 'SELECT row_revision FROM film_history WHERE target_id=?', params: [value.targetId], rows: true },
+        ];
+        // F7 + G6-fix2: Insert typed dirty-pointer outbox row in the exact same SQLite transaction BEFORE upserting film_history
+        // so NOT EXISTS accurately detects isNew === true atomically.
+        if (syncHooks) {
+          if (immediate) {
+            statements.push({
+              sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+                    SELECT 'film_history', ?, 'upsert', 'pending', 0, ?
+                    WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
+              params: [value.targetId, nowMs],
+            });
+          } else if (value.paused === true) {
+            // Paused update: isNew -> 0; existing -> ALWAYS currentCycleEndMs (never inherits 0).
+            statements.push({
+              sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+                    SELECT 'film_history', ?, 'upsert', 'pending',
+                      CASE WHEN NOT EXISTS (SELECT 1 FROM film_history WHERE target_id = ?) THEN 0 ELSE ? END,
+                      ?
+                    WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
+              params: [value.targetId, value.targetId, availableAtMs, nowMs],
+            });
+          } else {
+            // Playing update: isNew -> 0; existing inherits 0 ONLY if latest pending row has available_at_ms = 0, else currentCycleEndMs.
+            statements.push({
+              sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+                    SELECT 'film_history', ?, 'upsert', 'pending',
+                      CASE
+                        WHEN NOT EXISTS (SELECT 1 FROM film_history WHERE target_id = ?) THEN 0
+                        WHEN (SELECT available_at_ms FROM sync_outbox_events
+                              WHERE domain = 'film_history' AND entity_key = ? AND state = 'pending'
+                              ORDER BY seq DESC LIMIT 1) = 0 THEN 0
+                        ELSE ?
+                      END,
+                      ?
+                    WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
+              params: [value.targetId, value.targetId, value.targetId, availableAtMs, nowMs],
+            });
+          }
+        }
+        statements.push({
+          sql: `INSERT INTO film_history(${historyColumns.join(',')}) VALUES(${values.map(() => '?').join(',')}) ` +
+            `ON CONFLICT(target_id) DO UPDATE SET ${updateSet}, row_revision=film_history.row_revision+1`,
+          params: values,
+          expectChanges: 1,
+        });
+        const [existingRows] = await database.transaction(statements);
+        const isNew = existingRows.length === 0;
+        if (syncHooks && (isNew || immediate)) {
+          syncHooks.onHistoryOutboxReady(value.targetId);
+        }
+        return { isNew, targetId: value.targetId };
       });
     },
     removeLibraryEntries(input) { return serialize(async () => {
       requireValue(['history', 'blocks'].includes(input.kind));
+      const nowMs = Date.now();
       if (input.kind === 'blocks') {
         let id = input.id ?? input.block?.id ?? null;
         const statement = id == null && input.block == null
           ? { sql: 'DELETE FROM film_blocked_sources' }
           : { sql: 'DELETE FROM film_blocked_sources WHERE block_id=?', params: [id ?? identity(fields(input.block, ['targetId', 'sourceKey', 'detailId', 'lineId']))] };
-        await mutate([statement]);
+        await mutate([statement, ...preferencesOutboxStatements(nowMs)]);
+        syncHooks?.onPreferencesOutboxReady?.();
         return;
       }
-      await mutate([{ sql: input.id == null ? 'DELETE FROM film_history' : 'DELETE FROM film_history WHERE target_id=?', params: input.id == null ? [] : [input.id] }]);
+      const syncDeleteStatements = [];
+      if (syncHooks) {
+        if (input.id == null) {
+          syncDeleteStatements.push(
+            {
+              sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+                    SELECT 'film_history', target_id, 'delete', 'pending', 0, ?
+                    FROM film_history
+                    WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
+              params: [nowMs],
+            },
+            {
+              sql: `INSERT INTO sync_tombstones(domain, record_key, deleted_at_ms)
+                    SELECT 'film_history', target_id, ?
+                    FROM film_history
+                    WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)
+                    ON CONFLICT(domain, record_key) DO UPDATE SET deleted_at_ms = excluded.deleted_at_ms`,
+              params: [nowMs],
+            },
+          );
+        } else {
+          syncDeleteStatements.push(
+            {
+              sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+                    SELECT 'film_history', ?, 'delete', 'pending', 0, ?
+                    WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
+              params: [input.id, nowMs],
+            },
+            {
+              sql: `INSERT INTO sync_tombstones(domain, record_key, deleted_at_ms)
+                    SELECT 'film_history', ?, ?
+                    WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)
+                    ON CONFLICT(domain, record_key) DO UPDATE SET deleted_at_ms = excluded.deleted_at_ms`,
+              params: [input.id, nowMs],
+            },
+          );
+        }
+      }
+      await mutate([
+        ...syncDeleteStatements,
+        { sql: input.id == null ? 'DELETE FROM film_history' : 'DELETE FROM film_history WHERE target_id=?', params: input.id == null ? [] : [input.id] },
+      ]);
+      if (syncHooks) syncHooks.onHistoryOutboxReady(input.id ?? null);
       return { removed: true };
     }); },
-    upsertManual(item) { return serialize(async () => { validateManual(item); const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [item.id]); const value = manualRowValues(item, 0); const positionIndex = manualColumns.indexOf('position_order'); const placeholders = manualColumns.map((column, index) => index === positionIndex ? '(SELECT COALESCE(MAX(position_order),-1)+1 FROM film_manual_matches)' : '?'); await mutate([{ sql: `INSERT INTO film_manual_matches (${manualColumns.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT(match_id) DO UPDATE SET ${manualColumns.filter(column => column !== 'match_id' && column !== 'position_order').map(column => `${column}=excluded.${column}`).join(',')}`, params: value.filter((_, index) => index !== positionIndex) }]); return { previous, updated: item }; }); },
-    removeManual(id) { return serialize(async () => { const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [id]); await mutate([{ sql: 'DELETE FROM film_manual_matches WHERE match_id=?', params: [id] }]); return { previous }; }); },
+    upsertManual(item) { return serialize(async () => { validateManual(item); const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [item.id]); const value = manualRowValues(item, 0); const positionIndex = manualColumns.indexOf('position_order'); const placeholders = manualColumns.map((column, index) => index === positionIndex ? '(SELECT COALESCE(MAX(position_order),-1)+1 FROM film_manual_matches)' : '?'); await mutate([{ sql: `INSERT INTO film_manual_matches (${manualColumns.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT(match_id) DO UPDATE SET ${manualColumns.filter(column => column !== 'match_id' && column !== 'position_order').map(column => `${column}=excluded.${column}`).join(',')}`, params: value.filter((_, index) => index !== positionIndex) }, ...preferencesOutboxStatements(Date.now())]); syncHooks?.onPreferencesOutboxReady?.(); return { previous, updated: item }; }); },
+    removeManual(id) { return serialize(async () => { const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [id]); await mutate([{ sql: 'DELETE FROM film_manual_matches WHERE match_id=?', params: [id] }, ...preferencesOutboxStatements(Date.now())]); syncHooks?.onPreferencesOutboxReady?.(); return { previous }; }); },
     recordManualOutcome(row, error) {
       if (error?.code === 'CANCELLED') return Promise.resolve();
       return serialize(async () => {
@@ -323,8 +430,8 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug } = {}) {
           : 'UPDATE film_manual_matches SET failure_count=0 WHERE match_id=?', params: [row.id] }]);
       });
     },
-    addBlock(block) { return serialize(async () => { validateBlock(block); const values = blockRowValues(block, 0); const placeholders = blockColumns.map((_, index) => index === 1 ? '(SELECT COALESCE(MAX(position_order),-1)+1 FROM film_blocked_sources)' : '?'); await mutate([{ sql: `INSERT INTO film_blocked_sources (${blockColumns.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT(block_id) DO NOTHING`, params: values.filter((_, index) => index !== 1) }]); }); },
-    removeBlock(input) { return serialize(() => removeBlock(input)); },
+    addBlock(block) { return serialize(async () => { validateBlock(block); const values = blockRowValues(block, 0); const placeholders = blockColumns.map((_, index) => index === 1 ? '(SELECT COALESCE(MAX(position_order),-1)+1 FROM film_blocked_sources)' : '?'); await mutate([{ sql: `INSERT INTO film_blocked_sources (${blockColumns.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT(block_id) DO NOTHING`, params: values.filter((_, index) => index !== 1) }, ...preferencesOutboxStatements(Date.now())]); syncHooks?.onPreferencesOutboxReady?.(); }); },
+    removeBlock(input) { return serialize(async () => { const res = await removeBlock(input); syncHooks?.onPreferencesOutboxReady?.(); return res; }); },
     setPreviewTarget(id, enabled) { return serialize(async () => { const key = targetId(id); await mutate([enabled ? { sql: 'INSERT INTO film_preview_targets(position_order,target_id) SELECT COALESCE(MAX(position_order),-1)+1,? FROM film_preview_targets WHERE true ON CONFLICT(target_id) DO NOTHING', params: [key] } : { sql: 'DELETE FROM film_preview_targets WHERE target_id=?', params: [key] }]); }); },
     listHistory({ limit = 100, historyAfter } = {}) {
       open();

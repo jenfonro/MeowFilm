@@ -110,3 +110,7 @@ Web 交互由 `/v1/source/events/{sessionId}` SSE 快照驱动，以 `web.respon
 ## 受控网页与书源登录
 
 自动请求使用隐藏的 `CoreWebView2Controller`，不挂载 `DesktopModalHost`、不抢焦点并允许有界并发；搜索路径禁止交互弹窗，需登录时由书源管理显式打开。Legado 与仅配置 `bookSourceUrl` 的 QYSG 书源均声明 `login` 动作；Cookie 按完整回执与基线做 diff，不按重定向域名误删。
+
+## 云同步出箱节流与书源跟随
+
+`NovelLibraryStore` 在 `novel_progress` 写入同一 SQLite 事务内写入 `sync_outbox_events`：书籍首次产生阅读历史或书架变更写入 `available_at_ms = 0` 立即推送；后续切章与阅读进度按 30 秒固定窗口节流（仅以最新 `state='pending'` 行的 `MIN(prev_available_at_ms, nowMs + 30_000)` 聚合，不推迟已有窗口）。`NovelView` 与 `NovelReaderWindow` 离页、最小化或失活时先等待 `SavePositionCoreAsync` 落盘，再将待推 `novel_book` 行 `available_at_ms` 原地清零并唤醒推送。服务器模式下开启「书源跟随服务器」时，由云同步协调器应用管理员共享的 `novel_sources` 并经 `NovelSourceService` 通知运行器生效。

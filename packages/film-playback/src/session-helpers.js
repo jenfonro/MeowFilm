@@ -25,7 +25,7 @@ export function createSessionRecord({ id, registryKey, sessionKey, targetId, key
       constraint: { action: 'default' }, resumePosition: 0, resumeCandidateId: null, position: 0, duration: 0,
       paused: false, shortVideo: false, shortVideoPrefetchKey: null, previewEpisodes: false, reportQueue: Promise.resolve(),
       refreshResolution: false, activeResolution: null, resolutionWork: null, resolvingCandidate: null,
-      preserveCurrentOnFailure: false },
+      preserveCurrentOnFailure: false, syncTimer: null, syncCycleEndMs: 0, pendingPauseFinalSync: false },
     sse: { attached: true, detachedAt: 0, sequence: 0, listeners: new Set() },
   };
 }

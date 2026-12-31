@@ -26,6 +26,18 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
         checkpoints = MusicRecommendationStore.ReadCheckpoints(db, scope).ToDictionary(row => row.CheckpointId, StringComparer.Ordinal);
     }
     public Task<MusicQueueStateRecord> ReadQueueAsync(CancellationToken token = default) => database.ReadSnapshotAsync(db => { Load(db); return queue!; }, token);
+    public Task<(MusicQueueStateRecord Queue, IReadOnlyDictionary<string, MusicSongRecord> Songs)> ReadQueueWithSongsAsync(CancellationToken token = default) =>
+        database.ReadSnapshotAsync(db =>
+        {
+            Load(db);
+            var current = queue!;
+            var ids = current.Entries.Select(e => e.SongId).Distinct(StringComparer.Ordinal).ToArray();
+            var songs = MusicSongStore.LoadSongsBatch(db, ids);
+            foreach (var id in ids)
+                if (!songs.ContainsKey(id) && songsService.ReadRecordOrTemporary(db, id) is { } temp)
+                    songs[id] = temp;
+            return (current, (IReadOnlyDictionary<string, MusicSongRecord>)songs);
+        }, token);
     public Task<MusicQueueSnapshot> ReadSnapshotAsync(CancellationToken token = default) => database.ReadSnapshotAsync(db =>
     {
         Load(db);
@@ -206,8 +218,10 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
         var saved = await database.WriteAsync(db =>
         {
             MusicSettingsStore.WritePlaybackMode(db, scope, new(mode));
+            SyncOutboxHelper.EnqueueInTransaction(db, "music_settings", "singleton", "upsert");
             Load(db); return queue!;
         }, token).ConfigureAwait(false);
+        SyncOutboxHelper.NotifyCommitted("music_settings", "singleton");
         QueueChanged?.Invoke(saved);
         return mode;
     }

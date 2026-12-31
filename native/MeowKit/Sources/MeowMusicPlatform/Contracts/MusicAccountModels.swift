@@ -31,12 +31,15 @@ public struct MusicAccountStatus: Sendable, Equatable, Identifiable {
     }
     public let platform: MusicAccountPlatform, phase: Phase, canLogin: Bool
     public let profile: MusicAccountProfile?, playbackFeedbackAvailable: Bool
+    public let shareEnabled: Bool
     public var nickname: String { profile?.nickname ?? "" }
     public var id: MusicAccountPlatform { platform }
     public init(platform: MusicAccountPlatform, phase: Phase, canLogin: Bool = false,
-                profile: MusicAccountProfile? = nil, playbackFeedbackAvailable: Bool = false) {
+                profile: MusicAccountProfile? = nil, playbackFeedbackAvailable: Bool = false,
+                shareEnabled: Bool = false) {
         self.platform = platform; self.phase = phase; self.canLogin = canLogin
         self.profile = profile; self.playbackFeedbackAvailable = playbackFeedbackAvailable
+        self.shareEnabled = shareEnabled
     }
 }
 
@@ -186,11 +189,26 @@ public struct MusicAccountSnapshot: Equatable, Sendable {
     public let validatedAt: Date?
     public let userID: String?
     public let profile: MusicAccountProfile?
+    public let shareEnabled: Bool
     let credential: AccountCredential?
+    public var isSignedIn: Bool { credential != nil }
+    public init(platform: MusicAccountPlatform, generation: Int, scope: String?, validatedAt: Date?,
+                userID: String?, profile: MusicAccountProfile?, credential: AccountCredential?,
+                shareEnabled: Bool = false) {
+        self.platform = platform
+        self.generation = generation
+        self.scope = scope
+        self.validatedAt = validatedAt
+        self.userID = userID
+        self.profile = profile
+        self.credential = credential
+        self.shareEnabled = shareEnabled
+    }
     public var status: MusicAccountStatus {
         .init(platform: platform, phase: credential == nil ? .signedOut : validatedAt == nil ? .requiresValidation : .signedIn,
               canLogin: true, profile: profile,
-              playbackFeedbackAvailable: validatedAt != nil)
+              playbackFeedbackAvailable: validatedAt != nil,
+              shareEnabled: shareEnabled)
     }
 }
 

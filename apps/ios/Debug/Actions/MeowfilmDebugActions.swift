@@ -116,6 +116,9 @@ extension MeowfilmDebugHost {
                 throw DebugAPIError.invalidState("Current page does not support '\(action)'")
             }
 
+        case let syncAction where syncAction.hasPrefix("sync."):
+            result = try await performSyncDebugAction(syncAction, params: params)
+
         default:
             guard let active = activeBusinessController() as? any DebugPageActionable else {
                 throw DebugAPIError.invalidState("Current page does not support ui/action '\(action)'")
@@ -391,8 +394,14 @@ extension MeowfilmDebugHost {
                 guard let resources = assembly.resources else { throw DebugAPIError.invalidState("Settings transfer unavailable") }
                 let defaultPath = resources.tempRoot.appendingPathComponent("meowfilm-settings.json").path
                 let path = params["path"]?.stringValue ?? defaultPath
-                let saved = try await assembly.settingsTransfer.exportToFile(path: path)
-                return .object(["executed": .bool(true), "command": .string(cmd), "path": .string(saved.path)])
+                let includeMusicAccounts = params["includeMusicAccounts"]?.boolValue ?? true
+                let saved = try await assembly.settingsTransfer.exportToFile(path: path, includeMusicAccounts: includeMusicAccounts)
+                return .object([
+                    "executed": .bool(true),
+                    "command": .string(cmd),
+                    "path": .string(saved.path),
+                    "includeMusicAccounts": .bool(includeMusicAccounts),
+                ])
             }
             if domain == "general" && cmd == "import_settings" {
                 guard assembly.resources != nil else { throw DebugAPIError.invalidState("Settings transfer unavailable") }
@@ -569,6 +578,267 @@ extension MeowfilmDebugHost {
             }
         }
         return nil
+    }
+
+    // MARK: - Sync Debug Actions
+
+    private func syncProfileJSON(_ profile: SyncProfileDTO, lastError: String? = nil) -> DebugJSONValue {
+        .object([
+            "enabled": .bool(profile.enabled),
+            "providerKind": .string(profile.providerKind.rawValue),
+            "mode": .string(profile.mode.rawValue),
+            "endpoint": .string(profile.endpoint),
+            "basePath": .string(profile.basePath),
+            "username": .string(profile.username),
+            "serverUsername": .string(profile.serverUsername),
+            "effectiveUsername": .string(profile.effectiveUsername),
+            "serverRole": .string(profile.serverRole.rawValue),
+            "musicSyncMode": .string(profile.musicSyncMode.rawValue),
+            "novelFollowServer": .bool(profile.novelFollowServer),
+            "credentialsHidden": .bool(profile.credentialsHidden),
+            "pendingInitialConnection": .bool(profile.pendingInitialConnection),
+            "migrationPaused": .bool(profile.migrationPaused),
+            "migrationStatusText": .string(profile.migrationStatusText),
+            "lastSyncedAtMs": .int(Int(profile.lastSyncedAtMs)),
+            "lastError": .optional(lastError),
+        ])
+    }
+
+    private func syncQueueSlotJSON(_ slot: SyncQueueSlotDTO?) -> DebugJSONValue {
+        guard let slot else { return .null }
+        return .object([
+            "platform": .string(slot.platform),
+            "isPlaying": .bool(slot.isPlaying),
+            "currentEntryId": .string(slot.currentEntryId),
+            "currentTrackTitle": .string(slot.currentTrackTitle),
+            "currentTrackArtist": .string(slot.currentTrackArtist),
+            "trackCount": .int(slot.trackCount),
+            "updatedAtMs": .int(Int(slot.updatedAtMs)),
+        ])
+    }
+
+    private func performSyncDebugAction(
+        _ action: String, params: [String: DebugJSONValue]
+    ) async throws -> DebugJSONValue {
+        guard let sync = assembly?.sync else {
+            throw DebugAPIError.invalidState("SyncCoordinator is unavailable")
+        }
+        switch action {
+        case "sync.profile.get":
+            let profile = try await sync.refreshProfile()
+            return syncProfileJSON(profile, lastError: sync.lastError)
+
+        case "sync.profile.save":
+            let current = try await sync.refreshProfile()
+            let provider = params["providerKind"]?.stringValue.flatMap(SyncProviderKind.init(rawValue:)) ?? current.providerKind
+            let mode = params["mode"]?.stringValue.flatMap(SyncMode.init(rawValue:)) ?? current.mode
+            let musicMode = params["musicSyncMode"]?.stringValue.flatMap(SyncMusicMode.init(rawValue:)) ?? current.musicSyncMode
+            let input = SyncProfileSaveInput(
+                providerKind: provider,
+                mode: mode,
+                endpoint: params["endpoint"]?.stringValue ?? params["endpointUrl"]?.stringValue,
+                basePath: params["basePath"]?.stringValue,
+                username: params["username"]?.stringValue,
+                password: params["password"]?.stringValue,
+                serverUsername: params["serverUsername"]?.stringValue,
+                serverPassword: params["serverPassword"]?.stringValue,
+                credentialsHidden: params["credentialsHidden"]?.boolValue ?? ((provider == .webdav && mode == .server) ? current.credentialsHidden : false),
+                musicSyncMode: musicMode,
+                novelFollowServer: params["novelFollowServer"]?.boolValue ?? current.novelFollowServer
+            )
+            let saved = try await sync.saveProfile(input)
+            return .object([
+                "enabled": .bool(saved.enabled),
+                "needsInitialResolution": .bool(saved.needsInitialResolution),
+                "needsServerSetup": .bool(saved.needsServerSetup),
+                "serverRole": .string(saved.profile.serverRole.rawValue),
+                "profile": syncProfileJSON(saved.profile, lastError: sync.lastError),
+            ])
+
+        case "sync.server.setup":
+            let mode = params["mode"]?.stringValue.flatMap(SyncMode.init(rawValue:)) ?? .server
+            let updated = try await sync.setupServer(
+                mode: mode,
+                username: params["username"]?.stringValue,
+                password: params["password"]?.stringValue
+            )
+            return syncProfileJSON(updated)
+
+        case "sync.connect.resolveInitial":
+            guard let strategy = params["strategy"]?.stringValue, !strategy.isEmpty else {
+                throw DebugAPIError.invalidArgument("sync.connect.resolveInitial requires 'strategy'")
+            }
+            let res = try await sync.resolveInitial(strategy: strategy)
+            return .object([
+                "strategy": .string(res.strategy),
+                "profile": syncProfileJSON(res.profile),
+                "sharedCookiesCount": .int(res.sharedMusicCookies.cookies.count),
+            ])
+
+        case "sync.connect.cancelPending":
+            let updated = try await sync.cancelPendingConnection()
+            return syncProfileJSON(updated)
+
+        case "sync.password.change":
+            guard let oldPassword = params["oldPassword"]?.stringValue,
+                  let newPassword = params["newPassword"]?.stringValue else {
+                throw DebugAPIError.invalidArgument("sync.password.change requires 'oldPassword' and 'newPassword'")
+            }
+            try await sync.changePassword(oldPassword: oldPassword, newPassword: newPassword)
+            return .object(["changed": .bool(true)])
+
+        case "sync.users.list":
+            let users = try await sync.listUsers()
+            return .object([
+                "users": .array(users.map { u in
+                    .object([
+                        "userId": .optional(u.userId),
+                        "username": .string(u.username),
+                        "role": .string(u.role),
+                        "createdAtMs": .int(Int(u.createdAtMs)),
+                        "updatedAtMs": .int(Int(u.updatedAtMs)),
+                    ])
+                }),
+            ])
+
+        case "sync.users.create":
+            guard let username = params["username"]?.stringValue,
+                  let password = params["password"]?.stringValue else {
+                throw DebugAPIError.invalidArgument("sync.users.create requires 'username' and 'password'")
+            }
+            let role = params["role"]?.stringValue ?? "user"
+            let user = try await sync.createUser(username: username, password: password, role: role)
+            return .object(["username": .string(user.username), "role": .string(user.role)])
+
+        case "sync.users.update":
+            guard let username = params["username"]?.stringValue else {
+                throw DebugAPIError.invalidArgument("sync.users.update requires 'username'")
+            }
+            let user = try await sync.updateUser(
+                username: username,
+                password: params["password"]?.stringValue,
+                role: params["role"]?.stringValue
+            )
+            return .object(["username": .string(user.username), "role": .string(user.role)])
+
+        case "sync.users.delete":
+            guard let username = params["username"]?.stringValue else {
+                throw DebugAPIError.invalidArgument("sync.users.delete requires 'username'")
+            }
+            try await sync.deleteUser(username: username)
+            return .object(["deleted": .bool(true), "username": .string(username)])
+
+        case "sync.package.export":
+            guard let username = params["username"]?.stringValue else {
+                throw DebugAPIError.invalidArgument("sync.package.export requires 'username'")
+            }
+            let password = params["password"]?.stringValue ?? ""
+            let musicMode = params["musicSyncMode"]?.stringValue.flatMap(SyncMusicMode.init(rawValue:)) ?? .server
+            let novelFollow = params["novelFollowServer"]?.boolValue ?? true
+            let exported = try await sync.exportConnectPackage(
+                username: username,
+                password: password,
+                musicSyncMode: musicMode,
+                novelFollowServer: novelFollow
+            )
+            return .object([
+                "encrypted": .bool(exported.encrypted),
+                "extensionName": .string(exported.extensionName),
+                "text": .string(exported.text),
+            ])
+
+        case "sync.package.import":
+            guard let text = params["text"]?.stringValue, !text.isEmpty else {
+                throw DebugAPIError.invalidArgument("sync.package.import requires 'text'")
+            }
+            let applyDraft = params["applyDraft"]?.boolValue ?? true
+            let info = try await sync.importConnectPackage(text: text, applyDraft: applyDraft)
+            return .object([
+                "providerKind": .string(info.providerKind.rawValue),
+                "mode": .string(info.mode.rawValue),
+                "username": .string(info.username),
+                "needsPasswordInput": .bool(info.needsPasswordInput),
+                "musicSyncMode": .string(info.musicSyncMode.rawValue),
+                "novelFollowServer": .bool(info.novelFollowServer),
+                "credentialsHidden": .bool(info.credentialsHidden),
+            ])
+
+        case "sync.subdir.migrate":
+            guard let newBasePath = params["newBasePath"]?.stringValue, !newBasePath.isEmpty else {
+                throw DebugAPIError.invalidArgument("sync.subdir.migrate requires 'newBasePath'")
+            }
+            let res = try await sync.migrateServerSubdir(newBasePath: newBasePath)
+            return .object([
+                "toRoot": .string(res.toRoot),
+                "profile": syncProfileJSON(res.profile, lastError: sync.lastError),
+            ])
+
+        case "sync.trigger":
+            let res = try await sync.triggerSync()
+            return .object([
+                "triggered": .bool(true),
+                "sharedCookiesCount": .int(res.sharedMusicCookies.cookies.count),
+                "pendingSharedCount": .int(res.pendingSharedApply.count),
+                "pendingOutboxCount": .int(res.pendingOutboxCandidates.count),
+            ])
+
+        case "sync.queues.get":
+            let summaryOnly = params["summaryOnly"]?.boolValue ?? true
+            let queues = try await sync.client.getQueues(summaryOnly: summaryOnly)
+            return .object([
+                "clockSkewMs": .int(Int(queues.clockSkewMs)),
+                "ios": syncQueueSlotJSON(queues.ios),
+                "windows": syncQueueSlotJSON(queues.windows),
+            ])
+
+        case "sync.queues.put":
+            guard let assembly, let projected = SyncNativeStoreBridge.projectCurrentQueue(assembly: assembly) else {
+                throw DebugAPIError.invalidState("Music queue unavailable")
+            }
+            let isPlaying = params["isPlaying"]?.boolValue ?? projected.isPlaying
+            _ = try await sync.client.putQueue(
+                platform: params["platform"]?.stringValue ?? "ios",
+                isPlaying: isPlaying,
+                currentEntryId: projected.currentEntryId,
+                currentTrackTitle: projected.currentTrackTitle,
+                currentTrackArtist: projected.currentTrackArtist,
+                trackCount: projected.trackCount,
+                updatedAtMs: SyncOutboxWriter.nowMillis(),
+                payload: projected.payload
+            )
+            return .object(["uploaded": .bool(true), "trackCount": .int(projected.trackCount), "isPlaying": .bool(isPlaying)])
+
+        case "sync.handoff.probe":
+            await sync.checkMusicHandoffIfEligible()
+            return .object(["probed": .bool(true), "eligible": .bool(sync.isHandoffPageEligible?() ?? false)])
+
+        case "sync.handoff.takeover":
+            try await sync.takeoverWindowsQueue()
+            return .object(["takenOver": .bool(true)])
+
+        case "sync.disconnect":
+            let updated = try await sync.disconnect()
+            return syncProfileJSON(updated)
+
+        case "sync.cookies.publish":
+            await sync.publishOwnShareableMusicCookies()
+            return .object(["published": .bool(true)])
+
+        case "sync.shared.publish":
+            let keys: [String]
+            if let key = params["key"]?.stringValue, !key.isEmpty {
+                keys = [key]
+            } else {
+                keys = ["film_scraper", "film_cat_sources", "film_pan_accounts", "music_sources", "novel_sources"]
+            }
+            for key in keys {
+                await sync.publishAdminSharedConfig(key: key)
+            }
+            return .object(["published": .array(keys.map(DebugJSONValue.string))])
+
+        default:
+            throw DebugAPIError.invalidArgument("Unsupported sync action: \(action)")
+        }
     }
 
     // MARK: - Playback & Novel Direct Control

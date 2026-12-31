@@ -900,7 +900,10 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
         const entry = await load(request, producerSignal => call('pan', 'play', {
           provider: candidate.share.provider, flag: candidate.flag, id: file.playId,
         }, producerSignal, dependency), { ttl: addressTTL, dependencies: dependency, signal, checkSchedule, refresh: forceRefresh });
-        return { ...mediaValue(clone(entry.value)), resolvedAt: entry.fetchedAt, expiresAt: entry.expiresAt,
+        const credentialSource = entry.value?.credentialSource === 'shared' ? 'shared' : 'own';
+        const sharedRevision = credentialSource === 'shared' ? (entry.value?.sharedRevision ?? 0) : 0;
+        return { ...mediaValue(clone(entry.value)), credentialSource, ...(sharedRevision > 0 ? { sharedRevision } : {}),
+          resolvedAt: entry.fetchedAt, expiresAt: entry.expiresAt,
           scope: { ...scopeOf(source), accountProvider: candidate.share.provider, accountRevision: account.revision } };
       };
       return resolveFromFiles(refresh);
@@ -937,6 +940,18 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
               saved.urls.map(item => ({ name: item.name, url: item.url, headers: item.headers })),
             headers: saved.urls[0]?.headers ?? {}, format: saved.format, routeKey, routeCacheHit: true,
             danmaku: saved.danmaku, probeMeta: saved.probeMeta, entityId: saved.entityId, needsCleaner: saved.needsCleaner, expiresAt: saved.expiresAt, scope };
+        if (candidate.share) {
+          const sharedRev = providerPorts.pan?.sharedRevision?.() ?? 0;
+          const savedShared = sharedRev > 0 ? playRoutes.readShared(routeKey, sharedRev) : undefined;
+          if (savedShared && savedShared.sourceKey === source.key && savedShared.siteKey === (source.siteId ?? source.detailId ?? '') &&
+              savedShared.accountRevision === accountRevision) {
+            return { url: savedShared.urls.length === 1 ? savedShared.urls[0].url :
+                savedShared.urls.map(item => ({ name: item.name, url: item.url, headers: item.headers })),
+              headers: savedShared.urls[0]?.headers ?? {}, format: savedShared.format, routeKey, routeCacheHit: true,
+              credentialSource: 'shared', sharedRevision: sharedRev,
+              danmaku: savedShared.danmaku, probeMeta: savedShared.probeMeta, entityId: savedShared.entityId, needsCleaner: savedShared.needsCleaner, expiresAt: savedShared.expiresAt, scope };
+          }
+        }
       }
       const resolved = await resolveValue(candidate, source, ownedSignal, checkSchedule, { refresh });
       const actualRevision = String(resolved.scope?.accountRevision ?? accountRevision);
@@ -956,12 +971,18 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       .map(item => ({ name: item.name ?? '', url: item.url, headers: item.headers ?? item.header ?? {},
         format: cleaned.format ?? descriptor.format ?? 'unknown' }));
     if (!urls.length) return;
-    await playRoutes.save({ routeKey: playRouteKey(source, candidate, descriptor.scope?.accountRevision ?? descriptor.accountRevision ?? ''), sourceKey: source.key,
+    const routeRecord = { routeKey: playRouteKey(source, candidate, descriptor.scope?.accountRevision ?? descriptor.accountRevision ?? ''), sourceKey: source.key,
       sourceEngine: source.engine ?? 'cat', installationId: source.installationId ?? '', danmaku: descriptor.danmaku,
       siteKey: source.siteId ?? source.detailId ?? '', accountRevision: descriptor.scope?.accountRevision ?? descriptor.accountRevision ?? '',
       format: cleaned.format ?? descriptor.format ?? 'unknown', needsCleaner: Boolean(cleaned.ownerId),
       entityId: cleaned.entityId ?? descriptor.entityId ?? null, probeMeta: cleaned.probeMeta ?? descriptor.probeMeta, urls,
-      expiresAt: descriptor.expiresAt ?? Date.now() + ADDRESS });
+      expiresAt: descriptor.expiresAt ?? Date.now() + ADDRESS };
+    // M8 + F9: Shared admin pan routes MUST NEVER be persisted to SQLite film_play_routes / film_play_route_headers!
+    if (descriptor.credentialSource === 'shared') {
+      playRoutes.saveShared(routeRecord, descriptor.sharedRevision ?? (providerPorts.pan?.sharedRevision?.() ?? 0));
+      return;
+    }
+    await playRoutes.save(routeRecord);
   }
 
   async function updatePlayRouteIdentity(routeKey, entityId, probeMeta) {

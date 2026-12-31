@@ -13,7 +13,7 @@ public sealed class AccountTableMeasurePanel : Panel
     public double ViewportWidth { get; set; }
     protected override Size MeasureOverride(Size availableSize)
     {
-        var width = double.IsInfinity(availableSize.Width) ? Math.Max(640, ViewportWidth) : Math.Max(640, availableSize.Width);
+        var width = double.IsInfinity(availableSize.Width) ? Math.Max(720, ViewportWidth) : Math.Max(720, availableSize.Width);
         var desired = new Size(width, availableSize.Height);
         foreach (var child in Children) child.Measure(desired);
         return new Size(width, Children.Count == 0 ? 0 : Children.Max(c => c.DesiredSize.Height));
@@ -83,8 +83,8 @@ public sealed partial class MusicAccountsView : UserControl
     {
         for (int index = 0; index < cells.ColumnDefinitions.Count; index++) cells.ColumnDefinitions[index].Width = index switch
         {
-            0 => new(isCompact ? 132 : 168), 2 => new(1, GridUnitType.Star), 10 => new(isCompact ? 168 : 184),
-            4 or 6 or 8 => new(isCompact ? 68 : 96), _ => new(isCompact ? 6 : 8)
+            0 => new(isCompact ? 132 : 168), 2 => new(1, GridUnitType.Star), 12 => new(isCompact ? 168 : 184),
+            4 or 6 or 8 or 10 => new(isCompact ? 64 : 84), _ => new(isCompact ? 6 : 8)
         };
     }
     private async Task RunAsync(string key, Func<Task> work)
@@ -143,6 +143,12 @@ public sealed partial class MusicAccountsView : UserControl
         if (sender is not CheckBox { Tag: MusicPlatformSettingsRow row } box) return;
         await RunAsync("accounts.feedback." + row.Platform, () => Accounts.SetPlatformFeedbackAsync(row, box.IsChecked == true));
         box.IsChecked = row.FeedbackEnabled;
+    }
+    private async void Share_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { Tag: MusicPlatformSettingsRow row } box) return;
+        await RunAsync("accounts.share." + row.Platform, () => Accounts.SetPlatformShareAsync(row, box.IsChecked == true));
+        box.IsChecked = row.ShareEnabled;
     }
     private async void FavoritesSync_Click(object sender, RoutedEventArgs e) => await SetSync(sender, "favorites");
     private async void PlaylistsSync_Click(object sender, RoutedEventArgs e) => await SetSync(sender, "playlists");

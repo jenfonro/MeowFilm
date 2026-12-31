@@ -126,9 +126,25 @@ public struct MusicNativeAccountURLCache: Sendable {
     }
     package mutating func clear(platform: MusicAccountPlatform) throws {
         if database.isAvailable {
-            try database.transactionSync { try $0.execute("DELETE FROM ios_music_audio_urls WHERE platform=?", [.text(platform.rawValue)]) }
+            try database.transactionSync { try $0.execute("DELETE FROM ios_music_audio_urls WHERE platform=? AND scope NOT LIKE 'shared:%'", [.text(platform.rawValue)]) }
         }
-        rejected = rejected.filter { $0.key.platform != platform.rawValue }
+        rejected = rejected.filter { $0.key.platform != platform.rawValue || $0.key.scope.hasPrefix("shared:") }
+    }
+    package mutating func clearShared(platform: MusicAccountPlatform? = nil) throws {
+        if database.isAvailable {
+            try database.transactionSync { db in
+                if let platform {
+                    try db.execute("DELETE FROM ios_music_audio_urls WHERE platform=? AND scope LIKE 'shared:%'", [.text(platform.rawValue)])
+                } else {
+                    try db.execute("DELETE FROM ios_music_audio_urls WHERE scope LIKE 'shared:%'")
+                }
+            }
+        }
+        rejected = rejected.filter { entry in
+            guard entry.key.scope.hasPrefix("shared:") else { return true }
+            if let platform { return entry.key.platform != platform.rawValue }
+            return false
+        }
     }
     package mutating func clearAll() throws {
         if database.isAvailable {

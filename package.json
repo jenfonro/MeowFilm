@@ -14,7 +14,8 @@
     "packages/novel-rules",
     "packages/film-playback",
     "packages/netease-token",
-    "packages/music-platform"
+    "packages/music-platform",
+    "packages/sync-runtime"
   ],
   "engines": {
     "node": "^24.0.0"

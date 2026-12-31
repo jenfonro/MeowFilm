@@ -61,10 +61,32 @@ function checkStatements(id, check) {
   return statements;
 }
 
-function upsertInstallationStatements(entry, position, { updateDeclared = true, updateChecks = true } = {}) {
+function musicSourceOutboxStatements(id, op, nowMs = Date.now()) {
+  const statements = [{
+    sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+          SELECT 'music_sources', ?, ?, 'pending', 0, ?
+          WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
+    params: [id, op, nowMs],
+  }];
+  if (op === 'delete') {
+    statements.push({
+      sql: `INSERT INTO sync_tombstones(domain, record_key, deleted_at_ms)
+            SELECT 'music_sources', ?, ?
+            WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)
+            ON CONFLICT(domain, record_key) DO UPDATE SET deleted_at_ms = excluded.deleted_at_ms`,
+      params: [id, nowMs],
+    });
+  }
+  return statements;
+}
+
+function upsertInstallationStatements(entry, position, { updateDeclared = true, updateChecks = true, syncOutbox = false, nowMs = Date.now() } = {}) {
   const statements = [upsert('music_script_installations', catalogColumns, installationRow(entry, position), ['installation_id'])];
   if (updateDeclared) statements.push(...declarationStatements(entry.id, entry.declared));
   if (updateChecks) statements.push(...checkStatements(entry.id, entry.check));
+  if (syncOutbox && entry.origin?.kind === 'network') {
+    statements.push(...musicSourceOutboxStatements(entry.id, 'upsert', nowMs));
+  }
   return statements;
 }
 
@@ -76,8 +98,12 @@ function updateCheckStatements(id, check) {
   ];
 }
 
-function updateHeaderStatements(_id, row, position) {
-  return [upsert('music_script_installations', catalogColumns, installationRow(row, position), ['installation_id'])];
+function updateHeaderStatements(_id, row, position, { syncOutbox = false, nowMs = Date.now() } = {}) {
+  const statements = [upsert('music_script_installations', catalogColumns, installationRow(row, position), ['installation_id'])];
+  if (syncOutbox && row.origin?.kind === 'network') {
+    statements.push(...musicSourceOutboxStatements(row.id, 'upsert', nowMs));
+  }
+  return statements;
 }
 
 function reorderInstallationsStatements(orderedIds) {
@@ -86,11 +112,15 @@ function reorderInstallationsStatements(orderedIds) {
   }));
 }
 
-function removeInstallationStatements(id) {
-  return [
+function removeInstallationStatements(id, { syncOutbox = false, originKind = null, nowMs = Date.now() } = {}) {
+  const statements = [
     { sql: 'DELETE FROM music_script_kv_entries WHERE installation_id=?', params: [id] },
     { sql: 'DELETE FROM music_script_installations WHERE installation_id=?', params: [id] },
   ];
+  if (syncOutbox && originKind === 'network') {
+    statements.push(...musicSourceOutboxStatements(id, 'delete', nowMs));
+  }
+  return statements;
 }
 
 export function createMusicStorage(dataRoot, openDatabase) {

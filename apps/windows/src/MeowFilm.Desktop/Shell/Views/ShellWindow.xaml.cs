@@ -28,6 +28,7 @@ public sealed partial class ShellWindow : DesktopWindow
     private NativeCaption? _nativeCaption;
     internal Artwork.ArtworkService? ArtworkLoader { get; }
     private bool _loaded, _isClosing, _isClosed;
+    private bool _wasBackgroundOrMinimized, _handoffPromptOpen;
     private long _queueVisibilityToken;
 
     public ShellWindow(IReadOnlyList<IDesktopModule> modules, IReadOnlyList<IDesktopPage> pages,
@@ -35,7 +36,8 @@ public sealed partial class ShellWindow : DesktopWindow
         IDesktopAppearance? appearance = null, IDesktopClosePreferences? closePreferences = null,
         IDesktopMediaControlSettings? mediaControls = null, Func<Task>? resetUserData = null,
         IDesktopDataManagement? dataManagement = null, IDesktopCachePreferences? cachePreferences = null,
-        Artwork.ArtworkService? artwork = null, IDesktopSearchHistory? searchHistory = null)
+        Artwork.ArtworkService? artwork = null, IDesktopSearchHistory? searchHistory = null,
+        IDesktopSyncService? syncService = null)
     {
         ArgumentNullException.ThrowIfNull(modules);
         ArgumentNullException.ThrowIfNull(pages);
@@ -56,6 +58,7 @@ public sealed partial class ShellWindow : DesktopWindow
         MediaControls = mediaControls;
         CachePreferences = cachePreferences;
         SearchHistory = searchHistory;
+        SyncService = syncService;
         InitializeComponent();
         Bindings?.Initialize();
         AttachRoot();
@@ -75,7 +78,15 @@ public sealed partial class ShellWindow : DesktopWindow
         SessionEnding += (_, _) => PrepareForSessionEnding();
         Root.Loading += (_, _) => RegisterArtwork();
         Root.Loaded += OnLoaded;
-        VisibilityChanged += (_, _) => ApplyPresentationVisibility();
+        VisibilityChanged += (_, _) =>
+        {
+            if (_closeCoordinator.IsHiddenToTray)
+            {
+                _wasBackgroundOrMinimized = true;
+                NotifySyncBackground();
+            }
+            ApplyPresentationVisibility();
+        };
         WindowStateChanged += (_, _) => ApplyPresentationVisibility();
         Root.Unloaded += (_, _) => ApplyPresentationVisibility();
         PresentationSurface.Clip = _presentationClip;
@@ -95,14 +106,14 @@ public sealed partial class ShellWindow : DesktopWindow
         _closeCoordinator.InitializeTrayIcon();
         ModalHost.Attach(this);
         ModalHost.OpenStateChanged += OnModalOpenStateChanged;
-        Activated += (_, _) => UpdateCaption();
+        Activated += OnWindowActivated;
         Root.ActualThemeChanged += OnRootActualThemeChanged;
         Deactivated += OnWindowDeactivated;
         NativeMessage += OnShellNativeMessage;
         SearchTargetPicker.Opened += OnSearchTargetPickerOpened;
         SearchInput.SizeChanged += OnSearchLayoutChanged;
         PresentationSurface.SizeChanged += OnSearchLayoutChanged;
-        _modules.InitializeGeneralSettings(appearance, closePreferences, dataManagement, cachePreferences);
+        _modules.InitializeGeneralSettings(appearance, closePreferences, dataManagement, cachePreferences, syncService);
         _closeDialog.ChoiceRequested += _closeCoordinator.OnCloseChoiceRequested;
         _closeDialog.CancelRequested += _closeCoordinator.CancelCloseChoice;
         _closeDialog.ForceDismissRequested += () => _closeCoordinator.DismissCloseChoice(restoreFocus: false);
@@ -124,6 +135,7 @@ public sealed partial class ShellWindow : DesktopWindow
     public Task ShutdownCompletion => _closeCoordinator.ShutdownCompletion;
     public IDesktopMediaControlSettings? MediaControls { get; }
     public IDesktopSearchHistory? SearchHistory { get; }
+    public IDesktopSyncService? SyncService { get; }
     internal IDesktopCachePreferences? CachePreferences { get; }
     internal event EventHandler? PresentationChanged;
     public Func<string?>? ActivePlaybackOwnerProvider { get; set; }
@@ -186,6 +198,16 @@ public sealed partial class ShellWindow : DesktopWindow
     {
         base.OnStateChanged(e);
         _closeCoordinator.OnWindowStateChanged(WindowState);
+        if (WindowState == DesktopWindowState.Minimized || _closeCoordinator.IsHiddenToTray)
+        {
+            _wasBackgroundOrMinimized = true;
+            NotifySyncBackground();
+        }
+        else if (_loaded && !_isClosing && _wasBackgroundOrMinimized && IsActive)
+        {
+            _wasBackgroundOrMinimized = false;
+            _ = HandleSyncForegroundAsync();
+        }
         UpdateCaption();
     }
 
@@ -197,7 +219,69 @@ public sealed partial class ShellWindow : DesktopWindow
         _loaded = true;
         if (Root.XamlRoot is { } root) root.Changed += (_, _) => ApplyPresentationVisibility();
         ApplyPresentationVisibility();
-        RunUiAction(() => _modules.ActivateAsync(_modules.CurrentSession ?? _modules.Sessions[0]));
+        RunUiAction(async () =>
+        {
+            await _modules.ActivateAsync(_modules.CurrentSession ?? _modules.Sessions[0]);
+            if (!_isClosing && !_isClosed)
+                _ = HandleSyncForegroundAsync();
+        });
+    }
+
+    internal bool IsMusicHandoffSurfaceEligible()
+    {
+        if (!IsContentVisible || _isClosing || _isClosed || IsAnyModalOpen) return false;
+        if (_modules.CurrentPage is { Page: IMusicHandoffEligibleSurface pageSurface })
+            return pageSurface.IsMusicHandoffEligible;
+        if (_modules.CurrentPage is null &&
+            _modules.CurrentSession is { IsSettingsOpen: false, Module: IMusicHandoffEligibleSurface moduleSurface })
+            return moduleSurface.IsMusicHandoffEligible;
+        return false;
+    }
+
+    private void NotifySyncBackground()
+    {
+        if (SyncService is { } sync && !_isClosing && !_isClosed)
+            _ = ObserveSyncAsync(() => sync.NotifyAppForegroundAsync(false));
+    }
+
+    private async Task HandleSyncForegroundAsync()
+    {
+        if (SyncService is not { } sync || _isClosing || _isClosed) return;
+        await ObserveSyncAsync(() => sync.NotifyAppForegroundAsync(true));
+        if (_isClosing || _isClosed) return;
+        await ObserveSyncAsync(() => sync.TriggerSyncAsync());
+        if (_isClosing || _isClosed || _handoffPromptOpen || !IsMusicHandoffSurfaceEligible()) return;
+
+        MusicHandoffPromptInfo? prompt = null;
+        try { prompt = await sync.ProbeMusicHandoffAsync(consume: false); }
+        catch { return; }
+
+        if (prompt is null || _isClosing || _isClosed || _handoffPromptOpen || !IsMusicHandoffSurfaceEligible()) return;
+        // Consume-once: mark consumed right at the moment we commit to presenting the prompt on an eligible visible page.
+        if (!sync.TryConsumeMusicHandoff(prompt)) return;
+        _handoffPromptOpen = true;
+        try
+        {
+            bool accept = await SyncDialogs.ShowMusicHandoffAsync(Root, prompt);
+            if (accept && !_isClosing && !_isClosed)
+                await sync.AcceptMusicHandoffAsync();
+        }
+        catch (Exception ex)
+        {
+            if (!_isClosing && !_isClosed)
+                NoticeOutlet.Post(Root, SyncDialogs.FormatError(ex), level: "error");
+        }
+        finally
+        {
+            _handoffPromptOpen = false;
+        }
+    }
+
+    private static async Task ObserveSyncAsync(Func<Task> action)
+    {
+        try { await action(); }
+        catch (OperationCanceledException) { }
+        catch { }
     }
 
     private void OnQueueVisibilityChanged(DependencyObject sender, DependencyProperty property)
@@ -333,7 +417,21 @@ public sealed partial class ShellWindow : DesktopWindow
         _search.RefreshAppearance();
     }
 
-    private void OnWindowDeactivated(object? sender, EventArgs args) => _search.CloseHistory();
+    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    {
+        UpdateCaption();
+        if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+        if (_loaded && !_isClosing && _wasBackgroundOrMinimized && WindowState != DesktopWindowState.Minimized)
+        {
+            _wasBackgroundOrMinimized = false;
+            _ = HandleSyncForegroundAsync();
+        }
+    }
+
+    private void OnWindowDeactivated(object? sender, EventArgs args)
+    {
+        _search.CloseHistory();
+    }
 
     private nint OnShellNativeMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
@@ -386,6 +484,7 @@ public sealed partial class ShellWindow : DesktopWindow
         QueueSurface.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, _queueVisibilityToken);
         _search.Dispose();
         NativeMessage -= OnShellNativeMessage;
+        Activated -= OnWindowActivated;
         Deactivated -= OnWindowDeactivated;
         ModalHost.OpenStateChanged -= OnModalOpenStateChanged;
         SearchTargetPicker.Opened -= OnSearchTargetPickerOpened;

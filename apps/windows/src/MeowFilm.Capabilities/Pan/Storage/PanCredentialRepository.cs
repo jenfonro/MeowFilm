@@ -100,6 +100,9 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
             var current = db.Revision(Owner);
             db.CommitRevision(Owner, current);
         }
+        bool isEmpty = credentials.Cookie is null && credentials.Username is null &&
+            credentials.Password is null && credentials.Authorization is null && credentials.RefreshedAtMs is null;
+        SyncOutboxHelper.EnqueueInTransaction(db, "film_pan_accounts", provider, isEmpty ? "delete" : "upsert");
     }
 
     internal static void ValidateProvider(string provider)
@@ -108,13 +111,22 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
             throw new BridgeException("INVALID_REQUEST");
     }
 
-    internal Task<ImportResult> ImportAsync(IReadOnlyDictionary<string, PanCredentialsInput?> values, CancellationToken token) => database.WriteAsync(db =>
+    internal Task<ImportResult> ImportAsync(
+        IReadOnlyDictionary<string, PanCredentialsInput?> values,
+        CancellationToken token,
+        long? skipIfDirtyAfterSeq = null) => database.WriteAsync(db =>
     {
         var changed = new List<string>();
         int applied = 0, unchanged = 0, unadopted = 0;
         foreach (var (provider, credentials) in values)
         {
             ValidateProvider(provider);
+            if (skipIfDirtyAfterSeq is { } afterSeq &&
+                SyncOutboxHelper.HasNewerOutboxInTransaction(db, "film_pan_accounts", provider, afterSeq))
+            {
+                unchanged++;
+                continue;
+            }
             var current = db.Query("SELECT account_revision,row_revision,cookie,username,password,authorization,refreshed_at_ms FROM pan_accounts WHERE provider=$provider",
                 r => new PanAccountRecord(provider, r.GetInt64(0), r.GetInt64(1), r.GetNullableString(2), r.GetNullableString(3), r.GetNullableString(4), r.GetNullableString(5), r.GetNullableInt64(6)), ("$provider", provider)).Single();
             if (credentials is not { } incoming)
@@ -129,6 +141,7 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
             { unchanged++; continue; }
             if (db.Execute("UPDATE pan_accounts SET account_revision=$account,row_revision=row_revision+1,cookie=$cookie,username=$username,password=$password,authorization=$authorization,refreshed_at_ms=$refreshed WHERE provider=$provider AND row_revision=$row",
                 ("$provider", provider), ("$account", current.AccountRevision + (accountChanged ? 1 : 0)), ("$row", current.RowRevision), ("$cookie", next.Cookie), ("$username", next.Username), ("$password", next.Password), ("$authorization", next.Authorization), ("$refreshed", next.RefreshedAtMs)) != 1) throw new StorageException(StorageError.Conflict);
+            SyncOutboxHelper.EnqueueInTransaction(db, "film_pan_accounts", provider, "upsert");
             changed.Add(provider); applied++;
         }
         if (changed.Count > 0) { var revision = db.Revision(Owner); db.CommitRevision(Owner, revision); }

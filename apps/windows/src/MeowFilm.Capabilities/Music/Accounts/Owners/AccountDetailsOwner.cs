@@ -167,6 +167,7 @@ public sealed partial class MusicAccountOwner
                 observed.ProfileFetchedAt, observed.ProfileFetchedAt + StoredAccountDetails.ProfileTtl, persistRights);
             await SaveDetails(flight, next).ConfigureAwait(false);
             DetailsChanged?.Invoke(platform);
+            ShareChanged?.Invoke(platform);
             lock (gate)
             {
                 DetailsGuard(flight);
@@ -222,7 +223,7 @@ public sealed partial class MusicAccountOwner
     private async Task<(StoredAccount Account, StoredAccountDetails Details)> CommitValidatedOfflineAsync(DetailsFlight flight, string cookie, MusicAccountDetailsObservation observation)
     {
         AccountRules.Require(flight.Before.Profile?.UserId is null || flight.Before.Profile.UserId == observation.Profile.UserId, "IDENTITY_MISMATCH");
-        var nextAccount = new StoredAccount { Generation = flight.Before.Generation + 1, Cookie = cookie, Profile = observation.Profile, Scope = flight.Before.Scope, ValidatedAt = clock.GetUtcNow().ToUnixTimeMilliseconds() };
+        var nextAccount = new StoredAccount { Generation = flight.Before.Generation + 1, Cookie = cookie, Profile = observation.Profile, Scope = flight.Before.Scope, ValidatedAt = clock.GetUtcNow().ToUnixTimeMilliseconds(), ShareEnabled = flight.Before.ShareEnabled };
         var committed = await DiskAsync(async () =>
         {
             var snapshot = await ReadSnapshot(flight.Deadline.Token, flight.Session.Platform).ConfigureAwait(false);
@@ -241,7 +242,7 @@ public sealed partial class MusicAccountOwner
     private async Task InvalidateValidatedAsync(DetailsFlight flight)
     {
         using var bounded = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var next = new StoredAccount { Generation = flight.Before.Generation + 1, Cookie = flight.Before.Cookie, Profile = flight.Before.Profile, Scope = flight.Before.Scope, ValidatedAt = null };
+        var next = new StoredAccount { Generation = flight.Before.Generation + 1, Cookie = flight.Before.Cookie, Profile = flight.Before.Profile, Scope = flight.Before.Scope, ValidatedAt = null, ShareEnabled = flight.Before.ShareEnabled };
         await DiskAsync(async () => { var snap = await ReadSnapshot(bounded.Token, flight.Session.Platform).ConfigureAwait(false); var cur = snap.Get(flight.Session.Platform); AccountRules.Require(cur.Generation == flight.Before.Generation && cur.Scope == flight.Before.Scope, "STORAGE_CONFLICT"); await store.ReplaceAsync(flight.Session.Platform, flight.Before, next, snap.Revision, bounded.Token).ConfigureAwait(false); return true; }, bounded.Token).ConfigureAwait(false);
         lock (gate) { var st = states[flight.Session.Platform]; st.Identity = new(); st.Current = next; st.Verified = null; st.Revoked = false; FenceDetailsLocked(flight.Session.Platform, flight); }
         await DeleteDetailsCacheAsync(flight.Session.Platform).ConfigureAwait(false); Notify(flight.Session.Platform); DetailsChanged?.Invoke(flight.Session.Platform);

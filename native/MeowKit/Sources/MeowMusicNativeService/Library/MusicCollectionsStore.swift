@@ -1,5 +1,6 @@
 import Foundation
 import MeowMusicPlatform
+import MeowRuntime
 import MeowStorage
 
 func ensureLibraryStateRow(_ db: SQLiteConnection, scope: String) throws {
@@ -76,6 +77,11 @@ enum MusicCollectionsStore {
         }
         try db.execute("UPDATE music_library_state SET library_revision=library_revision+1 WHERE scope=?", [.text(scope)])
         try MusicSyncStore.localMutation(db, scope: scope, collectionID: collection.id, orderOnly: before == after && previous?.title == collection.title && previous?.deleted == collection.deleted)
+        if collection.deleted {
+            try SyncOutboxWriter.recordDelete(db, domain: "music_collection", entityKey: collection.id)
+        } else {
+            try SyncOutboxWriter.recordUpsert(db, domain: "music_collection", entityKey: collection.id)
+        }
     }
 
     static func networkID(_ reference: MusicNetworkPlaylistReference) -> String {

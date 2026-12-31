@@ -37,11 +37,18 @@ public sealed class MusicPreferencesService(IStorageDatabase database)
     private Task<T> ReadAsync<T>(Func<DatabaseSession, T> read, CancellationToken token) => database.ReadSnapshotAsync(read, token);
     private async Task<T> WriteAsync<T>(Func<DatabaseSession, (T Result, bool Mutate)> write, CancellationToken token, Action? onCommitted = null)
     {
-        var saved = await database.WriteAsync(write, token).ConfigureAwait(false);
+        var saved = await database.WriteAsync(db =>
+        {
+            var res = write(db);
+            if (res.Mutate && res.Result is not MusicDeviceSettingsRecord)
+                SyncOutboxHelper.EnqueueInTransaction(db, "music_settings", "singleton", "upsert");
+            return res;
+        }, token).ConfigureAwait(false);
         if (saved.Mutate)
         {
             onCommitted?.Invoke();
             if (saved.Result is MusicDeviceSettingsRecord device) DeviceSettingsChanged?.Invoke(device);
+            else SyncOutboxHelper.NotifyCommitted("music_settings", "singleton");
         }
         return saved.Result;
     }

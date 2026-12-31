@@ -50,6 +50,7 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
         var result = await WriteTransactionAsync(write, token).ConfigureAwait(false);
         if (result.Mutate)
         {
+            SyncOutboxHelper.NotifyCommitted("music_collection", "");
             LocalCollectionsChanged?.Invoke();
             if (trigger is not MusicSyncTriggerScope.SubscriptionsOnly { Platforms.Length: 0 })
                 LocalEditRecorded?.Invoke(trigger ?? new MusicSyncTriggerScope.Full());
@@ -106,7 +107,11 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
             SaveLibrary(db, expected.Library, next);
             return expected with { Library = next };
         }, token).ConfigureAwait(false);
-        if (result != expected) LocalCollectionsChanged?.Invoke();
+        if (result != expected)
+        {
+            SyncOutboxHelper.NotifyCommitted("music_collection", "");
+            LocalCollectionsChanged?.Invoke();
+        }
         return result;
     }
 
@@ -142,7 +147,11 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
                 MusicSettingsStore.WriteLibrarySync(db, scope, previous, next.State with { Revision = checked(state.Revision + 1) });
             return mutate;
         }, CancellationToken.None).ConfigureAwait(false);
-        if (changed) LocalCollectionsChanged?.Invoke();
+        if (changed)
+        {
+            SyncOutboxHelper.NotifyCommitted("music_collection", "");
+            LocalCollectionsChanged?.Invoke();
+        }
     }
 
     public async Task<MusicCollectionSyncSnapshot> CommitLibrarySyncAsync(MusicCollectionSyncSnapshot expected,
@@ -161,7 +170,11 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
             MusicSettingsStore.WriteLibrarySync(db, scope, MusicSettingsStore.ReadLibrarySync(db, scope), state);
             return (Snapshot: new MusicCollectionSyncSnapshot(library, state), Changed: changed);
         }, token).ConfigureAwait(false);
-        if (result.Changed) LocalCollectionsChanged?.Invoke();
+        if (result.Changed)
+        {
+            SyncOutboxHelper.NotifyCommitted("music_collection", "");
+            LocalCollectionsChanged?.Invoke();
+        }
         return result.Snapshot;
     }
 }

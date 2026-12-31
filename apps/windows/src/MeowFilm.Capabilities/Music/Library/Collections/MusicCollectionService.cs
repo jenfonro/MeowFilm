@@ -116,7 +116,7 @@ public sealed partial class MusicCollectionService
             var collections = library.Collections.ToList();
             long nextId = library.NextId;
             MusicRules.Require(nextId < MusicRules.MaxInteger, "LIMIT");
-            string newId = "playlist:" + nextId;
+            string newId = "playlist:" + Guid.NewGuid().ToString("D");
             nextId++;
             var order = songs is { Count: > 0 }
                 ? AdoptSongs(doc, songs).Select(s => s.SongId).Distinct(StringComparer.Ordinal).ToArray()
@@ -280,4 +280,179 @@ public sealed partial class MusicCollectionService
             });
             return (MusicCollectionSummaryRecord.FromCollection(updated), true);
         }, cancellationToken, trigger);
+
+    /// <summary>Projects a single collection with inline song metadata inside an active SQLite session (for G6-fix2 outbox claim).</summary>
+    public static System.Text.Json.JsonElement? ProjectCollectionInSession(DatabaseSession db, string collectionId)
+    {
+        var library = MusicCollectionsStore.ReadRecord(db, scope);
+        if (library is null) return null;
+        var col = library.Collections.FirstOrDefault(c => c.CollectionId == collectionId);
+        if (col is null || col.Deleted) return null;
+        var songs = MusicSongStore.LoadSongsBatch(db, col.Order);
+        var encoded = MusicSyncCodec.EncodeCollection(col, songs);
+        return System.Text.Json.JsonSerializer.SerializeToElement(encoded);
+    }
+
+    /// <summary>Exports all active collections with inline song metadata for initial use_local upload.</summary>
+    public Task<IReadOnlyList<(string CollectionId, System.Text.Json.JsonElement Payload)>> ExportAllForSyncAsync(CancellationToken token = default) =>
+        ReadAsync<IReadOnlyList<(string CollectionId, System.Text.Json.JsonElement Payload)>>(db =>
+        {
+            var library = LibraryState(db);
+            var result = new List<(string, System.Text.Json.JsonElement)>();
+            foreach (var col in library.Collections)
+            {
+                if (col.Deleted) continue;
+                var songs = MusicSongStore.LoadSongsBatch(db, col.Order);
+                var encoded = MusicSyncCodec.EncodeCollection(col, songs);
+                result.Add((col.CollectionId, System.Text.Json.JsonSerializer.SerializeToElement(encoded)));
+            }
+            return result;
+        }, token);
+
+    /// <summary>Applies a remote collection payload under isApplyingRemote guard: adopts inline songs first via MusicSongService and rebinds matching source exclusions.</summary>
+    public Task ApplyRemoteCollectionAsync(string collectionId, System.Text.Json.JsonElement? payload, bool deleted, long afterSeq = 0, bool forceOverwrite = false, CancellationToken token = default) =>
+        WriteAsync<bool>(db =>
+        {
+            if (!forceOverwrite && SyncOutboxHelper.HasNewerOutboxInTransaction(db, "music_collection", collectionId, afterSeq))
+                return (false, false);
+
+            var library = LibraryState(db);
+            var collections = library.Collections.ToList();
+            int existingIdx = collections.FindIndex(c => c.CollectionId == collectionId);
+
+            if (deleted || payload is not { ValueKind: System.Text.Json.JsonValueKind.Object } obj)
+            {
+                if (collectionId == "favorites")
+                {
+                    if (existingIdx < 0) return (false, false);
+                    var fav = collections[existingIdx];
+                    if (fav.Order.Length == 0) return (false, false);
+                    collections[existingIdx] = fav with { Order = [], Revision = checked(fav.Revision + 1) };
+                }
+                else
+                {
+                    if (existingIdx < 0 || collections[existingIdx].Deleted) return (false, false);
+                    collections[existingIdx] = collections[existingIdx] with { Deleted = true, Revision = checked(collections[existingIdx].Revision + 1) };
+                }
+                long nextRev = checked(library.LibraryRevision + 1);
+                SaveLibrary(db, library, library with { StateRevision = nextRev, LibraryRevision = nextRev, Collections = collections.ToArray() });
+                return (true, true);
+            }
+
+            // Section 3 #1: strictly validate tracks array before replacing music_collection_songs.
+            if (!obj.TryGetProperty("tracks", out var tracksArr) || tracksArr.ValueKind != System.Text.Json.JsonValueKind.Array)
+                return (false, false);
+
+            string kind = collectionId == "favorites"
+                ? "favorites"
+                : (obj.TryGetProperty("kind", out var kp) && kp.ValueKind == System.Text.Json.JsonValueKind.String ? kp.GetString()! : "playlist");
+            string name = obj.TryGetProperty("name", out var np) && np.ValueKind == System.Text.Json.JsonValueKind.String
+                ? np.GetString()! : (kind == "favorites" ? "我的收藏" : "歌单");
+            bool manualOrder = obj.TryGetProperty("manualOrder", out var mo) && mo.ValueKind == System.Text.Json.JsonValueKind.True;
+            bool locallyCreated = obj.TryGetProperty("locallyCreated", out var lc) && lc.ValueKind == System.Text.Json.JsonValueKind.True;
+            bool renameConflict = obj.TryGetProperty("renameConflict", out var rc) && rc.ValueKind == System.Text.Json.JsonValueKind.True;
+
+            // G7 + #20: adopt inline songs into local durable song_ids before writing music_collection_songs,
+            // and rebind any music_source_exclusions whose source_key matches the newly adopted songs!
+            var incomingSongs = new List<MusicSongRecord>();
+            foreach (var item in tracksArr.EnumerateArray())
+                if (MusicSyncCodec.TryDecodeSong(item) is { } decoded)
+                    incomingSongs.Add(decoded);
+            MusicSongRecord[] adopted = incomingSongs.Count > 0
+                ? AdoptSongs(db, incomingSongs, authoritative: false)
+                : [];
+            string[] order = adopted.Select(s => s.SongId).Distinct(StringComparer.Ordinal).ToArray();
+            if (adopted.Length > 0)
+            {
+                db.Execute("""
+                    UPDATE music_source_exclusions
+                    SET song_id = (
+                        SELECT s.song_id FROM music_song_sources s
+                        WHERE s.source_key = music_source_exclusions.source_key
+                        LIMIT 1
+                    )
+                    WHERE scope = $scope
+                      AND source_key IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM music_song_sources s WHERE s.source_key = music_source_exclusions.source_key)
+                      AND song_id <> (SELECT s.song_id FROM music_song_sources s WHERE s.source_key = music_source_exclusions.source_key LIMIT 1)
+                    """, ("$scope", scope));
+            }
+
+            var bindings = new List<MusicCollectionBindingRecord>();
+            bool hasBindingsProp = obj.TryGetProperty("bindings", out var bindArr) && bindArr.ValueKind == System.Text.Json.JsonValueKind.Array;
+            if (hasBindingsProp)
+            {
+                foreach (var b in bindArr.EnumerateArray())
+                {
+                    if (b.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                    string bPlat = b.TryGetProperty("platform", out var bp) && bp.ValueKind == System.Text.Json.JsonValueKind.String ? bp.GetString()! : "";
+                    string bAcc = b.TryGetProperty("accountId", out var ba) && ba.ValueKind == System.Text.Json.JsonValueKind.String ? ba.GetString()! : "";
+                    string bRid = b.TryGetProperty("remoteId", out var br) && br.ValueKind == System.Text.Json.JsonValueKind.String ? br.GetString()! : "";
+                    if (bPlat.Length == 0 || bRid.Length == 0) continue;
+                    bool bWritable = b.TryGetProperty("writable", out var bw) && bw.ValueKind == System.Text.Json.JsonValueKind.True;
+                    string bName = b.TryGetProperty("name", out var bn) && bn.ValueKind == System.Text.Json.JsonValueKind.String ? bn.GetString()! : name;
+                    bool bSys = b.TryGetProperty("systemDefault", out var bs) && bs.ValueKind == System.Text.Json.JsonValueKind.True;
+                    bindings.Add(new MusicCollectionBindingRecord(bPlat, bAcc, bRid, bWritable, bName, [], new Dictionary<string, string>(StringComparer.Ordinal), bSys));
+                }
+            }
+
+            if (existingIdx >= 0)
+            {
+                var cur = collections[existingIdx];
+                collections[existingIdx] = cur with
+                {
+                    Name = kind == "favorites" ? cur.Name : name,
+                    ManualOrder = manualOrder,
+                    Deleted = false,
+                    RenameConflict = renameConflict,
+                    Order = order,
+                    Bindings = hasBindingsProp ? bindings.ToArray() : cur.Bindings,
+                    Revision = checked(cur.Revision + 1)
+                };
+            }
+            else
+            {
+                collections.Add(new MusicCollectionRecord(
+                    collectionId, name, kind, 1, manualOrder, false, locallyCreated, order, bindings.ToArray(),
+                    new Dictionary<string, MusicCollectionIntentRecord>(StringComparer.Ordinal), renameConflict));
+            }
+
+            long nextLibRev = checked(library.LibraryRevision + 1);
+            SaveLibrary(db, library, library with { StateRevision = nextLibRev, LibraryRevision = nextLibRev, Collections = collections.ToArray() });
+            return (true, true);
+        }, token);
+
+    /// <summary>Prunes non-dirty playlists (and empties favorites tracks if absent) missing from a fullReplace remote snapshot.</summary>
+    public Task PruneMissingRemoteCollectionsAsync(IReadOnlySet<string> keepIds, bool respectDirty = true, CancellationToken token = default) =>
+        WriteAsync<bool>(db =>
+        {
+            var library = LibraryState(db);
+            var dirty = respectDirty
+                ? db.Query("SELECT DISTINCT entity_key FROM sync_outbox_events WHERE domain='music_collection'", r => r.GetString(0)).ToHashSet(StringComparer.Ordinal)
+                : new HashSet<string>(StringComparer.Ordinal);
+            var collections = library.Collections.ToList();
+            bool mutated = false;
+            for (int i = 0; i < collections.Count; i++)
+            {
+                var c = collections[i];
+                if (keepIds.Contains(c.CollectionId) || dirty.Contains(c.CollectionId))
+                    continue;
+                if (c.Kind == "favorites")
+                {
+                    if (c.Order.Length > 0 || c.Bindings.Length > 0)
+                    {
+                        collections[i] = c with { Order = [], Bindings = [], Revision = checked(c.Revision + 1) };
+                        mutated = true;
+                    }
+                    continue;
+                }
+                if (c.Deleted) continue;
+                collections[i] = c with { Deleted = true, Revision = checked(c.Revision + 1) };
+                mutated = true;
+            }
+            if (!mutated) return (false, false);
+            long nextRev = checked(library.LibraryRevision + 1);
+            SaveLibrary(db, library, library with { StateRevision = nextRev, LibraryRevision = nextRev, Collections = collections.ToArray() });
+            return (true, true);
+        }, token);
 }

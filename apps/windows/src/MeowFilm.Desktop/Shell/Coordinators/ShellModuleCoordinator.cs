@@ -631,7 +631,8 @@ internal sealed partial class ShellModuleCoordinator
     private bool updatingSettingsTabs;
 
     internal void InitializeGeneralSettings(IDesktopAppearance? appearance, IDesktopClosePreferences? closePreferences,
-        IDesktopDataManagement? dataManagement = null, IDesktopCachePreferences? cachePreferences = null)
+        IDesktopDataManagement? dataManagement = null, IDesktopCachePreferences? cachePreferences = null,
+        IDesktopSyncService? syncService = null)
     {
         if (appearance is null) return;
         GeneralSettingsHost.Content = new GeneralSettingsView(appearance,
@@ -639,7 +640,8 @@ internal sealed partial class ShellModuleCoordinator
             closePreferences, mediaControls: _shell.MediaControls,
             resetUserData: !_shell.CanResetUserData ? null : _shell.ConfirmUserDataReset,
             dataManagement: dataManagement,
-            cachePreferences: cachePreferences);
+            cachePreferences: cachePreferences,
+            syncService: syncService);
         _shell.ContentDeck.Children.Add(GeneralSettingsHost);
         string? appliedColor = null;
         void Apply(bool refreshAccessibility)

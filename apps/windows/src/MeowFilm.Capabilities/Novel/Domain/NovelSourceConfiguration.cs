@@ -254,6 +254,13 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
                 bool changed = updated.Length + changes.Removed.Count > 0;
                 if (changed && expected.Revision >= MaximumRevision - 1) throw new BridgeException("LIMIT");
                 var revision = changed ? db.CommitRevision(StorageOwner, expected) : expected;
+                if (changed)
+                {
+                    foreach (var item in updated)
+                        SyncOutboxHelper.EnqueueInTransaction(db, "novel_sources", item.InstallationId, "upsert");
+                    foreach (string removedId in changes.Removed)
+                        SyncOutboxHelper.EnqueueInTransaction(db, "novel_sources", removedId, "delete");
+                }
                 return (Updated: updated, changes.Removed, Revision: revision);
             }, token);
             storageRevision = result.Revision;
@@ -262,6 +269,8 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
                 .Distinct(StringComparer.Ordinal).ToArray();
             foreach (string id in result.Removed) saved!.Remove(id);
             foreach (var item in result.Updated) saved![item.InstallationId] = item with { Definition = null };
+            if (result.Updated.Length > 0 || result.Removed.Count > 0)
+                SyncOutboxHelper.NotifyCommitted("novel_sources", "");
         }
         finally { serial.Release(); }
     }
@@ -536,4 +545,175 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
     private static bool Bool(JsonElement item, string key, bool omitted) =>
         !item.TryGetProperty(key, out _) ? omitted :
         TryGetBool(item, key, out var value) ? value : throw new InvalidDataException();
+
+    private NovelSourceDefinition ParseSyncItem(JsonElement item, NovelSourceDefinition? prior, int fallbackOrder)
+    {
+        if (item.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+        if (!TryGetString(item, "definition", out var defJson) || string.IsNullOrWhiteSpace(defJson))
+            throw new InvalidDataException();
+        var parsed = Parse(defJson, null, fallbackOrder);
+        string url = Text(item, "sourceUrl", parsed.SourceUrl).Trim();
+        string id = Text(item, "installationId", prior?.InstallationId ?? parsed.InstallationId).Trim();
+        string protocol = Text(item, "protocolName", parsed.Protocol);
+        if (url.Length == 0 || id.Length == 0 || protocol != parsed.Protocol)
+            throw new InvalidDataException();
+        double order = item.TryGetProperty("order", out var orderValue)
+            ? ParseCustomOrder(orderValue) : prior?.Order ?? parsed.Order;
+        return parsed with
+        {
+            InstallationId = id,
+            SourceUrl = url,
+            Name = Text(item, "name", prior?.Name ?? parsed.Name),
+            Group = Text(item, "group", prior?.Group ?? parsed.Group),
+            Order = order,
+            Enabled = Bool(item, "enabled", prior?.Enabled ?? parsed.Enabled),
+            EnabledExplore = Bool(item, "enabledExplore", prior?.EnabledExplore ?? parsed.EnabledExplore)
+        };
+    }
+
+    /// <summary>Incrementally upserts or deletes a single novel source by installationId without touching siblings (R3-05).</summary>
+    internal async Task<bool> ApplyRemoteSingleAsync(string installationId, JsonElement? payload, bool deleted, long afterSeq, bool forceOverwrite, CancellationToken token)
+    {
+        bool mutated = false;
+        await CommitAsync(db =>
+        {
+            if (!forceOverwrite && SyncOutboxHelper.HasNewerOutboxInTransaction(db, "novel_sources", installationId, afterSeq))
+                return ([], []);
+
+            var existing = Sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
+            existing.TryGetValue(installationId, out var current);
+
+            if (deleted || payload is not { ValueKind: JsonValueKind.Object } obj)
+            {
+                if (current is null) return ([], []);
+                db.Execute("DELETE FROM novel_sources WHERE installation_id=$id", ("$id", installationId));
+                mutated = true;
+                return ([], [installationId]);
+            }
+
+            NovelSourceDefinition candidate;
+            try { candidate = ParseSyncItem(obj, current, existing.Count); }
+            catch (Exception error) when (error is JsonException or InvalidDataException or BridgeException)
+            { return ([], []); }
+
+            candidate = candidate with { InstallationId = installationId };
+            if (current is not null)
+            {
+                var def = NovelSourceStore.LoadDefinition(db, current.InstallationId);
+                var prevWithDef = current with { Definition = StorageValueJson.ToJsonString(def) };
+                if (prevWithDef.Order == candidate.Order && SameSourceContent(prevWithDef, candidate))
+                    return ([], []);
+                if (SameSourceContent(prevWithDef, candidate))
+                {
+                    var reordered = current with { Order = candidate.Order };
+                    SaveOrder(db, reordered);
+                    mutated = true;
+                    return ([reordered], []);
+                }
+                if (current.Revision == MaximumRevision) throw new BridgeException("LIMIT");
+                candidate = candidate with { Revision = current.Revision + 1 };
+            }
+
+            // Ensure URL uniqueness if another source previously held this URL.
+            var urlConflict = existing.Values.FirstOrDefault(s => s.SourceUrl == candidate.SourceUrl && s.InstallationId != installationId);
+            if (urlConflict is not null) return ([], []);
+
+            NovelSourceStore.Save(db, ToRow(candidate), validateUrlUniqueness: true);
+            mutated = true;
+            return ([candidate], []);
+        }, token);
+        return mutated;
+    }
+
+    /// <summary>Replaces all novel sources from a frozen sync items[] array (protocolName + JSON string definition).</summary>
+    internal async Task<bool> ReplaceAllFromSyncAsync(JsonElement items, bool respectDirty, CancellationToken token)
+    {
+        if (items.ValueKind != JsonValueKind.Array) return false;
+        bool mutated = false;
+        await CommitAsync(db =>
+        {
+            var dirty = respectDirty
+                ? db.Query("SELECT DISTINCT entity_key FROM sync_outbox_events WHERE domain='novel_sources'", r => r.GetString(0)).ToHashSet(StringComparer.Ordinal)
+                : new HashSet<string>(StringComparer.Ordinal);
+            var existing = Sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
+            var candidates = new Dictionary<string, NovelSourceDefinition>(StringComparer.Ordinal);
+            var urls = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var item in items.EnumerateArray())
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    string rawId = Text(item, "installationId", "").Trim();
+                    existing.TryGetValue(rawId, out var prior);
+                    var candidate = ParseSyncItem(item, prior, existing.Count + candidates.Count);
+                    if (dirty.Contains(candidate.InstallationId)) continue;
+                    if (candidates.ContainsKey(candidate.InstallationId) || !urls.Add(candidate.SourceUrl)) continue;
+                    candidates.Add(candidate.InstallationId, candidate);
+                }
+                catch (Exception error) when (error is JsonException or InvalidDataException or BridgeException) { }
+            }
+
+            var removed = new List<string>();
+            foreach (var old in existing.Values)
+            {
+                if (candidates.ContainsKey(old.InstallationId) || dirty.Contains(old.InstallationId)) continue;
+                db.Execute("DELETE FROM novel_sources WHERE installation_id=$id", ("$id", old.InstallationId));
+                removed.Add(old.InstallationId);
+            }
+
+            var changed = new List<NovelSourceDefinition>();
+            foreach (var item in candidates.Values)
+            {
+                var value = item;
+                if (existing.TryGetValue(item.InstallationId, out var previous))
+                {
+                    var def = NovelSourceStore.LoadDefinition(db, previous.InstallationId);
+                    var prevWithDef = previous with { Definition = StorageValueJson.ToJsonString(def) };
+                    if (prevWithDef.Order == item.Order && SameSourceContent(prevWithDef, item)) continue;
+                    if (SameSourceContent(prevWithDef, item))
+                    {
+                        var reordered = previous with { Order = item.Order };
+                        SaveOrder(db, reordered);
+                        changed.Add(reordered);
+                        continue;
+                    }
+                    if (previous.Revision == MaximumRevision) throw new BridgeException("LIMIT");
+                    value = item with { Revision = previous.Revision + 1 };
+                }
+                NovelSourceStore.Save(db, ToRow(value), validateUrlUniqueness: false);
+                changed.Add(value);
+            }
+
+            if (changed.Count > 0 || removed.Count > 0)
+            {
+                NovelSourceStore.ValidateUniqueSourceUrls(db);
+                mutated = true;
+            }
+            return (changed, removed);
+        }, token);
+        return mutated;
+    }
+
+    /// <summary>Prunes non-dirty novel sources missing from a fullReplace remote snapshot.</summary>
+    internal async Task<bool> PruneMissingRemoteAsync(IReadOnlySet<string> keepIds, bool respectDirty, CancellationToken token)
+    {
+        bool mutated = false;
+        await CommitAsync(db =>
+        {
+            var dirty = respectDirty
+                ? db.Query("SELECT DISTINCT entity_key FROM sync_outbox_events WHERE domain='novel_sources'", r => r.GetString(0)).ToHashSet(StringComparer.Ordinal)
+                : new HashSet<string>(StringComparer.Ordinal);
+            var removed = new List<string>();
+            foreach (var s in Sources)
+            {
+                if (keepIds.Contains(s.InstallationId) || dirty.Contains(s.InstallationId)) continue;
+                db.Execute("DELETE FROM novel_sources WHERE installation_id=$id", ("$id", s.InstallationId));
+                removed.Add(s.InstallationId);
+            }
+            mutated = removed.Count > 0;
+            return ([], removed);
+        }, token);
+        return mutated;
+    }
 }

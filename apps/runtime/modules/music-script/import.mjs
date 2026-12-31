@@ -81,6 +81,8 @@ export function createMusicImporter({
 
   async function downloadSource(params, signal) {
     requireValue(params.enabled === undefined || typeof params.enabled === 'boolean', 'INVALID_REQUEST');
+    requireValue(params.suppressOutbox === undefined || typeof params.suppressOutbox === 'boolean', 'INVALID_REQUEST');
+    const suppressOutbox = params.suppressOutbox === true;
     const url = sourceURL(params.url);
     if (params.installationId === undefined || params.installationId === null) {
       const id = randomUUID();
@@ -89,7 +91,7 @@ export function createMusicImporter({
       try {
         guard(signal);
         prepared = catalogApi.prepare(bytes, sourceBasename(url));
-        return await catalogApi.add(id, prepared, { kind: 'network', url });
+        return await catalogApi.add(id, prepared, { kind: 'network', url }, { suppressOutbox });
       } finally { if (prepared) catalogApi.releaseSource(prepared.version); }
     }
     installation(params.installationId);
@@ -106,7 +108,11 @@ export function createMusicImporter({
         try {
           guard(scoped);
           prepared = catalogApi.prepare(bytes, sourceBasename(url));
-          return await invoker.replace(id, prepared.version, currentItem.current, scoped, { origin: { kind: 'network', url }, enabled: params.enabled });
+          return await invoker.replace(id, prepared.version, currentItem.current, scoped, {
+            origin: { kind: 'network', url },
+            enabled: params.enabled,
+            suppressOutbox,
+          });
         } finally { if (prepared) catalogApi.releaseSource(prepared.version); }
       });
     }
@@ -117,13 +123,15 @@ export function createMusicImporter({
       try {
         guard(scoped);
         prepared = catalogApi.prepare(bytes, sourceBasename(url));
-        return await catalogApi.add(id, prepared, { kind: 'network', url });
+        return await catalogApi.add(id, prepared, { kind: 'network', url }, { suppressOutbox });
       } finally { if (prepared) catalogApi.releaseSource(prepared.version); }
     });
   }
 
   function updateSource(params, signal) {
     installation(params.installationId);
+    requireValue(params.suppressOutbox === undefined || typeof params.suppressOutbox === 'boolean', 'INVALID_REQUEST');
+    const suppressOutbox = params.suppressOutbox === true;
     const admitted = catalogApi.find(params.installationId);
     if (admitted.origin.kind === 'file') {
       integer(params.sourceRevision, 1);
@@ -142,7 +150,7 @@ export function createMusicImporter({
         }
         guard(scoped);
         prepared = catalogApi.prepare(bytes, input?.basename ?? sourceBasename(item.origin.url), input?.contentHash);
-        const result = await invoker.replace(item.id, prepared.version, item.current, scoped);
+        const result = await invoker.replace(item.id, prepared.version, item.current, scoped, { suppressOutbox });
         published = true;
         return result;
       } finally {

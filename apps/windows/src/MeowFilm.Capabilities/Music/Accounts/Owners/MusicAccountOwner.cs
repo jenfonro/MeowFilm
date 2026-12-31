@@ -33,6 +33,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
 
     /// <summary>Synchronous invalidation only; subscriber errors cannot change a committed result.</summary>
     public event Action<string>? SessionChanged;
+    public event Action<string>? ShareChanged;
     internal event Action<MusicAccountSessionTransition>? SessionTransitioned;
 
     private void Transition(string platform, StoredAccount before, StoredAccount committed)
@@ -246,7 +247,8 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
                 revoked ? "revoked" : value.Cookie is null ? "none" :
                     value.ValidatedAt is not null ? "verified" : "saved",
                 revoked ? null : value.Profile,
-                revoked ? null : value.ValidatedAt);
+                revoked ? null : value.ValidatedAt,
+                revoked || value.Cookie is null ? false : value.ShareEnabled);
         }
     }
 
@@ -305,7 +307,8 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         {
             Generation = before.Generation + 1, Cookie = cookie, Profile = observation?.Profile,
             Scope = cookie is null ? null : (before.Scope is not null && before.Profile?.UserId == observation?.Profile.UserId ? before.Scope : Guid.NewGuid().ToString("D")),
-            ValidatedAt = cookie is null ? null : clock.GetUtcNow().ToUnixTimeMilliseconds()
+            ValidatedAt = cookie is null ? null : clock.GetUtcNow().ToUnixTimeMilliseconds(),
+            ShareEnabled = cookie is not null && before.Profile?.UserId == observation?.Profile.UserId && before.ShareEnabled
         };
         var task = DiskAsync(async () =>
         {
@@ -337,7 +340,150 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         else
             await DeleteDetailsCacheAsync(op.Platform).ConfigureAwait(false);
         CheckCommittedIdentity(op.Platform, committedIdentity);
+        SyncOutboxHelper.NotifyCommitted("music_accounts", op.Platform);
+        ShareChanged?.Invoke(op.Platform);
         return committed;
+    }
+
+    public Task<bool> SetShareEnabledAsync(string platform, bool enabled, CancellationToken cancellationToken = default) =>
+        RunAccountOperationAsync(async token =>
+        {
+            string p = AccountRules.Platform(platform);
+            var committed = await DiskAsync(async () =>
+            {
+                var (saved, _) = await store.SetShareEnabledAsync(p, enabled, token).ConfigureAwait(false);
+                return saved;
+            }, token).ConfigureAwait(false);
+            lock (gate)
+            {
+                var state = states[p];
+                if (state.Current is not null && state.Current.Generation == committed.Generation)
+                    state.Current = committed;
+                if (state.Verified is not null && state.Verified.Generation == committed.Generation)
+                    state.Verified = committed;
+            }
+            SyncOutboxHelper.NotifyCommitted("music_accounts", p);
+            ShareChanged?.Invoke(p);
+            return committed.ShareEnabled;
+        }, cancellationToken);
+
+    /// <summary>
+    /// Reads all local accounts with share_enabled = 1 whose cached entitlements match (platform, account_scope, user_id)
+    /// and have rights_vip == 1 &amp;&amp; rights_expires_at_ms &gt; nowMs.
+    /// </summary>
+    public Task<IReadOnlyList<MeowFilm.Core.Runtime.SyncSharedMusicCookiePublishEntry>> ReadValidShareableVipAccountsAsync(CancellationToken cancellationToken = default) =>
+        RunAccountOperationAsync(async token =>
+        {
+            var snapshot = await DiskAsync(() => ReadSnapshot(token), token).ConfigureAwait(false);
+            long nowMs = clock.GetUtcNow().ToUnixTimeMilliseconds();
+            var list = new List<MeowFilm.Core.Runtime.SyncSharedMusicCookiePublishEntry>();
+            foreach (string platform in AccountRules.Platforms)
+            {
+                var account = snapshot.Get(platform);
+                if (account.Cookie is null || !account.ShareEnabled || account.Scope is null || account.Profile is null)
+                    continue;
+                var details = await ReadDetailsCache(platform, token).ConfigureAwait(false);
+                if (details is null || !details.BelongsTo(account))
+                    continue;
+                if (details.Rights.Membership.Vip != true || details.Rights.Membership.ExpiresAt is not { } exp || exp <= nowMs)
+                    continue;
+                string label = string.IsNullOrWhiteSpace(details.Profile.DisplayName)
+                    ? account.Profile.DisplayName
+                    : details.Profile.DisplayName;
+                list.Add(new MeowFilm.Core.Runtime.SyncSharedMusicCookiePublishEntry(
+                    platform,
+                    account.Profile.UserId,
+                    label ?? "",
+                    account.Cookie,
+                    exp,
+                    nowMs));
+            }
+            return (IReadOnlyList<MeowFilm.Core.Runtime.SyncSharedMusicCookiePublishEntry>)list;
+        }, cancellationToken);
+
+    /// <summary>Applies a remote synced music account under isApplyingRemote guard (preserves share_enabled on same user_id, resets on user change/logout).</summary>
+    public Task ApplyRemoteAccountAsync(string platform, string? cookie, string? userId, string? displayName, string? avatar, bool shareEnabled, long afterSeq = 0, bool forceOverwrite = false, CancellationToken cancellationToken = default) =>
+        RunAccountOperationAsync(async token =>
+        {
+            string p = AccountRules.Platform(platform);
+            using var op = StartMutation(p, token, logout: cookie is null);
+            bool committedChange = false;
+            try
+            {
+                var before = await Load(p, op.Token).WaitAsync(op.Token).ConfigureAwait(false);
+                Guard(op);
+                bool sameUser = cookie is not null && !string.IsNullOrEmpty(userId) && before.Profile?.UserId == userId;
+                if (before.Cookie == cookie && before.Profile?.UserId == userId &&
+                    (cookie is null || (before.Profile?.DisplayName == (displayName ?? "") && before.ShareEnabled == (sameUser && shareEnabled))))
+                {
+                    return true;
+                }
+                AccountRules.Require(before.Generation < AccountRules.MaxInteger, "LIMIT");
+                var profile = cookie is not null && !string.IsNullOrEmpty(userId)
+                    ? new MusicAccountProfile(p, userId, displayName ?? "", avatar)
+                    : null;
+                var next = new StoredAccount
+                {
+                    Generation = before.Generation + 1,
+                    Cookie = cookie,
+                    Profile = profile,
+                    Scope = cookie is null ? null : (sameUser && before.Scope is not null ? before.Scope : Guid.NewGuid().ToString("D")),
+                    ValidatedAt = cookie is null ? null : (sameUser ? before.ValidatedAt : null),
+                    ShareEnabled = sameUser && shareEnabled
+                };
+                bool skippedBecauseDirty = false;
+                await DiskAsync(async () =>
+                {
+                    Guard(op);
+                    var snapshot = await ReadSnapshot(op.Token, p).ConfigureAwait(false);
+                    var current = snapshot.Get(p);
+                    AccountRules.Require(current.Generation == before.Generation && current.Scope == before.Scope, "STORAGE_CONFLICT");
+                    var (committed, rev) = await store.ReplaceAsync(p, before, next, snapshot.Revision, CancellationToken.None, skipIfDirtyAfterSeq: forceOverwrite ? null : afterSeq).ConfigureAwait(false);
+                    if (rev == snapshot.Revision && committed.Generation == before.Generation)
+                    {
+                        skippedBecauseDirty = true;
+                        return committed;
+                    }
+                    Transition(p, before, committed);
+                    return committed;
+                }, op.Token).WaitAsync(op.Token).ConfigureAwait(false);
+                if (skippedBecauseDirty) return true;
+                committedChange = true;
+                lock (gate)
+                {
+                    var state = states[p];
+                    state.Identity = new();
+                    state.Revoked = false;
+                    state.Current = null;
+                    state.Verified = null;
+                    FenceDetailsLocked(p);
+                }
+                if (!sameUser || cookie is null)
+                {
+                    await DeleteDetailsCacheAsync(p).ConfigureAwait(false);
+                    try { await revokePlatform(p, CancellationToken.None).ConfigureAwait(false); } catch { }
+                }
+                return true;
+            }
+            finally
+            {
+                Finish(op);
+                if (committedChange)
+                {
+                    Notify(p);
+                    ShareChanged?.Invoke(p);
+                }
+            }
+        }, cancellationToken);
+
+    /// <summary>Prunes music accounts missing from a fullReplace remote snapshot (respecting dirty keys unless forceOverwrite).</summary>
+    public async Task PruneMissingRemoteAccountsAsync(IReadOnlySet<string> keepPlatforms, bool respectDirty = true, CancellationToken cancellationToken = default)
+    {
+        foreach (string platform in AccountRules.Platforms)
+        {
+            if (keepPlatforms.Contains(platform)) continue;
+            await ApplyRemoteAccountAsync(platform, null, null, null, null, false, afterSeq: 0, forceOverwrite: !respectDirty, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task DeleteDetailsCacheAsync(string platform)

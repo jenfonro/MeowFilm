@@ -484,7 +484,10 @@ internal sealed partial class ShellDebugAdapter
                              string.Equals(resolved.SettingsSection, "cache", StringComparison.OrdinalIgnoreCase)) ||
                             (string.Equals(wantedTarget, "settings.media-controls", StringComparison.OrdinalIgnoreCase) &&
                              string.Equals(resolved.SettingsDomain, "general", StringComparison.OrdinalIgnoreCase) &&
-                             string.Equals(resolved.SettingsSection, "shortcuts", StringComparison.OrdinalIgnoreCase)));
+                             string.Equals(resolved.SettingsSection, "shortcuts", StringComparison.OrdinalIgnoreCase)) ||
+                            (string.Equals(wantedTarget, "settings.general.sync", StringComparison.OrdinalIgnoreCase) &&
+                             string.Equals(resolved.SettingsDomain, "general", StringComparison.OrdinalIgnoreCase) &&
+                             string.Equals(resolved.SettingsSection, "sync", StringComparison.OrdinalIgnoreCase)));
                         if (targetMatches ||
                             (wantedRoute is not null && string.Equals(resolved.Route, wantedRoute, StringComparison.OrdinalIgnoreCase)))
                         {

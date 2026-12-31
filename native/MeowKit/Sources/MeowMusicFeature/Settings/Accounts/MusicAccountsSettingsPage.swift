@@ -64,7 +64,7 @@ struct MusicAccountSettingsMembership: Equatable {
 
 enum MusicAccountSettingsAction {
     case validate, refreshSession, refreshProfile, logout
-    case favorites(Bool), playlists(Bool), synchronize, downloadPlaylists
+    case favorites(Bool), playlists(Bool), shareEnabled(Bool), synchronize, downloadPlaylists
 }
 
 @MainActor
@@ -357,6 +357,7 @@ final class MusicAccountsViewController: SettingsListViewController {
         case .logout: accounts.logout(platform)
         case .favorites(let enabled): requestSyncSelection(platform, kind: .favorites, enabled: enabled)
         case .playlists(let enabled): requestSyncSelection(platform, kind: .playlist, enabled: enabled)
+        case .shareEnabled(let enabled): accounts.setShareEnabled(platform, enabled: enabled)
         case .downloadPlaylists:
             detail?.beginSyncAction(.downloadPlaylists)
             runPageTask { [weak self] in

@@ -112,6 +112,7 @@ extension MusicAccountsViewController: DebugSettingsListConfigurable {
                 "statusText": .string(row.phase.title), "canLogin": .bool(row.canLogin),
                 "favorites": .bool(sync.selection(row.platform).favorites),
                 "playlists": .bool(sync.selection(row.platform).playlists),
+                "shareEnabled": .bool(row.shareEnabled),
                 "pending": .bool(accounts.refreshingPlatform == row.platform)
             ])
         }

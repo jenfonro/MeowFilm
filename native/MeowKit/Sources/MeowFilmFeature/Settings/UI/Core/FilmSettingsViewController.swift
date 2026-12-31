@@ -6,11 +6,13 @@ import Combine
 @MainActor
 public final class FilmSettingsViewController: SettingsListViewController {
     let model: FilmSettingsModel
+    public let isServerStandardUser: Bool
 
     public override var avoidsKeyboard: Bool { false }
 
-    public init(model: FilmSettingsModel, themeProvider: any PageThemeProviding) {
+    public init(model: FilmSettingsModel, themeProvider: any PageThemeProviding, isServerStandardUser: Bool = false) {
         self.model = model
+        self.isServerStandardUser = isServerStandardUser
         super.init(themeProvider: themeProvider)
         pageTitle = "影视设置"
     }
@@ -28,7 +30,10 @@ public final class FilmSettingsViewController: SettingsListViewController {
 
     private func renderMenu() {
         let playbackAvailable = model.playback != nil
-        let rows = FilmSettingsDestination.allCases.map { destination in
+        let destinations = FilmSettingsDestination.allCases.filter { destination in
+            !(isServerStandardUser && destination == .dataSources)
+        }
+        let rows = destinations.map { destination in
             SettingsListRow(
                 id: "film.settings.\(destination.rawValue)",
                 title: destination.title,
@@ -41,6 +46,7 @@ public final class FilmSettingsViewController: SettingsListViewController {
     }
 
     private func open(_ destination: FilmSettingsDestination) {
+        if isServerStandardUser && destination == .dataSources { return }
         let page: UIViewController
         switch destination {
         case .search:

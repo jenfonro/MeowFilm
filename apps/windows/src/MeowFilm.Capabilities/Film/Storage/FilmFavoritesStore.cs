@@ -41,6 +41,7 @@ internal static class FilmFavoritesStore
             if (db.Execute("DELETE FROM film_favorites WHERE target_id=$id", ("$id", favoriteId)) == 0)
                 return false;
             db.CommitRevision(Owner, db.Revision(Owner));
+            SyncOutboxHelper.EnqueueInTransaction(db, "film_favorite", favoriteId, "delete");
             return true;
         }
 
@@ -104,6 +105,7 @@ internal static class FilmFavoritesStore
             ("$raw", record.SiteEntry?.RawTitle), ("$remark", record.SiteEntry?.Remark), ("$sitePoster", record.SiteEntry?.Poster));
 
         db.CommitRevision(Owner, db.Revision(Owner));
+        SyncOutboxHelper.EnqueueInTransaction(db, "film_favorite", favoriteId, "upsert");
         return true;
     }
 

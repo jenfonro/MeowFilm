@@ -3,6 +3,7 @@ import Combine
 import MeowStorage
 import MeowContracts
 import MeowJSON
+import MeowRuntime
 
 public struct FilmDanmakuPreferences: Equatable, Sendable {
     var enabled = true
@@ -73,7 +74,9 @@ public final class FilmDanmakuPreferencesStore {
                     VALUES(1,?,?,?,?,?,?,?,?,?)
                     """, [.bool(p.enabled), .integer(p.displayArea), .integer(p.opacity), .integer(p.fontScale),
                           .bool(p.blockFixed), .bool(p.blockScroll), .bool(p.blockColor), .bool(p.blockAdvanced), .bool(p.blockRepeatCount)])
+                try SyncOutboxWriter.recordUpsert(db, domain: "film_preferences", entityKey: "singleton")
             }
+            SyncOutboxWriter.notifyReady(domain: "film_preferences")
         }
         preferences = p
         failure = nil

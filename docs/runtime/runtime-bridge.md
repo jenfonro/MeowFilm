@@ -4,7 +4,7 @@
 
 ## 会话与公共入口
 
-`apps/runtime/entry.mjs` 导出 `assembleAppModules(config)` 与 `createAppRuntime(config)`。App 启动方提供生命周期 `sessionId`（UUID）及应用专用 `dataRoot`；各持久化业务 owner 分别管理自己的私有目录。`createAppRuntime` 返回 `{start(),rebind(),close(),baseUrl}`。生命周期 session 由启动方持有，作为运行代次和处理器上下文，不作为 HTTP 访问凭据。调用方持有会话存活句柄并负责终止时调用 `close()`；一次 HTTP keep-alive 断开不代表整个会话结束。关闭时先排空 HTTP 请求，再按三段逆序关闭模块：Stage 1 为 `film`／`music-platform`，Stage 2 为 `music`／`cat`／`source`，Stage 3 为 `pan`／`tmdb`／`douban`／`netease`。
+`apps/runtime/entry.mjs` 导出 `assembleAppModules(config)` 与 `createAppRuntime(config)`。App 启动方提供生命周期 `sessionId`（UUID）及应用专用 `dataRoot`；各持久化业务 owner 分别管理自己的私有目录。`createAppRuntime` 返回 `{start(),rebind(),close(),baseUrl}`。生命周期 session 由启动方持有，作为运行代次和处理器上下文，不作为 HTTP 访问凭据。调用方持有会话存活句柄并负责终止时调用 `close()`；一次 HTTP keep-alive 断开不代表整个会话结束。关闭时先排空 HTTP 请求，再按三段逆序关闭模块：Stage 1 为 `film`／`music-platform`，Stage 2 为 `music`／`cat`／`source`／`sync`（确保 `film` 在 Stage 1 退播刷盘后再排空关闭 `sync`），Stage 3 为 `pan`／`tmdb`／`douban`／`netease`。
 
 监听系统分配的回环端口，返回的 `baseUrl` 使用本机 `http://127.0.0.1:<port>`。普通调用不携带启动密钥或 session 凭据。服务端严格校验 `Host` 与实际 loopback 监听端口；不以 Host/Origin 作为跨域授权机制。Windows 控制面可选要求 `X-Meow-Session-Token`，仅保护运行器控制请求，不改变业务模块认证。共享传输登记本实例监听端口并以 `registerProtectedPort`／`unregisterProtectedPort` 生命周期维护；`isProtectedSelfUrl` 阻止上游请求回连自身控制端口，其他 LAN、私网与自托管来源仍可访问。
 
@@ -21,9 +21,9 @@
 
 设置通知由原生客户端通过 HTTP 发送，不传设置值或凭据；对应运行器 owner 直接读取共享 SQLite，具体格式与生效边界见下文。
 
-成功统一 `{ok:true,contract,value}`，失败统一 `{ok:false,contract,code}`。只读取信封实际所需成员，不因额外字段拒绝响应。value 是直接对象、数组、标量或 null，不是另一份序列化 JSON。iOS／Windows 正式 App 按 `music@0.8.0/music.script.v3`、`cat@0.2.0/cat.script.v2`、`source@0.3.0/source.runtime.v2`、`pan@0.1.0/pan.runtime.v1`、`tmdb@0.1.0/tmdb.data.v1`、`douban@0.1.0/douban.data.v1`、`film@0.1.0/film.playback.v1`、`netease@0.1.0/netease.token.v1`、`music-platform@0.1.0/music.platform.v1` 的顺序精确装配九模块；元数据见[元数据契约](metadata-data.md)，影视会话与媒体见[影视播放契约](film-playback.md)，实时 token 见[网易订阅 token](netease-token.md)，共同音乐配方见[音乐平台](music-platform.md)。
+成功统一 `{ok:true,contract,value}`，失败统一 `{ok:false,contract,code}`。只读取信封实际所需成员，不因额外字段拒绝响应。value 是直接对象、数组、标量或 null，不是另一份序列化 JSON。iOS／Windows 正式 App 按 `music@0.8.0/music.script.v3`、`cat@0.2.0/cat.script.v2`、`source@0.3.0/source.runtime.v2`、`pan@0.1.0/pan.runtime.v1`、`tmdb@0.1.0/tmdb.data.v1`、`douban@0.1.0/douban.data.v1`、`film@0.1.0/film.playback.v1`、`netease@0.1.0/netease.token.v1`、`music-platform@0.1.0/music.platform.v1`、`sync@0.1.0/sync.runtime.v1` 的顺序精确装配十模块；元数据见[元数据契约](metadata-data.md)，影视会话与媒体见[影视播放契约](film-playback.md)，实时 token 见[网易订阅 token](netease-token.md)，共同音乐配方见[音乐平台](music-platform.md)，多端同步与多用户共享见[同步契约](../common/sync-multiuser.md)。
 
-受信 Node 装配经公共 `apps/runtime/entry.mjs` 与 `@meowfilm/pan-runtime` 显式加入 [pan.runtime.v1](pan-runtime.md)，使用 `POST /v1/pan/{operation}`；pan 不支持源码上传。双端平台握手确认应用实际依赖的九模块及其版本、契约和必要方法存在，缺项或同一所需模块的歧义身份仍失败；未使用的额外模块、方法与描述字段不阻断启动。
+受信 Node 装配经公共 `apps/runtime/entry.mjs` 与 `@meowfilm/pan-runtime` 显式加入 [pan.runtime.v1](pan-runtime.md)，使用 `POST /v1/pan/{operation}`，并经 `@meowfilm/sync-runtime` 显式加入 `sync.runtime.v1`（`POST /v1/sync/{operation}`）；pan 与 sync 均不支持源码上传。双端平台握手确认应用实际依赖的十模块及其版本、契约和必要方法存在，缺项或同一所需模块的歧义身份仍失败；未使用的额外模块、方法与描述字段不阻断启动。
 
 合法请求正文与成功业务值各自按现有 64 层 JSON 契约校验；调用器的位置参数列表和内部结果信封不占业务值深度。普通业务对象即使包含 `ok/value` 字段也不豁免计深，65 层仍拒绝。此格式边界不同于脚本执行的真实栈限制。
 
@@ -37,7 +37,7 @@
 
 App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,debug?}` 与单行就绪结果 `{protocol:"runtime.http.v1",baseUrl}`，各行均以 `\n` 结束；通道不承载设置读取或凭据写回。Windows 每轮宿主生命周期启动独立 `node.exe` 与经过 PID 核对的 Named Pipe，单行配置入、单行就绪出，之后额外字节视为协议违规，EOF 排空退出。iOS 因进程内 `node_start` 仅单次初始化，在唯一持久 AF_UNIX 监督通道上按序承载单活跃会话；支持 `{op:"rebind",sessionId}` 原地端口 rebind，单会话失效时重建会话，单行配置入、单行就绪出，同进程重置或退出时经显式 `{op:"close",sessionId}` 帧等待该会话与 `storageHost` 物理排空确认 `{protocol:"runtime.http.v1",closed:true,sessionId}` 后再擦除或重建；iOS 启动描述符自 `node_start` 起由 Node 独占关闭，会话关闭期间监督通道保持存活。
 
-收到就绪行后还须完成 `GET /v1/describe` 的 `runtime.http.v1` 与九个内置模块 id／version／contract 核对，才发布可用连接。双端冷启动等待首次尝试结算；数据库正常而运行器失败时仍进入主界面，以非阻塞通知报告，保留离线资源与显式恢复入口。
+收到就绪行后还须完成 `GET /v1/describe` 的 `runtime.http.v1` 与十个内置模块 id／version／contract 核对，才发布可用连接。双端冷启动等待首次尝试结算；数据库正常而运行器失败时仍进入主界面，以非阻塞通知报告，保留离线资源与显式恢复入口。
 
 ## 设置变更通知
 

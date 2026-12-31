@@ -13,7 +13,7 @@
 | `music.platform.cache.clear` | 可选 `{platform}`；清对应 API 结果缓存，返回 `{cleared:true}` |
 | `music.platform.describe` | 返回运行器能力与平台列表 |
 
-以上返回沿现有 HTTP module envelope `{ok,contract,value}`；失败沿现有有限 code。`candidate` 只用于候选账号认证交接，session 材料不进入普通展示 DTO 或日志。operation 以 providers、accounts 和 mutations 的实际公开派发为准，不另建第二份配方表。
+以上返回沿现有 HTTP module envelope `{ok,contract,value}`；失败沿现有有限 code。`candidate` 仅允许显式白名单操作集合 `CANDIDATE_ALLOWED_OPERATIONS`（`account.verify`、`account.refresh`、`qr.create`、`qr.poll`、`qr.cancel`、`sms.send`、`sms.login`、`audio`、`audio.options`），用于候选账号认证交接及服务器模式共享 VIP 音源单请求隔离取链；任意非白名单操作（含 `vip.*`、搜索、目录、歌单、歌词及 `feedback.*`）携带 `candidate` 一律返回 `PERMISSION_DENIED`。session 材料不进入普通展示 DTO 或日志。operation 以 providers、accounts 和 mutations 的实际公开派发为准，不另建第二份配方表。
 
 首页／频道等浏览操作由五平台 provider 直接输出[固定内容协议](../common/music/platform-client-context.md#固定内容协议)的规范 `sections` 与真实 `continuation`；`content.mjs` 为纯结果构造辅助（`browsePage`／`browseSection`／`browseCard`／`songCard`／`channelDescriptor`），非后置翻译垫片，且已移除无消费的 `browseCard.recommendationReason` 与 `previewSongs`。顶部入口是最终 `layout:"feature-rail"` 栏目，不额外返回 `entries` 或要求客户端拼固定列表。网易首页入口及 Cube 推荐组的 `requiresAccount/display/available` 取自当前已发布 session；显示声明不替代动作自身的账号准入。
 
@@ -39,7 +39,7 @@ FM 封面需求使用既有 `operation:"fm", params:{preview:true,...}`：网易
 
 网易 `playlist` 先选择当前成员再消费详情；`tracks` 中只有定位字段、没有歌曲字段的成员引用不作为已取得的歌曲记录，仍按选中成员执行既有每批 100 个 ID 的详情读取。已包含歌曲字段的稀疏记录保持上游实际值，不因歌手、专辑、封面或时长等可选字段为空补读；详情未返回的成员不伪造为空歌曲。`memberIds`／`consumed` 保持真实成员顺序和重复 occurrence；`sourcePositions` 只对已关联成员给出位置，canonical 别名返回的未知关联仍为 null。`playlist.complete` 消费全集，不借分页清理省略完整成员。
 
-两端 aggregate 按 `music, cat, source, pan, tmdb, douban, film, netease, music-platform` 顺序装配九模块。音乐平台通过 netease 的 tokenProvider 能力获取 token；不创建第二个 SDK owner。
+两端 aggregate 按 `music, cat, source, pan, tmdb, douban, film, netease, music-platform, sync` 顺序装配十模块。音乐平台通过 netease 的 tokenProvider 能力获取 token；不创建第二个 SDK owner。
 
 ## 数据与生命周期
 
@@ -51,7 +51,7 @@ QQ 匿名 prepare 只保存实际请求使用的 q36 与保存时间，不要求
 
 API 缓存复制使用公共 `@meowfilm/runtime-bridge/json`；HTTP 请求中的精确数字定位在音乐实际参数消费处转为字符串或协议整数，不对 rawJSON 使用 `structuredClone`。网易根业务状态仍要求数字整数；配方显式消费 `data` 状态层时检查该层，搜索等读取 `result` 的配方不检查未消费兄弟 `data.code`。已有根／嵌套字段选择的配方跟随实际使用层：仅使用根结果时忽略兄弟状态，使用嵌套字段或没有根结果时保留嵌套失败。真实认证、限流、业务拒绝及写入子回执继续按原错误分类返回，不能用空内容代替失败。
 
-普通短读请求（目录、音频地址、歌词、高潮与资料查询）在调用方取消时仅脱离调用方等待并返回 `CANCELLED`；底层已发出的请求在自身超时内自然完成并可写入缓存。未发出的写操作、二维码取消或替换、`session.update`、`cache.clear` 与模块 `close()` 会中止底层工作并等待物理排空。`session.update` 等待应退休工作物理结算；`close()` 停止新准入并取消所有实际 transport，包括已向上游派发的写请求。派发不等于确认成功，这类中断保留 `unknown` 结果，不谎报回滚；模块关闭等待实际 I/O 结束，不等待远端 ACK。原生设置未知提示见[设置回执](../common/music/settings-receipts.md)。
+普通短读请求（目录、音频地址、歌词、高潮与资料查询）在调用方取消时仅脱离调用方等待并返回 `CANCELLED`；底层已发出的请求在自身超时内自然完成并可写入缓存。例外仅限带 `candidate` 的共享音源请求（`candidate !== undefined && (operation === 'audio' || operation === 'audio.options')`），调用方 `signal` 中止时会立即中止该单请求底层 `controller` 以支持共享池撤销/断开时的即时排空，不改变普通读与本人会话策略。未发出的写操作、二维码取消或替换、`session.update`、`cache.clear` 与模块 `close()` 会中止底层工作并等待物理排空。`session.update` 等待应退休工作物理结算；`close()` 停止新准入并取消所有实际 transport，包括已向上游派发的写请求。派发不等于确认成功，这类中断保留 `unknown` 结果，不谎报回滚；模块关闭等待实际 I/O 结束，不等待远端 ACK。原生设置未知提示见[设置回执](../common/music/settings-receipts.md)。
 
 ## 打包与许可
 

@@ -116,6 +116,7 @@ public actor MusicPlatformClient {
                     "playlists", "song", "songs", "album", "artist", "chart", "searchDiscovery", "searchHotPlayback", "lyrics",
                     "chorus", "audio.options", "audio", "account.profile", "sync.read", "similar", "recommendations",
                     "daily", "fm", "heartbeat", "queueRecommendations", "personalPlaylists", "dailyStyle.get"].contains(operation)
+        let isSharedCandidateAudio = candidate != nil && (operation == "audio" || operation == "audio.options")
         let task = Task {
             try await runtimeRead(idempotent: read) {
                 try await self.runtime().call(module: .musicPlatform, operation: "request", parameters: payload,
@@ -123,9 +124,20 @@ public actor MusicPlatformClient {
             }
         }
         let id = UUID()
-        work[id] = (platform, Self.writes.contains(operation), task)
-        defer { work.removeValue(forKey: id) }
-        do { return try await task.value }
+        if !isSharedCandidateAudio {
+            work[id] = (platform, Self.writes.contains(operation), task)
+        }
+        defer { if !isSharedCandidateAudio { work.removeValue(forKey: id) } }
+        do {
+            if isSharedCandidateAudio {
+                return try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
+            }
+            return try await task.value
+        }
         catch {
             if Self.writes.contains(operation), operation != "sms.send" {
                 if let remote = error as? RuntimeHTTPError, case .remote(let code) = remote {

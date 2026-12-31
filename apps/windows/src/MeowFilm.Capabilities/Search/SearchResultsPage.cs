@@ -9,7 +9,7 @@ using MeowFilm.Threading;
 namespace MeowFilm.Capabilities;
 
 /// <summary>App-level composition of existing music results and film-owned search. Owns no domain requests.</summary>
-public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModuleAdapterSource, INotifyPropertyChanged, IDisposable
+public sealed partial class SearchResultsPage : IDesktopSearchPage, IMusicHandoffEligibleSurface, IDebugModuleAdapterSource, INotifyPropertyChanged, IDisposable
 {
     private readonly FilmCapability film;
     private readonly NovelCapability? novel;
@@ -149,6 +149,7 @@ public sealed partial class SearchResultsPage : IDesktopSearchPage, IDebugModule
     public IReadOnlyList<DesktopSearchTarget> Targets { get; } = [new("music", "音乐"), new("film", "影视"), new("novel", "小说")];
     public string SelectedTarget => tab is "film" or "novel" ? tab : "music";
     public string SelectedTab => tab;
+    public bool IsMusicHandoffEligible => active && tab is "overview" or "songs" or "playlists";
     public string Query => query;
     public bool IsLoading => active && (tab == "film" ? FilmLoading : tab == "novel" ? NovelLoading : Music.Search.IsLoading);
     public IReadOnlyList<SearchResultTab> Tabs { get; }

@@ -1,7 +1,7 @@
 import Foundation
 
 public enum RuntimeModule: String, Sendable {
-    case music, cat, source, pan, tmdb, douban, film, netease
+    case music, cat, source, pan, tmdb, douban, film, netease, sync
     case musicPlatform = "music-platform"
 
     public var contract: String {
@@ -15,6 +15,7 @@ public enum RuntimeModule: String, Sendable {
         case .film: return "film.playback.v1"
         case .netease: return "netease.token.v1"
         case .musicPlatform: return "music.platform.v1"
+        case .sync: return "sync.runtime.v1"
         }
     }
 }

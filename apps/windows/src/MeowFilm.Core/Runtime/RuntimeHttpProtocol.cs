@@ -20,6 +20,7 @@ public static partial class RuntimeHttpProtocol
         ["pan"] = new("0.1.0", "pan.runtime.v1", "pan."),
         ["douban"] = new("0.1.0", "douban.data.v1", "douban.data."),
         ["film"] = new("0.1.0", "film.playback.v1", "film."),
+        ["sync"] = new("0.1.0", "sync.runtime.v1", "sync."),
     };
 
     [GeneratedRegex(@"\A/v1/tmdb/images/(?:original|[wh][1-9][0-9]*)/[A-Za-z0-9_-]+\.[A-Za-z0-9]+\z",

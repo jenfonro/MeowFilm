@@ -26,6 +26,18 @@ function debugValue(value) {
 }
 const providers = { wy: wyProvider, tx: txProvider, kg: kgProvider, kw: kwProvider, mg: mgProvider };
 const writes = new Set(['dailyStyle.save', 'sync.write', 'feedback.send', 'feedback.upload', 'vip.checkIn', 'sms.send']);
+// Explicit allowlist for per-request candidate override (F8 + G1): blocks vip.*, search, catalog, playlist, lyrics, and feedback.
+const CANDIDATE_ALLOWED_OPERATIONS = new Set([
+  'account.verify',
+  'account.refresh',
+  'qr.create',
+  'qr.poll',
+  'qr.cancel',
+  'sms.send',
+  'sms.login',
+  'audio',
+  'audio.options',
+]);
 const isAccountOperation = operation => typeof operation === 'string' &&
   (operation.startsWith('account.') || operation.startsWith('qr.') ||
     operation.startsWith('sms.') || operation.startsWith('vip.'));
@@ -199,6 +211,7 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
     const { platform, operation, params = {}, candidate } = payload;
     guardPlatform(platform); object(params, 'INVALID_REQUEST');
     if (candidate !== undefined && candidate !== null) object(candidate, 'INVALID_REQUEST');
+    if (candidate !== undefined && !CANDIDATE_ALLOWED_OPERATIONS.has(operation)) fail('PERMISSION_DENIED');
     signal?.throwIfAborted();
     const startedAt = debug ? performance.now() : 0;
     const logCat = isAccountOperation(operation) ? 'music-account' : 'music-platform';
@@ -223,8 +236,9 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
         { userId: scalar(candidate.userId), cookie: input(candidate.cookie) } };
     const timer = setTimeout(() => controller.abort(new MusicPlatformError('TIMEOUT')),
       platform === 'wy' && operation === 'sync.prepare' ? 55000 : 25000);
+    const isCandidateAudio = candidate !== undefined && (operation === 'audio' || operation === 'audio.options');
     const abort = () => {
-      if (!entry.committed && (writes.has(operation) || false))
+      if (isCandidateAudio || (!entry.committed && writes.has(operation)))
         controller.abort(new MusicPlatformError('CANCELLED'));
     };
     signal?.addEventListener('abort', abort, { once: true });
@@ -286,7 +300,7 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
       .finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', abort); active.delete(entry); });
     entry.work = work;
     work.catch(() => {});
-    if (!signal || writes.has(operation)) return work;
+    if (!signal || writes.has(operation) || isCandidateAudio) return work;
     // Catalog caller cancellation relinquishes only this subscriber, not admitted I/O.
     return new Promise((resolve, reject) => {
       const unsubscribe = () => reject(new MusicPlatformError('CANCELLED'));

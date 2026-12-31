@@ -77,7 +77,7 @@ Windows 呈现依赖精确锁定的 Windows App SDK，Shell、页面、播放器
 
 五平台官方联网配方独立于 LX 音源脚本，由共同 Node `music-platform` owner 执行账号认证、平台目录、搜索、歌词、官方音频、同步和反馈协议。原生 .NET 保留安全账号保存／授权发布、永久歌曲仓库、引用队列、共享图片、播放器和真实本地事务／journal；凭据只在当前授权交接中借给 Node，不建第二账号库。网易订阅／退订的 token 由该模块按需借用既有 token owner，失败保留原生本地意图。单个音源脚本失败不使本地功能或官方入口失效；共同运行器不可用时联网操作报告真实失败，不回退原生 HTTP。公共宿主随 App 启动，影视随后恢复启用猫源，不因此执行音乐或停用的猫源脚本，也不加载 Watchman SDK。
 
-Windows 的唯一 Node 入口是 `apps/windows/runtime/entries/aggregate.mjs`，从公共 `apps/runtime/entry.mjs` 按序装配 `music@0.8.0`／`music.script.v3`、`cat@0.2.0`／`cat.script.v2`、`source@0.3.0`／`source.runtime.v2`、`pan@0.1.0`／`pan.runtime.v1`、`tmdb@0.1.0`／`tmdb.data.v1`、`douban@0.1.0`／`douban.data.v1`、`film@0.1.0`／`film.playback.v1`、`netease@0.1.0`／`netease.token.v1`、`music-platform@0.1.0`／`music.platform.v1` 九模块。公共层管理 LX/source 原生 QuickJS 线程、Cat Node Worker 和按需网易 token Worker；Windows 目录保留私密启动／存活管道 bootstrap与薄 entry，业务使用完整 HTTP，没有业务 module 副本或第二套 runner。
+Windows 的唯一 Node 入口是 `apps/windows/runtime/entries/aggregate.mjs`，从公共 `apps/runtime/entry.mjs` 按序装配 `music@0.8.0`／`music.script.v3`、`cat@0.2.0`／`cat.script.v2`、`source@0.3.0`／`source.runtime.v2`、`pan@0.1.0`／`pan.runtime.v1`、`tmdb@0.1.0`／`tmdb.data.v1`、`douban@0.1.0`／`douban.data.v1`、`film@0.1.0`／`film.playback.v1`、`netease@0.1.0`／`netease.token.v1`、`music-platform@0.1.0`／`music.platform.v1` 与 `sync@0.1.0`／`sync.runtime.v1` 十模块。公共层管理 LX/source 原生 QuickJS 线程、Cat Node Worker 和按需网易 token Worker；Windows 目录保留私密启动／存活管道 bootstrap与薄 entry，业务使用完整 HTTP，没有业务 module 副本或第二套 runner。
 
 载荷包含公共 entry/bootstrap/client/contracts、共享九模块及 `source-rules.mjs`、Windows 启动／entry 文件、runtime-bridge、script-host、source-runtime／novel-rules、pan-runtime、film-playback／film-rules／film-search、netease-token／锁定 jsdom、music-platform、Node 兼容及规则解析依赖、锁定的原生 QuickJS-NG addon/source SDK、独立的存储文件锁 addon（`storage_native.node`）和必要许可，没有通用业务文档桥授权。CatNode 实际源码、安装事实和私有卷位于 App 固定 `script-runtime` 数据根，来源意图由原生唯一保存，source 的 Reader/CatVod 不继承该私有卷或服务能力。film 复用同一批 provider，独占影视规则执行、搜索投影、元数据与业务缓存、新增历史／人工匹配／屏蔽及预览选择；普通规则与偏好由原生唯一保存，默认规则单源来自构建嵌入的 `packages/film-rules/defaults.json`，运行器直读共享 SQLite 并统一归一化和执行。网盘、TMDB／豆瓣敏感设置同样归原生，所需读取与网盘生成凭据回写直接访问[共享 SQLite](../common/settings-storage.md)，不是脚本 namespace 授权；原生 `FilmLibrary` 收藏仍为 `film.playback.library`。小说纯规则统一由 source 的 Node owner 执行，书架、历史、阅读偏好与净化配置由原生 owner 读写共享 SQLite `novel_*` 关系表。公共执行、存储与网络边界见[共用运行时](../runtime/script-runtime.md)；source 平台能力以[capability ABI](../runtime/source-capability-abi.md)为唯一来源。Node 无关仅指 source-runtime 规则包，不表示 Node 兼容层无需 Node；Windows 原生小说页面及阅读器见[小说接入](novel.md)。
 
@@ -98,8 +98,10 @@ App 原生能力装配与 `RuntimeHttpProtocol.Modules` 独立校验：原生能
 
 正常退出与上述同进程重置分别处理：Shell 立即关窗，AppHost 停止播放器和 Node、封闭数据库准入并完成已经接纳的事务，然后结束应用消息循环。正常退出不等待全部业务 owner 的取消、网络 ACK 或资源释放证明。启动窗口关闭也直接取消启动并结束应用，不保留清理超时／重试清理循环。
 
-## 单实例唤醒 / 降级状态机 / 设置传输 装配边界
+## 单实例唤醒 / 降级状态机 / 设置传输与云同步 装配边界
 
-每个数据根只装配一个 `NodeRuntime` 与一个 Shell 实例；`Local\` 唤醒管道以数据根隔离，重复启动只唤醒同根实例。永久库或缓存库启动校验失败时，业务装配与 NodeRuntime 均不启动，AppHost 显示隔离维护外壳；主动修复、清空、重试和退出由该外壳管理。设置页的本地导入与网络 URL 导入均经过同一 typed owner 和统一通知，不在页面复制设置格式解析。
+每个数据根只装配一个 `NodeRuntime` 与一个 Shell 实例；`Local\` 唤醒管道以数据根隔离，重复启动只唤醒同根实例。永久库或缓存库启动校验失败时，业务装配与 NodeRuntime 均不启动，AppHost 显示隔离维护外壳；主动修复（跳过 `sync_outbox_events`）、清空、重试和退出由该外壳管理。设置页的本地导入与网络 URL 导入均经过同一 typed owner 和统一通知，不在页面复制设置格式解析；`AppSettingsTransfer.ExportAsync`／`ExportToFileAsync` 支持 `includeMusicAccounts` 过滤（选不包含时移除 `music.accounts`）。
+
+多后端云同步遵循单向依赖分层：`MeowFilm.Core/Runtime/SyncRuntimeClient.cs` 封装 25 个 `/v1/sync/*` RPC 与强类型 DTO，`MeowFilm.Platform/Storage/Sync/SyncOutboxHelper.cs` 提供业务事务内 `sync_outbox_events`／`sync_tombstones` 脏指针与回灌抑制守卫，`MeowFilm.Desktop/Sync/` 仅声明中性 `IDesktopSyncService` 与云同步视图／弹窗，`apps/windows/app/SyncCoordinator.cs` 在 `Program.cs` 装配并同时实现 `IDesktopSyncService` 与 `IMusicSharedVipLeaseProvider`，串行执行单飞出箱投影推送、远端应用分发（完成后调用 `sync.pull.ack`）、共享 VIP Cookie 池与跨端音乐队列续播。
 
 Windows 影视首页请求受实际导航可见状态准入，启动时默认音乐页不会预先读取影视栏目。

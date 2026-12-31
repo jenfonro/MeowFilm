@@ -12,7 +12,8 @@ public sealed record MusicAccountStatusRecord(
     long Generation,
     string State,
     MusicAccountProfile? Profile,
-    long? ValidatedAt);
+    long? ValidatedAt,
+    bool ShareEnabled = false);
 public sealed record MusicAccountListResult(IReadOnlyList<MusicAccountStatusRecord> Items);
 public sealed record MusicAccountQrChallenge(
     string Platform,

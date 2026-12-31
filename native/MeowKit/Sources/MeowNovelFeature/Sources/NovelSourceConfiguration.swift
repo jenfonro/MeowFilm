@@ -104,11 +104,110 @@ public actor NovelSourceConfiguration {
                 try Self.save(.init(installationId: id, revision: revision, name: item.name, sourceUrl: item.sourceUrl,
                     group: item.group, order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore,
                     protocolName: item.protocolName, definition: item.definition), definition: true, db, position: index, validateDuplicate: false)
+                try SyncOutboxWriter.recordUpsert(db, domain: "novel_sources", entityKey: id)
                 changed.append(id)
+            }
+            for old in prior where !assignedIDs.contains(old.id) {
+                try SyncOutboxWriter.recordDelete(db, domain: "novel_sources", entityKey: old.id)
             }
             return Array(Set(changed)).sorted()
         }
         await notifySettingsChanged(.novelSources(sections: ["sources"], sources: changed))
+        SyncOutboxWriter.notifyReady(domain: "novel_sources")
+    }
+
+    /// Applies remotely synced novel sources atomically with in-transaction `sync_outbox_events` dirty-key protection.
+    public func applyRemoteDefinitions(
+        upserts: [ExportedNovelSourceItem],
+        deletes: Set<String>,
+        fullReplace: Bool,
+        forceOverwrite: Bool,
+        dirtySeqLimits: [String: Int64]
+    ) async throws {
+        var parsedUpserts: [ExportedNovelSourceItem] = []
+        for item in upserts {
+            let parsed = try Self.parse(item.definition, old: nil, order: item.order)
+            guard item.order.isFinite, item.order > -1e308, item.order < 1e308, item.revision > 0 else { continue }
+            let rawURL = item.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let url = rawURL.isEmpty ? parsed.sourceUrl : rawURL
+            guard !url.isEmpty else { continue }
+            let rawID = item.installationId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawID.isEmpty else { continue }
+            let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            parsedUpserts.append(.init(
+                installationId: rawID,
+                revision: item.revision,
+                name: name.isEmpty ? parsed.name : name,
+                sourceUrl: url,
+                group: item.group,
+                order: item.order,
+                enabled: item.enabled,
+                enabledExplore: item.enabledExplore,
+                protocolName: parsed.protocolName,
+                definition: parsed.definition
+            ))
+        }
+        let remoteUpserts = parsedUpserts
+        let changed = try await database.transaction { db -> [String] in
+            var dirty: [String: Int64] = [:]
+            if !forceOverwrite {
+                try db.scan("SELECT entity_key, MAX(seq) FROM sync_outbox_events WHERE domain = 'novel_sources' GROUP BY entity_key") { c in
+                    dirty[try c.text(0)] = try c.int64(1)
+                }
+            }
+            let prior = try Self.list(db)
+            var currentByID: [String: ExportedNovelSourceItem] = [:]
+            for src in prior {
+                let def = try Self.definition(src, db, includeCustomOrder: true)
+                currentByID[src.id] = Self.exported(src, definition: def)
+            }
+            var remoteIDs = Set<String>()
+            for delID in deletes {
+                if !forceOverwrite, let maxSeq = dirty[delID], maxSeq > (dirtySeqLimits[delID] ?? 0) { continue }
+                currentByID.removeValue(forKey: delID)
+            }
+            for item in remoteUpserts {
+                remoteIDs.insert(item.installationId)
+                if !forceOverwrite, let maxSeq = dirty[item.installationId], maxSeq > (dirtySeqLimits[item.installationId] ?? 0) { continue }
+                currentByID[item.installationId] = item
+            }
+            if fullReplace {
+                for id in Array(currentByID.keys) where !remoteIDs.contains(id) {
+                    if !forceOverwrite && dirty[id] != nil { continue }
+                    currentByID.removeValue(forKey: id)
+                }
+            }
+            // Deduplicate by sourceUrl (incoming overwrites prior non-dirty conflict)
+            var seenURLs = Set<String>()
+            let sorted = currentByID.values
+                .sorted { $0.order == $1.order ? $0.installationId < $1.installationId : $0.order < $1.order }
+                .filter { seenURLs.insert($0.sourceUrl).inserted }
+            let expectedRevision = try db.ownerRevision(Self.owner)
+            try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
+            let priorByID = Dictionary(uniqueKeysWithValues: prior.map { ($0.id, $0) })
+            try db.execute("DELETE FROM novel_sources")
+            var touched = prior.map(\.id)
+            for (index, item) in sorted.enumerated() {
+                let revision = max(item.revision, priorByID[item.installationId].map { $0.revision + 1 } ?? item.revision)
+                try Self.save(.init(
+                    installationId: item.installationId,
+                    revision: revision,
+                    name: item.name,
+                    sourceUrl: item.sourceUrl,
+                    group: item.group,
+                    order: item.order,
+                    enabled: item.enabled,
+                    enabledExplore: item.enabledExplore,
+                    protocolName: item.protocolName,
+                    definition: item.definition
+                ), definition: true, db, position: index, validateDuplicate: false)
+                touched.append(item.installationId)
+            }
+            return Array(Set(touched)).sorted()
+        }
+        if !changed.isEmpty {
+            await notifySettingsChanged(.novelSources(sections: ["sources"], sources: changed))
+        }
     }
     public func save(_ source: NovelSource, definition: String) async throws -> NovelSource {
         let item = try Self.parse(definition, old: source, order: source.order)
@@ -141,11 +240,13 @@ public actor NovelSourceConfiguration {
                         [.real(next.order), .text(source.id), .integer(source.revision)])
                 }
                 guard count == 1 else { throw SQLiteStorageError.conflict }
+                try SyncOutboxWriter.recordUpsert(db, domain: "novel_sources", entityKey: source.id)
             }
             try db.commitOwnerRevision(Self.owner, expectedRevision: revision)
         }
         let changedIDs = changes.compactMap { $0.2 ? $0.0.id : nil }
         if !changedIDs.isEmpty { await notifySettingsChanged(.novelSources(sections: ["sources"], sources: changedIDs)) }
+        SyncOutboxWriter.notifyReady(domain: "novel_sources")
     }
     private static func applying(_ patch: RuntimeObject, to source: NovelSource) throws -> NovelSource {
         var next = source
@@ -164,8 +265,10 @@ public actor NovelSourceConfiguration {
             try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
             if let source { try Self.require(source, db) }
             try Self.save(item, definition: definition, db)
+            try SyncOutboxWriter.recordUpsert(db, domain: "novel_sources", entityKey: item.installationId)
         }
         await notifySettingsChanged(.novelSources(sections: ["sources"], sources: [item.installationId]))
+        SyncOutboxWriter.notifyReady(domain: "novel_sources")
     }
     public func remove(_ source: NovelSource) async throws { try await removeBatch([source]) }
     public func removeBatch(_ sources: [NovelSource]) async throws {
@@ -175,10 +278,12 @@ public actor NovelSourceConfiguration {
             for source in sources {
                 let count = try db.execute("DELETE FROM novel_sources WHERE installation_id=? AND revision=?", [.text(source.id), .integer(source.revision)])
                 guard count == 1 else { throw SQLiteStorageError.conflict }
+                try SyncOutboxWriter.recordDelete(db, domain: "novel_sources", entityKey: source.id)
             }
             try db.commitOwnerRevision(Self.owner, expectedRevision: revision)
         }
         await notifySettingsChanged(.novelSources(sections: ["sources"], sources: sources.map(\.id)))
+        SyncOutboxWriter.notifyReady(domain: "novel_sources")
     }
     public func export(_ sources: [NovelSource]) async throws -> String {
         var values: [RuntimeValue] = []
@@ -303,11 +408,15 @@ public actor NovelSourceConfiguration {
                 let position = positions[item.installationId] ?? nextPosition
                 nextPosition = max(nextPosition, position + 1)
                 try Self.save(item, definition: true, db, parsedDefinition: value, position: position, validateDuplicate: false)
+                try SyncOutboxWriter.recordUpsert(db, domain: "novel_sources", entityKey: item.installationId)
                 imported.append(Self.hints(Self.source(item), value: value)); ids.append(item.installationId)
             }
             return (imported, failures, ids)
         }
-        if !result.ids.isEmpty { await notifySettingsChanged(.novelSources(sections: ["sources"], sources: result.ids)) }
+        if !result.ids.isEmpty {
+            await notifySettingsChanged(.novelSources(sections: ["sources"], sources: result.ids))
+            SyncOutboxWriter.notifyReady(domain: "novel_sources")
+        }
         return .init(sources: result.sources, failures: result.failures)
     }
     private func input(text: String?, url: String?) async throws -> String {

@@ -80,8 +80,10 @@ function accountRevision(account) {
   requireValue(integer(account.rowRevision), 'CORRUPT_STORAGE');
 }
 
+const NON_FALLBACK_ERRORS = new Set(['CANCELLED', 'CLOSED', 'INVALID_REQUEST', 'STORAGE_ERROR', 'CORRUPT_STORAGE']);
+
 /** One in-process owner. Neither script engines nor platform credential bridges are required. */
-export function createPanService({ dataRoot, openDatabase, debug } = {}) {
+export function createPanService({ dataRoot, openDatabase, debug, syncContext = null } = {}) {
   const store = new PanStore(dataRoot, openDatabase);
   const now = Date.now;
   const transport = createTransport({ timeoutMs: 30_000, debug, debugCat: 'film-playback', debugSub: 'pan.http',
@@ -246,6 +248,7 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
     const id = provider.id;
     return {
       signal, http: transport, now,
+      get savePathSegments() { return syncContext?.getSavePathSegments?.() ?? ['MeowFilm']; },
       get credentials() { assertCurrent(id, account, signal); return credentialView(provider, accounts.get(id).credentials); },
       async updateCredentials(patchOrTransform) {
         assertCurrent(id, account, signal);
@@ -299,6 +302,77 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
         return credentialView(provider, accounts.get(id).credentials);
       },
     };
+  }
+  function sharedContext(provider, sharedAccount, signal) {
+    let localCredentials = clone(sharedAccount.credentials) ?? {};
+    const assertSharedActive = () => {
+      requireValue(!closed, 'CLOSED');
+      requireValue(!signal?.aborted, 'CANCELLED');
+    };
+    const ctx = {
+      signal, http: transport, now,
+      get savePathSegments() { return syncContext?.getSavePathSegments?.() ?? ['MeowFilm']; },
+      get credentials() { assertSharedActive(); return credentialView(provider, localCredentials); },
+      async updateCredentials(patchOrTransform) {
+        assertSharedActive();
+        const computed = typeof patchOrTransform === 'function'
+          ? patchOrTransform(credentialView(provider, localCredentials))
+          : patchOrTransform;
+        if (computed === null) return;
+        const update = credentialInput(provider, computed);
+        const projected = Object.fromEntries(
+          Object.keys(provider.credentialFields)
+            .filter(key => Object.hasOwn(localCredentials, key))
+            .map(key => [key, localCredentials[key]]),
+        );
+        localCredentials = { ...projected, ...update };
+      },
+      async refresh(callerSignal = signal) {
+        assertSharedActive();
+        requireValue(typeof provider.refresh === 'function', 'UNSUPPORTED_OPERATION');
+        requireValue(!callerSignal?.aborted, 'CANCELLED');
+        await provider.refresh({}, ctx);
+        assertSharedActive();
+        return credentialView(provider, localCredentials);
+      },
+    };
+    return ctx;
+  }
+  function formatListResult(provider, result) {
+    requireValue(object(result?.share) && typeof result.share.url === 'string' && Array.isArray(result.files), 'UPSTREAM_FORMAT');
+    const share = parseShare(result.share.url, result.share.password);
+    requireValue(share && share.provider === provider.id, 'UPSTREAM_FORMAT');
+    const providerName = { baidu: '百度', quark: '夸克', uc: 'UC', tianyi: '天翼', yidong: '移动' }[provider.id];
+    const flag = `${providerName}-${share.shareId}`;
+    const files = result.files.map(item => {
+      requireValue(object(item) && typeof item.name === 'string' && typeof item.rawName === 'string' &&
+        typeof item.path === 'string' && typeof item.playId === 'string' && item.playId.length > 0,
+      'UPSTREAM_FORMAT');
+      return item;
+    });
+    return { share, flag,
+      vod_play_url: files.map(item => `${item.name}$${item.playId}`).join('#'), files };
+  }
+  function formatPlayResult(result) {
+    if (Array.isArray(result?.url)) {
+      requireValue(result.url.length >= 2 && result.url.length % 2 === 0 &&
+        result.url.every(value => typeof value === 'string') &&
+        result.url.filter((value, index) => index % 2 === 0).every(Boolean), 'UPSTREAM_FORMAT');
+    }
+    const addresses = Array.isArray(result?.url)
+      ? result.url.filter((value, index) => index % 2 === 1) : [result?.url];
+    requireValue(object(result) && addresses.length > 0 && addresses.every(value => {
+      try {
+        const url = new URL(value);
+        return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+      } catch { return false; }
+    }), 'UPSTREAM_FORMAT');
+    const headers = result.headers ?? result.header ?? {};
+    requireValue(object(headers) && Object.entries(headers).every(([name, value]) =>
+      /^[!#$%&'*+.^_`|~\w-]+$/.test(name) && typeof value === 'string' && !/[\r\n]/.test(value)),
+    'UPSTREAM_FORMAT');
+    return { parse: 0, url: Array.isArray(result.url) ? [...result.url] : result.url,
+      header: { ...(result.header ?? headers) }, headers: { ...headers } };
   }
   function together(provider, account, key, signal, run, login = null) {
     assertCurrent(provider.id, account, signal);
@@ -486,21 +560,35 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
         requireValue(typeof provider.list === 'function', 'UNSUPPORTED_OPERATION');
         requireValue(object(params.share) && typeof params.share.url === 'string' && params.share.url.length > 0 &&
           (params.share.password === undefined || typeof params.share.password === 'string'));
-        result = await together(provider, account, 'list:' + stable(params.share), signal, listContext => provider.list({ share: { url: params.share.url,
-          ...(params.share.password === undefined ? {} : { password: params.share.password }) } }, listContext));
-        requireValue(object(result?.share) && typeof result.share.url === 'string' && Array.isArray(result.files), 'UPSTREAM_FORMAT');
-        const share = parseShare(result.share.url, result.share.password);
-        requireValue(share && share.provider === provider.id, 'UPSTREAM_FORMAT');
-        const providerName = { baidu: '百度', quark: '夸克', uc: 'UC', tianyi: '天翼', yidong: '移动' }[provider.id];
-        const flag = `${providerName}-${share.shareId}`;
-        const files = result.files.map(item => {
-          requireValue(object(item) && typeof item.name === 'string' && typeof item.rawName === 'string' &&
-            typeof item.path === 'string' && typeof item.playId === 'string' && item.playId.length > 0,
-          'UPSTREAM_FORMAT');
-          return item;
-        });
-        result = { share, flag,
-          vod_play_url: files.map(item => `${item.name}$${item.playId}`).join('#'), files };
+        const shareParams = { share: { url: params.share.url,
+          ...(params.share.password === undefined ? {} : { password: params.share.password }) } };
+        const runOwnList = async () => {
+          const raw = await together(provider, account, 'list:' + stable(params.share), signal,
+            listContext => provider.list(shareParams, listContext));
+          return { ...formatListResult(provider, raw), credentialSource: 'own' };
+        };
+        const runSharedList = async sharedAccount => {
+          const sCtx = sharedContext(provider, sharedAccount, signal);
+          const raw = await provider.list(shareParams, sCtx);
+          return { ...formatListResult(provider, raw), credentialSource: 'shared', sharedRevision: sharedAccount.revision };
+        };
+        const ownStatus = accountStatus(provider.id);
+        if (ownStatus.configured) {
+          try {
+            result = await runOwnList();
+          } catch (ownError) {
+            if (ownError?.code === 'AUTH_REQUIRED' || ownError?.code === 'AUTH_FAILED') {
+              markExpired(provider.id, account);
+            }
+            const sharedAccount = !NON_FALLBACK_ERRORS.has(ownError?.code)
+              ? syncContext?.getSharedAccount?.(provider.id) : null;
+            if (!sharedAccount) throw ownError;
+            result = await runSharedList(sharedAccount);
+          }
+        } else {
+          const sharedAccount = syncContext?.getSharedAccount?.(provider.id);
+          result = sharedAccount ? await runSharedList(sharedAccount) : await runOwnList();
+        }
       } else if (operation === 'refresh') {
         await ctx.refresh(signal);
         result = { refreshed: true, account: accountStatus(provider.id) };
@@ -514,42 +602,43 @@ export function createPanService({ dataRoot, openDatabase, debug } = {}) {
           (params.flag === undefined || typeof params.flag === 'string'), 'INVALID_REQUEST');
         const identity = { id: params.id,
           ...(params.flag === undefined ? {} : { flag: params.flag }) };
-        result = await together(provider, account, 'play:' + stable(identity), signal,
-          playContext => provider.play({ id: params.id, flag: params.flag }, playContext));
-        if (Array.isArray(result?.url)) {
-          requireValue(result.url.length >= 2 && result.url.length % 2 === 0 &&
-            result.url.every(value => typeof value === 'string') &&
-            result.url.filter((value, index) => index % 2 === 0).every(Boolean), 'UPSTREAM_FORMAT');
-        }
-        const addresses = Array.isArray(result?.url)
-          ? result.url.filter((value, index) => index % 2 === 1) : [result?.url];
-        requireValue(object(result) && addresses.length > 0 && addresses.every(value => {
+        const runOwnPlay = async () => {
+          const raw = await together(provider, account, 'play:' + stable(identity), signal,
+            playContext => provider.play({ id: params.id, flag: params.flag }, playContext));
+          return { ...formatPlayResult(raw), credentialSource: 'own' };
+        };
+        const runSharedPlay = async sharedAccount => {
+          const sCtx = sharedContext(provider, sharedAccount, signal);
+          const raw = await provider.play({ id: params.id, flag: params.flag }, sCtx);
+          return { ...formatPlayResult(raw), credentialSource: 'shared', sharedRevision: sharedAccount.revision };
+        };
+        const ownStatus = accountStatus(provider.id);
+        if (ownStatus.configured) {
           try {
-            const url = new URL(value);
-            return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
-          } catch { return false; }
-        }), 'UPSTREAM_FORMAT');
-        const headers = result.headers ?? result.header ?? {};
-        requireValue(object(headers) && Object.entries(headers).every(([name, value]) =>
-          /^[!#$%&'*+.^_`|~\w-]+$/.test(name) && typeof value === 'string' && !/[\r\n]/.test(value)),
-        'UPSTREAM_FORMAT');
-        result = { parse: 0, url: Array.isArray(result.url) ? [...result.url] : result.url,
-          header: { ...(result.header ?? headers) }, headers: { ...headers } };
+            result = await runOwnPlay();
+          } catch (ownError) {
+            if (ownError?.code === 'AUTH_REQUIRED' || ownError?.code === 'AUTH_FAILED') {
+              markExpired(provider.id, account);
+            }
+            const sharedAccount = !NON_FALLBACK_ERRORS.has(ownError?.code)
+              ? syncContext?.getSharedAccount?.(provider.id) : null;
+            if (!sharedAccount) throw ownError;
+            result = await runSharedPlay(sharedAccount);
+          }
+        } else {
+          const sharedAccount = syncContext?.getSharedAccount?.(provider.id);
+          result = sharedAccount ? await runSharedPlay(sharedAccount) : await runOwnPlay();
+        }
       }
       assertCurrent(provider.id, account, owner.signal);
       return result;
-    } catch (error) {
-      if ((operation === 'list' || operation === 'play') &&
-          (error?.code === 'AUTH_REQUIRED' || error?.code === 'AUTH_FAILED')) {
-        markExpired(provider.id, account);
-      }
-      throw error;
     } finally {
       owner.dispose();
     }
   }
   return Object.freeze({
     ready,
+    sharedRevision: () => syncContext?.getSharedRevision?.() ?? 0,
     // Trusted in-process assembly only; this capability is never an HTTP method.
     accounts: Object.freeze({
       providers: Object.freeze([...providers.keys()]),

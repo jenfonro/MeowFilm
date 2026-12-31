@@ -15,7 +15,7 @@ using SkiaSharp;
 namespace MeowFilm.Capabilities;
 
 public sealed record MusicPlatformAccount(string Platform, string Name, string State,
-    string DisplayName = "", string UserId = "", long Generation = 0, string Avatar = "")
+    string DisplayName = "", string UserId = "", long Generation = 0, string Avatar = "", bool ShareEnabled = false)
 {
     public string Platform { get; } = Platform;
     public string Name { get; } = Name;
@@ -23,6 +23,7 @@ public sealed record MusicPlatformAccount(string Platform, string Name, string S
     public string DisplayName { get; } = DisplayName;
     public string UserId { get; } = UserId;
     public long Generation { get; } = Generation;
+    public bool ShareEnabled { get; } = ShareEnabled;
 
     public string StateText => State switch
     {
@@ -66,6 +67,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         }
         accounts.SessionChanged += SessionChanged;
         accounts.DetailsChanged += DetailsChanged;
+        accounts.ShareChanged += ShareChanged;
         preferences.FeedbackSettingsChanged += FeedbackChanged;
     }
 
@@ -109,6 +111,11 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         if (disposed) return;
         PlatformSettings.First(row => row.Platform == platform).ReloadDetailsFromCache();
     });
+    private void ShareChanged(string platform) => dispatcher.TryEnqueue(() =>
+    {
+        if (disposed) return;
+        _ = ObserveAsync(ReadAccountsAsync());
+    });
     private void FeedbackChanged(MusicFeedbackSettings value) => dispatcher.TryEnqueue(() => AcceptFeedback(value));
     private void AcceptFeedback(MusicFeedbackSettings value)
     {
@@ -135,7 +142,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         {
             int index = Accounts.IndexOf(Accounts.First(row => row.Platform == item.Platform));
             var next = new MusicPlatformAccount(item.Platform, MusicPlatformInfo.DisplayName(item.Platform), item.State,
-                item.Profile?.DisplayName ?? "", item.Profile?.UserId ?? "", item.Generation, item.Profile?.Avatar ?? "");
+                item.Profile?.DisplayName ?? "", item.Profile?.UserId ?? "", item.Generation, item.Profile?.Avatar ?? "", item.ShareEnabled);
             if (next.Generation < Accounts[index].Generation) continue;
             if (Accounts[index] != next) Accounts[index] = next;
             if (selectedAccount?.Platform == next.Platform) selectedAccount = next;
@@ -180,6 +187,11 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         if (enabled) enabledPlatforms.Add(row.Platform);
         AcceptFeedback(await preferences.SaveFeedbackSettingsAsync(current.Revision, enabledPlatforms, CancellationToken.None));
     }
+    public async Task SetPlatformShareAsync(MusicPlatformSettingsRow row, bool enabled)
+    {
+        await accounts.SetShareEnabledAsync(row.Platform, enabled, CancellationToken.None);
+        await ReadAccountsAsync();
+    }
     internal MusicPlatformAccount? AccountDetailsSelection(string platform) => Accounts.FirstOrDefault(row => row.Platform == platform && row.HasSession);
     internal void AccountDetailsObserved(MusicAccountDetails details)
     {
@@ -187,7 +199,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         var old = Accounts[index];
         if (details.Generation < old.Generation) return;
         var next = new MusicPlatformAccount(old.Platform, old.Name, details.State,
-            details.Profile?.DisplayName ?? "", details.Profile?.UserId ?? "", details.Generation, details.Profile?.Avatar ?? "");
+            details.Profile?.DisplayName ?? "", details.Profile?.UserId ?? "", details.Generation, details.Profile?.Avatar ?? "", old.ShareEnabled);
         if (next == old) return;
         Accounts[index] = next; AccountBindings();
     }
@@ -391,6 +403,7 @@ public sealed partial class MusicAccountsController : INotifyPropertyChanged, IA
         disposed = true;
         accounts.SessionChanged -= SessionChanged;
         accounts.DetailsChanged -= DetailsChanged;
+        accounts.ShareChanged -= ShareChanged;
         preferences.FeedbackSettingsChanged -= FeedbackChanged;
         foreach (var row in PlatformSettings) await row.DisposeAsync();
         await LibrarySync.DisposeAsync();

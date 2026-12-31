@@ -87,6 +87,12 @@ internal static class NovelLibraryStore
     internal static (NovelEntryRecord Saved, string[] RemovedIds) UpsertEntry(DatabaseSession db, NovelEntryRecord entry)
     {
         var removedIds = Array.Empty<string>();
+        bool hadProgressBefore = db.Scalar<long?>("SELECT 1 FROM novel_progress WHERE book_id=$id", ("$id", entry.BookId)) is not null;
+        var prevShelf = db.TryQuerySingle(
+            "SELECT on_shelf, pinned_at_ms FROM novel_books WHERE book_id=$id",
+            r => (OnShelf: r.GetBool(0), PinnedAtMs: r.GetNullableInt64(1)),
+            out var shelfInfo,
+            ("$id", entry.BookId)) ? shelfInfo : ((bool OnShelf, long? PinnedAtMs)?)null;
 
         long position = db.TryQuerySingle(
             "SELECT position FROM windows_novel_book_extras WHERE book_id=$id",
@@ -181,11 +187,32 @@ internal static class NovelLibraryStore
         }
 
         TypedValueNodes.Replace(db, "novel_book_variables", [("book_id", entry.BookId)], entry.Book.Extras);
+
+        // Same-transaction dirty pointer write (F7 + G6-fix2):
+        // - First reading history or shelf/pin change -> available_at_ms = 0 (immediate push)
+        // - Subsequent reading progress update -> fixed 30s throttle window limited to state='pending'
+        bool hasProgress = entry.Anchor is not null && entry.ReadAtMs is not null;
+        bool shelfChanged = prevShelf is null || prevShelf.Value.OnShelf != entry.OnShelf || prevShelf.Value.PinnedAtMs != entry.PinnedAtMs;
+        if (hasProgress)
+        {
+            bool isFirstHistory = !hadProgressBefore;
+            SyncOutboxHelper.EnqueueNovelProgressInTransaction(db, entry.BookId, isFirstHistory || shelfChanged);
+        }
+        else
+        {
+            SyncOutboxHelper.EnqueueInTransaction(db, "novel_book", entry.BookId, "upsert", availableAtMs: 0);
+        }
+
         return (entry, removedIds);
     }
 
-    internal static bool DeleteEntry(DatabaseSession db, string bookId) =>
-        db.Execute("DELETE FROM novel_books WHERE book_id=$id", ("$id", bookId)) > 0;
+    internal static bool DeleteEntry(DatabaseSession db, string bookId)
+    {
+        bool deleted = db.Execute("DELETE FROM novel_books WHERE book_id=$id", ("$id", bookId)) > 0;
+        if (deleted)
+            SyncOutboxHelper.EnqueueInTransaction(db, "novel_book", bookId, "delete", availableAtMs: 0);
+        return deleted;
+    }
 
     internal static NovelAppearance? ReadAppearance(DatabaseSession db)
     {
@@ -333,6 +360,7 @@ internal static class NovelLibraryStore
             ("$background", value.Background),
             ("$autoSpeed", value.AutoSpeed),
             ("$backgroundImage", value.BackgroundImage));
+        SyncOutboxHelper.EnqueueInTransaction(db, "novel_settings", "singleton", "upsert", availableAtMs: 0);
     }
 
     internal static NovelSearchCleanRule[] ReadSearchRules(DatabaseSession db) => db.Query("""
@@ -431,6 +459,7 @@ internal static class NovelLibraryStore
                 ("$ord", rule.Order),
                 ("$timeout", rule.TimeoutMillisecond));
         }
+        SyncOutboxHelper.EnqueueInTransaction(db, "novel_settings", "singleton", "upsert", availableAtMs: 0);
     }
 
     internal static bool EntryEquals(NovelEntryRecord? first, NovelEntryRecord? second)

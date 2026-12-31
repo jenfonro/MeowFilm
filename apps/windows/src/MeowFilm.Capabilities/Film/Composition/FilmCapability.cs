@@ -326,6 +326,19 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     {
         return settings.RefreshAfterExternalImportAsync();
     }
+
+    public void SetServerStandardUser(bool isStandardUser)
+    {
+        if (dispatcher.IsClosing || disposed) return;
+        if (dispatcher.HasThreadAccess) settings.SetServerStandardUser(isStandardUser);
+        else _ = dispatcher.EnqueueAsync(() => { if (!disposed) settings.SetServerStandardUser(isStandardUser); });
+    }
+
+    public async Task ReconcileCatSourcesAfterSyncAsync(CancellationToken token = default)
+    {
+        await sources.SynchronizeStateAsync(token).ConfigureAwait(false);
+        await RefreshSettingsAfterImportAsync().ConfigureAwait(false);
+    }
     public Task NavigateAsync(string route, CancellationToken cancellationToken) =>
         NavigateCoreAsync(route, cancellationToken, restoreOnly: false);
 

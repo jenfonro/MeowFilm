@@ -78,12 +78,18 @@ internal static class CatSourceSettingsStore
         IStorageDatabase database,
         Func<CatSettingsState, CatSettingsState> update,
         CancellationToken token, long? expectedRevision = null) =>
-        database.WriteAsync(db =>
+        UpdateWithSessionAsync(database, (_, current) => update(current), token, expectedRevision);
+
+    internal static Task<CatSettingsState> UpdateWithSessionAsync(
+        IStorageDatabase database,
+        Func<DatabaseSession, CatSettingsState, CatSettingsState> update,
+        CancellationToken token, long? expectedRevision = null) =>
+        database.WriteAsync<(CatSettingsState State, bool OutboxTouched)>(db =>
         {
             var expected = expectedRevision is { } revision ? new StorageRevision(revision) : db.Revision(Owner);
             var existing = Read(db);
             var current = existing ?? new CatSettingsState(0, [], [], []);
-            var next = update(current);
+            var next = update(db, current);
 
             db.Execute("""
                 INSERT INTO cat_settings(singleton,port) VALUES(1,$port)
@@ -94,9 +100,73 @@ internal static class CatSourceSettingsStore
             WriteMappings(db, existing?.Mappings, next.Mappings);
             WriteScripts(db, existing?.Scripts, next.Scripts);
 
+            // R2-04: only network scripts enqueue per-installationId outbox rows (never local scripts).
+            var prevNetById = (existing?.Scripts ?? [])
+                .Where(s => s.SourceType == "network")
+                .ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
+            var nextNetById = next.Scripts
+                .Where(s => s.SourceType == "network")
+                .ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
+            bool outboxTouched = false;
+            foreach (var removedId in prevNetById.Keys)
+            {
+                if (!nextNetById.ContainsKey(removedId))
+                {
+                    SyncOutboxHelper.EnqueueInTransaction(db, "film_cat_sources", removedId, "delete");
+                    outboxTouched = true;
+                }
+            }
+            foreach (var (id, item) in nextNetById)
+            {
+                if (!prevNetById.TryGetValue(id, out var old) || old != item)
+                {
+                    SyncOutboxHelper.EnqueueInTransaction(db, "film_cat_sources", id, "upsert");
+                    outboxTouched = true;
+                }
+            }
+
+            // R2-04: port/providers/mappings changes enqueue __shared_meta__ ONLY for server admins.
+            bool metaChanged = existing is null
+                ? (next.Port != 0 || next.Providers.Count > 0 || next.Mappings.Count > 0)
+                : (existing.Port != next.Port ||
+                   !ProvidersEqual(existing.Providers, next.Providers) ||
+                   !MappingsEqual(existing.Mappings, next.Mappings));
+            if (metaChanged)
+            {
+                SyncOutboxHelper.EnqueueAdminOnlyInTransaction(db, "film_cat_sources", "__shared_meta__", "upsert");
+                outboxTouched = true;
+            }
+
             db.CommitRevision(Owner, expected);
-            return next;
-        }, token);
+            return (State: next, OutboxTouched: outboxTouched);
+        }, token).ContinueWith(t =>
+        {
+            var result = t.GetAwaiter().GetResult();
+            if (result.OutboxTouched) SyncOutboxHelper.NotifyCommitted("film_cat_sources", "");
+            return result.State;
+        }, TaskContinuationOptions.ExecuteSynchronously);
+
+    private static bool ProvidersEqual(
+        IReadOnlyList<(string Provider, bool Enabled)> left,
+        IReadOnlyList<(string Provider, bool Enabled)> right)
+    {
+        if (left.Count != right.Count) return false;
+        for (int i = 0; i < left.Count; i++)
+            if (left[i].Provider != right[i].Provider || left[i].Enabled != right[i].Enabled) return false;
+        return true;
+    }
+
+    private static bool MappingsEqual(
+        IReadOnlyList<CatProviderMapping> left,
+        IReadOnlyList<CatProviderMapping> right)
+    {
+        if (left.Count != right.Count) return false;
+        for (int i = 0; i < left.Count; i++)
+            if (left[i].Provider != right[i].Provider ||
+                !left[i].Aliases.SequenceEqual(right[i].Aliases, StringComparer.Ordinal))
+                return false;
+        return true;
+    }
 
     private static void WriteProviders(
         DatabaseSession db,

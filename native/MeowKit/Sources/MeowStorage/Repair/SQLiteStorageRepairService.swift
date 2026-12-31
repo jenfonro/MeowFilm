@@ -353,7 +353,7 @@ private extension SQLiteStorageRepairService {
         for table in order where available.contains(table) && table != "storage_identity" {
             try Task.checkCancellation()
             switch table {
-            case "ios_music_feedback_outbox", "ios_music_sync_fences", "ios_music_sync_fence_members":
+            case "ios_music_feedback_outbox", "ios_music_sync_fences", "ios_music_sync_fence_members", "sync_outbox_events":
                 summary.skip(table, reason: "DISCARDED_SAFETY_BOUNDARY", in: db)
                 continue
             default: break

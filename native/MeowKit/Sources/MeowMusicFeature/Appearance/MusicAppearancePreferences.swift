@@ -269,6 +269,7 @@ import Combine
                     try MusicAppearanceRepository.savePreferences(updated, db)
                     return updated
                 }
+                SQLiteSyncOutboxSuppression.notifyReady(domain: "music_settings")
             } else {
                 var local = preferences; change(&local); next = local
             }
@@ -396,6 +397,7 @@ extension MusicAppearancePreferencesStore {
                 try MusicAppearanceRepository.savePreferences(value, db)
                 return value
             }
+            SQLiteSyncOutboxSuppression.notifyReady(domain: "music_settings")
         } else { var value = preferences; change(&value); next = value }
         guard next != preferences else { return }
         publishPreferences(next); persistenceError = nil; persistColors()

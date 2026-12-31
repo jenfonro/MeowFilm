@@ -20,7 +20,7 @@ namespace MeowFilm.Capabilities;
 
 /// <summary>Explicit composition of domain services, playback owners and retained page controllers.</summary>
 public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, IDesktopStartupParticipant,
-    IDesktopNavigationSource, IDesktopGeneralSettingsSource, IDesktopGlobalSurfaceSource, IDebugModuleAdapterSource,
+    IDesktopNavigationSource, IDesktopGeneralSettingsSource, IDesktopGlobalSurfaceSource, IMusicHandoffEligibleSurface, IDebugModuleAdapterSource,
     IMusicContentActions, IMusicVipActions
 {
     private readonly OwnerDispatcher dispatcher;
@@ -30,6 +30,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     private readonly MusicHomeSnapshotStore homeSnapshots;
     private readonly MusicRecommendationCoordinator recommendations;
     private readonly MusicPlayIntent play;
+    private readonly MusicOfficialAudioClient officialAudio;
     private readonly DesktopLyricsController desktopLyrics;
     private readonly MusicCatalogOptionalReadService optionalReads;
     private readonly MusicDebugAdapter debugAdapter;
@@ -45,7 +46,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         ArtworkLoader = artwork; PlaybackDevice = audio;
         localFiles = new(dataStore, [".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"]);
         audioFiles = new(playbackCacheRoot, cacheStore); chorus = new(cacheStore); homeSnapshots = new(cacheStore);
-        var official = new MusicOfficialAudioClient(Application.Accounts, Application.Platform, Application.SourceCache);
+        var official = officialAudio = new MusicOfficialAudioClient(Application.Accounts, Application.Platform, Application.SourceCache);
         var resolver = new MusicSourceResolver(Preferences, Exclusions, Application.Scripts, official,
             Application.SongMatcher, Application.Songs, Application.SourceCache, audioFiles);
         Playback = new(audio, Application.Songs, Application.Queue, Application.History, Application.Collections,
@@ -253,8 +254,67 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
             receipt.Add(new SettingsTransferGroupResult("music", "sync").AddUnadopted("invalid_section"));
         return receipt;
     }
+    public void AttachSharedVipProvider(IMusicSharedVipLeaseProvider? provider) =>
+        officialAudio.AttachSharedVipProvider(provider);
+
+    public Task WaitSharedRevocationSettledAsync(CancellationToken token = default) =>
+        officialAudio.WaitSharedRevocationSettledAsync(token);
+
+    public async Task AdoptRemoteQueueAsync(IReadOnlyList<MusicSongRecord> songs, int currentIndex, bool autoPlay, CancellationToken token = default)
+    {
+        if (stopping) return;
+        if (!dispatcher.HasThreadAccess)
+        {
+            if (dispatcher.IsClosing) return;
+            await dispatcher.EnqueueAsync(() => AdoptRemoteQueueAsync(songs, currentIndex, autoPlay, token), cancellationToken: token).ConfigureAwait(false);
+            return;
+        }
+        if (songs.Count == 0)
+        {
+            await Application.Queue.ClearQueueAsync(token);
+            return;
+        }
+        int safeIndex = Math.Clamp(currentIndex, 0, songs.Count - 1);
+        if (autoPlay)
+        {
+            await play.PlayAsync(songs, safeIndex);
+        }
+        else
+        {
+            var saved = await Application.Queue.ReplaceQueueAsync(songs, safeIndex, cancellationToken: token);
+            await Playback.RefreshQueueAsync(saved);
+        }
+    }
+
+    public async Task RefreshSourcesAfterSyncAsync(CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (stopping) return;
+        if (!dispatcher.HasThreadAccess)
+        {
+            if (dispatcher.IsClosing) return;
+            await dispatcher.EnqueueAsync(() => RefreshSourcesAfterSyncAsync(token), cancellationToken: token).ConfigureAwait(false);
+            return;
+        }
+        await Settings.Sources.RefreshAsync();
+    }
+
     public async Task RefreshSettingsAfterImportAsync(CancellationToken token = default)
-    { token.ThrowIfCancellationRequested(); await Settings.ReadPreferencesAsync(); await Settings.Sources.RefreshAsync(); await Settings.ReloadExclusionsAsync(); await Accounts.RefreshAfterImportAsync(); await Playback.RefreshPreferencesAfterImportAsync(); }
+    {
+        token.ThrowIfCancellationRequested();
+        if (stopping) return;
+        if (!dispatcher.HasThreadAccess)
+        {
+            if (dispatcher.IsClosing) return;
+            await dispatcher.EnqueueAsync(() => RefreshSettingsAfterImportAsync(token), cancellationToken: token).ConfigureAwait(false);
+            return;
+        }
+        await Settings.ReadPreferencesAsync();
+        await Settings.Sources.RefreshAsync();
+        await Settings.ReloadExclusionsAsync();
+        await Accounts.RefreshAfterImportAsync();
+        await Playback.RefreshPreferencesAfterImportAsync();
+    }
     public Task PrepareShutdownAsync() => preparation ??= PrepareCoreAsync();
     private async Task PrepareCoreAsync()
     {

@@ -158,11 +158,12 @@ public sealed class NativeDatabase : IStorageDatabase
         internal abstract void Execute(DatabaseSession session);
         internal abstract void Fail(Exception error);
     }
-    private sealed class Operation<T>(Func<DatabaseSession, T> action) : Operation
+    private sealed class Operation<T>(Func<DatabaseSession, T> action, bool suppressSyncOutbox) : Operation
     {
         internal TaskCompletionSource<T> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal override void Execute(DatabaseSession session)
         {
+            using var _ = suppressSyncOutbox ? SyncOutboxHelper.BeginApplyingRemote() : null;
             try { Result.TrySetResult(action(session)); }
             catch (OperationCanceledException error) { Result.TrySetCanceled(error.CancellationToken); }
             catch (Exception error) { Fail(error); }
@@ -178,7 +179,7 @@ public sealed class NativeDatabase : IStorageDatabase
     private Task<T> Enqueue<T>(Channel<Operation> channel, Func<DatabaseSession, T> action, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var operation = new Operation<T>(action);
+        var operation = new Operation<T>(action, SyncOutboxHelper.IsApplyingRemote);
         lock (admission)
         {
             token.ThrowIfCancellationRequested();

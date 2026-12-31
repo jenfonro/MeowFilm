@@ -72,7 +72,7 @@ enum MusicAppearanceRepository {
         return cache
     }
 
-    static func savePreferences(_ value: MusicAppearancePreferences, _ db: SQLiteConnection) throws {
+    static func savePreferences(_ value: MusicAppearancePreferences, _ db: SQLiteConnection, recordOutbox: Bool = true) throws {
         try db.execute(
             "INSERT INTO music_appearance(scope,revision,playlist_view,player_theme,color_mode,color_palette) " +
             "VALUES(?,1,?,?,?,?) " +
@@ -100,6 +100,17 @@ enum MusicAppearanceRepository {
             ],
             key: ["scope"]
         )
+        if recordOutbox && !SQLiteSyncOutboxSuppression.isActive {
+            let nowMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+            try db.execute(
+                """
+                INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+                SELECT 'music_settings', 'singleton', 'upsert', 'pending', 0, ?
+                WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)
+                """,
+                [.integer(nowMs)]
+            )
+        }
     }
 
     static func resetPreferences(_ db: SQLiteConnection) throws {

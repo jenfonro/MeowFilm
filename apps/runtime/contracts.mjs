@@ -10,4 +10,5 @@ export const contracts = Object.freeze({
   music: { contract: 'music.script.v3', version: '0.8.0', prefix: 'music.script.' },
   source: { contract: 'source.runtime.v2', version: '0.3.0', prefix: 'source.runtime.' },
   cat: { contract: 'cat.script.v2', version: '0.2.0', prefix: 'cat.script.' },
+  sync: { contract: 'sync.runtime.v1', version: '0.1.0', prefix: 'sync.' },
 });

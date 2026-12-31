@@ -62,8 +62,10 @@ internal sealed class FilmDanmakuSettingsStore(IStorageDatabase database)
                     ("$scale", next.FontScale), ("$fixed", next.BlockFixed ? 1 : 0), ("$scroll", next.BlockScroll ? 1 : 0),
                     ("$color", next.BlockColor ? 1 : 0), ("$advanced", next.BlockAdvanced ? 1 : 0),
                     ("$repeat", next.BlockRepeatCount ? 1 : 0));
+                SyncOutboxHelper.EnqueueInTransaction(db, "film_preferences", "singleton", "upsert");
                 return true;
             });
+            SyncOutboxHelper.NotifyCommitted("film_preferences", "singleton");
             Current = next;
             Changed?.Invoke();
         }

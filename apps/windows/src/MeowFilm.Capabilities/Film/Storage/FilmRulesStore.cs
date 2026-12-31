@@ -114,6 +114,12 @@ internal static class FilmRulesStore
                     """, ("$g", group));
             }
 
-            return db.CommitRevision(Owner, expected);
-        }, token);
+            var rev = db.CommitRevision(Owner, expected);
+            SyncOutboxHelper.EnqueueInTransaction(db, "film_preferences", "singleton", "upsert");
+            return rev;
+        }, token).ContinueWith(t =>
+        {
+            if (t.IsCompletedSuccessfully) SyncOutboxHelper.NotifyCommitted("film_preferences", "singleton");
+            return t.GetAwaiter().GetResult();
+        }, TaskContinuationOptions.ExecuteSynchronously);
 }

@@ -40,7 +40,8 @@ public sealed record MusicScriptSourceItem(
     IReadOnlyDictionary<string, MusicScriptSiteCapability>? Capabilities,
     MusicScriptCheckInfo? Check,
     string? ErrorCode = null,
-    string? LastFailure = null);
+    string? LastFailure = null,
+    string? ContentHash = null);
 
 public sealed record MusicScriptSourceSnapshot(long Revision, MusicScriptSourceItem[] Items);
 
@@ -75,6 +76,7 @@ public sealed class MusicScriptOwner : IAsyncDisposable
 {
     private long sourceRevision = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     private readonly IRuntimeClient runtime;
+    private readonly IStorageDatabase? dataDatabase;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object activityGate = new();
     private bool closed, preparing;
@@ -82,11 +84,22 @@ public sealed class MusicScriptOwner : IAsyncDisposable
     private TaskCompletionSource drained = Complete();
     private Task? preparation, disposal;
 
-    public MusicScriptOwner(IRuntimeClient runtime) => this.runtime = runtime;
+    public MusicScriptOwner(IRuntimeClient runtime, IStorageDatabase? dataDatabase = null)
+    {
+        this.runtime = runtime;
+        this.dataDatabase = dataDatabase;
+    }
 
-    internal event Action? SourcesChanged;
+    public event Action? SourcesChanged;
 
     private void NotifySourcesChanged() => SourcesChanged?.Invoke();
+
+    private static void NotifyNetworkOutboxCommitted(string installationId)
+    {
+        if (SyncOutboxHelper.IsApplyingRemote || string.IsNullOrWhiteSpace(installationId))
+            return;
+        SyncOutboxHelper.NotifyCommitted("music_sources", installationId);
+    }
 
     private static TaskCompletionSource Complete() { var result = new TaskCompletionSource(); result.SetResult(); return result; }
 
@@ -156,7 +169,10 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             var parameters = new Dictionary<string, object?> { ["url"] = url };
             if (installationId is not null) parameters["installationId"] = installationId;
             if (enabled is not null) parameters["enabled"] = enabled.Value;
+            if (SyncOutboxHelper.IsApplyingRemote) parameters["suppressOutbox"] = true;
             var detail = ReadDetail(await ScriptAsync("sources.download", parameters, token).ConfigureAwait(false));
+            if (detail.Item.Origin.Kind == "network")
+                NotifyNetworkOutboxCommitted(detail.Item.InstallationId);
             NotifySourcesChanged();
             return detail;
         }, cancellationToken);
@@ -169,7 +185,10 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             var payload = new Dictionary<string, object?> { ["installationId"] = installationId };
             if (name is not null) payload["name"] = name;
             if (includeUrl) payload["url"] = url;
+            if (SyncOutboxHelper.IsApplyingRemote) payload["suppressOutbox"] = true;
             var detail = ReadDetail(await ScriptAsync("sources.edit", payload, token).ConfigureAwait(false));
+            if (detail.Item.Origin.Kind == "network")
+                NotifyNetworkOutboxCommitted(detail.Item.InstallationId);
             NotifySourcesChanged();
             return detail;
         }, cancellationToken);
@@ -178,7 +197,11 @@ public sealed class MusicScriptOwner : IAsyncDisposable
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(installationId, 128));
-            var detail = ReadDetail(await ScriptAsync("sources.update", new { installationId }, token).ConfigureAwait(false));
+            var payload = new Dictionary<string, object?> { ["installationId"] = installationId };
+            if (SyncOutboxHelper.IsApplyingRemote) payload["suppressOutbox"] = true;
+            var detail = ReadDetail(await ScriptAsync("sources.update", payload, token).ConfigureAwait(false));
+            if (detail.Item.Origin.Kind == "network")
+                NotifyNetworkOutboxCommitted(detail.Item.InstallationId);
             NotifySourcesChanged();
             return detail;
         }, cancellationToken);
@@ -187,7 +210,11 @@ public sealed class MusicScriptOwner : IAsyncDisposable
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(installationId, 128));
-            var detail = ReadDetail(await ScriptAsync("sources.rollback", new { installationId }, token).ConfigureAwait(false));
+            var payload = new Dictionary<string, object?> { ["installationId"] = installationId };
+            if (SyncOutboxHelper.IsApplyingRemote) payload["suppressOutbox"] = true;
+            var detail = ReadDetail(await ScriptAsync("sources.rollback", payload, token).ConfigureAwait(false));
+            if (detail.Item.Origin.Kind == "network")
+                NotifyNetworkOutboxCommitted(detail.Item.InstallationId);
             NotifySourcesChanged();
             return detail;
         }, cancellationToken);
@@ -196,7 +223,11 @@ public sealed class MusicScriptOwner : IAsyncDisposable
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(installationId, 128));
-            var detail = ReadDetail(await ScriptAsync(enabled ? "sources.enable" : "sources.disable", new { installationId }, token).ConfigureAwait(false));
+            var payload = new Dictionary<string, object?> { ["installationId"] = installationId };
+            if (SyncOutboxHelper.IsApplyingRemote) payload["suppressOutbox"] = true;
+            var detail = ReadDetail(await ScriptAsync(enabled ? "sources.enable" : "sources.disable", payload, token).ConfigureAwait(false));
+            if (detail.Item.Origin.Kind == "network")
+                NotifyNetworkOutboxCommitted(detail.Item.InstallationId);
             NotifySourcesChanged();
             return detail;
         }, cancellationToken);
@@ -205,9 +236,15 @@ public sealed class MusicScriptOwner : IAsyncDisposable
         RunAdmittedAsync(async token =>
         {
             MusicRules.Require(MusicRules.IsValidId(installationId, 128));
-            var result = await ScriptAsync("sources.remove", new { installationId }, token).ConfigureAwait(false);
+            var payload = new Dictionary<string, object?> { ["installationId"] = installationId };
+            if (SyncOutboxHelper.IsApplyingRemote) payload["suppressOutbox"] = true;
+            var result = await ScriptAsync("sources.remove", payload, token).ConfigureAwait(false);
             bool removed = result.GetProperty("removed").GetBoolean();
-            if (removed) NotifySourcesChanged();
+            if (removed)
+            {
+                NotifyNetworkOutboxCommitted(installationId);
+                NotifySourcesChanged();
+            }
             return removed;
         }, cancellationToken);
 
@@ -389,7 +426,8 @@ public sealed class MusicScriptOwner : IAsyncDisposable
             Capabilities: capabilities,
             Check: check,
             ErrorCode: ReadOptionalString(value, "errorCode"),
-            LastFailure: ReadOptionalString(value, "lastFailure"));
+            LastFailure: ReadOptionalString(value, "lastFailure"),
+            ContentHash: ReadOptionalString(value, "contentHash"));
     }
 
     private static IReadOnlyDictionary<string, MusicScriptSiteCapability>? ReadCapabilities(JsonElement element)
@@ -615,5 +653,113 @@ public sealed class MusicScriptOwner : IAsyncDisposable
         }
         catch { foreach (var id in addedIds) { try { await RemoveAsync(id, CancellationToken.None); } catch { } } throw; }
         return result;
+    }
+
+    /// <summary>Encodes a network music source in the frozen cross-platform sync schema (Section 3 #3 + #14).</summary>
+    public static JsonObject EncodeSyncItem(MusicScriptSourceItem item) => new()
+    {
+        ["installationId"] = item.InstallationId,
+        ["name"] = item.Name,
+        ["enabled"] = item.Enabled,
+        ["originKind"] = item.Origin.Kind,
+        ["originUrl"] = item.Origin.Url ?? "",
+        ["currentHash"] = item.ContentHash ?? "",
+        ["currentVersion"] = item.Version
+    };
+
+    /// <summary>Exports all network music sources in the frozen sync schema.</summary>
+    public async Task<JsonArray> ExportSyncItemsAsync(CancellationToken ct = default)
+    {
+        var arr = new JsonArray();
+        var list = await ListSourcesAsync(ct).ConfigureAwait(false);
+        foreach (var item in list.Items)
+        {
+            if (item.Origin.Kind != "network" || string.IsNullOrWhiteSpace(item.Origin.Url)) continue;
+            arr.Add(EncodeSyncItem(item));
+        }
+        return arr;
+    }
+
+    /// <summary>
+    /// Incrementally upserts or deletes a single network music source by installationId without touching siblings (R3-05 + #14 + #15).
+    /// </summary>
+    public async Task ApplyRemoteSyncItemAsync(string installationId, JsonElement? payload, bool deleted, long afterSeq = 0, bool forceOverwrite = false, CancellationToken ct = default)
+    {
+        if (!forceOverwrite && dataDatabase is not null &&
+            await SyncOutboxHelper.HasNewerOutboxAsync(dataDatabase, "music_sources", installationId, afterSeq, ct).ConfigureAwait(false))
+            return;
+
+        var current = await ListSourcesAsync(ct).ConfigureAwait(false);
+        var existing = current.Items.FirstOrDefault(i => i.InstallationId.Equals(installationId, StringComparison.OrdinalIgnoreCase));
+
+        if (deleted || payload is not { ValueKind: JsonValueKind.Object } obj)
+        {
+            if (existing is { Origin.Kind: "network" })
+                await RemoveAsync(existing.InstallationId, ct).ConfigureAwait(false);
+            return;
+        }
+
+        string url = TryGetString(obj, "originUrl", out var rawUrl) ? rawUrl.Trim() : "";
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo) || url.Any(char.IsControl))
+            return;
+        string? name = TryGetString(obj, "name", out var rawName) && !string.IsNullOrWhiteSpace(rawName) ? rawName.Trim() : null;
+        bool enabled = TryGetBool(obj, "enabled", out bool en) ? en : (existing?.Enabled ?? true);
+        string? remoteHash = TryGetString(obj, "currentHash", out var rawHash) && !string.IsNullOrWhiteSpace(rawHash) ? rawHash.Trim() : null;
+
+        if (existing is not null)
+        {
+            if (existing.Origin.Kind != "network") return;
+            bool sameUrl = string.Equals(existing.Origin.Url?.Trim(), url, StringComparison.Ordinal);
+            // #14: even with identical originUrl, if remote currentHash is non-empty and differs from local ContentHash, re-download!
+            bool needsDownload = !sameUrl || (remoteHash is not null && !string.Equals(existing.ContentHash, remoteHash, StringComparison.OrdinalIgnoreCase));
+            MusicScriptSourceDetail detail = needsDownload
+                ? await DownloadAsync(url, ct, existing.InstallationId, enabled).ConfigureAwait(false)
+                : new(existing);
+            if (name is not null && name != detail.Item.Name)
+                detail = await EditAsync(detail.Item.InstallationId, name, cancellationToken: ct).ConfigureAwait(false);
+            if (!needsDownload && enabled != existing.Enabled)
+                await SetEnabledAsync(detail.Item.InstallationId, enabled, cancellationToken: ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var detail = await DownloadAsync(url, ct, installationId, enabled).ConfigureAwait(false);
+            if (name is not null && name != detail.Item.Name)
+                await EditAsync(detail.Item.InstallationId, name, cancellationToken: ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Replaces all network music sources from a shared config or fullReplace items array (Section 3 #3).</summary>
+    public async Task ReplaceRemoteSyncItemsAsync(JsonElement itemsEl, bool respectDirty = false, CancellationToken ct = default)
+    {
+        if (itemsEl.ValueKind != JsonValueKind.Array) return;
+        var keepIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in itemsEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            if (!TryGetString(item, "installationId", out var id) || string.IsNullOrWhiteSpace(id)) continue;
+            keepIds.Add(id);
+            await ApplyRemoteSyncItemAsync(id, item, deleted: false, afterSeq: 0, forceOverwrite: !respectDirty, ct).ConfigureAwait(false);
+        }
+        await PruneMissingRemoteNetworkScriptsAsync(keepIds, respectDirty, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Prunes network music sources missing from a remote snapshot (respecting dirty outbox keys if requested).</summary>
+    public async Task PruneMissingRemoteNetworkScriptsAsync(IReadOnlySet<string> keepIds, bool respectDirty = true, CancellationToken ct = default)
+    {
+        HashSet<string> dirty = [];
+        if (respectDirty && dataDatabase is not null)
+        {
+            dirty = await dataDatabase.ReadAsync(db =>
+                db.Query("SELECT DISTINCT entity_key FROM sync_outbox_events WHERE domain='music_sources'", r => r.GetString(0))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase), ct).ConfigureAwait(false);
+        }
+        var current = await ListSourcesAsync(ct).ConfigureAwait(false);
+        foreach (var item in current.Items)
+        {
+            if (item.Origin.Kind != "network") continue;
+            if (keepIds.Contains(item.InstallationId) || dirty.Contains(item.InstallationId)) continue;
+            await RemoveAsync(item.InstallationId, ct).ConfigureAwait(false);
+        }
     }
 }

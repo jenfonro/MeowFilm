@@ -1,4 +1,5 @@
 import Foundation
+import MeowRuntime
 import MeowStorage
 
 struct NovelBookStorageRecord: Equatable, Sendable {
@@ -120,7 +121,7 @@ enum NovelLibraryRepository {
         return result
     }
 
-    static func retain(_ incoming: NovelBookStorageRecord, shelf: Bool, _ db: SQLiteConnection) throws -> String {
+    static func retain(_ incoming: NovelBookStorageRecord, shelf: Bool, recordOutbox: Bool = true, _ db: SQLiteConnection) throws -> String {
         let existing = try findExisting(incoming, db)
         var next = incoming
         if let existing {
@@ -142,6 +143,9 @@ enum NovelLibraryRepository {
                 try saveProgress(next.id, anchor: inheritedProgress.anchor, readAt: inheritedProgress.readAt, db)
             }
         }
+        if recordOutbox {
+            try SyncOutboxWriter.recordUpsert(db, domain: "novel_book", entityKey: next.id)
+        }
         return next.id
     }
 
@@ -160,18 +164,35 @@ enum NovelLibraryRepository {
         }
         guard changed == 1 else { throw NovelError.invalidResponse }
         if !present {
-            try pruneOrphanBook(id, db)
+            let pruned = try pruneOrphanBook(id, db)
+            if pruned {
+                try SyncOutboxWriter.recordDelete(db, domain: "novel_book", entityKey: id)
+            } else {
+                try SyncOutboxWriter.recordUpsert(db, domain: "novel_book", entityKey: id)
+            }
+        } else {
+            try SyncOutboxWriter.recordUpsert(db, domain: "novel_book", entityKey: id)
         }
     }
 
     static func clearHistory(_ db: SQLiteConnection) throws {
+        let removedIDs = try db.query("SELECT book_id FROM novel_books WHERE on_shelf=0") { try $0.text(0) }
+        let keptWithProgress = try db.query("SELECT b.book_id FROM novel_books b JOIN novel_progress p ON p.book_id=b.book_id WHERE b.on_shelf=1") { try $0.text(0) }
         try db.execute("DELETE FROM novel_progress")
         try db.execute("DELETE FROM novel_books WHERE on_shelf=0")
+        for id in removedIDs {
+            try SyncOutboxWriter.recordDelete(db, domain: "novel_book", entityKey: id)
+        }
+        for id in keptWithProgress {
+            try SyncOutboxWriter.recordUpsert(db, domain: "novel_book", entityKey: id)
+        }
     }
 
-    static func record(_ incoming: NovelBookStorageRecord, anchor: NovelAnchor, _ db: SQLiteConnection) throws -> NovelBookStorageRecord {
-        let resolvedID = try retain(incoming, shelf: false, db)
+    static func record(_ incoming: NovelBookStorageRecord, anchor: NovelAnchor, _ db: SQLiteConnection) throws -> (entry: NovelBookStorageRecord, isFirstHistory: Bool) {
+        let resolvedID = try retain(incoming, shelf: false, recordOutbox: false, db)
+        let isFirstHistory = try db.queryOne("SELECT 1 FROM novel_progress WHERE book_id=?", [.text(resolvedID)], map: { _ in true }) == nil
         try saveProgress(resolvedID, anchor: anchor, readAt: Date(), db)
+        try SyncOutboxWriter.recordNovelProgress(db, bookID: resolvedID, isFirstHistory: isFirstHistory)
         let nodes = try db.query(
             "SELECT \(SQLiteValueTree.selectColumns) FROM novel_book_variables WHERE book_id=? ORDER BY node_id",
             [.text(resolvedID)]
@@ -182,7 +203,7 @@ enum NovelLibraryRepository {
             [.text(resolvedID)],
             map: { try decodeJoinedRecord($0, nodes: nodes) }
         ) else { throw NovelError.corruptStorage }
-        return entry
+        return (entry, isFirstHistory)
     }
 
     private static func saveProgress(_ resolvedID: String, anchor: NovelAnchor, readAt: Date, _ db: SQLiteConnection) throws {
@@ -246,6 +267,7 @@ enum NovelLibraryRepository {
                 inherited = (anchor, readAt)
             }
             try db.execute("DELETE FROM novel_books WHERE book_id=?", [.text(conflict.id)])
+            try SyncOutboxWriter.recordDelete(db, domain: "novel_book", entityKey: conflict.id)
         }
         return inherited
     }
@@ -265,7 +287,8 @@ enum NovelLibraryRepository {
         )
     }
 
-    private static func pruneOrphanBook(_ id: String, _ db: SQLiteConnection) throws {
+    @discardableResult
+    private static func pruneOrphanBook(_ id: String, _ db: SQLiteConnection) throws -> Bool {
         let keep = try db.queryOne(
             "SELECT CASE WHEN b.on_shelf = 1 OR EXISTS(SELECT 1 FROM novel_progress p WHERE p.book_id=b.book_id) THEN 1 ELSE 0 END " +
             "FROM novel_books b WHERE b.book_id=?",
@@ -274,7 +297,9 @@ enum NovelLibraryRepository {
         )
         if keep == false {
             try db.execute("DELETE FROM novel_books WHERE book_id=?", [.text(id)])
+            return true
         }
+        return false
     }
 
     static func saveSettings(_ settings: NovelReadingSettings, _ db: SQLiteConnection) throws {
@@ -316,6 +341,7 @@ enum NovelLibraryRepository {
                               key: ["mode", "zone_index"])
             }
         }
+        try SyncOutboxWriter.recordUpsert(db, domain: "novel_settings", entityKey: "singleton")
     }
 
     static func savePreferences(_ value: NovelPreferences, _ db: SQLiteConnection) throws {
@@ -356,6 +382,7 @@ enum NovelLibraryRepository {
                 if let old = prevByID[rule.id], old.index == index, old.rule == rule { continue }
                 try upsertRule(rule, index: index, db)
             }
+            try SyncOutboxWriter.recordUpsert(db, domain: "novel_settings", entityKey: "singleton")
         } else {
             if rules.isEmpty {
                 try db.execute("DELETE FROM novel_rules")
@@ -369,6 +396,7 @@ enum NovelLibraryRepository {
                     try upsertRule(rule, index: index, db)
                 }
             }
+            try SyncOutboxWriter.recordUpsert(db, domain: "novel_settings", entityKey: "singleton")
         }
     }
 

@@ -11,7 +11,9 @@ export function createPanRuntimeModule(options) {
   const port = Object.freeze({ ready: () => service.ready,
     'settings.get': (params, context) => callService('settings.get', params, context),
     list: (params, context) => callService('list', params, context),
-    play: (params, context) => callService('play', params, context), accounts: service.accounts });
+    play: (params, context) => callService('play', params, context),
+    sharedRevision: () => service.sharedRevision(),
+    accounts: service.accounts });
   return Object.freeze({
     id: 'pan', version: spec.version, contract: spec.contract,
     ready: service.ready,
