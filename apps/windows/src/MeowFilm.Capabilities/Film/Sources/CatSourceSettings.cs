@@ -147,7 +147,10 @@ public sealed record FilmSourceKey(string InstallationId, string SiteKey)
 
 public sealed record FilmSourceSite(
     string Key, string Name, string Api,
-    IReadOnlyList<string> Actions, IReadOnlyDictionary<string, string> Methods);
+    IReadOnlyList<string> Actions, IReadOnlyDictionary<string, string> Methods)
+{
+    public bool IsConfigSite => FilmCatConfigLauncher.IsConfigSite(Key, Api, Actions);
+}
 
 public sealed record FilmCatSource(
     string InstallationId, string Name, string SourceType, string? SourceUrl, bool Enabled,
@@ -157,7 +160,10 @@ public sealed record FilmCatSource(
 {
     public string? LocalPath { get; init; }
     public long InputRevision { get; init; }
+    public string? ManagementUrl { get; init; }
     public long? ModifiedAt => UpdatedAt ?? ImportedAt;
+    public bool CanConfigure => Enabled && State == "ready" && Generation > 0 &&
+        FilmCatConfigLauncher.TryValidateManagementUri(ManagementUrl, out _);
     public bool CanRestart => Enabled;
     public bool CanDetect => Enabled && State == "ready" && Generation > 0;
 }
@@ -180,6 +186,7 @@ public sealed record FilmVideoSource(
     FilmVideoOptions Options, int Order, FilmSourceDetection? Detection = null)
 {
     public bool IsBuiltin => Key.IsBuiltin;
+    public bool IsConfigSite => !IsBuiltin && FilmCatConfigLauncher.IsConfigSite(Key.SiteKey, Api, Actions);
 }
 
 public sealed class FilmSourceException(string code, string? message = null) : Exception(message ?? code)

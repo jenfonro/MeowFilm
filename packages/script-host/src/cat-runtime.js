@@ -19,6 +19,7 @@ import { isLoopbackHost } from './network-boundary.js';
 import { closeResource } from './resource-close.js';
 import { listenCatServer, resolveCatProxyTarget, sweepCatProxies } from './cat-server.js';
 import { clearProxyManifests } from './cat-media-proxy.js';
+import { isCatConfigSite } from './cat-config-site.js';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const same = isDeepStrictEqual;
@@ -122,6 +123,7 @@ export class CatRuntime {
     this.initialization = null;
     this.applied = new Map();
     this.failures = new Map();
+    this.runtimeGenerations = new Map();
     this.accountSync = new WeakMap(); this.accountTasks = new Set();
     this.accountSavedListeners = new Set();
     this.stateChangedListeners = new Set();
@@ -182,11 +184,27 @@ export class CatRuntime {
         this.aggregatePort = 0;
     })();
   }
-  async start() {
+  async ensureStarted() {
     requireValue(!this.closed, 'HOST_CLOSED');
     await this.ensureReady();
     if (!this.initialization) this.initialization = this.apply(this.settings.read(), { background: true });
     await this.initialization;
+  }
+  async start() {
+    await this.ensureStarted();
+    requireValue(!this.closed, 'HOST_CLOSED');
+    const current = this.settings.read();
+    const failedEnabledIds = new Set(current.scripts
+      .filter(script => script.enabled === true &&
+        (this.failures.has(script.installationId) || this.hostState(script.installationId)?.state === 'failed') &&
+        !this.transactions.has(script.installationId) &&
+        !this.replacements.has(script.installationId) &&
+        !this.candidateSpecs.has(script.installationId) &&
+        ![...this.managementTasks].some(task => task.installationId === script.installationId))
+      .map(script => script.installationId));
+    if (failedEnabledIds.size > 0) {
+      await this.apply(current, { only: failedEnabledIds, background: true });
+    }
     return this.statusSnapshot();
   }
   hostState(installationId) {
@@ -194,7 +212,9 @@ export class CatRuntime {
   }
   async startWorkerSession(id, spec, source, { contentHash, signal } = {}) {
     contentHash ??= hash(Buffer.from(source, 'utf8'));
-    const generation = Math.max(1, Number(spec.sourceRevision || spec.inputRevision || 1));
+    const generation = Math.max(1, Number(spec.sourceRevision || spec.inputRevision || 1),
+      (this.runtimeGenerations.get(id) ?? 0) + 1);
+    this.runtimeGenerations.set(id, generation);
     const version = spec.version ?? '0.0.0';
     const candidate = this.workerSession({ installationId: id, generation,
       revision: { source, version, protocol: 'cat', hash: contentHash,
@@ -687,6 +707,7 @@ export class CatRuntime {
         this.states.delete(installationId);
         this.applied.delete(installationId); this.failures.delete(installationId);
         this.sessions.delete(installationId); this.snapshots.delete(installationId);
+        this.runtimeGenerations.delete(installationId);
         if (![...this.workers].some(worker => worker.installationId === installationId &&
           (worker.worker || worker.live))) {
           try { removePrivateVolume(this.dataRoot, installationId); }
@@ -745,6 +766,11 @@ export class CatRuntime {
     }
     const id = spec.installationId;
     this.candidateSpecs.set(id, spec);
+    if (spec.enabled === true) {
+      this.failures.delete(id);
+      this.notifyStateChanged();
+    }
+    let failed = false;
     try {
       requireValue(typeof spec.enabled === 'boolean', 'CORRUPT_STORAGE');
       // Refresh/restart use the current file after the old owner exits. They
@@ -760,21 +786,26 @@ export class CatRuntime {
       await this.startWorkerSession(id, spec, source, { contentHash: spec.sourceHash, signal });
       const sites = this.hostSites(id);
       if (!same(sites, spec.sites)) {
-        const next = await this.settings.saveInstallations({ upserts: this.settings.read().scripts.map(script => {
-          if (script.installationId !== id) return script;
-          requireValue(sameExecution(script, spec), 'STORAGE_CONFLICT');
-          return { ...script, sites };
-        }), orderedIds: this.settings.read().scripts.map(script => script.installationId) });
+        const diskScripts = this.settings.read().scripts;
+        const currentScript = diskScripts.find(script => script.installationId === id);
+        requireValue(currentScript && sameExecution(currentScript, spec), 'STORAGE_CONFLICT');
+        const next = await this.settings.saveInstallations({
+          upserts: [{ ...currentScript, sites }],
+          orderedIds: diskScripts.map(script => script.installationId),
+        });
         spec.sites = sites;
         this.settings.publish(next);
         this.publishSettingsSnapshot(next);
       }
       this.failures.delete(id);
-    } catch (error) { this.failures.set(id, safeError(error).code); }
-    finally {
-      this.publishCandidate(id);
+    } catch (error) {
+      failed = true;
+      this.failures.set(id, safeError(error).code);
+    } finally {
       this.candidateSpecs.delete(id);
       this.applied.set(id, spec);
+      this.publishCandidate(id);
+      if (failed) this.notifyStateChanged();
     }
   }
   configuredSource(spec, signal) {
@@ -796,6 +827,12 @@ export class CatRuntime {
     const id = spec.installationId, scope = new ResourceScope(signal);
     const task = { installationId: id, scope, restore: false };
     this.managementTasks.add(task);
+    this.candidateSpecs.set(id, spec);
+    if (spec.enabled === true) {
+      this.failures.delete(id);
+      this.notifyStateChanged();
+    }
+    let failed = false;
     try {
       await this.stopInstance(id);
       scope.assertOpen();
@@ -810,6 +847,7 @@ export class CatRuntime {
       this.settings.publish(this.settings.read());
       this.failures.delete(id);
     } catch (error) {
+      failed = true;
       const original = safeError(error);
       const code = original.code;
       this.debug?.emit({
@@ -840,8 +878,10 @@ export class CatRuntime {
         if (!this.failures.has(id)) this.failures.set(id, code);
       }
     } finally {
+      this.candidateSpecs.delete(id);
       this.managementTasks.delete(task);
       scope.close();
+      if (failed) this.notifyStateChanged();
     }
   }
   captureInitialization(installationId) {
@@ -859,7 +899,7 @@ export class CatRuntime {
   async refresh({ signal, onSettingsPublished, change } = {}) {
     requireValue(signal === undefined || signal instanceof AbortSignal);
     requireValue(!signal?.aborted, 'CANCELLED');
-    await this.start();
+    await this.ensureStarted();
     requireValue(!signal?.aborted, 'CANCELLED');
     const diskSettings = change?.sections?.length ? await this.settings.reloadSlice(change) : await this.settings.reload();
     requireValue(!signal?.aborted, 'CANCELLED');
@@ -965,7 +1005,7 @@ export class CatRuntime {
     identifier(installationId);
     requireValue(signal === undefined || signal instanceof AbortSignal);
     requireValue(!signal?.aborted, 'CANCELLED');
-    await this.start();
+    await this.ensureStarted();
     requireValue(!signal?.aborted, 'CANCELLED');
     const scope = new ResourceScope();
     const cancel = () => scope.close(fault('CANCELLED'));
@@ -1081,7 +1121,7 @@ export class CatRuntime {
     requireValue(signal === undefined || signal instanceof AbortSignal);
     requireValue(!signal?.aborted, 'CANCELLED');
     if (proposal.config !== undefined) proposal.config = normalizeCatConfig(proposal.config);
-    await this.start();
+    await this.ensureStarted();
     this.sourceSpec(proposal, this.settings.read().scripts.find(script =>
       script.installationId === proposal.installationId));
     const bytes = this.validateSource(proposal.source, proposal.contentHash);
@@ -1107,7 +1147,7 @@ export class CatRuntime {
     requireValue(!signal?.aborted, 'CANCELLED');
     requireValue(contentHash === undefined || typeof contentHash === 'string' && /^[a-f0-9]{64}$/.test(contentHash));
     const bytes = Buffer.isBuffer(source) ? Buffer.from(source) : null;
-    await this.start();
+    await this.ensureStarted();
     const accepted = this.installedSpec(installationId);
     requireValue(accepted.sourceType === 'local'
       ? typeof source === 'string' || bytes : source === undefined && contentHash === undefined);
@@ -1257,7 +1297,7 @@ export class CatRuntime {
     identifier(installationId);
     requireValue(signal === undefined || signal instanceof AbortSignal);
     requireValue(!signal?.aborted, 'CANCELLED');
-    await this.start();
+    await this.ensureStarted();
     requireValue(this.installedSpec(installationId).enabled, 'DISABLED');
     return this.manage(installationId, signal, async task => {
       const spec = this.installedSpec(installationId);
@@ -1271,7 +1311,7 @@ export class CatRuntime {
   }
   async updateConfigured(installationId, { signal } = {}) {
     requireValue(this.nativeConfiguration, 'PERMISSION_DENIED');
-    await this.start();
+    await this.ensureStarted();
     await this.settings.reload();
     const identity = this.installedSpec(installationId).inputIdentity;
     return this.manage(installationId, signal, async (task, prepared) => {
@@ -1306,6 +1346,7 @@ export class CatRuntime {
   starting(installationId, state = this.hostState(installationId),
     snapshot = this.snapshots.get(installationId)) {
     if (this.replacements.has(installationId)) return true;
+    if (this.candidateSpecs.get(installationId)?.enabled === true) return true;
     if (this.failures.has(installationId)) return false;
     const spec = this.settings.value.scripts.find(script =>
       script.installationId === installationId);
@@ -1324,7 +1365,8 @@ export class CatRuntime {
     const failure = this.failures.get(installationId);
     const sync = this.accountSync.get(this.sessions.get(installationId));
     const accountSync = sync ? [...sync.records.values()].map(record => ({ ...record })) : null;
-    const status = this.replacements.has(installationId) ? 'starting'
+    const status = this.replacements.has(installationId) ||
+      this.candidateSpecs.get(installationId)?.enabled === true ? 'starting'
       : failure ? 'failed' : spec?.enabled === false ? 'disabled'
       : this.starting(installationId, state, snapshot) ? 'starting'
         : !state ? 'disabled'
@@ -1337,12 +1379,15 @@ export class CatRuntime {
       version: status === 'ready' ? state.version : spec?.version ?? state?.version ?? '0.0.0',
       sourceHash: status === 'starting' ? spec?.sourceHash ?? null
         : state?.contentHash ?? spec?.sourceHash ?? null,
-      error: failure ?? state?.lastFailure ?? accountSync?.find(record => record.status === 'failed')?.errorCode ?? null,
+      error: status === 'starting' ? null
+        : (failure ?? state?.lastFailure ?? accountSync?.find(record => record.status === 'failed')?.errorCode ?? null),
       ...(accountSync ? { accountSync } : {}),
-      sites: cloneJSONValue(status === 'ready' ? this.hostSites(installationId) : spec?.sites ?? []),
+      sites: cloneJSONValue((status === 'ready' ? this.hostSites(installationId) : spec?.sites ?? [])
+        .map(site => ({ ...site, isConfigSite: isCatConfigSite(site) }))),
       ...(this.nativeConfiguration ? { inputRevision: spec?.inputRevision ?? 0 } : {}),
       ...(status === 'ready' && snapshot ? {
-        ...(snapshot.endpoint ? { managementUrl: snapshot.endpoint.managementUrl } : {}),
+        ...(typeof snapshot.endpoint?.managementUrl === 'string' && snapshot.endpoint.managementUrl
+          ? { managementUrl: snapshot.endpoint.managementUrl } : {}),
         endpoints: snapshot.endpoints.map(({ proxyId, ...endpoint }) => endpoint) } : {}) };
   }
   getSession(installationId, generation) {
@@ -1359,7 +1404,7 @@ export class CatRuntime {
   proxyTarget(url, parts) { return resolveCatProxyTarget(this, url, parts); }
   async invoke(target, options) {
     const signal = options?.signal;
-    await this.start();
+    await this.ensureStarted();
     const session = this.getSession(target.installationId, target.generation);
     await this.waitAccountSync(session, signal);
     const assertCurrent = () => {
@@ -1377,7 +1422,7 @@ export class CatRuntime {
     return result;
   }
   async status() {
-    await this.start();
+    await this.ensureStarted();
     return this.statusSnapshot();
   }
   statusSnapshot() {
@@ -1457,6 +1502,7 @@ export class CatRuntime {
       this.proxies.clear();
       this.proxyCloseDebts.clear();
       this.applied.clear(); this.failures.clear();
+      this.runtimeGenerations.clear();
       this.states.clear(); this.initializingWorkers.clear();
       this.accountSavedListeners.clear(); this.stateChangedListeners.clear(); this.accounts = null;
       this.transactions.clear(); this.pending.clear();

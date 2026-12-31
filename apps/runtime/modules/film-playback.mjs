@@ -102,16 +102,18 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
       const interceptionChanged = !isDeepStrictEqual(before?.routing?.providers, after?.routing?.providers) || !isDeepStrictEqual(before?.routing?.mappings, after?.routing?.mappings);
       if (interceptionChanged) work.push(data.invalidateInterception());
       const ids = new Set([...old, ...next].map(row => row.installationId));
+      let anySourceChanged = false;
       for (const installationId of ids) {
         if (routingChanged || sourceChanged(old.find(row => row.installationId === installationId),
             next.find(row => row.installationId === installationId))) {
+          anySourceChanged = true;
           work.push(invalidate({ kind: 'source', engine: moduleId, installationId, routingChanged }, next));
         }
       }
       const results = await Promise.allSettled(work);
       const failure = results.find(result => result.status === 'rejected');
       if (failure) throw failure.reason;
-      const readinessChanged = before === undefined ||
+      const readinessChanged = before === undefined || anySourceChanged ||
         next.some(row => row.state === 'ready' &&
           !old.some(item => item.installationId === row.installationId && item.state === 'ready')) ||
         next.some(row => row.state === 'starting' &&

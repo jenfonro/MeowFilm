@@ -13,6 +13,9 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     public var renderedItems: [FilmDirectoryItem] { rows }
 
     private let images: ArtworkImages
+    private let resolvedPosterURL: URL?
+    private let posterFallbackCandidates: [URL]
+    private let focalCache: FilmEpisodeFocalCache?
     private let presentationOwner = UUID()
     private let table = UITableView(frame: .zero, style: .plain)
     private var projection = IndexedDiffableProjection<Int, String, FilmDirectoryItem>()
@@ -44,10 +47,15 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     public init(
         model: FilmPlaybackModel?,
         images: ArtworkImages,
-        themeProvider: any PageThemeProviding
+        themeProvider: any PageThemeProviding,
+        resolvedPosterURL: URL? = nil,
+        posterFallbackCandidates: [URL] = []
     ) {
         filmPlaybackModel = model
         self.images = images
+        self.resolvedPosterURL = resolvedPosterURL
+        self.posterFallbackCandidates = posterFallbackCandidates
+        self.focalCache = model?.media.episodeFocalCache
         super.init(themeProvider: themeProvider)
         pageTitle = "选集"
     }
@@ -135,14 +143,16 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
                 let episode = self.episodesByID[identifier] ?? FilmPlaybackPresentation.episode(
                     from: item,
                     mode: self.directory?.mode ?? "episodes",
-                    fallbackArtworkURL: self.posterURL
+                    fallbackArtworkURL: nil
                 )
                 cell.configure(
                     item,
                     episode: episode,
                     images: self.images,
                     theme: self.theme,
-                    poster: self.posterURL,
+                    posterFallbackCandidates: self.posterFallbackCandidates,
+                    resolvedPosterURL: self.resolvedPosterURL,
+                    focalCache: self.focalCache,
                     isActive: item.active,
                     isPlaying: self.filmPlaybackModel?.playbackStatus == .playing
                 )
@@ -160,11 +170,6 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
             footerIndicator.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
         ])
         table.tableFooterView = footer
-    }
-
-    private var posterURL: URL? {
-        guard let snapshot = filmPlaybackModel?.presentation ?? filmPlaybackModel?.snapshot else { return nil }
-        return FilmPlaybackPresentation.artwork(.string(snapshot.work.poster))
     }
 
     private func scheduleRender() {
@@ -186,7 +191,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         let episodes = FilmPlaybackPresentation.episodes(
             from: items,
             mode: snapshot.directory.mode,
-            fallbackArtworkURL: posterURL
+            fallbackArtworkURL: nil
         )
         episodesByID = Dictionary(zip(items.map(\.id), episodes), uniquingKeysWith: { first, _ in first })
         let update = projection.update(section: 0, items: rows, id: \.id)
@@ -312,6 +317,10 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         table.scrollToRow(at: IndexPath(row: row, section: 0), at: .middle, animated: false)
     }
 
+    public func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? FilmEpisodeListTableCell)?.resumePendingLoad()
+    }
+
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard rows.indices.contains(indexPath.row) else { return }
         let row = rows[indexPath.row]
@@ -356,7 +365,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
 private final class FilmEpisodeListTableCell: UITableViewCell {
     static let reuseIdentifier = "film.episode"
 
-    private let artwork = ArtworkView(size: 0)
+    private let artwork: FilmEpisodeThumbnailView
     private let playOverlay = FilmEpisodePlaybackOverlayView()
     private let titleLabel = UILabel()
     private let summaryLabel = UILabel()
@@ -366,13 +375,12 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
     private var isPlaying = false
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        artwork = FilmEpisodeThumbnailView(images: nil)
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear
         contentView.backgroundColor = .clear
         selectionStyle = .none
         artwork.layer.cornerRadius = 8
-        artwork.clipsToBounds = true
-        artwork.portraitCropFocus = true
         playOverlay.translatesAutoresizingMaskIntoConstraints = false
         artwork.addSubview(playOverlay)
         NSLayoutConstraint.activate([
@@ -416,7 +424,7 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        artwork.load(nil)
+        artwork.prepareForReuse()
         isActive = false
         isPlaying = false
         playOverlay.configure(active: false, playing: false)
@@ -433,11 +441,15 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
         imageViewWidth.constant = min(136, max(112, contentView.bounds.width * 0.32))
     }
 
-    func configure(_ item: FilmDirectoryItem, episode: FilmEpisode, images: ArtworkImages, theme: PageTheme, poster: URL?, isActive: Bool, isPlaying: Bool) {
+    func resumePendingLoad() { artwork.resumePendingLoad() }
+
+    func configure(_ item: FilmDirectoryItem, episode: FilmEpisode, images: ArtworkImages, theme: PageTheme, posterFallbackCandidates: [URL], resolvedPosterURL: URL?, focalCache: FilmEpisodeFocalCache?, isActive: Bool, isPlaying: Bool) {
         self.isActive = isActive
         self.isPlaying = isPlaying
         artwork.attachImages(images)
-        artwork.load(episode.artworkURL ?? poster, displayIdentity: item.id)
+        let candidates = ([episode.artworkURL, resolvedPosterURL].compactMap { $0 } + posterFallbackCandidates)
+            .reduce(into: [URL]()) { if !$0.contains($1) { $0.append($1) } }
+        artwork.load(candidates: candidates, displayIdentity: item.id, focalCache: focalCache)
         titleLabel.text = episode.title.isEmpty ? item.numberLabel : episode.title
         summaryLabel.text = episode.summary
         summaryLabel.isHidden = episode.summary.isEmpty

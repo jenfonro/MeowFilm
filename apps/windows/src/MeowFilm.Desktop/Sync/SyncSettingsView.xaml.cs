@@ -23,6 +23,13 @@ public sealed partial class SyncSettingsView : UserControl
     private string SelectedMode => (ModeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "single";
     private string SelectedMusicMode => (MusicSyncModeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "server";
 
+    private void SetBusyControlsEnabled(bool enabled)
+    {
+        MusicSyncModeCombo.IsEnabled = enabled;
+        NovelFollowServerCheck.IsEnabled = enabled;
+        MigrateSubdirButton.IsEnabled = enabled && sync.Profile?.MigrationPaused != true;
+    }
+
     private void View_Loaded(object sender, RoutedEventArgs e)
     {
         sync.ProfileChanged -= OnProfileChanged;
@@ -79,7 +86,7 @@ public sealed partial class SyncSettingsView : UserControl
             ServerPasswordBox.PlaceholderText = p.HasServerPassword ? "已保存（留空保持不变）" : "服务器密码";
 
             UpdateFormVisibility(p);
-            UpdateStatusPresentation(p);
+            UpdateConnectedPresentation(p);
         }
         finally
         {
@@ -104,6 +111,8 @@ public sealed partial class SyncSettingsView : UserControl
         bool isAdmin = p?.IsServerAdmin == true;
         bool isStandardUser = p?.IsServerStandardUser == true;
 
+        UnconnectedSection.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
+        ConnectedSection.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
         HiddenCredentialsNotice.Visibility = hiddenCreds ? Visibility.Visible : Visibility.Collapsed;
         EndpointField.Visibility = hiddenCreds ? Visibility.Collapsed : Visibility.Visible;
         AccountCredentialsRow.Visibility = hiddenCreds ? Visibility.Collapsed : Visibility.Visible;
@@ -117,7 +126,6 @@ public sealed partial class SyncSettingsView : UserControl
         UsernameLabel.Text = provider == "webdav" ? "WebDAV 用户名" : "用户名";
         PasswordLabel.Text = provider == "webdav" ? "WebDAV 密码" : "密码";
 
-        // HTTP has NO subdirectory or subdir migration. OpenList standard user leaves basePath empty.
         bool showBasePath = provider switch
         {
             "http" => false,
@@ -127,19 +135,36 @@ public sealed partial class SyncSettingsView : UserControl
         };
         BasePathField.Visibility = showBasePath ? Visibility.Visible : Visibility.Collapsed;
         WebDavServerCredentialsRow.Visibility = provider == "webdav" && isServer ? Visibility.Visible : Visibility.Collapsed;
-        ServerOptionsSection.Visibility = isServer ? Visibility.Visible : Visibility.Collapsed;
-
-        SyncNowButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
-        DisconnectButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
-        ChangePasswordButton.Visibility = connected && isServer ? Visibility.Visible : Visibility.Collapsed;
-        ManageUsersButton.Visibility = connected && isServer && isAdmin ? Visibility.Visible : Visibility.Collapsed;
-        MigrateSubdirButton.Visibility = connected && isServer && isAdmin && provider is "openlist" or "webdav"
-            ? Visibility.Visible : Visibility.Collapsed;
-        SaveConnectButton.Content = connected ? "保存设置" : "保存并连接";
+        SetBusyControlsEnabled(!busy);
     }
 
-    private void UpdateStatusPresentation(SyncProfileSnapshot p)
+    private void UpdateConnectedPresentation(SyncProfileSnapshot? p)
     {
+        bool connected = p?.Enabled == true;
+        ConnectedSection.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
+        UnconnectedSection.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
+        if (!connected || p is null) return;
+        bool isServer = p.Mode == "server";
+        bool isAdmin = p.IsServerAdmin == true;
+
+        ConnectedProviderText.Text = p.ProviderKind switch
+        {
+            "openlist" => "OpenList",
+            "webdav" => "WebDAV",
+            _ => "HTTP 服务"
+        };
+        ConnectedModeText.Text = isServer ? "服务器模式" : "单人模式";
+        ServerOptionsSection.Visibility = connected && isServer ? Visibility.Visible : Visibility.Collapsed;
+        ChangePasswordButton.Visibility = connected && isServer ? Visibility.Visible : Visibility.Collapsed;
+        ManageUsersButton.Visibility = connected && isServer && isAdmin ? Visibility.Visible : Visibility.Collapsed;
+        MigrateSubdirButton.Visibility = connected && isServer && isAdmin && (p.ProviderKind is "openlist" or "webdav")
+            ? Visibility.Visible : Visibility.Collapsed;
+        ServerActionButtonsPanel.Visibility = ManageUsersButton.Visibility == Visibility.Visible
+            || ChangePasswordButton.Visibility == Visibility.Visible
+            || MigrateSubdirButton.Visibility == Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
+        SetBusyControlsEnabled(!busy);
+
         if (p.MigrationPaused)
         {
             MigrationBanner.Visibility = Visibility.Visible;
@@ -152,27 +177,8 @@ public sealed partial class SyncSettingsView : UserControl
             MigrationBanner.Visibility = Visibility.Collapsed;
             MigrationStatusTextBlock.Text = "";
         }
-
-        if (!p.Enabled)
-        {
-            ConnectionStatusText.Text = p.PendingInitialConnection ? "等待确认首次同步数据保留方式" : "未连接";
-            return;
-        }
-
-        string providerName = p.ProviderKind switch
-        {
-            "openlist" => "OpenList",
-            "webdav" => "WebDAV",
-            _ => "HTTP 服务"
-        };
-        string rolePart = p.Mode == "server"
-            ? (p.ServerRole == "admin" ? " · 管理员" : p.ServerRole == "user" ? " · 普通用户" : "")
-            : " · 单人模式";
-        string userPart = string.IsNullOrWhiteSpace(p.EffectiveUsername) ? "" : $"（{p.EffectiveUsername}）";
-        string syncTime = p.LastSyncedAtMs > 0
-            ? " · 上次同步 " + DateTimeOffset.FromUnixTimeMilliseconds(p.LastSyncedAtMs).ToLocalTime().ToString("HH:mm:ss")
-            : "";
-        ConnectionStatusText.Text = $"已连接 {providerName}{rolePart}{userPart}{syncTime}";
+        SetBusyControlsEnabled(!busy);
+        MigrateSubdirButton.IsEnabled = !busy && !p.MigrationPaused;
     }
 
     private void Provider_Changed(object sender, SelectionChangedEventArgs e)
@@ -201,8 +207,13 @@ public sealed partial class SyncSettingsView : UserControl
 
     private async Task SaveSubOptionsOnlyAsync()
     {
-        if (busy) return;
+        if (busy)
+        {
+            if (sync.Profile is { } current) ApplyProfile(current);
+            return;
+        }
         busy = true;
+        SetBusyControlsEnabled(false);
         try
         {
             // Sub-option updates preserve hidden WebDAV credentials and never re-trigger initial confirmation.
@@ -219,11 +230,16 @@ public sealed partial class SyncSettingsView : UserControl
         }
         catch (Exception ex)
         {
-            if (IsLoaded) NoticeOutlet.Post(this, SyncDialogs.FormatError(ex), level: "error");
+            if (IsLoaded)
+            {
+                if (sync.Profile is { } profile) ApplyProfile(profile);
+                NoticeOutlet.Post(this, SyncDialogs.FormatError(ex), level: "error");
+            }
         }
         finally
         {
             busy = false;
+            SetBusyControlsEnabled(true);
         }
     }
 
@@ -231,6 +247,7 @@ public sealed partial class SyncSettingsView : UserControl
     {
         if (busy) return;
         busy = true;
+        SetBusyControlsEnabled(false);
         DesktopButton.SetIsBusy(SaveConnectButton, true);
         try
         {
@@ -311,6 +328,7 @@ public sealed partial class SyncSettingsView : UserControl
         finally
         {
             busy = false;
+            SetBusyControlsEnabled(true);
             DesktopButton.SetIsBusy(SaveConnectButton, false);
         }
     }
@@ -336,6 +354,7 @@ public sealed partial class SyncSettingsView : UserControl
     {
         if (busy) return;
         busy = true;
+        SetBusyControlsEnabled(false);
         DesktopButton.SetIsBusy(SyncNowButton, true);
         try
         {
@@ -352,6 +371,7 @@ public sealed partial class SyncSettingsView : UserControl
         finally
         {
             busy = false;
+            SetBusyControlsEnabled(true);
             DesktopButton.SetIsBusy(SyncNowButton, false);
         }
     }
@@ -361,15 +381,16 @@ public sealed partial class SyncSettingsView : UserControl
         if (busy) return;
         var confirm = await DesktopModalHost.ShowDialogAsync(this, new DesktopDialogRequest
         {
-            Title = "断开同步连接",
-            Message = "确定断开当前同步连接吗？本机已有数据将被保留。",
-            PrimaryButtonText = "断开",
+            Title = "退出云同步",
+            Message = "确定退出当前云同步吗？退出后将停止多端同步，本机已有数据将被保留。",
+            PrimaryButtonText = "退出",
             CloseButtonText = "取消",
             DefaultButton = DesktopDialogDefaultButton.Close
         });
         if (confirm != DesktopDialogResult.Primary) return;
 
         busy = true;
+        SetBusyControlsEnabled(false);
         DesktopButton.SetIsBusy(DisconnectButton, true);
         try
         {
@@ -377,7 +398,7 @@ public sealed partial class SyncSettingsView : UserControl
             if (IsLoaded)
             {
                 ApplyProfile(profile);
-                NoticeOutlet.Post(this, "已断开同步连接");
+                NoticeOutlet.Post(this, "已退出云同步");
             }
         }
         catch (Exception ex)
@@ -387,6 +408,7 @@ public sealed partial class SyncSettingsView : UserControl
         finally
         {
             busy = false;
+            SetBusyControlsEnabled(true);
             DesktopButton.SetIsBusy(DisconnectButton, false);
         }
     }

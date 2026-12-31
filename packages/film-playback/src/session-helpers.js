@@ -14,7 +14,7 @@ export function createSessionRecord({ id, registryKey, sessionKey, targetId, key
     identity: { id, registryKey, sessionKey, targetId, keyword, fallbackTitle,
       fallbackTitleSeason: Number.isSafeInteger(fallbackTitleSeason) && fallbackTitleSeason > 0 ? fallbackTitleSeason : null,
       fallbackPoster, kind, year, requestedSeason, requestedEpisode, restoreOnly },
-    entry: { siteEntryKey: null, resolution: 'loading', initializationError: null, activeInit: null, initialization: null },
+    entry: { siteEntryKey: null, displayIdentity: null, resolution: 'loading', initializationError: null, activeInit: null, initialization: null },
     metadata: { tmdbSlot: null, doubanSlot: null, sources: [], views: new Map(), playbackSourceId: null,
       error: null, activeTask: null },
     browsing: { sourceId: null, lineId: null, season: requestedSeason ?? null, loading: true, refreshing: false,
@@ -42,6 +42,13 @@ export const manualIdentity = row => identity(fields(row, ['targetId', 'kind', '
   'provider', 'share', 'seasonHint']));
 
 export const metadataIdentity = row => `meta:${row.provider}:${row.kind}:${String(row.metadataId)}`;
+
+export function parseMetadataSourceId(sourceId) {
+  if (typeof sourceId !== 'string') return null;
+  const match = /^meta:(tmdb|douban):(movie|tv):(.+)$/.exec(sourceId);
+  if (!match) return null;
+  return { provider: match[1], kind: match[2], metadataId: match[3] };
+}
 
 export function samePlayIntent(a, b) {
   if (!a || !b || a.mode !== b.mode || a.kind !== b.kind) return false;

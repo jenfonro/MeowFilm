@@ -21,14 +21,29 @@ function prepare(options) {
   requireValue(options.headers === undefined ||
     (options.headers && typeof options.headers === 'object' && !Array.isArray(options.headers)));
   for (const [key, value] of Object.entries(options.headers ?? {})) {
+    if (value === null || value === undefined) continue;
     const lower = key.toLowerCase();
     requireValue(!forbiddenHeaders.has(lower), 'PERMISSION_DENIED');
     if (lower === 'connection') {
       requireValue(['close', 'keep-alive'].includes(String(value).toLowerCase()), 'PERMISSION_DENIED');
       continue; // No shared agent/session configuration from script options.
     }
-    requireValue(typeof value === 'string' && !/[\r\n]/.test(value));
-    headers[lower] = value;
+    if (Array.isArray(value)) {
+      const normalized = [];
+      for (const item of value) {
+        if (item === null || item === undefined) continue;
+        requireValue(typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean');
+        const text = String(item);
+        requireValue(!/[\r\n]/.test(text));
+        normalized.push(text);
+      }
+      if (normalized.length) headers[lower] = normalized;
+      continue;
+    }
+    requireValue(typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean');
+    const text = String(value);
+    requireValue(!/[\r\n]/.test(text));
+    headers[lower] = text;
   }
   let body;
   if (options.body !== undefined) {

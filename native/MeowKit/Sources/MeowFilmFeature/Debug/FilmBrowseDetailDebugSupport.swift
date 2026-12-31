@@ -337,12 +337,41 @@ extension FilmHomeViewController: DebugPageInspectable, DebugPageActionable, Deb
             loading: model.isLoading,
             error: model.error?.localizedDescription,
             sections: projectedSections,
-            extra: ["selectedSourceId": .optional(model.selectedSourceID), "sourcesCount": .int(model.sources.count)]
+            extra: ["selectedSourceId": .optional(model.selectedSourceID), "sourcesCount": .int(model.sources.count), "homeVideos": .array(model.homeVideos.map { video in .object(["id": .string(FilmHomeModel.sourceID(for: video.key)), "installationId": .string(video.key.installationId), "siteKey": .string(video.key.siteKey), "name": .string(video.name), "isConfigSite": .bool(video.isConfigSite), "canConfigure": .bool(model.catSource(for: video.key.installationId)?.canConfigure == true), "selected": .bool(model.selectedSourceID == FilmHomeModel.sourceID(for: video.key))]) })]
         )
     }
 
     public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
         switch request.action {
+        case "source.select":
+            let video: FilmVideoSource
+            if let id = request.params["id"]?.stringValue {
+                guard let found = model.videoSource(forSourceID: id) else {
+                    throw DebugAPIError.notFound("Video source not found: \(id)")
+                }
+                video = found
+            } else if let siteKey = request.params["siteKey"]?.stringValue {
+                guard let found = model.homeVideos.first(where: { $0.key.siteKey == siteKey }) else {
+                    throw DebugAPIError.notFound("Video source not found: \(siteKey)")
+                }
+                video = found
+            } else {
+                let index = request.params["index"]?.intValue ?? 0
+                guard model.homeVideos.indices.contains(index) else {
+                    throw DebugAPIError.invalidArgument("Video source index \(index) out of range (0..<\(model.homeVideos.count))")
+                }
+                video = model.homeVideos[index]
+            }
+            let sourceID = FilmHomeModel.sourceID(for: video.key)
+            let opened = openSourceSelection(id: sourceID)
+            let cat = model.catSource(for: video.key.installationId)
+            return .object([
+                "selectedSourceId": .optional(model.selectedSourceID),
+                "isConfigSite": .bool(video.isConfigSite),
+                "openedConfigWeb": .bool(video.isConfigSite && opened),
+                "installationId": .string(video.key.installationId),
+                "managementUrl": .optional(cat?.managementUrl),
+            ])
         case "section.item.invoke":
             let sec = try resolveSection(request.params)
             let item = try DebugLookup.sectionItem(request.params, in: sec.items, label: "Film item") { $0.id == $1 || $0.targetID == $1 }
@@ -507,7 +536,7 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        let snap = model?.presentation ?? model?.snapshot
+        let snap = effectivePresentation
         let sources = (snap?.sourceMenu.options ?? []).prefix(maxItems).enumerated().map { idx, s -> DebugJSONValue in
             .object([
                 "index": .int(idx),
@@ -563,6 +592,34 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             "episodesCount": .int(snap?.directory.items.count ?? 0),
             "virtualizedEpisodeItems": .int(episodeCollection.currentItems.count),
             "visibleEpisodeCells": .int(episodeCollection.collectionView.visibleCells.count),
+            "titleMode": .string(logo.isHidden ? "text" : "logo"),
+            "titleOverlayBottomY": .number(Double(titleOverlayHost.frame.maxY)),
+            "logoFrame": .object(["x": .number(Double(logo.convert(logo.bounds, to: heroSpace).minX)),
+                                   "y": .number(Double(logo.convert(logo.bounds, to: heroSpace).minY)),
+                                   "width": .number(Double(logo.bounds.width)), "height": .number(Double(logo.bounds.height))]),
+            "headerFactsText": .string(metadata.text ?? ""),
+            "headerFactsFrame": .object(["x": .number(Double(headerFactsContainer.frame.minX)), "y": .number(Double(headerFactsContainer.frame.minY)),
+                                           "width": .number(Double(headerFactsContainer.frame.width)), "height": .number(Double(headerFactsContainer.frame.height))]),
+            "headerFactsHasDate": .bool(dateLabel.text != nil),
+            "playButtonMinY": .number(Double(play.convert(play.bounds, to: content).minY)),
+            "favoriteInHeader": .bool(favoriteInHeader),
+            "favoriteHasBackdrop": .bool(favorite.hasBackdrop),
+            "backHasBackdrop": .bool(false),
+            "summaryExpanded": .bool(summaryExpanded),
+            "summaryLinkColorHex": .string(theme.dark ? "#60A5FA" : "#2563EB"),
+            "seededFromCache": .bool(seededFromCache),
+            "episodeSectionMinY": .number(Double(episodeContentSlot.frame.minY)),
+            "episodeContentSlotHeight": .number(Double(episodeContentSlot.frame.height)),
+            "episodeContentSlotMaxY": .number(Double(episodeContentSlot.frame.maxY)),
+            "castHeadingMinY": .number(Double(castHeadingContainer?.frame.minY ?? 0)),
+            "castHeadingHidden": .bool(castHeadingContainer?.isHidden ?? true),
+            "resolvedHeroURL": .optional(resolvedHeroURL?.absoluteString),
+            "visibleEpisodeArtworks": .array(episodeCollection.visibleArtworkCrops.map { item in
+                .object(["itemId": .string(item.id), "url": .optional(item.url?.absoluteString), "state": .string(item.state),
+                         "normalizedCropRect": .object([
+                    "x": .number(Double(item.crop.minX)), "y": .number(Double(item.crop.minY)),
+                    "width": .number(Double(item.crop.width)), "height": .number(Double(item.crop.height))])])
+            }),
             "renderPlaybackCount": metrics["film.detail.renderPlayback"] ?? .int(0),
             "applyThemeCount": metrics["film.detail.applyTheme"] ?? .int(0)
         ])
@@ -579,6 +636,29 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
 
     public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
         switch request.action {
+        case "summary.toggle":
+            summaryTapped()
+            view.layoutIfNeeded()
+            return .object([
+                "summaryExpanded": .bool(summaryExpanded),
+                "summaryText": .string(summary.attributedText?.string ?? summary.text ?? ""),
+                "episodeSectionMinY": .number(Double(episodeContentSlot.frame.minY)),
+                "castHeadingMinY": .number(Double(castHeadingContainer?.frame.minY ?? 0)),
+            ])
+        case "scroll.offset":
+            let requestedY = CGFloat(request.params["y"]?.doubleValue ?? 0)
+            let minimumY = -scroll.adjustedContentInset.top
+            let maximumY = max(minimumY, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+            let clampedY = min(max(requestedY, minimumY), maximumY)
+            scroll.setContentOffset(CGPoint(x: 0, y: clampedY), animated: false)
+            view.layoutIfNeeded()
+            updateHero()
+            return .object([
+                "offsetY": .number(Double(scroll.contentOffset.y)),
+                "headerAlpha": .number(Double(pageHeader.background.alpha)),
+                "favoriteHasBackdrop": .bool(favorite.hasBackdrop),
+                "backHasBackdrop": .bool(false),
+            ])
         case "list.item.invoke":
             guard let model else { throw DebugAPIError.invalidState("Film playback model unavailable") }
             let items = (model.presentation ?? model.snapshot)?.directory.items ?? []

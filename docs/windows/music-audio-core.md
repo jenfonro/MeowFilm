@@ -8,7 +8,8 @@
 
 - `FFmpeg.AutoGen` 精确锁定 `9.0.1.1`（MIT 许可），仅提供托管 C API 绑定，不携带 FFmpeg 原生库。
 - 音频原生闭包包含 5 个从签名校验过的 FFmpeg 9.0.1 精确源码构建的共享库（`avutil-61.dll`、`swresample-7.dll`、`avcodec-63.dll`、`avformat-63.dll`、`avfilter-12.dll`）及纯 C11 + `COBJMACROS` 编写的 `meowfilm_audio_wasapi.dll`（共 6 个随包原生 DLL 放入 `audio-kernel/win-x64/`）；版本、来源、树哈希、编译参数、ABI、架构和工具链见 `apps/windows/native/AudioKernel/audio-kernel.lock.json`。电影的独立 FFmpeg 8.1.2 静态闭包不参与此管线。
-- FFmpeg 原生构建禁用 GPL、version3、nonfree、网络协议、自带程序及视频 decoder；只启用受控音频解封装（与 `audio-kernel.lock.json` 一致，包含 `iff`）、解码、重采样和必要音频滤镜，内置 URL 协议仅保留 `file`。`AudioNativeLibrary.EnsureLoaded()` 显式从 `audio-kernel/win-x64/` 加载 6 个 DLL 并校验导出主版本与 `meow_audio_wasapi_abi_version()` / `meow_audio_wasapi_build_identity()`；`DebugLog.IsEnabled` 开启时注册脱敏 FFmpeg 日志回调写入 `DebugCategories.MusicPlayback`，非 `--debug` 保持 `AV_LOG_QUIET`。FFmpeg 共享库采用 LGPL 2.1-or-later，来源、许可正文、附加声明及工具链运行库条款统一见[许可来源说明](../../LICENSES/NOTICE.md)。
+- FFmpeg 原生构建禁用 GPL、version3、nonfree、网络协议、自带程序及视频 decoder；只启用受控音频解封装（与 `audio-kernel.lock.json` 一致，包含 `iff`）、解码、重采样和必要音频滤镜，内置 URL 协议仅保留 `file`。`AudioNativeLibrary.EnsureLoaded()` 显式从 `audio-kernel/win-x64/` 加载 6 个 DLL 并校验导出主版本与 `meow_audio_wasapi_abi_version()` / `meow_audio_wasapi_build_identity()`；`DebugLog.IsEnabled` 开启时经 `av_log_format_line` 注册脱敏 FFmpeg 日志回调写入 `DebugCategories.MusicPlayback`，非 `--debug` 保持 `AV_LOG_QUIET`。FFmpeg 共享库采用 LGPL 2.1-or-later，来源、许可正文、附加声明及工具链运行库条款统一见[许可来源说明](../../LICENSES/NOTICE.md)。
+- `AudioDecoder` 保持 `AV_EF_CRCCHECK | AV_EF_BITSTREAM | AV_EF_BUFFER | AV_EF_EXPLODE` 严格帧校验以拦截中途损坏与半截截断文件；同时在满足零 I/O／取消错误、本轮已产出有效音频帧、最后有效帧已达真实曲末容差且物理流在有界尾字节内抵达 `AVERROR_EOF` 四条不变量时，丢弃尾部非音频字节并正常排空收尾至 EOF。
 
 ## 输入与安全边界
 
@@ -29,10 +30,8 @@
 
 Seek 与倍速重配置期间，`IsPlaying` 保持逻辑播放状态，`IsReconfiguring` 表示输出暂时重建，`IsClockAdvancing` 仅在输出实际推进且不缓冲时为真；位置在重配置期间保持目标位置。共享模式 WASAPI 在 EOF 且环缓冲为空时停止提交新帧，待硬件 padding 自然排干后标记结束；最后一批帧以相同帧数调用 `GetBuffer` 与 `ReleaseBuffer`，不补尾部静音。
 
-## 完整文件校验
+## 完整文件缓存提交
 
 `MusicAudioFileCache` 的完整文件下载使用 `MeowFilm.Core.Media.NativeHttpMediaTransfer.CopyCompleteAsync`，独立实现 10 跳重定向透传规范化请求头、自适应清单 Content-Type 与前 512 字节嗅探拒绝、截短 `206` 续段与总长度一致性检查。
 
-`NativeAudioCacheProbe` 在独立后台工作器上使用 `AudioDecoder` 直接解码原始帧计数至 EOF 校验时长与完整性（10 秒超时），零中间 PCM `float[]` 堆分配与无效 `swresample` 重采样，不创建 WASAPI 或 SMTC。
-
-缓存校验不拥有歌曲策略或输出设备，文件成功后仍须由业务核对实际录音、来源与当前授权，再转移读取租约。音频与图片的缓存所有权见[音乐总览](music.md#歌词元数据与桌面窗口)。
+完整字节下载完成且播放确认后，缓存落盘直接复用实时播放期 `AudioDecoder` 已解析的 `AudioStreamInfo` 与有效时长进行音质分类并原子提交 `.part -> .audio`，不再二次打开或重复解码文件；若已落盘缓存文件在后续打开或播放期触发真实解码损坏，由业务层物理淘汰坏文件并回退在线选源。音频与图片的缓存所有权见[音乐总览](music.md#歌词元数据与桌面窗口)。

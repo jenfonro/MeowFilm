@@ -46,11 +46,17 @@ function parseAddress(value, base, protectedUrl = isProtectedUrl) {
 function normalizeHeaders(...sources) {
   const result = Object.create(null);
   for (const source of sources) {
-    if (source === undefined || source === null) continue;
+    if (source === undefined || source === null || source === '') continue;
     if (!source || typeof source !== 'object' || Array.isArray(source)) throw failure('MEDIA_INVALID_HEADERS');
-    for (const [rawName, value] of Object.entries(source)) {
-      const name = rawName.toLowerCase();
-      if (typeof value !== 'string') {
+    for (const [rawName, rawValue] of Object.entries(source)) {
+      if (rawValue === undefined || rawValue === null) continue;
+      if (typeof rawValue !== 'string' && typeof rawValue !== 'number' && typeof rawValue !== 'boolean') {
+        throw failure('MEDIA_INVALID_HEADERS');
+      }
+      if (typeof rawValue === 'number' && !Number.isFinite(rawValue)) throw failure('MEDIA_INVALID_HEADERS');
+      const value = String(rawValue);
+      const name = rawName.trim().toLowerCase();
+      if (!name || /[\r\n\u0000-\u001f\u007f]/.test(rawName) || /[\r\n\u0000]/.test(value)) {
         throw failure('MEDIA_INVALID_HEADERS');
       }
       try {

@@ -80,3 +80,14 @@ not provide a user dictionary. Source attribution is maintained in
 [the common novel contract](../../docs/common/novel/reading.md).
 
 The search operations return exact display projections. `cleanSearch` accepts `{operation:'cleanSearch',text,rules}` and returns `{text}` after enabled rules are ordered by `position` (then input order), applied as global regular-expression or literal replacements, and trimmed; rule budgets read `timeoutMillisecond` then `timeoutMs`, defaulting to 3000 ms. `searchDisplay` accepts `{operation:'searchDisplay',query,books,sources,cleanRules,rawMode,previousPosters}` and returns `{cards,lockedPosters}`. Each card has `{displayKey,title,author,poster,badge,subtitle,sourceCount,primaryBook,candidates}`; the book fields retain the original JSON objects. Aggregated cards use a preferred source book and raw mode emits source-specific cards.
+
+
+`searchDisplay` cleans the query with the supplied `cleanRules` using the same
+`cleanSearch({ text, rules }, preparedRules).text` contract, then ranks cards by
+strict relevance: exact title, title prefix, title containment, exact author,
+author prefix/containment, ordered title subsequence, title character coverage,
+then no match. Ties use relevance specificity followed by deterministic title,
+author and display-key order; aggregation and `rawMode` use the same card order,
+independent of source count or source order. `subtitle` is the author text; an
+aggregate card with an empty primary author uses the first non-empty author in
+its group, and otherwise returns an empty subtitle.

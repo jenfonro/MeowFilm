@@ -192,6 +192,7 @@
      </ScrollViewer>
     </Grid>
    </Border>
+   <Canvas x:Name="TransientOverlay" x:FieldModifier="internal" Canvas.ZIndex="80" IsHitTestVisible="False"/>
    <local:DesktopModalHost x:Name="ModalHost" x:FieldModifier="internal" Style="{StaticResource MeowFilm.DialogHost}" Canvas.ZIndex="90"/>
    <StackPanel x:Name="NotificationOverlay" Canvas.ZIndex="100" HorizontalAlignment="Center" VerticalAlignment="Top" MaxWidth="460" Margin="24,16,24,16">
     <local:NoticeStack x:Name="Notices" x:FieldModifier="internal"/>

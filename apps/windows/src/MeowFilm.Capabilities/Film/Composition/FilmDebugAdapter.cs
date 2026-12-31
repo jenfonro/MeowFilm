@@ -99,6 +99,42 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
     {
         switch (action)
         {
+            case "home.open_source":
+            {
+                if (!capability.IsHome) throw DebugApiException.InvalidState("home.open_source is only supported on film.home.");
+                string? sourceId = DebugParams.GetString(parameters, "sourceId");
+                string? siteKey = DebugParams.GetString(parameters, "siteKey");
+                string? installationId = DebugParams.GetString(parameters, "installationId");
+                string? name = DebugParams.GetString(parameters, "name");
+                if (string.IsNullOrWhiteSpace(sourceId) && string.IsNullOrWhiteSpace(siteKey) &&
+                    string.IsNullOrWhiteSpace(installationId) && string.IsNullOrWhiteSpace(name))
+                    throw DebugApiException.InvalidArgument("home.open_source requires sourceId, siteKey, installationId, or name.");
+                var source = capability.Sources.Videos.Where(video => video.Options.Enabled && video.Options.HomeVisible)
+                    .FirstOrDefault(video =>
+                        (string.IsNullOrWhiteSpace(sourceId) ||
+                         string.Equals(video.Key.SiteKey, sourceId, StringComparison.Ordinal) ||
+                         string.Equals($"{video.Key.InstallationId}:{video.Key.SiteKey}", sourceId, StringComparison.Ordinal) ||
+                         string.Equals($"cat:{video.Key.InstallationId}:{video.Key.SiteKey}", sourceId, StringComparison.Ordinal) ||
+                         string.Equals(video.Key.ToString(), sourceId, StringComparison.Ordinal)) &&
+                        (string.IsNullOrWhiteSpace(siteKey) || string.Equals(video.Key.SiteKey, siteKey, StringComparison.Ordinal)) &&
+                        (string.IsNullOrWhiteSpace(installationId) || string.Equals(video.Key.InstallationId, installationId, StringComparison.Ordinal)) &&
+                        (string.IsNullOrWhiteSpace(name) || string.Equals(video.Name, name, StringComparison.Ordinal)))
+                    ?? throw DebugApiException.NotFound("Film home source not found or not home-visible.");
+                bool launched = false;
+                string? error = null;
+                Uri? managementUri = null;
+                if (source.IsConfigSite)
+                {
+                    var result = await capability.OpenCatConfigAsync(source.Key.InstallationId);
+                    launched = result.Launched; error = result.ErrorMessage; managementUri = result.Uri;
+                }
+                else await capability.Catalog.SelectSourceAsync(source.Key);
+                return new { isConfigSite = source.IsConfigSite,
+                    selectedSourceKey = capability.Catalog.SelectedSourceKey is { } selectedKey
+                        ? new { installationId = selectedKey.InstallationId, siteKey = selectedKey.SiteKey } : null,
+                    launched, installationId = source.Key.InstallationId,
+                    managementUrl = managementUri?.AbsoluteUri, error };
+            }
             case "refresh":
                 if (capability.IsData) { await capability.Catalog.RefreshDataAsync(); return new { refreshed = true, route = capability.DebugRoute }; }
                 if (capability.IsHome)
@@ -223,7 +259,12 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         {
             selectedSource = capability.Sources.Videos.FirstOrDefault(v => v.Key == capability.Catalog.SelectedSourceKey) is { } sel
                 ? new { installationId = sel.Key.InstallationId, siteKey = sel.Key.SiteKey, name = sel.Name }
-                : null
+                : null,
+            homeVideos = capability.Sources.Videos.Where(v => v.Options.Enabled && v.Options.HomeVisible).OrderBy(v => v.Order)
+                .Select(v => new { installationId = v.Key.InstallationId, siteKey = v.Key.SiteKey, name = v.Name,
+                    isConfigSite = v.IsConfigSite,
+                    canConfigure = capability.Sources.Cats.FirstOrDefault(cat => cat.InstallationId == v.Key.InstallationId)?.CanConfigure ?? false,
+                    selected = v.Key == capability.Catalog.SelectedSourceKey }).ToArray()
         });
 
     private object BuildDataDebugContent(int maxItems)
@@ -258,6 +299,10 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             {
                 targetId = playback.TargetId,
                 title = playback.Title,
+                hasLogo = playback.HasLogo,
+                seededFromCache = playback.SeededFromCache,
+                overviewExpanded = playback.OverviewExpanded,
+                episodeFallbackCandidatesCount = playback.EpisodeFallbackCandidatesCount,
                 displayBackdrop = playback.DisplayBackdrop,
                 canTogglePlayback = playback.CanTogglePlayback,
                 shortVideoButton = playback.ShortVideo,
@@ -642,8 +687,30 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         if (cmd == "video.list") {
             var installationId = DebugParams.GetString(parameters, "installationId");
             await sources.InitializeAsync(cancellationToken);
-            var videos = sources.Videos.Where(v => installationId is null || v.Key.InstallationId == installationId).Select(v => new { installationId = v.Key.InstallationId, siteKey = v.Key.SiteKey, name = v.Name, enabled = v.Options.Enabled, searchEnabled = v.Options.SearchEnabled, homeVisible = v.Options.HomeVisible, aggregateImages = v.Options.AggregateImages }).ToArray();
+            var videos = sources.Videos.Where(v => installationId is null || v.Key.InstallationId == installationId).Select(v => new { installationId = v.Key.InstallationId, siteKey = v.Key.SiteKey, name = v.Name, enabled = v.Options.Enabled, searchEnabled = v.Options.SearchEnabled, homeVisible = v.Options.HomeVisible, aggregateImages = v.Options.AggregateImages, isConfigSite = v.IsConfigSite }).ToArray();
             return new { videosCount = videos.Length, videos };
+        }
+        if (cmd == "cat.list")
+        {
+            await sources.InitializeAsync(cancellationToken);
+            var cats = sources.Cats.Select(cat => new { installationId = cat.InstallationId, name = cat.Name,
+                sourceType = cat.SourceType, enabled = cat.Enabled, state = cat.State, generation = cat.Generation,
+                managementUrl = cat.ManagementUrl, canConfigure = cat.CanConfigure, sitesCount = cat.Sites.Count }).ToArray();
+            return new { catsCount = cats.Length, cats };
+        }
+        if (cmd == "cat.configure")
+        {
+            string? installationId = DebugParams.GetString(parameters, "installationId") ?? DebugParams.GetString(parameters, "id");
+            string? name = DebugParams.GetString(parameters, "name");
+            int? index = DebugParams.GetInt(parameters, "index");
+            await sources.InitializeAsync(cancellationToken);
+            var cat = installationId is not null ? sources.Cats.FirstOrDefault(item => item.InstallationId == installationId)
+                : name is not null ? sources.Cats.FirstOrDefault(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase))
+                : index is { } at && at >= 0 && at < sources.Cats.Count ? sources.Cats[at] : null;
+            if (cat is null) throw DebugApiException.NotFound("Film cat source not found.");
+            var result = await capability.OpenCatConfigAsync(cat.InstallationId);
+            return new { executed = true, domain = "film", command = cmd, installationId = cat.InstallationId,
+                name = cat.Name, launched = result.Launched, managementUrl = result.Uri?.AbsoluteUri, error = result.ErrorMessage };
         }
         if (cmd == "video.set_enabled") {
             var installationId = DebugParams.GetString(parameters, "installationId");

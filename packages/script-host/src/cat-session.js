@@ -13,11 +13,20 @@ import { normalizeCatOutput, providerEnabled } from './cat-output.js';
 import { formatShareUrl, parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { isLoopbackHost } from './network-boundary.js';
 import { describeScriptError } from './script-diagnostic.js';
-import { MAX_DECOMPRESSED_BYTES } from './http-transport.js';
 
 const configuredSites = config =>
   config?.video?.sites ?? config?.sites ?? config?.data?.video?.sites ?? config?.data?.sites;
 const AUTO_INIT_TIMEOUT_MS = 10_000;
+
+function stripUtf8Bom(text) {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function siteOperationURL(api, operation) {
+  const target = new URL(api);
+  target.pathname = target.pathname.replace(/\/+$/, '') + '/' + encodeURIComponent(operation);
+  return target.href;
+}
 
 function guardClientRequestErrors(client) {
   const state = {
@@ -85,6 +94,7 @@ export class CatSession {
     this.proxyMappings = new Map();
     this.pendingProxies = new Set();
     this.stopNotified = false;
+    this.managementListener = null;
 
   }
   applySettings(value) {
@@ -114,14 +124,16 @@ export class CatSession {
       const sites = configuredSites(config);
       requireValue(Array.isArray(sites) && sites.length > 0, 'SCRIPT_PROTOCOL_ERROR');
       for (const site of sites) {
-        requireValue(site && typeof site.key === 'string' && site.key.length > 0 &&
-!this.sites.has(site.key), 'SCRIPT_PROTOCOL_ERROR');
-        requireValue(typeof site.api === 'string', 'SCRIPT_PROTOCOL_ERROR');
+        if (!site || typeof site !== 'object') continue;
+        if (typeof site.key !== 'string' || site.key.length === 0 || this.sites.has(site.key)) continue;
+        if (typeof site.api !== 'string') continue;
+        const rawApi = site.api.trim();
+        if (!rawApi || /^csp_/i.test(rawApi) || !/^(?:https?:\/\/|\/|\.\.?\/)/i.test(rawApi)) continue;
         let target;
-        try { target = new URL(site.api, configOrigin); }
-        catch { throw fault('SCRIPT_PROTOCOL_ERROR'); }
-        requireValue(['http:', 'https:'].includes(target.protocol) &&
-          !target.search && !target.hash, 'SCRIPT_PROTOCOL_ERROR');
+        try { target = new URL(rawApi, configOrigin); }
+        catch { continue; }
+        if (!['http:', 'https:'].includes(target.protocol)) continue;
+        target.hash = '';
         if (isLoopbackHost(target.hostname)) {
           const secure = target.protocol === 'https:';
           const requestedPort = Number(target.port || (secure ? 443 : 80));
@@ -132,10 +144,12 @@ export class CatSession {
           }
         }
         const actual = this.services.outboundURL(target.href);
+        actual.pathname = actual.pathname.replace(/\/+$/, '') || '/';
         this.sites.set(site.key, { ...site, api: actual.href.replace(/\/$/, '') });
         this.capabilities[site.key] = { actions: [], methods: {}, discovery: 'opaque-http',
           api: actual.pathname, name: site.name ?? site.key };
       }
+      requireValue(this.sites.size > 0, 'SCRIPT_PROTOCOL_ERROR');
       const discovered = this.realm.describe([...this.sites]);
       requireValue(Array.isArray(discovered) && discovered.length <= this.sites.size,
         'SCRIPT_PROTOCOL_ERROR');
@@ -165,6 +179,7 @@ export class CatSession {
       }
       this.configOrigin = configOrigin;
       this.config = config;
+      await this.probeManagementListener(configOrigin);
       this.endpointsChanged();
       return this;
     } catch (error) {
@@ -174,6 +189,70 @@ export class CatSession {
     } finally { clearTimeout(timeout); }
   }
 
+  async probeManagementListener(configOrigin) {
+    this.managementListener = null;
+    const origins = [...new Set([configOrigin, ...this.services.endpoints().map(endpoint => endpoint.origin)])];
+    for (const origin of origins) {
+      const target = new URL('/website', origin);
+      const secure = target.protocol === 'https:';
+      const port = Number(target.port || (secure ? 443 : 80));
+      const scope = new ResourceScope(this.root.signal, Math.min(3000, this.limits.requestTimeoutMs));
+      const token = this.services.withScope(scope);
+      let guard;
+      try {
+        const task = new Promise(resolve => {
+          let settled = false;
+          let activeResponse = null;
+          let statusCode = 0;
+          const finish = code => {
+            if (settled) return;
+            settled = true;
+            resolve(code);
+          };
+          const request = (secure ? https : http).request(target, {
+            method: 'GET', agent: this.adapterAgents[target.protocol],
+            headers: { 'x-meow-request-scope': token.id },
+            ...(secure ? { rejectUnauthorized: false } : {}),
+          }, response => {
+            activeResponse = response;
+            statusCode = response.statusCode ?? 0;
+            let bytes = 0;
+            response.on('data', chunk => {
+              bytes += chunk.length;
+              if (bytes > 256 * 1024) {
+                finish(statusCode);
+                activeResponse?.destroy();
+              }
+            });
+            response.once('error', () => finish(0));
+            response.once('end', () => finish(statusCode));
+            response.once('close', () => finish(statusCode));
+            response.resume();
+          });
+          guard = guardClientRequestErrors(request);
+          request.once('error', () => finish(0));
+          request.once('close', () => finish(statusCode));
+          scope.add(() => {
+            finish(0);
+            try { activeResponse?.destroy(); } catch {}
+            try { request.destroy(); } catch {}
+          });
+          request.end();
+        });
+        const status = await scope.race(this.trackAdapter(task));
+        if ((status >= 200 && status < 400) || status === 401 || status === 403) {
+          this.managementListener = this.services.listener(port);
+          if (this.managementListener) return;
+        }
+      } catch {
+        // A missing configuration page is not a script startup failure.
+      } finally {
+        try { guard?.closed?.(); } catch {}
+        token.release();
+        scope.close();
+      }
+    }
+  }
   scope() { return this.contextScope.getStore() ?? this.root; }
   resourceScope() { return this.scriptResources; }
   isCleanupScope(scope) {
@@ -352,7 +431,6 @@ export class CatSession {
         cleanup();
         stop();
         chunks = [];
-        length = 0;
         (success ? resolve : reject)(value);
       };
       const requestFailed = error => finish(false,
@@ -360,16 +438,9 @@ export class CatSession {
       const requestClosed = () => {
         if (!response) finish(false, scope.signal.aborted ? scope.reason : fault('NETWORK_ERROR'));
       };
-      let chunks, length;
+      let chunks;
       const data = chunk => {
         if (settled) return;
-        length += chunk.length;
-        if (length > MAX_DECOMPRESSED_BYTES) {
-          finish(false, fault('RESOURCE_LIMIT'));
-          try { response?.destroy(); } catch {}
-          try { request?.destroy(); } catch {}
-          return;
-        }
         chunks.push(Buffer.from(chunk));
       };
       const responseFailed = error => finish(false, safeError(error, 'NETWORK_ERROR'));
@@ -378,7 +449,7 @@ export class CatSession {
           const failure = fault('UPSTREAM_HTTP_ERROR');
           failure.statusCode = response.statusCode;
           try {
-            const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            const body = JSON.parse(stripUtf8Bom(Buffer.concat(chunks).toString('utf8')));
             const detail = body?.error && typeof body.error === 'object' ? body.error : body;
             const message = detail?.message ?? detail?.msg ?? detail?.err ??
               (typeof detail?.error === 'string' ? detail.error : null);
@@ -394,7 +465,7 @@ export class CatSession {
           return finish(false, failure);
         }
         try {
-          const text = Buffer.concat(chunks).toString('utf8');
+          const text = stripUtf8Bom(Buffer.concat(chunks).toString('utf8'));
           if (!text.trim()) finish(true, null);
           else {
             try { finish(true, parseJSONText(text)); }
@@ -419,7 +490,6 @@ export class CatSession {
         }
         response = incoming;
         chunks = [];
-        length = 0;
         try {
           response.on('data', data);
           response.once('error', responseFailed);
@@ -510,9 +580,20 @@ export class CatSession {
     this.pendingProxies.clear();
     return entries.map(({ id, origin }) => ({ id, origin }));
   }
+  managementOrigin() {
+    const listener = this.managementListener;
+    if (!listener?.meowStarted || !listener.listening) return null;
+    const address = listener.address();
+    if (!address || typeof address === 'string' || !address.port) return null;
+    return `${listener.meowSecure ? 'https' : 'http'}://127.0.0.1:${address.port}`;
+  }
   proxyEndpoints() {
+    const managementOrigin = this.managementOrigin();
     return this.services.endpoints().map(endpoint => ({
-      ...endpoint, proxyId: this.proxyForOrigin(endpoint.origin).id,
+      ...endpoint,
+      managementUrl: managementOrigin && endpoint.origin === managementOrigin
+        ? `${managementOrigin}/website` : null,
+      proxyId: this.proxyForOrigin(endpoint.origin).id,
     }));
   }
   ensureSiteInited(siteId, site) {
@@ -535,7 +616,7 @@ export class CatSession {
           this.invocations.set(scope.requestId, { scope });
           try {
             await this.contextScope.run(scope, () =>
-              this.read(site.api + '/init', {}, scope, method));
+              this.read(siteOperationURL(site.api, 'init'), {}, scope, method));
             return { ok: true, missingEndpoint: false };
           } catch (error) {
             if (error?.code === 'UPSTREAM_HTTP_ERROR' &&
@@ -624,7 +705,7 @@ export class CatSession {
         this.interceptor.reference(scope, payload.id)) throw fault('PAN_INTERCEPTION_UNSUPPORTED');
       const method = this.capabilities[siteId]?.methods?.[operation] ?? 'POST';
       const value = await this.contextScope.run(scope,
-        () => this.read(site.api + '/' + encodeURIComponent(operation), payload, scope, method));
+        () => this.read(siteOperationURL(site.api, operation), payload, scope, method));
       scope.assertOpen();
       if (operation === 'init') this.initedSites.add(siteId);
       if (this.interceptor.hasFailure(scope.panShares)) throw fault('PAN_INTERCEPTION_UNSUPPORTED');
@@ -669,7 +750,12 @@ export class CatSession {
     try { this.onNetwork?.(event); }
     catch { /* Network observation cannot change script networking. */ }
   }
-  endpoint() { return clone(this.services.endpoint()); }
+  endpoint() {
+    const base = clone(this.services.endpoint());
+    const origin = this.managementOrigin();
+    base.managementUrl = origin ? `${origin}/website` : null;
+    return base;
+  }
   stats() {
     return { live: this.live, timers: this.timers.size, invocations: this.invocations.size,
       pendingAdapterTasks: this.adapterTasks.size, networkRequests: this.nativeRequests.size,
@@ -698,6 +784,7 @@ export class CatSession {
     const wasLive = this.live;
     this.live = false;
     this.activated = false;
+    this.managementListener = null;
     this.ready.reject(reason);
     // Start real I/O cancellation before a cooperative stop hook waits for
     // close. Keep the root/volume open until that hook has flushed its writes.

@@ -29,8 +29,6 @@ struct NativeMusicAudioCacheInspection: Sendable {
 struct NativeMusicAudioCacheInspector: Sendable {
     static let supportedContainers: Set<String> = ["mp3", "flac", "m4a", "wav", "ogg", "audio"]
 
-    let validator: any AudioFileValidating
-
     static func container(for codec: String) -> String {
         if codec.hasPrefix("mp3") { return "mp3" }
         if codec == "aac" || codec.hasPrefix("aac_") || codec == "alac" || codec.hasPrefix("alac_") { return "m4a" }
@@ -39,30 +37,51 @@ struct NativeMusicAudioCacheInspector: Sendable {
         if codec == "wav" || codec == "pcm" || codec.hasPrefix("pcm_") { return "wav" }
         return "audio"
     }
+}
 
-    func inspect(_ file: NativeMusicAudioCacheFile) async throws -> NativeMusicAudioCacheInspection {
-        guard file.size > 0, file.size <= NativeMusicAudioCacheHTTPPolicy.maximumBytes else {
+extension NativeMusicAudioCacheInspection {
+    static func from(
+        stream: AudioMeasuredStreamInfo,
+        fileSize: Int64,
+        fallbackDuration: Double?
+    ) throws -> NativeMusicAudioCacheInspection {
+        guard fileSize > 0, fileSize <= NativeMusicAudioCacheHTTPPolicy.maximumBytes else {
             throw NativeMusicAudioCacheFailure.miss
         }
-        try file.checkCancellation()
-        let stream = try await validator.validate(file, formatHint: nil)
-        try file.checkCancellation()
         let codec = stream.codec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard stream.sourceSampleRate > 0, stream.sourceChannels > 0, stream.decodedSourceFrames > 0,
-              !codec.isEmpty else { throw NativeMusicAudioCacheFailure.miss }
+        guard !codec.isEmpty, stream.sampleRate > 0, stream.channels > 0 else {
+            throw NativeMusicAudioCacheFailure.miss
+        }
         let duration: Double
         if let reported = stream.duration, reported.isFinite, reported > 0 {
             duration = reported
+        } else if let fallback = fallbackDuration, fallback.isFinite, fallback > 0 {
+            duration = fallback
         } else {
-            duration = Double(stream.decodedSourceFrames) / Double(stream.sourceSampleRate)
+            throw NativeMusicAudioCacheFailure.miss
         }
-        guard duration.isFinite, duration > 0 else { throw NativeMusicAudioCacheFailure.miss }
-        let bitrate = stream.bitrate > 0 ? Double(stream.bitrate) : Double(file.size) * 8 / duration
-        guard bitrate.isFinite, bitrate > 0 else { throw NativeMusicAudioCacheFailure.miss }
-        let container = Self.container(for: codec)
-        return .init(container: container, codec: codec, duration: duration,
-                     decodedFrames: stream.decodedSourceFrames, sampleRate: Double(stream.sourceSampleRate),
-                     channels: stream.sourceChannels, bitrate: bitrate,
-                     bitDepth: stream.bitDepth > 0 ? stream.bitDepth : nil, lossless: stream.lossless)
+        guard duration.isFinite, duration > 0 else {
+            throw NativeMusicAudioCacheFailure.miss
+        }
+        let estimatedFrames = (duration * Double(stream.sampleRate)).rounded()
+        let decodedFrames: Int64 = estimatedFrames.isFinite && estimatedFrames >= 1
+            ? Int64(min(estimatedFrames, Double(Int64.max)))
+            : 1
+        let bitrate = stream.bitrate > 0 ? Double(stream.bitrate) : Double(fileSize) * 8.0 / duration
+        guard bitrate.isFinite, bitrate > 0 else {
+            throw NativeMusicAudioCacheFailure.miss
+        }
+        let container = NativeMusicAudioCacheInspector.container(for: codec)
+        return .init(
+            container: container,
+            codec: codec,
+            duration: duration,
+            decodedFrames: max(1, decodedFrames),
+            sampleRate: Double(stream.sampleRate),
+            channels: stream.channels,
+            bitrate: bitrate,
+            bitDepth: stream.bitDepth > 0 ? stream.bitDepth : nil,
+            lossless: stream.lossless
+        )
     }
 }

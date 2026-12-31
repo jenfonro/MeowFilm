@@ -77,8 +77,6 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
     }
     internal async Task<bool> ScriptEnabledAsync(string provider, CancellationToken token) =>
         (await AvailableScriptsAsync(token)).Items.Any(item => item.InstallationId == provider && item.Enabled);
-    internal Task<bool> IsOfficialScopeAuthorizedAsync(string platform, string scope, CancellationToken token) =>
-        official.IsOfficialScopeAuthorizedAsync(platform, scope, token);
 
     internal async Task<MusicSourceSession> CreateAsync(MusicSongRecord song, string? quality = null, CancellationToken token = default)
     {

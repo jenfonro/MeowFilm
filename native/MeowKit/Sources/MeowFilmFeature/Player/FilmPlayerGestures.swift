@@ -58,6 +58,7 @@ extension FilmPlayerViewController {
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard canUseVideoGestures else { return false }
+        if isShortVideo && gestureRecognizer === doubleTap { return false }
         if isInteractionLocked {
             return gestureRecognizer === singleTap
         }
@@ -94,6 +95,7 @@ extension FilmPlayerViewController {
         if isInteractionLocked { toggleLockButtonVisibility(); return }
         if interaction.showsInfo { dispatch(.setInfo(false)); showControls(); return }
         let region = FilmPlayerScreenRegion(x: Double(gesture.location(in: video).x), width: Double(video.bounds.width))
+        if isShortVideo { dispatch(.playPause); return }
         let kind: TapKind = gesture === doubleTap ? .double : .single
         dispatch(.tapVideo(region: region, tap: kind))
     }
@@ -105,42 +107,55 @@ extension FilmPlayerViewController {
         case .began:
             guard canUseVideoGestures, !hasOpenOverlayPanel else { return }
             holdOrigin = point
+            holdAnchorX = point.x
             if !holdLocked { holdSelection = 2; dispatch(.beginHold(rate: 2)) }
             holdOriginRate = holdSelection
         case .changed, .ended: break
         case .cancelled, .failed:
-            if holdLocked { holdBadge.show(choices, selected: holdSelection, text: "🔒 下滑退出倍速") }
+            if holdLocked { holdBadge.show(choices, selected: holdSelection, text: "") }
             else { dispatch(.endHold) }
+            holdLockHint.isHidden = true
             return
         default: return
         }
         guard let token = holdToken, !choices.isEmpty else { return }
-        let dx = point.x - holdOrigin.x
         let dy = point.y - holdOrigin.y
-        guard let origin = choices.firstIndex(of: holdOriginRate) else { return }
-        let step = Int(dx / 44)
-        let choice = choices[min(choices.count - 1, max(0, origin + step))]
-        if choice != holdSelection {
-            holdSelection = choice
-            model.updateTemporaryRate(token, rate: choice)
-            if model.playerPreferences.hapticHold { feedback.selectionChanged() }
+        while point.x - holdAnchorX >= 44 {
+            holdAnchorX += 44
+            if let index = choices.firstIndex(of: holdSelection), index + 1 < choices.count {
+                holdSelection = choices[index + 1]
+                model.updateTemporaryRate(token, rate: holdSelection)
+                if model.playerPreferences.hapticHold { feedback.selectionChanged() }
+            }
         }
-        let exit = holdLocked && dy >= 48
-        let lock = !holdLocked && dy <= -48
+        while holdAnchorX - point.x >= 44 {
+            holdAnchorX -= 44
+            if let index = choices.firstIndex(of: holdSelection), index > 0 {
+                holdSelection = choices[index - 1]
+                model.updateTemporaryRate(token, rate: holdSelection)
+                if model.playerPreferences.hapticHold { feedback.selectionChanged() }
+            }
+        }
+        if (holdSelection == choices.last && point.x > holdAnchorX) ||
+            (holdSelection == choices.first && point.x < holdAnchorX) { holdAnchorX = point.x }
+        let exit = holdLocked && dy >= 92
+        let lock = !holdLocked && dy <= -92
         if gesture.state == .ended {
             if exit || (!holdLocked && !lock) {
+                holdLockHint.isHidden = true
                 dispatch(.endHold)
                 if exit {
                     let rate = model.media.preferredRate.formatted(.number.precision(.fractionLength(0...2)))
                     holdBadge.show([], selected: 0, text: "已恢复 \(rate) 倍速播放")
+                    holdLockHint.isHidden = true
                 }
                 return
             }
             holdLocked = true
         }
-        holdBadge.show(choices, selected: holdSelection, text: holdLocked
-            ? (exit ? "🔒 松手退出倍速" : "🔒 下滑退出倍速")
-            : (lock ? "松手锁定倍速" : "⌃ 上滑锁定倍速"))
+        if gesture.state == .ended { holdLockHint.isHidden = true }
+        else { holdLockHint.show(locked: holdLocked, willToggle: lock || exit) }
+        holdBadge.show(choices, selected: holdSelection, text: "")
     }
 
     @objc private func panVideo(_ gesture: UIPanGestureRecognizer) {

@@ -413,7 +413,8 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
             try
             {
                 await audio.OpenReadAsync(selected.EntryId!, cachedAudio.Lease, selected.Title, token,
-                    () => !desiredPlaying, duration => ValidateDuration(selected.Record, duration));
+                    () => !desiredPlaying,
+                    cachedAudio.FileName is not null ? null : duration => ValidateDuration(selected.Record, duration));
                 opened = true;
             }
             catch (Exception error) when (IsInvalidFile(MusicErrors.ErrorCode(error)))
@@ -746,7 +747,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
                 else await audio.PrepareHandoffAsync(resolved.Uri!, resolved.Headers, token);
                 preparedDecoder = true;
                 Validate();
-                ValidateDuration(selected.Record, audio.PreparedHandoffDurationSeconds);
+                if (cached is null) ValidateDuration(selected.Record, audio.PreparedHandoffDurationSeconds);
                 await audio.CommitHandoffAsync(Commit, token, swap => dispatcher.EnqueueAsync(async () =>
                 {
                     await CheckExclusionAsync();
@@ -755,7 +756,7 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
             }
             else
             {
-                void Admit(double duration) { Validate(); ValidateDuration(selected.Record, duration); }
+                void Admit(double duration) { Validate(); if (cached is null) ValidateDuration(selected.Record, duration); }
                 media = resolved;
                 cachedFileName = cached?.FileName;
                 if (input is not null)
@@ -788,7 +789,10 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         media = measured;
         BackfillDuration(selected.Record);
         if (handoff || recordedEntry == selected.EntryId)
-            session.PreparedFile?.ConfirmPlayed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        {
+            double duration = audio.DurationSeconds > 0 ? audio.DurationSeconds : measured.Receipt.Duration ?? selected.Record.Duration ?? 0;
+            session.PreparedFile?.ConfirmPlayed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), audio.CurrentStreamInfo, duration);
+        }
         if (handoff || !IsOpening && recordedEntry == selected.EntryId)
         {
             if (session.PreparedFile is null)
@@ -861,15 +865,11 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         var candidate = active.Candidate;
         if (await IsExcludedAsync(selected.Id, candidate, token)) return false;
         if (source is not null && source.IsExcluded(candidate)) return false;
-        if (candidate.Provider == MusicExclusionService.OfficialProvider)
-        {
-            try { active.Authority?.Invoke(); }
-            catch (MusicOperationException error) when (error.Code == "AUTH_CHANGED") { return false; }
-            if (!(await preferences.GetOfficialSourcesAsync(token)).Enabled.Contains(candidate.Platform)) return false;
-            return active.Authority is not null ||
-                await resolver.IsOfficialScopeAuthorizedAsync(candidate.Platform, active.EffectiveFileScope, token);
-        }
+        try { active.Authority?.Invoke(); }
+        catch (MusicOperationException error) when (error.Code == "AUTH_CHANGED") { return false; }
         if (cachedFileName is not null || candidate.Cached) return true;
+        if (candidate.Provider == MusicExclusionService.OfficialProvider)
+            return (await preferences.GetOfficialSourcesAsync(token)).Enabled.Contains(candidate.Platform);
         return await resolver.ScriptEnabledAsync(candidate.Provider, token);
     }
     private async Task<bool> IsCachedMediaAuthorizedAsync(string songId, AudioFileInfoRecord info, CancellationToken token)
@@ -879,12 +879,6 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         string provider = info.Kind == "official" ? MusicExclusionService.OfficialProvider : info.InstallationId ?? "";
         if (provider.Length == 0 || await IsExcludedAsync(songId,
             new(provider, info.ProviderName ?? "", platform, info.SourceKey, info.Quality ?? "", () => throw new InvalidOperationException()), token)) return false;
-        if (provider == MusicExclusionService.OfficialProvider)
-        {
-            if (info.Scope is not { Length: > 0 } scope) return false;
-            return (await preferences.GetOfficialSourcesAsync(token)).Enabled.Contains(platform) &&
-                await resolver.IsOfficialScopeAuthorizedAsync(platform, scope, token);
-        }
         return true;
     }
     private async Task<bool> IsExcludedAsync(string songId, MusicAudioCandidate candidate, CancellationToken token) =>
@@ -1516,7 +1510,8 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         if (!OwnsCurrent || current?.EntryId is not { } entry || recordedEntry == entry) return;
         recordedEntry = entry;
         if (current is { } startedSong && audio.DurationSeconds > 0) BackfillDuration(startedSong.Record);
-        (observedPrepared ?? source?.PreparedFile)?.ConfirmPlayed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        double duration = audio.DurationSeconds > 0 ? audio.DurationSeconds : media?.Receipt.Duration ?? current?.Record.Duration ?? 0;
+        (observedPrepared ?? source?.PreparedFile)?.ConfirmPlayed(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), audio.CurrentStreamInfo, duration);
         Started?.Invoke(entry, PositionSeconds, DurationSeconds, audio.Rate, mode);
         var accepted = media;
         await history.RecordPlayedHistoryAsync(entry, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
