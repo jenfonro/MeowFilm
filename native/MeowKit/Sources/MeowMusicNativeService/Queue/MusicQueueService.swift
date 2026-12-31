@@ -190,6 +190,7 @@ public actor MusicQueueService {
               Set(ids) == Set(value.entries.map(\.id)) else { throw MusicServiceError.invalidRequest }
         let entries = Dictionary(uniqueKeysWithValues: value.entries.map { ($0.id, $0) })
         value.entries = ids.map { entries[$0]! }
+        value.priority = []
         return try updateState(value, expectedRevision: expectedRevision)
     }
 

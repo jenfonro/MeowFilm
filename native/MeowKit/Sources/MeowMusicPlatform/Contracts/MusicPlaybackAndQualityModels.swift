@@ -81,35 +81,38 @@ public enum MusicQualityPolicy {
     public static let groups = ["master", "spatial", "enhanced", "hires", "lossless", "high", "standard"]
     public static let spatialTypes = ["dolby", "dts_x", "sony360", "sky", "vivid", "qq_atmos", "viper_atmos"]
 
-    public static func isCacheQualityEnabled(requested: String, measured: String?, preferences: MusicPlaybackPreferences) -> Bool {
-        cacheRank(requested: requested, measured: measured, preferences: preferences) != nil
-    }
-
-    public static func cacheRank(requested: String, measured: String?, preferences: MusicPlaybackPreferences) -> Int? {
+    public static func cachePriority(requested: String, measured: String?, preferences: MusicPlaybackPreferences) -> Int {
         let raw = (measured.flatMap { $0.isEmpty ? nil : $0 }) ?? requested
         let quality = canonical(raw)
-        guard !quality.isEmpty else { return nil }
+        guard !quality.isEmpty else { return 20_000 }
         let tier = group(quality)
-        guard preferences.qualityEnabled.contains(tier) else { return nil }
-        let order = preferences.qualityOrder + groups.filter { !preferences.qualityOrder.contains($0) }
-        let groupIndex = order.firstIndex(of: tier) ?? order.count
-        let subIndex: Int
-        switch tier {
-        case "spatial":
-            if spatialTypes.contains(quality) {
-                guard preferences.spatialEnabled.contains(quality) else { return nil }
-                let spatialOrder = preferences.spatialOrder + spatialTypes.filter { !preferences.spatialOrder.contains($0) }
-                subIndex = spatialOrder.firstIndex(of: quality) ?? spatialOrder.count
-            } else {
-                guard !preferences.spatialEnabled.isEmpty else { return nil }
-                subIndex = spatialTypes.count
+        if preferences.qualityEnabled.contains(tier) {
+            let order = preferences.qualityOrder + groups.filter { !preferences.qualityOrder.contains($0) }
+            let groupIndex = order.firstIndex(of: tier) ?? order.count
+            switch tier {
+            case "spatial":
+                if spatialTypes.contains(quality) {
+                    if preferences.spatialEnabled.contains(quality) {
+                        let spatialOrder = preferences.spatialOrder + spatialTypes.filter { !preferences.spatialOrder.contains($0) }
+                        let subIndex = spatialOrder.firstIndex(of: quality) ?? spatialOrder.count
+                        return groupIndex * 100 + subIndex
+                    }
+                } else if !preferences.spatialEnabled.isEmpty {
+                    return groupIndex * 100 + spatialTypes.count
+                }
+            case "high":
+                return groupIndex * 100 + (quality == "192k" ? 1 : 0)
+            default:
+                return groupIndex * 100
             }
-        case "high":
-            subIndex = quality == "192k" ? 1 : 0
-        default:
-            subIndex = 0
         }
-        return groupIndex * 100 + subIndex
+        if let fallbackIndex = inspectionQualities.firstIndex(of: quality) {
+            return 10_000 + fallbackIndex
+        }
+        if let tierIndex = groups.firstIndex(of: tier) {
+            return 15_000 + tierIndex
+        }
+        return 20_000
     }
 
     public static func group(_ quality: String) -> String {

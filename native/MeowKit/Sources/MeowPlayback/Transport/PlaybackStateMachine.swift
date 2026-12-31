@@ -409,9 +409,12 @@ struct PlaybackStateMachine {
         return true
     }
 
-    mutating func fail(_ failure: Error, generation token: UUID) {
+    mutating func fail(_ failure: Error, generation token: UUID, position overridePosition: TimeInterval? = nil) {
         guard generation == token, snapshot.phase != .idle, snapshot.phase != .failed else { return }
         clearOutstandingSeek()
+        if let overridePosition, overridePosition.isFinite, overridePosition >= 0 {
+            self.position = boundedPosition(overridePosition)
+        }
         error = failure
         snapshot.error = failure.localizedDescription
         snapshot.phase = .failed

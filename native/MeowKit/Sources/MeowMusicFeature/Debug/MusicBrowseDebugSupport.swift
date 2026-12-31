@@ -753,7 +753,7 @@ extension MusicQueueViewController: DebugPageInspectable, DebugPageActionable {
             projectedRows = entries.prefix(maxItems).enumerated().map { idx, entry in
                 let track = queue.song(for: entry)
                 return DebugContentRow( index: idx, id: entry.id, title: track.title, subtitle: track.artistText,
-                    selected: entry.id == queue.current?.id, actions: ["play", "delete"]
+                    selected: entry.id == queue.current?.id, actions: ["play", "delete", "move"]
                 )
             }
         }
@@ -787,6 +787,20 @@ extension MusicQueueViewController: DebugPageInspectable, DebugPageActionable {
                 let entry = entries[idx]
                 if verb == "delete" {
                     try await queue.removeOccurrences([entry.id], expectedRevision: queue.queueState.revision)
+                } else if verb == "move" {
+                    guard let toIndex = request.params["toIndex"]?.intValue, entries.indices.contains(toIndex) else {
+                        throw DebugAPIError.invalidArgument("Missing or out-of-range 'toIndex' for move")
+                    }
+                    var ids = entries.map(\.id)
+                    let moved = ids.remove(at: idx)
+                    ids.insert(moved, at: toIndex)
+                    try await queue.reorder(ids, expectedRevision: queue.queueState.revision)
+                    return .object([
+                        "occurrenceId": .string(entry.id),
+                        "verb": .string(verb),
+                        "fromIndex": .int(idx),
+                        "toIndex": .int(toIndex)
+                    ])
                 } else {
                     try await queue.selectOccurrence(entry.id)
                 }

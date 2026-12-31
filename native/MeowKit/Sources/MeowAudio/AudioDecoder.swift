@@ -29,21 +29,6 @@ public final class AudioDecoder: @unchecked Sendable {
         }
     }
 
-    func validateToEOF() async throws -> AudioStreamInformation {
-        try await run {
-            let native = try self.ensureOpened()
-            var position = 0.0
-            while true {
-                let count = meow_audio_decoder_read(native, nil, nil, Int32(Self.readBlockFrames), &position)
-                if count < 0 { throw self.failure(count) }
-                if count == 0 { break }
-            }
-            let info = try self.readInformation()
-            guard info.isComplete else { throw AudioCoreError.invalidMedia }
-            return info
-        }
-    }
-
     private func ensureOpened() throws -> OpaquePointer {
         if let existing = self.native { return existing }
         var error: Int32 = 0

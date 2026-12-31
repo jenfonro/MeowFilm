@@ -15,7 +15,7 @@
 → 无锁 planar float SPSC 环形缓冲 → AVAudioSourceNode → AVAudioUnitTimePitch → AVAudioEngine mixer / 系统输出
 ```
 
-`AudioDecoder` 是独立串行 worker，AVIO 块大小为 64 KiB，网络与解码不在主线程或实时 render callback 上执行；`meow_audio_set_log_callback` 仅在 `--debug` 时显式注册脱敏日志回调。C ABI `meow_audio_decoder_read` 直接输出 48 kHz 非交织双声道 float PCM（planar `left`/`right`，`validateToEOF()` 可传空指针零拷贝计数校验），由后台 `actor AudioPlaybackSession` 写入预分配无锁 planar float SPSC 环形缓冲并驱动 `AVAudioSourceNode` 实时渲染（实时音频线程零锁、零 ARC、零堆分配）。`AVAudioUnitTimePitch` 在 0.5…3 倍速度内调整速率且不改变音调；媒体进度由原子渲染帧计数精确推进，不以墙钟伪造播放。音量属于原生输出图。
+`AudioDecoder` 是独立串行 worker，AVIO 块大小为 64 KiB，网络与解码不在主线程或实时 render callback 上执行；`meow_audio_set_log_callback` 仅在 `--debug` 时显式注册脱敏日志回调。C ABI `meow_audio_decoder_read` 直接输出 48 kHz 非交织双声道 float PCM（planar `left`/`right`），由后台 `actor AudioPlaybackSession` 写入预分配无锁 planar float SPSC 环形缓冲并驱动 `AVAudioSourceNode` 实时渲染（实时音频线程零锁、零 ARC、零堆分配）。`AVAudioUnitTimePitch` 在 0.5…3 倍速度内调整速率且不改变音调；媒体进度由原子渲染帧计数精确推进，不以墙钟伪造播放。音量属于原生输出图。
 
 `native/AudioKernel` 按[构建与发布](release.md)锁定 FFmpeg 9.0.1 音频闭包。四个静态库在独立动态 framework 内隐藏上游符号，仅导出项目 C ABI；与现行视频 FFmpeg 8.1.2 共存，不升级视频来规避符号问题。没有 NAudio／WASAPI、AVPlayer 音乐回退或第二套音乐 decoder。
 
@@ -33,21 +33,21 @@
 
 decoder 操作与输入撤权由同一锁核对：取消尚未执行的请求不打断当前执行者，旧取消不能晚到下一次已恢复读取。临时取消实际退出后清除 AVIO 的 error／eof，不丢弃已保留字节。seek 先撤销旧输出 callback、取消并等待 read pump，再定位及准备新 PCM。
 
-输出 callback、准备、seek、配置重建和交接均受当前播放身份与 `attempt` 围栏保护；旧完成不能发布新曲状态，暂停态不会由已排缓冲误报自然结束，失败不再先发伪 buffering。已消费但取消未交付的 PCM 至多保留一块，普通 read 连续恢复，seek／close 清除。EOF 要求主 AVIO 与 HLS 嵌套分片 AVIO 均无传输错误，且 codec、重采样器及输出队列都排空，自然结束只交付一次，失败不会伪装为自然结束。自然播完排空后停止进度采样并由渲染回调输出纯零静音（不推进渲染帧计数），在自动切歌过渡期内保持 `AVAudioEngine` 静默待命以消除后台无引擎真空窗口；收到显式暂停、系统中断或释放保留音频会话时即暂停静默引擎，释放会话前先暂停静默引擎再停用 `AVAudioSession`。
+输出 callback、准备、seek、配置重建和交接均受当前播放身份与 `attempt` 围栏保护；旧完成不能发布新曲状态，暂停态不会由已排缓冲误报自然结束，失败不再先发伪 buffering。已消费但取消未交付的 PCM 至多保留一块，普通 read 连续恢复，seek／close 清除。EOF 要求主 AVIO 与 HLS 嵌套分片 AVIO 均无传输错误，且 codec、重采样器及输出队列都排空，自然结束只交付一次，失败不会伪装为自然结束；对于严格帧校验下仅在物理文件尾附带非音频杂字节的媒体，解码器在同时满足「零 I/O 与取消错误」「本轮已解码有效音频帧」「时间线抵达真实曲末容差内」「有界尾字节内真实抵达物理 `AVERROR_EOF`」四条不变量时丢弃损坏尾包并排空剩余有效 PCM 按正常 EOF 收尾（中途损坏与半截截断仍严格报错）。自然播完排空后立即暂停 `AVAudioEngine` 并停止进度采样，后台自动切歌过渡期的系统会话保活由协调器统一通过 `transitionOwnership` 持有活跃 `AVAudioSession` 与有界 `UIBackgroundTask` 承担，不再让引擎在曲末空转输出静音。
 
-输出配置重建经 100 ms 去抖，跳过中断态并从实际渲染位置保留并重排尚未消费的 PCM，不重开非 Range 输入；`setPreferredRate` 经 `drivePlayback()` 统一遵守音频激活与输出准入（启动输出前同时核查本地失活标记与系统音频会话实际激活态），`cancelSeek` 标记解码器位置脏态以便恢复时重同步。系统中断与媒体服务重置不再调用 `setActive(false)`，由系统会话仅标记失活并决定是否恢复。
+输出配置重建经 100 ms 去抖，跳过中断态并从实际渲染位置保留并重排尚未消费的 PCM，不重开非 Range 输入；`setPreferredRate` 经 `drivePlayback()` 统一遵守音频激活与输出准入（启动输出前直接核查系统音频会话实际激活态），`cancelSeek` 标记解码器位置脏态以便恢复时重同步。系统中断与媒体服务重置不再调用 `setActive(false)`，由系统会话仅标记失活并决定是否恢复。
 
 输出节点的 sample clock 按每块实际调度的 PCM 区间映射回媒体时间；欠载期间的静音空转不计入音乐进度，也不能令恢复后的 PCM 被误认为已经渲染。
 
 Stop 先同步撤销输入及输出；`AudioDecoder.close()` 严格串行化为 `cancelReads → 串行队列执行 meow_audio_decoder_destroy → input.close()`，消除并发销毁与句柄关闭竞态。播放链路所有对象统一使用 `nonisolated deinit` 与显式主线程生命周期容器，不依赖 `isolated deinit`。协调器在音乐／视频交接前等待退休 owner 排空，已排空的单次释放失败可自动清理而不永久锁死会话。
 
-## 完整文件校验
+## 缓存流元信息复用与驱动隔离
 
-缓存检查保持已有源结构、源位深、编码包和预期时长政策，用同一 FFmpeg decoder 解码至实际 EOF；源帧数在重采样前实际计数，不从 48 kHz 输出反向舍入。不创建输出，不将 float PCM 冒充原文件音质。
+音频文件缓存落盘直接复用播放期实时解码器导出的 `AudioMeasuredStreamInfo` 进行纯内存归一化（容器、音质与估算 `decoded_frames`），不再二次打开文件或独立解码至 EOF；不将重采样后的 float 精度冒充源位深。
 
 `MusicAudioDriver` 以会话所有权 token 隔离状态与进度监听。异步 detach 仅能撤销其所拥有的监听；旧会话的释放晚于新会话 attach 时，不得取消新会话的订阅或进度发布。
 
 
 ### 定位与交接实时状态
 
-定位完成后以内核最新的恢复意图和速率决定是否恢复输出；定位等待可被调用方取消并中断 decoder。`AudioPlaybackSession` 暴露纯派生只读属性 `isAtEnd`（`EOF` 且环形缓冲已排空）；处于 `isAtEnd` 状态的回零或定位失败按既有失败及释放路径终结当前播放，不再回退调用输出启动以避免重复触发自然结束。替换媒体定位在返回和提交前复核同步 deadline，过期准备不得提交；提交时由播放 owner 显式提供最新 autoplay 意图。ownership actor 等待旧 owner teardown 后重新核对当前 owner 与 attempt，只有仍持有的请求才可开始系统媒体会话。
+定位完成后以内核最新的恢复意图和速率决定是否恢复输出；定位等待可被调用方取消并中断 decoder。`AudioPlaybackSession` 暴露纯派生只读属性 `isAtEnd`（`EOF` 且环形缓冲已排空）；处于 `isAtEnd` 状态的回零或定位失败按既有失败及释放路径终结当前播放（回零失败时将恢复位置置为 `0`），不再回退调用输出启动以避免重复触发自然结束。替换媒体定位在返回和提交前复核同步 deadline，过期准备不得提交；提交时由播放 owner 显式提供最新 autoplay 意图。ownership actor 等待旧 owner teardown 后重新核对当前 owner 与 attempt，只有仍持有的请求才可开始系统媒体会话。
