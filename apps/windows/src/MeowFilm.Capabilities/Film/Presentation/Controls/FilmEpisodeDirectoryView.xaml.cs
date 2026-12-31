@@ -34,14 +34,14 @@ public sealed partial class FilmEpisodeDirectoryView : UserControl
         EpisodeShelf.SetArtworkItemKeySelector(EpisodeKey);
         EpisodeShelf.SetArtworkItemResourcesSelector(item =>
         {
-            string image = ((FilmEpisodeItem)item).Image;
-            return ArtworkItemResource.Cover(image, image);
+            var episode = (FilmEpisodeItem)item;
+            return ArtworkItemResource.Cover(episode.ImageCandidates, episode.ArtworkIdentity);
         });
         ArtworkItemsScope.SetItemKeySelector(EpisodeList, EpisodeKey);
         ArtworkItemsScope.SetItemResourcesSelector(EpisodeList, item =>
         {
-            string image = ((FilmEpisodeItem)item).Image;
-            return ArtworkItemResource.Cover(image, image);
+            var episode = (FilmEpisodeItem)item;
+            return ArtworkItemResource.Cover(episode.ImageCandidates, episode.ArtworkIdentity);
         });
         Directory.PropertyChanged += Directory_PropertyChanged;
         EpisodeList.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>

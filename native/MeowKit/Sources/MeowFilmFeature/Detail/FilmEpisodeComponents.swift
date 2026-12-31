@@ -1,5 +1,6 @@
 #if os(iOS)
 import MeowUI
+import MeowDebug
 import UIKit
 
 @MainActor
@@ -108,7 +109,8 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(items: [FilmDirectoryItem], mode: String, theme: PageTheme, onSelect: @escaping (Int, String) -> Void) {
-        self.theme = theme
+        let themeChanged = self.theme != theme
+        let previousHighlight = highlightedBucket
         self.onSelect = onSelect
         let nextBuckets = Self.makeBuckets(items: items, mode: mode)
         let bucketsChanged = nextBuckets != buckets
@@ -159,7 +161,9 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
             heightConstraint.constant = nextBuckets.isEmpty ? 0 : 28
         }
 
-        applyTheme(theme)
+        if bucketsChanged || previousHighlight != highlightedBucket || themeChanged {
+            applyTheme(theme)
+        }
 
         if highlightedBucket != nil, shouldInitializeHighlight {
             scrollToHighlightedRange(animated: false)
@@ -231,6 +235,93 @@ final class FilmEpisodeRangeBarView: UIView, PageThemeable {
             let start = key * 50 + 1
             return EpisodeRangeBucket(bucket: key, title: "\(start)-\(start + 49)", firstItemID: firstID)
         }
+    }
+}
+
+@MainActor
+final class FilmEpisodeThumbnailView: UIView, PageThemeable {
+    let artwork: ArtworkView
+    private var candidates: [URL] = []
+    private var candidateIndex = 0
+    private var focalY: CGFloat = 0.38
+    private var currentURL: URL?
+    private var displayIdentity = "episode"
+    private var cache: FilmEpisodeFocalCache?
+    private(set) var normalizedCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    var imageState: String { artwork.debugDescribeImage().state }
+    var imageURL: URL? { currentURL }
+
+    init(images: ArtworkImages?) {
+        artwork = ArtworkView(size: 0, images: images)
+        super.init(frame: .zero)
+        clipsToBounds = true
+        artwork.portraitCropFocus = false
+        artwork.decodeMaxPixelSize = 720
+        artwork.crossfadesOnImageChange = true
+        artwork.layer.cornerRadius = 0
+        addSubview(artwork)
+        artwork.onFailure = { [weak self] _ in self?.advance() }
+        artwork.onImage = { [weak self] image, _ in
+            guard let self else { return }
+            self.setNeedsLayout()
+            guard let url = self.currentURL, image.size.width > 0, image.size.height > 0,
+                  (self.bounds.height == 0 || self.bounds.width / self.bounds.height > image.size.width / image.size.height * 1.12
+                    || image.size.height >= image.size.width * 0.75),
+                  let cache = self.cache else { return }
+            Task { [weak self] in
+                guard let self else { return }
+                let value = await cache.focalY(for: url, image: image)
+                guard self.currentURL == url else { return }
+                self.focalY = value
+                self.setNeedsLayout()
+            }
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func attachImages(_ images: ArtworkImages) { artwork.attachImages(images) }
+    func load(candidates: [URL], displayIdentity: String, focalCache: FilmEpisodeFocalCache?) {
+        if self.candidates == candidates && self.displayIdentity == displayIdentity && currentURL != nil { return }
+        if self.displayIdentity != displayIdentity {
+            focalY = 0.38
+            candidateIndex = 0
+        }
+        if self.displayIdentity == displayIdentity, let currentURL,
+           let currentIndex = candidates.firstIndex(of: currentURL) {
+            self.candidates = candidates
+            candidateIndex = currentIndex
+            cache = focalCache
+            return
+        }
+        self.candidates = candidates
+        self.displayIdentity = displayIdentity
+        candidateIndex = 0
+        cache = focalCache
+        loadCurrent(displayIdentity: displayIdentity)
+    }
+    func resumePendingLoad() { artwork.load(currentURL, displayIdentity: displayIdentity) }
+    func prepareForReuse() { currentURL = nil; artwork.load(nil) }
+    func applyTheme(_ theme: PageTheme) { artwork.applyTheme(theme) }
+    private func advance() { candidateIndex += 1; loadCurrent(displayIdentity: displayIdentity) }
+    private func loadCurrent(displayIdentity: String) {
+        currentURL = candidates.indices.contains(candidateIndex) ? candidates[candidateIndex] : nil
+        artwork.load(currentURL, displayIdentity: displayIdentity)
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let image = artwork.image, bounds.width > 0, bounds.height > 0,
+              image.size.width > 0, image.size.height > 0,
+              bounds.width / bounds.height > image.size.width / image.size.height * 1.12 else {
+            artwork.frame = bounds
+            normalizedCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+            return
+        }
+        let scaledHeight = bounds.width / (image.size.width / image.size.height)
+        let offset = min(scaledHeight - bounds.height, max(0, focalY * scaledHeight - bounds.height * 0.5))
+        artwork.frame = CGRect(x: 0, y: -offset, width: bounds.width, height: scaledHeight)
+        normalizedCropRect = CGRect(x: 0, y: offset / scaledHeight, width: 1, height: bounds.height / scaledHeight)
     }
 }
 #endif

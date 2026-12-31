@@ -42,19 +42,23 @@ final class FilmHeroScrimView: UIView {
 
 @MainActor
 struct FilmEpisodeListItem {
-    let id: String
+    let stableID: String
+    let itemID: String
+    let artworkCandidates: [URL]
     let episode: FilmEpisode
     let accessibilityID: String
     var enabled: Bool
     var isActive: Bool = false
     var isPlaying: Bool = false
     let onSelect: (@MainActor () -> Void)?
+    var id: String { stableID }
 }
 
 /// Virtualized horizontal episode card rail backed by `MeowUI.IndexedDiffableProjection`.
 @MainActor
 final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UICollectionViewDelegateFlowLayout {
     private let images: ArtworkImages
+    private let focalCache: FilmEpisodeFocalCache?
     private let layout = UICollectionViewFlowLayout()
     let collectionView: UICollectionView
     private var projection = IndexedDiffableProjection<Int, String, FilmEpisodeListItem>()
@@ -64,6 +68,7 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     private var cardWidth: CGFloat = 152
     private var cardHeight: CGFloat = 0
     private var theme: PageTheme
+    private var mode = "episodes"
     private var lastVisibleAnchorID: String?
 
     var onVisibleAnchorChanged: ((String) -> Void)?
@@ -71,6 +76,13 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     var onProgrammaticScrollEnded: (() -> Void)?
 
     var currentItems: [FilmEpisodeListItem] { projection.items }
+    var visibleArtworkCrops: [(id: String, url: URL?, state: String, crop: CGRect)] {
+        collectionView.indexPathsForVisibleItems.compactMap { path in
+            guard let stableID = dataSource.itemIdentifier(for: path), let item = projection[stableID],
+                  let cell = collectionView.cellForItem(at: path) as? FilmEpisodeCell else { return nil }
+            return (item.itemID, cell.artworkDebugURL, cell.artworkDebugState, cell.normalizedCropRect)
+        }
+    }
     var contentOffset: CGPoint { collectionView.contentOffset }
     func setContentOffset(_ offset: CGPoint, animated: Bool = false) {
         collectionView.setContentOffset(offset, animated: animated)
@@ -78,14 +90,17 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
 
     @discardableResult
     func scrollToItem(id: String, animated: Bool) -> Bool {
-        guard let indexPath = dataSource.indexPath(for: id), !collectionView.bounds.isEmpty else { return false }
+        guard !collectionView.bounds.isEmpty,
+              let stableID = dataSource.indexPath(for: id) != nil ? id : projection.items.first(where: { $0.itemID == id })?.stableID,
+              let indexPath = dataSource.indexPath(for: stableID) else { return false }
         collectionView.layoutIfNeeded()
         collectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: animated)
         return true
     }
 
-    init(images: ArtworkImages, theme: PageTheme) {
+    init(images: ArtworkImages, theme: PageTheme, focalCache: FilmEpisodeFocalCache? = nil) {
         self.images = images
+        self.focalCache = focalCache
         self.theme = theme
         layout.scrollDirection = .horizontal
         layout.minimumLineSpacing = 10
@@ -109,17 +124,19 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) { [weak self] cv, indexPath, id in
             let cell = cv.dequeueReusableCell(withReuseIdentifier: FilmEpisodeCell.reuseIdentifier, for: indexPath) as! FilmEpisodeCell
             if let self, let item = self.projection[id] {
-                cell.configure(item: item, images: self.images, theme: self.theme)
+                cell.configure(item: item, images: self.images, theme: self.theme, focalCache: self.focalCache)
             }
             return cell
         }
+        updateCardSize()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func apply(items: [FilmEpisodeListItem], viewportWidth: CGFloat, theme: PageTheme) {
+    func apply(items: [FilmEpisodeListItem], viewportWidth: CGFloat, theme: PageTheme, mode: String = "episodes") {
         self.theme = theme
+        self.mode = mode
         self.viewportWidth = viewportWidth
         collectionView.accessibilityIdentifier = "film.detail.episode-cards"
         layout.scrollDirection = .horizontal
@@ -130,10 +147,11 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
         let update = projection.update(
             section: 0,
             items: items,
-            id: { $0.id },
+            id: { $0.stableID },
             isChanged: { prev, next in
                 prev.episode != next.episode || prev.enabled != next.enabled || prev.isActive != next.isActive ||
-                    prev.isPlaying != next.isPlaying || prev.accessibilityID != next.accessibilityID
+                    prev.isPlaying != next.isPlaying || prev.accessibilityID != next.accessibilityID ||
+                    prev.itemID != next.itemID || prev.artworkCandidates != next.artworkCandidates
             }
         )
         dataSource.applyIfNeeded(update, animatingDifferences: false)
@@ -187,11 +205,7 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
         cardWidth = width
         let titleFont = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13))
         let summaryFont = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 11.5))
-        let maxSummaryHeight = projection.items.map { item -> CGFloat in
-            guard !item.episode.summary.isEmpty else { return 0 }
-            let rect = (item.episode.summary as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: summaryFont], context: nil)
-            return min(ceil(summaryFont.lineHeight * 3), ceil(rect.height))
-        }.max() ?? 0
+        let maxSummaryHeight = mode == "movies" ? 0 : ceil(summaryFont.lineHeight * 3)
         let stillHeight = round(width * 9 / 16)
         let titleHeight = ceil(titleFont.lineHeight)
         let target = stillHeight + 5 + titleHeight + (maxSummaryHeight > 0 ? 2 + maxSummaryHeight + 6 : 8)
@@ -241,9 +255,9 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
             guard let attrs = collectionView.layoutAttributesForItem(at: path) else { return false }
             return attrs.frame.maxX > threshold
         } ?? sorted.first
-        guard let anchorPath,
-              let id = dataSource.itemIdentifier(for: anchorPath),
-              id != lastVisibleAnchorID else { return }
+        guard let anchorPath, let stableID = dataSource.itemIdentifier(for: anchorPath) else { return }
+        let id = projection[stableID]?.itemID ?? stableID
+        guard id != lastVisibleAnchorID else { return }
         lastVisibleAnchorID = id
         onVisibleAnchorChanged?(id)
     }
@@ -254,7 +268,7 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
 private final class FilmEpisodeCell: UICollectionViewCell {
     static let reuseIdentifier = "film.detail.episode.cell"
 
-    private var artwork: ArtworkView?
+    private var artwork: FilmEpisodeThumbnailView?
     private let playOverlay = FilmEpisodePlaybackOverlayView()
     private var isActive = false
     private var isPlaying = false
@@ -262,7 +276,6 @@ private final class FilmEpisodeCell: UICollectionViewCell {
     private let summary = UILabel()
     private let textStack = UIStackView()
     private let stack = UIStackView()
-    private var currentURL: URL?
     private lazy var feedback = PressFeedback(view: contentView)
 
     override var isHighlighted: Bool {
@@ -301,8 +314,7 @@ private final class FilmEpisodeCell: UICollectionViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         feedback.setPressed(false)
-        currentURL = nil
-        artwork?.load(nil)
+        artwork?.prepareForReuse()
         isActive = false
         isPlaying = false
         playOverlay.configure(active: false, playing: false)
@@ -310,17 +322,18 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         accessibilityLabel = nil
     }
 
+    var normalizedCropRect: CGRect { artwork?.normalizedCropRect ?? CGRect(x: 0, y: 0, width: 1, height: 1) }
+    var artworkDebugURL: URL? { artwork?.imageURL }
+    var artworkDebugState: String { artwork?.imageState ?? "idle" }
+
     func resumePendingLoad() {
-        guard let currentURL else { return }
-        artwork?.load(currentURL)
+        artwork?.resumePendingLoad()
     }
 
-    private func ensureArtwork(images: ArtworkImages) -> ArtworkView {
+    private func ensureArtwork(images: ArtworkImages) -> FilmEpisodeThumbnailView {
         if let artwork { return artwork }
-        let created = ArtworkView(size: 0, images: images)
+        let created = FilmEpisodeThumbnailView(images: images)
         created.layer.cornerRadius = 8
-        created.clipsToBounds = true
-        created.portraitCropFocus = true
         created.translatesAutoresizingMaskIntoConstraints = false
         stack.insertArrangedSubview(created, at: 0)
         stack.addArrangedSubview(textStack)
@@ -335,13 +348,12 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         return created
     }
 
-    func configure(item: FilmEpisodeListItem, images: ArtworkImages, theme: PageTheme) {
+    func configure(item: FilmEpisodeListItem, images: ArtworkImages, theme: PageTheme, focalCache: FilmEpisodeFocalCache?) {
         let art = ensureArtwork(images: images)
         let episode = item.episode
-        if currentURL != episode.artworkURL {
-            currentURL = episode.artworkURL
-            art.load(episode.artworkURL)
-        }
+        art.load(candidates: item.artworkCandidates, displayIdentity: item.stableID,
+                 focalCache: focalCache)
+
         heading.text = episode.number.map {
             episode.title.isEmpty ? "第 \($0) 集" : "\($0). \(episode.title)"
         } ?? episode.title
@@ -362,7 +374,7 @@ private final class FilmEpisodeCell: UICollectionViewCell {
     }
 
     func applyTheme(_ theme: PageTheme) {
-        artwork?.backgroundColor = UIColor(theme.chip)
+        artwork?.applyTheme(theme)
         heading.textColor = UIColor(theme.ink)
         summary.textColor = UIColor(theme.muted)
         playOverlay.configure(active: isActive, playing: isPlaying)
