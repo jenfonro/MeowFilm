@@ -231,7 +231,6 @@ final class MeowfilmAssembly: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.backgroundController.enterForeground()
-                Task { try? await self.resources?.filmVideoLoopbackProxy.rebindIfNeeded() }
                 let models = self.filmModels
                 let wasBackgrounded = self.wasActuallyBackgrounded
                 self.wasActuallyBackgrounded = false
@@ -242,8 +241,9 @@ final class MeowfilmAssembly: ObservableObject {
                     self.filmSearch?.applicationWillEnterForeground()
                     return
                 }
+                let proxyCheck = Task { await resources.filmVideoLoopbackProxy.ensureHealthyOnForeground() }
                 let check = Task { await resources.scriptSession.ensureHealthyOnForeground() }
-                for model in models { model.applicationWillEnterForeground(healthCheck: check) }
+                for model in models { model.applicationWillEnterForeground(healthCheck: check, proxyHealthCheck: proxyCheck) }
                 Task { [weak self] in
                     let result = await check.value
                     switch result {

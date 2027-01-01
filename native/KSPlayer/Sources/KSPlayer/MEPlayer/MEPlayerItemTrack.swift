@@ -25,6 +25,7 @@ protocol PlayerItemTrackProtocol: CapacityProtocol, AnyObject {
     func seekInBuffer(to targetSeconds: TimeInterval) -> Bool
     func putPacket(packet: Packet)
     func setDecodingPaused(_ paused: Bool)
+    func markDecoderForReleaseOnFlush()
 //    func getOutputRender<Frame: ObjectQueueItem>(where predicate: ((Frame) -> Bool)?) -> Frame?
     func shutdown()
     func shutdownAndWait()
@@ -76,6 +77,12 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
         }
         stateLock.unlock()
         if paused { outputRenderQueue.flush() }
+    }
+
+    func markDecoderForReleaseOnFlush() {
+        stateLock.lock()
+        if codecState != .closed && codecState != .failed { releaseDecoderOnFlush = true }
+        stateLock.unlock()
     }
 
     fileprivate func flushDecoder() {

@@ -48,6 +48,7 @@ public struct FilmMediaState: Equatable, Sendable {
     public var canSeek = false
     public var paused = true
     public var buffering = false
+    public var failed = false
     public var rate: Double = 1
     public var volume: Double = 1
     public var pictureInPicture = false
@@ -136,19 +137,14 @@ public final class FilmPlaybackMedia {
     private func makeLease(for record: Media, input: PlaybackVideoInput) throws -> PlaybackVideoMediaLease {
         try PlaybackVideoMediaLease(attemptID: record.playIdentity, input: input) { [weak self, weak record] in
             guard let record, let owner = self, let released = owner.outputs.removeValue(forKey: ObjectIdentifier(record)) else { return }
-            if let entityID = released.cachedEntityID {
-                Task { [videoCache = owner.videoCache] in
-                    await videoCache.removeUpstreamRefreshHandler(entityID: entityID)
-                    try? await videoCache.endPlayback(entityID: entityID)
-                }
-            }
+            if let entityID = released.cachedEntityID { owner.releaseVideoCacheIfUnused(entityID: entityID) }
             let waiters = released.drainWaiters
             released.drainWaiters.removeAll()
             for waiter in waiters { waiter.resume() }
         }
     }
 
-    private static func loopbackEntityID(from url: URL) -> String? {
+    nonisolated private static func loopbackEntityID(from url: URL) -> String? {
         guard url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
               url.path.range(of: #"^/[0-9a-fA-F]{64}$"#, options: .regularExpression) != nil else { return nil }
         return String(url.path.dropFirst())
@@ -161,10 +157,17 @@ public final class FilmPlaybackMedia {
     }
 
     func isCurrent(sessionID: UUID, occurrenceID: String) -> Bool { current?.sessionID == sessionID && current?.occurrenceID == occurrenceID }
+    func canReuseLivePlayback(for model: FilmPlaybackModel) -> Bool {
+        guard let current, current.model === model, !current.terminatedWithURLExpired,
+              let attempt = current.nativeAttempt, lease.currentAttempt == attempt,
+              !current.state.failed else { return false }
+        let phase = playback.snapshot.phase
+        return phase != .failed && phase != .ended && phase != .idle
+    }
     func adoptSameEntityPlayback(sessionID: UUID, occurrenceID: String, input: PlaybackVideoInput,
                                  model: FilmPlaybackModel,
                                  receive: @escaping @MainActor (FilmMediaEvent) -> Void) -> Bool {
-        guard let current, current.model === model,
+        guard canReuseLivePlayback(for: model), let current,
               current.state.activeURL == input.url,
               Self.loopbackEntityID(from: input.url) != nil else { return false }
         current.sessionID = sessionID
@@ -307,11 +310,9 @@ public final class FilmPlaybackMedia {
                 model.hasCommittedMedia = true
                 return
             } catch {
-                if let entityID = record.cachedEntityID {
-                    await videoCache.removeUpstreamRefreshHandler(entityID: entityID)
-                }
-                lastError = error
                 if pending === record { pending = nil }
+                if let entityID = record.cachedEntityID { releaseVideoCacheIfUnused(entityID: entityID) }
+                lastError = error
                 if FilmPlaybackError.from(error, defaultCode: "MEDIA_INPUT_INVALID").code == "CANCELLED" { throw error }
             }
         }
@@ -396,32 +397,40 @@ public final class FilmPlaybackMedia {
             await videoCache.removeUpstreamRefreshHandler(entityID: entityID)
             return
         }
+        let transport = model.transport
         await videoCache.setUpstreamRefreshHandler(forEntityID: entityID) { [weak model] in
-            guard let model else { return nil }
-            let task = Task { @MainActor [weak model] () -> (URL, [String: String])? in
-                guard let model, model.hasActivePlaybackSession, model.sessionID == resolution.sessionID else { return nil }
-                do {
-                    let refreshed = try await model.transport.call("play.resolve", parameters: .object([
-                        "sessionId": .string(resolution.sessionID.uuidString.lowercased()),
-                        "action": .string("refresh_upstream"), "candidateId": .string(resolution.candidateID)
-                    ]))
-                    guard let fields = refreshed.filmObject,
-                          fields["candidateId"]?.filmText == resolution.candidateID,
-                          let value = fields["play"] else { return nil }
-                    let refreshedPayload = try FilmPlayPayload(value: value, occurrenceID: resolution.occurrenceID,
-                        title: input.title, position: input.startPosition, paused: true)
-                    guard let address = refreshedPayload.addresses.first(where: {
-                        $0.input.decryption == nil && $0.input.format != .hls && $0.input.format != .dash
-                            && !Self.isLocalCENCURL($0.url) && Self.loopbackEntityID(from: $0.url) == nil
-                    }) else { return nil }
-                    return (address.url, address.input.requestContext.headers)
-                } catch { return nil }
+            guard !Task.isCancelled, let model else { return .transientFailure }
+            await model.ensureSessionReadyForRestore()
+            guard !Task.isCancelled else { return .transientFailure }
+            let sessionIsCurrent = await MainActor.run {
+                model.hasActivePlaybackSession && model.sessionID == resolution.sessionID
             }
-            return await task.value
+            guard sessionIsCurrent else { return .transientFailure }
+            do {
+                let refreshed = try await transport.call("play.resolve", parameters: .object([
+                    "sessionId": .string(resolution.sessionID.uuidString.lowercased()),
+                    "action": .string("refresh_upstream"), "candidateId": .string(resolution.candidateID)
+                ]))
+                guard let fields = refreshed.filmObject,
+                      fields["candidateId"]?.filmText == resolution.candidateID,
+                      let value = fields["play"] else { return .expired }
+                let refreshedPayload = try FilmPlayPayload(value: value, occurrenceID: resolution.occurrenceID,
+                    title: input.title, position: input.startPosition, paused: true)
+                guard let address = refreshedPayload.addresses.first(where: {
+                    $0.input.decryption == nil && $0.input.format != .hls && $0.input.format != .dash
+                        && !Self.isLocalCENCURL($0.url) && Self.loopbackEntityID(from: $0.url) == nil
+                }) else { return .expired }
+                return .refreshed(address.url, address.input.requestContext.headers)
+            } catch {
+                let code = FilmPlaybackError.from(error, defaultCode: "MEDIA_REFRESH_FAILED").code
+                if ["HTTP_401", "HTTP_403", "HTTP_410", "MEDIA_HTTP_UNAUTHORIZED", "MEDIA_HTTP_EXPIRED",
+                    "MEDIA_URL_EXPIRED", "MEDIA_RESOURCE_REVOKED", "MEDIA_READ_REVOKED"].contains(code) { return .expired }
+                return .transientFailure
+            }
         }
     }
 
-    private static func isLocalCENCURL(_ url: URL) -> Bool {
+    nonisolated private static func isLocalCENCURL(_ url: URL) -> Bool {
         url.scheme == "http" && url.host == "127.0.0.1" && url.port != nil
             && url.path.range(of: #"^/cenc/[A-Za-z0-9_-]{32}/[A-Za-z0-9_-]{32}/stream\.mp4$"#, options: .regularExpression) != nil
     }
@@ -452,12 +461,19 @@ public final class FilmPlaybackMedia {
         record.terminatedWithURLExpired = true
         playback.stop(attempt: attempt)
         playback.deactivateAudioIfEnded(attempt: attempt)
+        if current === record { current = nil; lastAttempt = nil }
+        releaseVideoCacheIfUnused(entityID: entityID)
+        record.receive(.failed(occurrenceID: record.occurrenceID, error: FilmPlaybackError(code: "MEDIA_URL_EXPIRED")))
+    }
+
+    private func releaseVideoCacheIfUnused(entityID: String) {
+        guard current?.cachedEntityID != entityID, pending?.cachedEntityID != entityID,
+              !outputs.values.contains(where: { $0.cachedEntityID == entityID }),
+              !warmRecords.values.contains(where: { $0.cachedEntityID == entityID }) else { return }
         Task { [videoCache] in
             await videoCache.removeUpstreamRefreshHandler(entityID: entityID)
             try? await videoCache.endPlayback(entityID: entityID)
         }
-        record.model.nativeStatus = .failed
-        record.model.actionError = FilmPlaybackError(code: "MEDIA_URL_EXPIRED")
     }
 
     private func refreshDiskCoverage(entityID: String) {
@@ -501,6 +517,7 @@ public final class FilmPlaybackMedia {
         record.state.videoWidth = Int(event.videoSize.width); record.state.videoHeight = Int(event.videoSize.height)
         record.state.canSeek = event.canSeek; record.state.paused = event.snapshot.phase == .paused || !event.wantsPlayback
         record.state.buffering = event.isBuffering || event.snapshot.phase == .preparing || event.snapshot.phase == .buffering
+        record.state.failed = event.snapshot.phase == .failed
         record.state.engine = event.engine; record.state.chapters = event.chapters; record.state.tracks = event.tracks
         record.state.diagnostics = event.diagnostics
         record.state.videoFPS = event.videoFPS

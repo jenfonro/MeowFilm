@@ -1,6 +1,6 @@
-diff --git a/Package.swift b/Package.swift
---- a/Package.swift
-+++ b/Package.swift
+diff -ruN a/Package.swift b/Package.swift
+--- a/Package.swift	2027-01-01 10:47:17.662260417 +0000
++++ b/Package.swift	2026-12-31 19:55:31.597151434 +0000
 @@ -1,47 +1,32 @@
 -// swift-tools-version:5.9
 -import Foundation
@@ -75,16 +75,16 @@ diff --git a/Package.swift b/Package.swift
 -package.dependencies += [
 -    .package(url: "https://github.com/kingslay/FFmpegKit.git", from: "6.1.4"),
 -]
-diff --git a/Sources/FFmpegKit/FFmpegKit.c b/Sources/FFmpegKit/FFmpegKit.c
---- a/Sources/FFmpegKit/FFmpegKit.c
-+++ b/Sources/FFmpegKit/FFmpegKit.c
+diff -ruN a/Sources/FFmpegKit/FFmpegKit.c b/Sources/FFmpegKit/FFmpegKit.c
+--- a/Sources/FFmpegKit/FFmpegKit.c	2027-01-01 10:47:17.662891460 +0000
++++ b/Sources/FFmpegKit/FFmpegKit.c	2026-12-31 19:55:31.597151434 +0000
 @@ -1 +1,2 @@
 -
 +#include "avformat_shim.h"
 +#include "avutil_shim.h"
-diff --git a/Sources/FFmpegKit/include/avformat_shim.h b/Sources/FFmpegKit/include/avformat_shim.h
---- a/Sources/FFmpegKit/include/avformat_shim.h
-+++ b/Sources/FFmpegKit/include/avformat_shim.h
+diff -ruN a/Sources/FFmpegKit/include/avformat_shim.h b/Sources/FFmpegKit/include/avformat_shim.h
+--- a/Sources/FFmpegKit/include/avformat_shim.h	2027-01-01 10:47:17.663771625 +0000
++++ b/Sources/FFmpegKit/include/avformat_shim.h	2026-12-31 19:55:31.598151440 +0000
 @@ -1,8 +1,9 @@
  #ifndef AVFORMAT_SHIM_H
  #define AVFORMAT_SHIM_H
@@ -127,9 +127,9 @@ diff --git a/Sources/FFmpegKit/include/avformat_shim.h b/Sources/FFmpegKit/inclu
 -
  
  #endif /* AVFORMAT_SHIM_H */
-diff --git a/Sources/FFmpegKit/include/avutil_shim.h b/Sources/FFmpegKit/include/avutil_shim.h
---- a/Sources/FFmpegKit/include/avutil_shim.h
-+++ b/Sources/FFmpegKit/include/avutil_shim.h
+diff -ruN a/Sources/FFmpegKit/include/avutil_shim.h b/Sources/FFmpegKit/include/avutil_shim.h
+--- a/Sources/FFmpegKit/include/avutil_shim.h	2027-01-01 10:47:17.663928665 +0000
++++ b/Sources/FFmpegKit/include/avutil_shim.h	2026-12-31 19:55:31.598151440 +0000
 @@ -4,12 +4,12 @@
  //#import <Libavutil/avutil.h>
  //#import <Libavutil/display.h>
@@ -145,9 +145,9 @@ diff --git a/Sources/FFmpegKit/include/avutil_shim.h b/Sources/FFmpegKit/include
  static const uint64_t swift_AV_CH_LAYOUT_MONO              = AV_CH_LAYOUT_MONO;
  static const uint64_t swift_AV_CH_LAYOUT_STEREO            = AV_CH_LAYOUT_STEREO;
  static const uint64_t swift_AV_CH_LAYOUT_2POINT1           = AV_CH_LAYOUT_2POINT1;
-diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlayer/KSOptions.swift
---- a/Sources/KSPlayer/AVPlayer/KSOptions.swift
-+++ b/Sources/KSPlayer/AVPlayer/KSOptions.swift
+diff -ruN a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlayer/KSOptions.swift
+--- a/Sources/KSPlayer/AVPlayer/KSOptions.swift	2027-01-01 10:47:17.664312547 +0000
++++ b/Sources/KSPlayer/AVPlayer/KSOptions.swift	2027-01-01 09:32:34.621857327 +0000
 @@ -6,6 +6,7 @@
  //
  
@@ -211,12 +211,13 @@ diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlay
  
      public internal(set) var formatName = ""
      public internal(set) var prepareTime = 0.0
-@@ -136,33 +134,16 @@
+@@ -136,35 +134,18 @@
  //        formatContextOptions["listen_timeout"] = 3
          decoderOptions["threads"] = "auto"
          decoderOptions["refcounted_frames"] = "1"
--    }
--
++        decoderOptions["err_detect"] = "crccheck+bitstream+buffer+careful+explode"
+     }
+ 
 -    /**
 -     you can add http-header or other options which mentions in https://developer.apple.com/reference/avfoundation/avurlasset/initialization_options
 -
@@ -225,9 +226,6 @@ diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlay
 -     options.appendHeader(["Referer":"https:www.xxx.com"])
 -     ```
 -     */
-+        decoderOptions["err_detect"] = "crccheck+bitstream+buffer+careful+explode"
-+    }
-+
 +    /// Appends HTTP request headers to this input's FFmpeg options.
      public func appendHeader(_ header: [String: String]) {
 -        var oldValue = avOptions["AVURLAssetHTTPHeaderFieldsKey"] as? [String: String] ?? [
@@ -241,15 +239,17 @@ diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlay
 +            str.append("\(key): \(value)\r\n")
          }
          formatContextOptions["headers"] = str
--    }
--
+     }
+ 
 -    public func setCookie(_ cookies: [HTTPCookie]) {
 -        avOptions[AVURLAssetHTTPCookiesKey] = cookies
 -        let cookieStr = cookies.map { cookie in "\(cookie.name)=\(cookie.value)" }.joined(separator: "; ")
 -        appendHeader(["Cookie": cookieStr])
-     }
- 
+-    }
+-
      // 缓冲算法函数
+     open func playable(capacitys: [CapacityProtocol], isFirst: Bool, isSeek: Bool) -> LoadingState {
+         let packetCount = capacitys.map(\.packetCount).min() ?? 0
 @@ -203,10 +184,11 @@
      }
  
@@ -456,7 +456,7 @@ diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlay
  }
  
  public extension Array {
-@@ -696,13 +573,68 @@
+@@ -696,13 +573,69 @@
  public struct KSClock {
      public private(set) var lastMediaTime = CACurrentMediaTime()
      public internal(set) var position = Int64(0)
@@ -468,13 +468,6 @@ diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlay
      public internal(set) var time = CMTime.zero {
          didSet {
              lastMediaTime = CACurrentMediaTime()
--        }
--    }
--
--    func getTime() -> TimeInterval {
--        time.seconds + CACurrentMediaTime() - lastMediaTime
--    }
--}
 +            // A video-only clock must not discard elapsed fractional frames
 +            // on every display tick. Audio timestamps remain its real anchor.
 +            if !continuous || rate == 0 {
@@ -486,28 +479,29 @@ diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlay
 +
 +    init(continuous: Bool = false) {
 +        self.continuous = continuous
-+        rate = continuous ? 0 : 1
++        rate = 0
 +    }
 +
 +    mutating func setRate(_ rate: Double) {
 +        guard rate != self.rate else { return }
 +        let now = CACurrentMediaTime()
-+        anchorTime = self.rate == 0 ? time.seconds : getTime(at: now)
++        anchorTime = getTime(at: now)
 +        anchorMediaTime = now
 +        self.rate = rate
 +    }
 +
 +    mutating func synchronize(time: CMTime, hostTime: TimeInterval, force: Bool) {
++        if !force && rate == 0 { return }
 +        let target = time.seconds
 +        let current = getTime(at: hostTime)
 +        let difference = target - current
 +        self.time = time
 +        lastMediaTime = hostTime
-+        if force || rate == 0 || !anchorTime.isFinite || abs(difference) >= 0.08 {
++        if force || !anchorTime.isFinite || abs(difference) >= 0.08 {
 +            anchorTime = target
 +        } else {
 +            anchorTime = current + difference * 0.25
-+        }
+         }
 +        anchorMediaTime = hostTime
 +    }
 +
@@ -526,15 +520,17 @@ diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlay
 +
 +    mutating func synchronize(to time: TimeInterval) {
 +        synchronize(time: CMTime(seconds: time, preferredTimescale: 1000), hostTime: CACurrentMediaTime(), force: true)
-+    }
-+
+     }
+ 
+-    func getTime() -> TimeInterval {
+-        time.seconds + CACurrentMediaTime() - lastMediaTime
 +    func getTime(at now: TimeInterval = CACurrentMediaTime()) -> TimeInterval {
 +        isFrozen ? anchorTime : anchorTime + (now - anchorMediaTime) * rate
-+    }
-+}
-diff --git a/Sources/KSPlayer/AVPlayer/MediaPlayerProtocol.swift b/Sources/KSPlayer/AVPlayer/MediaPlayerProtocol.swift
---- a/Sources/KSPlayer/AVPlayer/MediaPlayerProtocol.swift
-+++ b/Sources/KSPlayer/AVPlayer/MediaPlayerProtocol.swift
+     }
+ }
+diff -ruN a/Sources/KSPlayer/AVPlayer/MediaPlayerProtocol.swift b/Sources/KSPlayer/AVPlayer/MediaPlayerProtocol.swift
+--- a/Sources/KSPlayer/AVPlayer/MediaPlayerProtocol.swift	2027-01-01 10:47:17.664436708 +0000
++++ b/Sources/KSPlayer/AVPlayer/MediaPlayerProtocol.swift	2027-01-01 08:40:06.371824707 +0000
 @@ -6,6 +6,7 @@
  //
  
@@ -651,9 +647,9 @@ diff --git a/Sources/KSPlayer/AVPlayer/MediaPlayerProtocol.swift b/Sources/KSPla
 -    let httpProxy = "http://\(proxyHost):\(proxyPort)"
 -    setenv("http_proxy", httpProxy, 0)
 -}
-diff --git a/Sources/KSPlayer/AVPlayer/PlayerDefines.swift b/Sources/KSPlayer/AVPlayer/PlayerDefines.swift
---- a/Sources/KSPlayer/AVPlayer/PlayerDefines.swift
-+++ b/Sources/KSPlayer/AVPlayer/PlayerDefines.swift
+diff -ruN a/Sources/KSPlayer/AVPlayer/PlayerDefines.swift b/Sources/KSPlayer/AVPlayer/PlayerDefines.swift
+--- a/Sources/KSPlayer/AVPlayer/PlayerDefines.swift	2027-01-01 10:47:17.664920711 +0000
++++ b/Sources/KSPlayer/AVPlayer/PlayerDefines.swift	2027-01-01 08:40:06.371824707 +0000
 @@ -11,6 +11,8 @@
  #if canImport(UIKit)
  import UIKit
@@ -736,9 +732,9 @@ diff --git a/Sources/KSPlayer/AVPlayer/PlayerDefines.swift b/Sources/KSPlayer/AV
  }
  #endif
  
-diff --git a/Sources/KSPlayer/Core/AppKitExtend.swift b/Sources/KSPlayer/Core/AppKitExtend.swift
---- a/Sources/KSPlayer/Core/AppKitExtend.swift
-+++ b/Sources/KSPlayer/Core/AppKitExtend.swift
+diff -ruN a/Sources/KSPlayer/Core/AppKitExtend.swift b/Sources/KSPlayer/Core/AppKitExtend.swift
+--- a/Sources/KSPlayer/Core/AppKitExtend.swift	2027-01-01 10:47:17.665087592 +0000
++++ b/Sources/KSPlayer/Core/AppKitExtend.swift	2026-12-31 19:55:31.599151445 +0000
 @@ -9,31 +9,16 @@
  #if !canImport(UIKit)
  import AppKit
@@ -772,13 +768,10 @@ diff --git a/Sources/KSPlayer/Core/AppKitExtend.swift b/Sources/KSPlayer/Core/Ap
  public extension UIFontDescriptor.SymbolicTraits {
      static var traitItalic = italic
      static var traitBold = bold
-@@ -42,21 +27,6 @@
- extension NSScreen {
-     var scale: CGFloat {
-         backingScaleFactor
--    }
--}
--
+@@ -45,21 +30,6 @@
+     }
+ }
+ 
 -public extension NSClickGestureRecognizer {
 -    var numberOfTapsRequired: Int {
 -        get {
@@ -791,9 +784,12 @@ diff --git a/Sources/KSPlayer/Core/AppKitExtend.swift b/Sources/KSPlayer/Core/Ap
 -
 -    func require(toFail otherGestureRecognizer: NSClickGestureRecognizer) {
 -        buttonMask = otherGestureRecognizer.buttonMask << 1
-     }
- }
- 
+-    }
+-}
+-
+ public extension NSView {
+     @objc internal var contentMode: UIViewContentMode {
+         get {
 @@ -156,173 +126,6 @@
      }
  }
@@ -1213,9 +1209,9 @@ diff --git a/Sources/KSPlayer/Core/AppKitExtend.swift b/Sources/KSPlayer/Core/Ap
 -    func present(_: UIViewController, animated _: Bool, completion _: (() -> Void)? = nil) {}
 -}
  #endif
-diff --git a/Sources/KSPlayer/Core/UXKit.swift b/Sources/KSPlayer/Core/UXKit.swift
---- a/Sources/KSPlayer/Core/UXKit.swift
-+++ b/Sources/KSPlayer/Core/UXKit.swift
+diff -ruN a/Sources/KSPlayer/Core/UXKit.swift b/Sources/KSPlayer/Core/UXKit.swift
+--- a/Sources/KSPlayer/Core/UXKit.swift	2027-01-01 10:47:17.665198152 +0000
++++ b/Sources/KSPlayer/Core/UXKit.swift	2026-12-31 19:55:31.599151445 +0000
 @@ -27,22 +27,3 @@
          }
      }
@@ -1239,9 +1235,9 @@ diff --git a/Sources/KSPlayer/Core/UXKit.swift b/Sources/KSPlayer/Core/UXKit.swi
 -     */
 -    func slider(value: Double, event: ControlEvents)
 -}
-diff --git a/Sources/KSPlayer/Core/Utility.swift b/Sources/KSPlayer/Core/Utility.swift
---- a/Sources/KSPlayer/Core/Utility.swift
-+++ b/Sources/KSPlayer/Core/Utility.swift
+diff -ruN a/Sources/KSPlayer/Core/Utility.swift b/Sources/KSPlayer/Core/Utility.swift
+--- a/Sources/KSPlayer/Core/Utility.swift	2027-01-01 10:47:17.665290753 +0000
++++ b/Sources/KSPlayer/Core/Utility.swift	2026-12-31 19:55:31.599151445 +0000
 @@ -7,7 +7,7 @@
  
  import AVFoundation
@@ -1318,13 +1314,10 @@ diff --git a/Sources/KSPlayer/Core/Utility.swift b/Sources/KSPlayer/Core/Utility
  #if canImport(UIKit)
  extension AVPlayer.HDRMode {
      var dynamicRange: DynamicRange {
-@@ -539,169 +509,6 @@
-         } else {
-             return String(format: "%.0f", locale: Locale.current, self)
-         }
--    }
--}
--
+@@ -542,169 +512,6 @@
+     }
+ }
+ 
 -extension TextAlignment: RawRepresentable {
 -    public typealias RawValue = String
 -    public init?(rawValue: RawValue) {
@@ -1485,12 +1478,15 @@ diff --git a/Sources/KSPlayer/Core/Utility.swift b/Sources/KSPlayer/Core/Utility
 -            return ""
 -        }
 -        return result
-     }
- }
- 
-diff --git a/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift b/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift
---- a/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift
-+++ b/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift
+-    }
+-}
+-
+ extension CGImage {
+     static func combine(images: [(CGRect, CGImage)]) -> CGImage? {
+         if images.isEmpty {
+diff -ruN a/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift b/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift
+--- a/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift	2027-01-01 10:47:17.665446833 +0000
++++ b/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift	2027-01-01 08:40:06.372824712 +0000
 @@ -3,6 +3,7 @@
  import Libavcodec
  import Libavfilter
@@ -1521,9 +1517,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift b/Sources/KSPlaye
          if options?.codecLowDelay == true {
              codecContext.pointee.flags |= AV_CODEC_FLAG_LOW_DELAY
          }
-diff --git a/Sources/KSPlayer/MEPlayer/AVFoundationExtension.swift b/Sources/KSPlayer/MEPlayer/AVFoundationExtension.swift
---- a/Sources/KSPlayer/MEPlayer/AVFoundationExtension.swift
-+++ b/Sources/KSPlayer/MEPlayer/AVFoundationExtension.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/AVFoundationExtension.swift b/Sources/KSPlayer/MEPlayer/AVFoundationExtension.swift
+--- a/Sources/KSPlayer/MEPlayer/AVFoundationExtension.swift	2027-01-01 10:47:17.665556954 +0000
++++ b/Sources/KSPlayer/MEPlayer/AVFoundationExtension.swift	2026-12-31 19:55:31.599151445 +0000
 @@ -8,6 +8,7 @@
  import AVFoundation
  import CoreMedia
@@ -1532,10 +1528,10 @@ diff --git a/Sources/KSPlayer/MEPlayer/AVFoundationExtension.swift b/Sources/KSP
  import Libavutil
  
  extension OSType {
-diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift
---- a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift
-+++ b/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift
-@@ -7,13 +7,16 @@
+diff -ruN a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift
+--- a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift	2027-01-01 10:47:17.665692875 +0000
++++ b/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift	2027-01-01 10:45:14.316077900 +0000
+@@ -7,13 +7,24 @@
  
  import AVFoundation
  import CoreAudio
@@ -1549,10 +1545,18 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlaye
      init()
      func prepare(audioFormat: AVAudioFormat)
 +    func shutdown(completion: @escaping () -> Void)
++    func startPlayback(completion: @escaping @Sendable (Bool) -> Void)
++}
++
++public extension AudioOutput {
++    func startPlayback(completion: @escaping @Sendable (Bool) -> Void) {
++        play()
++        completion(true)
++    }
  }
  
  public protocol AudioDynamicsProcessor {
-@@ -101,9 +104,14 @@
+@@ -101,9 +112,18 @@
  }
  
  public class AudioEnginePlayer: AudioOutput {
@@ -1560,14 +1564,18 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlaye
 +    private let renderActivity = AudioRenderActivity()
 +    private var failed = false
      public let engine = AVAudioEngine()
++    private let controlQueue = DispatchQueue(label: "ks.audio.engine.control", qos: .userInteractive)
      private var sourceNode: AVAudioSourceNode?
      private var sourceNodeAudioFormat: AVAudioFormat?
 +    private var configurationObserver: NSObjectProtocol?
 +    private var isPlayingIntent = false
++    private var _playbackRate: Float = 1
++    private var _volume: Float = 1
++    private var _isMuted = false
  
  //    private let reverb = AVAudioUnitReverb()
  //    private let nbandEQ = AVAudioUnitEQ()
-@@ -113,6 +121,9 @@
+@@ -113,6 +133,9 @@
      private var sampleSize = UInt32(MemoryLayout<Float>.size)
      private var currentRenderReadOffset = UInt32(0)
      private var outputLatency = TimeInterval(0)
@@ -1577,23 +1585,31 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlaye
      public weak var renderSource: OutputRenderSourceDelegate?
      private var currentRender: AudioFrame? {
          didSet {
-@@ -131,22 +142,27 @@
+@@ -123,126 +146,220 @@
+     }
+ 
+     public var playbackRate: Float {
+-        get {
+-            timePitch.rate
+-        }
++        get { locked { _playbackRate } }
+         set {
+-            timePitch.rate = min(32, max(1 / 32, newValue))
++            let value = min(32, max(1 / 32, newValue))
++            locked { _playbackRate = value }
++            controlQueue.async { [weak self] in guard let self else { return }; self.timePitch.rate = self.locked { self._playbackRate } }
          }
      }
  
-+    private var _volume: Float = 1.0
-+    private var _isMuted = false
-+
      public var volume: Float {
 -        get {
 -            sourceNode?.volume ?? 1
 -        }
--        set {
++        get { locked { _volume } }
+         set {
 -            sourceNode?.volume = newValue
-+        get { _volume }
-+        set {
-+            _volume = newValue.isFinite ? min(1, max(0, newValue)) : 0
-+            applyOutputVolume()
++            locked { _volume = newValue.isFinite ? min(1, max(0, newValue)) : 0 }
++            controlQueue.async { [weak self] in self?.applyOutputVolume() }
          }
      }
  
@@ -1601,45 +1617,50 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlaye
 -        get {
 -            engine.mainMixerNode.outputVolume == 0.0
 -        }
--        set {
++        get { locked { _isMuted } }
+         set {
 -            engine.mainMixerNode.outputVolume = newValue ? 0.0 : 1.0
--        }
-+        get { _isMuted }
-+        set {
-+            _isMuted = newValue
-+            applyOutputVolume()
-+        }
++            locked { _isMuted = newValue }
++            controlQueue.async { [weak self] in self?.applyOutputVolume() }
+         }
+     }
+ 
++    private func locked<T>(_ body: () -> T) -> T {
++        os_unfair_lock_lock(&renderLock)
++        defer { os_unfair_lock_unlock(&renderLock) }
++        return body()
 +    }
 +
 +    private func applyOutputVolume() {
-+        engine.mainMixerNode.outputVolume = _isMuted ? 0.0 : _volume
-     }
- 
++        let (isMuted, volume) = locked { (_isMuted, _volume) }
++        engine.mainMixerNode.outputVolume = isMuted ? 0.0 : volume
++    }
++
      public required init() {
-@@ -155,31 +171,62 @@
+         engine.attach(timePitch)
+         if let audioUnit = engine.outputNode.audioUnit {
              addRenderNotify(audioUnit: audioUnit)
          }
          #if !os(macOS)
 -        outputLatency = AVAudioSession.sharedInstance().outputLatency
 +        outputLatency = engine.outputNode.presentationLatency > 0 ? engine.outputNode.presentationLatency : AVAudioSession.sharedInstance().outputLatency
          #endif
-+        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-+            guard let self, let format = self.sourceNodeAudioFormat, !self.renderActivity.isClosed else { return }
-+            let shouldResume = self.isPlayingIntent
-+            self.sourceNodeAudioFormat = nil
-+            self.prepare(audioFormat: format)
-+            if shouldResume { self.play() }
++        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
++            guard let self else { return }
++            self.controlQueue.async {
++                guard !self.renderActivity.isClosed, let format = self.locked({ self.sourceNodeAudioFormat }) else { return }
++                self.prepareOnControlQueue(audioFormat: format, forceRebuild: true, startIfPlaying: false)
++                if self.locked({ self.isPlayingIntent }) { try? self.engine.start(); self.updateCachedTotalLatencyOnControlQueue() }
++            }
 +        }
-+        updateCachedTotalLatency()
-+        applyOutputVolume()
++        controlQueue.sync { self.updateCachedTotalLatencyOnControlQueue(); self.applyOutputVolume() }
 +    }
 +
-+    private func updateCachedTotalLatency() {
-+        let hardwareLatency = engine.outputNode.presentationLatency > 0 ? engine.outputNode.presentationLatency : outputLatency
++    private func updateCachedTotalLatencyOnControlQueue() {
++        let presentationLatency = engine.outputNode.presentationLatency
++        let hardwareLatency = presentationLatency > 0 ? presentationLatency : outputLatency
 +        let total = hardwareLatency + Double(timePitch.latency)
-+        os_unfair_lock_lock(&renderLock)
-+        cachedTotalLatency = total
-+        os_unfair_lock_unlock(&renderLock)
++        locked { cachedTotalLatency = total }
 +    }
 +
 +    deinit {
@@ -1647,63 +1668,91 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlaye
      }
  
      public func prepare(audioFormat: AVAudioFormat) {
+-        if sourceNodeAudioFormat == audioFormat {
+-            return
 +        guard !renderActivity.isClosed else { return }
-         if sourceNodeAudioFormat == audioFormat {
-             return
++        controlQueue.async { [weak self] in
++            guard let self else { return }
++            self.prepareOnControlQueue(audioFormat: audioFormat, forceRebuild: false, startIfPlaying: self.locked { self.isPlayingIntent })
          }
-         sourceNodeAudioFormat = audioFormat
+-        sourceNodeAudioFormat = audioFormat
 -        #if !os(macOS)
 -        try? AVAudioSession.sharedInstance().setPreferredOutputNumberOfChannels(Int(audioFormat.channelCount))
 -        KSLog("[audio] set preferredOutputNumberOfChannels: \(audioFormat.channelCount)")
 -        #endif
-         KSLog("[audio] outputFormat AudioFormat: \(audioFormat)")
-         if let channelLayout = audioFormat.channelLayout {
-             KSLog("[audio] outputFormat channelLayout \(channelLayout.channelDescriptions)")
-         }
-         let isRunning = engine.isRunning
-+        let playbackRate = timePitch.rate
-         engine.stop()
-         engine.reset()
+-        KSLog("[audio] outputFormat AudioFormat: \(audioFormat)")
+-        if let channelLayout = audioFormat.channelLayout {
+-            KSLog("[audio] outputFormat channelLayout \(channelLayout.channelDescriptions)")
+-        }
+-        let isRunning = engine.isRunning
+-        engine.stop()
+-        engine.reset()
+-        sourceNode = AVAudioSourceNode(format: audioFormat) { [weak self] _, timestamp, frameCount, audioBufferList in
++    }
++
++    private func prepareOnControlQueue(audioFormat: AVAudioFormat, forceRebuild: Bool, startIfPlaying: Bool) {
++        guard !renderActivity.isClosed else { return }
++        let priorRunning = startIfPlaying
++        if !forceRebuild && locked({ sourceNodeAudioFormat == audioFormat }) { return }
++        engine.stop(); engine.reset()
 +        if let sourceNode { engine.detach(sourceNode) }
 +        sourceNode = nil
-         sourceNode = AVAudioSourceNode(format: audioFormat) { [weak self] _, timestamp, frameCount, audioBufferList in
++        let node = AVAudioSourceNode(format: audioFormat) { [weak self] _, timestamp, frameCount, audioBufferList in
 +            guard let self, self.renderActivity.begin() else {
-+                for buffer in UnsafeMutableAudioBufferListPointer(audioBufferList) {
-+                    if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
-+                }
++                for buffer in UnsafeMutableAudioBufferListPointer(audioBufferList) { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
 +                return noErr
 +            }
 +            defer { self.renderActivity.end() }
              if timestamp.pointee.mSampleTime == 0 {
-+                for buffer in UnsafeMutableAudioBufferListPointer(audioBufferList) {
-+                    if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
-+                }
++                for buffer in UnsafeMutableAudioBufferListPointer(audioBufferList) { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
                  return noErr
              }
 -            self?.audioPlayerShouldInputData(ioData: UnsafeMutableAudioBufferListPointer(audioBufferList), numberOfFrames: frameCount)
 +            self.audioPlayerShouldInputData(ioData: UnsafeMutableAudioBufferListPointer(audioBufferList), numberOfFrames: frameCount)
              return noErr
          }
-         guard let sourceNode else {
-@@ -195,9 +242,13 @@
-         }
-         // 一定要传入format，这样多音轨音响才不会有问题。
+-        guard let sourceNode else {
+-            return
+-        }
+-        KSLog("[audio] new sourceNode inputFormat: \(sourceNode.inputFormat(forBus: 0))")
++        sourceNode = node
+         sampleSize = audioFormat.sampleSize
+-        engine.attach(sourceNode)
+-        var nodes: [AVAudioNode] = [sourceNode]
+-        nodes.append(contentsOf: audioNodes())
+-        if audioFormat.channelCount > 2 {
+-            nodes.append(engine.outputNode)
+-        }
+-        // 一定要传入format，这样多音轨音响才不会有问题。
++        engine.attach(node)
++        var nodes: [AVAudioNode] = [node] + audioNodes()
++        if audioFormat.channelCount > 2 { nodes.append(engine.outputNode) }
          engine.connect(nodes: nodes, format: audioFormat)
-+        timePitch.rate = playbackRate
 +        configureMaximumFramesPerSlice(nodes: [engine.outputNode, engine.mainMixerNode] + nodes, outputFrames: 4096, upstreamFrames: 16384)
          engine.prepare()
-+        updateCachedTotalLatency()
-+        applyOutputVolume()
-         if isRunning {
+-        if isRunning {
 -            try? engine.start()
-+            play()
-             // 从多声道切换到2声道马上调用start会不生效。需要异步主线程才可以
-             DispatchQueue.main.async { [weak self] in
-                 self?.play()
-@@ -209,40 +260,109 @@
+-            // 从多声道切换到2声道马上调用start会不生效。需要异步主线程才可以
+-            DispatchQueue.main.async { [weak self] in
+-                self?.play()
+-            }
+-        }
++        let (playbackRate, volume, isMuted) = locked { () -> (Float, Float, Bool) in
++            sourceNodeAudioFormat = audioFormat
++            return (_playbackRate, _volume, _isMuted)
++        }
++        timePitch.rate = playbackRate
++        engine.mainMixerNode.outputVolume = isMuted ? 0 : volume
++        updateCachedTotalLatencyOnControlQueue()
++        if priorRunning && locked({ isPlayingIntent }) { try? engine.start(); updateCachedTotalLatencyOnControlQueue() }
+     }
+ 
+     func audioNodes() -> [AVAudioNode] {
          [timePitch, engine.mainMixerNode]
      }
  
+-    public func play() {
+-        if !engine.isRunning {
 +    private func configureMaximumFramesPerSlice(nodes: [AVAudioNode], outputFrames: UInt32, upstreamFrames: UInt32) {
 +        for node in nodes {
 +            let requested = (node === engine.outputNode || node === engine.mainMixerNode) ? outputFrames : upstreamFrames
@@ -1719,81 +1768,82 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlaye
 +        }
 +    }
 +
-+    func startEngine() throws {
-+        try engine.start()
-+    }
++    func startEngine() throws { try engine.start() }
 +
-     public func play() {
-+        guard !renderActivity.isClosed, !failed else { return }
-+        isPlayingIntent = true
-         if !engine.isRunning {
++    public func startPlayback(completion: @escaping @Sendable (Bool) -> Void) {
++        let allowed = locked { () -> Bool in
++            guard !renderActivity.isClosed, !failed else { return false }
++            isPlayingIntent = true
++            return true
++        }
++        guard allowed else { DispatchQueue.main.async { completion(false) }; return }
++        controlQueue.async { [weak self] in
++            guard let self, !self.renderActivity.isClosed, self.locked({ self.isPlayingIntent }) else {
++                DispatchQueue.main.async { completion(false) }; return
++            }
              do {
 -                try engine.start()
-+                try startEngine()
++                if !self.engine.isRunning {
++                    do { try self.startEngine() }
++                    catch {
++                        guard !self.renderActivity.isClosed, self.locked({ self.isPlayingIntent }), let format = self.locked({ self.sourceNodeAudioFormat }) else { throw error }
++                        self.prepareOnControlQueue(audioFormat: format, forceRebuild: true, startIfPlaying: false)
++                        try self.startEngine()
++                    }
++                }
++                self.updateCachedTotalLatencyOnControlQueue()
++                guard !self.renderActivity.isClosed, self.locked({ self.isPlayingIntent }) else { self.engine.pause(); DispatchQueue.main.async { completion(false) }; return }
++                DispatchQueue.main.async { completion(true) }
              } catch {
 -                KSLog(error)
-+                failed = true
-+                isPlayingIntent = false
-+                engine.stop()
-+                onFailure?(NSError(errorCode: .audioOutputStart))
++                self.locked { self.failed = true; self.isPlayingIntent = false }
++                self.engine.stop()
++                DispatchQueue.main.async {
++                    self.onFailure?(NSError(errorCode: .audioOutputStart))
++                    completion(false)
++                }
              }
          }
      }
  
++    public func play() { startPlayback { _ in } }
++
      public func pause() {
-+        isPlayingIntent = false
-         if engine.isRunning {
-             engine.pause()
+-        if engine.isRunning {
+-            engine.pause()
++        let shouldPause = locked { () -> Bool in let wasPlaying = isPlayingIntent; isPlayingIntent = false; return wasPlaying }
++        guard shouldPause else { return }
++        controlQueue.async { [weak self] in
++            guard let self, !self.locked({ self.isPlayingIntent }), self.engine.isRunning else { return }
++            self.engine.pause()
          }
      }
  
      public func flush() {
-+        let updateLatency = { () -> (Double, Double) in
-+            let presentationLatency = self.engine.outputNode.presentationLatency
-+            let hardwareLatency = presentationLatency > 0 ? presentationLatency : self.outputLatency
-+            #if os(macOS)
-+            return (hardwareLatency, hardwareLatency + Double(self.timePitch.latency))
-+            #else
-+            let output = presentationLatency > 0 ? presentationLatency : AVAudioSession.sharedInstance().outputLatency
-+            return (output, hardwareLatency + Double(self.timePitch.latency))
-+            #endif
-+        }
-+        let latency = Thread.isMainThread ? updateLatency() : DispatchQueue.main.sync(execute: updateLatency)
-+        os_unfair_lock_lock(&renderLock)
-+        flushGeneration &+= 1
-         currentRender = nil
-         #if !os(macOS)
+-        currentRender = nil
+-        #if !os(macOS)
 -        // 这个要在主线程执行，如果在音频的线程，那就会有中断杂音
 -        outputLatency = AVAudioSession.sharedInstance().outputLatency
-+        outputLatency = latency.0
-         #endif
-+        cachedTotalLatency = latency.1
-+        os_unfair_lock_unlock(&renderLock)
+-        #endif
++        locked { flushGeneration &+= 1; currentRender = nil }
++        controlQueue.async { [weak self] in
++            guard let self, !self.renderActivity.isClosed else { return }
++            AudioUnitReset(self.timePitch.audioUnit, kAudioUnitScope_Global, 0)
++            self.updateCachedTotalLatencyOnControlQueue()
++        }
 +    }
 +
 +    public func shutdown(completion: @escaping () -> Void) {
-+        isPlayingIntent = false
++        locked { isPlayingIntent = false; flushGeneration &+= 1 }
 +        renderActivity.close()
-+        if let configurationObserver {
-+            NotificationCenter.default.removeObserver(configurationObserver)
-+            self.configurationObserver = nil
-+        }
-+        engine.stop()
-+        engine.reset()
-+        if let audioUnit = engine.outputNode.audioUnit {
-+            AudioUnitRemoveRenderNotify(audioUnit, Self.renderNotify, Unmanaged.passUnretained(self).toOpaque())
-+        }
-+        if let sourceNode {
-+            engine.detach(sourceNode)
-+            self.sourceNode = nil
-+        }
-+        renderSource = nil
-+        renderActivity.whenDrained { [self] in
-+            os_unfair_lock_lock(&renderLock)
-+            flushGeneration &+= 1
-+            currentRender = nil
-+            os_unfair_lock_unlock(&renderLock)
-+            completion()
++        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver); self.configurationObserver = nil }
++        controlQueue.async { [weak self] in
++            guard let self else { completion(); return }
++            self.engine.stop(); self.engine.reset()
++            if let audioUnit = self.engine.outputNode.audioUnit { AudioUnitRemoveRenderNotify(audioUnit, Self.renderNotify, Unmanaged.passUnretained(self).toOpaque()) }
++            if let sourceNode = self.sourceNode { self.engine.detach(sourceNode); self.sourceNode = nil }
++            self.renderSource = nil
++            self.renderActivity.whenDrained { completion() }
 +        }
      }
  
@@ -1816,17 +1866,21 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlaye
      }
  
  //    private func addRenderCallback(audioUnit: AudioUnit, streamDescription: UnsafePointer<AudioStreamBasicDescription>) {
-@@ -266,6 +386,9 @@
+@@ -266,6 +383,13 @@
  //    }
  
      private func audioPlayerShouldInputData(ioData: UnsafeMutableAudioBufferListPointer, numberOfFrames: UInt32) {
 +        os_unfair_lock_lock(&renderLock)
 +        defer { os_unfair_lock_unlock(&renderLock) }
++        guard isPlayingIntent else {
++            for buffer in ioData where buffer.mData != nil { memset(buffer.mData!, 0, Int(buffer.mDataByteSize)) }
++            return
++        }
 +        let renderGeneration = flushGeneration
          var ioDataWriteOffset = 0
          var numberOfSamples = numberOfFrames
          while numberOfSamples > 0 {
-@@ -281,6 +404,7 @@
+@@ -281,6 +405,7 @@
                  continue
              }
              if sourceNodeAudioFormat != currentRender.audioFormat {
@@ -1834,7 +1888,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlaye
                  runOnMainThread { [weak self] in
                      guard let self else {
                          return
-@@ -301,26 +425,27 @@
+@@ -301,26 +426,28 @@
              ioDataWriteOffset += bytesToCopy
              currentRenderReadOffset += framesToCopy
          }
@@ -1854,6 +1908,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlaye
 +    private func audioPlayerDidRenderSample(sampleTimestamp: AudioTimeStamp) {
 +        os_unfair_lock_lock(&renderLock)
 +        defer { os_unfair_lock_unlock(&renderLock) }
++        guard isPlayingIntent else { return }
          if let currentRender {
              let currentPreparePosition = currentRender.timestamp + currentRender.duration * Int64(currentRenderReadOffset) / Int64(currentRender.numberOfSamples)
              if currentPreparePosition > 0 {
@@ -1870,9 +1925,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlaye
              }
          }
      }
-diff --git a/Sources/KSPlayer/MEPlayer/AudioGraphPlayer.swift b/Sources/KSPlayer/MEPlayer/AudioGraphPlayer.swift
---- a/Sources/KSPlayer/MEPlayer/AudioGraphPlayer.swift
-+++ b/Sources/KSPlayer/MEPlayer/AudioGraphPlayer.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/AudioGraphPlayer.swift b/Sources/KSPlayer/MEPlayer/AudioGraphPlayer.swift
+--- a/Sources/KSPlayer/MEPlayer/AudioGraphPlayer.swift	2027-01-01 10:47:17.665813355 +0000
++++ b/Sources/KSPlayer/MEPlayer/AudioGraphPlayer.swift	2027-01-01 08:40:06.372824712 +0000
 @@ -8,8 +8,12 @@
  import AudioToolbox
  import AVFAudio
@@ -1999,10 +2054,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioGraphPlayer.swift b/Sources/KSPlayer
              }
          }
      }
-diff --git a/Sources/KSPlayer/MEPlayer/AudioRenderActivity.swift b/Sources/KSPlayer/MEPlayer/AudioRenderActivity.swift
-new file mode 100644
---- /dev/null
-+++ b/Sources/KSPlayer/MEPlayer/AudioRenderActivity.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/AudioRenderActivity.swift b/Sources/KSPlayer/MEPlayer/AudioRenderActivity.swift
+--- a/Sources/KSPlayer/MEPlayer/AudioRenderActivity.swift	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/KSPlayer/MEPlayer/AudioRenderActivity.swift	2026-12-31 19:55:31.599151445 +0000
 @@ -0,0 +1,46 @@
 +import Foundation
 +
@@ -2050,9 +2104,9 @@ new file mode 100644
 +        }
 +    }
 +}
-diff --git a/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift b/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift
---- a/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift
-+++ b/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift b/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift
+--- a/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift	2027-01-01 10:47:17.665918236 +0000
++++ b/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift	2027-01-01 08:40:06.372824712 +0000
 @@ -9,6 +9,7 @@
  import Foundation
  
@@ -2138,9 +2192,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift b/Sources/KSPla
              }
          }
      }
-diff --git a/Sources/KSPlayer/MEPlayer/AudioUnitPlayer.swift b/Sources/KSPlayer/MEPlayer/AudioUnitPlayer.swift
---- a/Sources/KSPlayer/MEPlayer/AudioUnitPlayer.swift
-+++ b/Sources/KSPlayer/MEPlayer/AudioUnitPlayer.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/AudioUnitPlayer.swift b/Sources/KSPlayer/MEPlayer/AudioUnitPlayer.swift
+--- a/Sources/KSPlayer/MEPlayer/AudioUnitPlayer.swift	2027-01-01 10:47:17.666012476 +0000
++++ b/Sources/KSPlayer/MEPlayer/AudioUnitPlayer.swift	2027-01-01 08:40:06.372824712 +0000
 @@ -8,8 +8,11 @@
  import AudioToolbox
  import AVFAudio
@@ -2257,9 +2311,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/AudioUnitPlayer.swift b/Sources/KSPlayer/
              }
          }
      }
-diff --git a/Sources/KSPlayer/MEPlayer/CircularBuffer.swift b/Sources/KSPlayer/MEPlayer/CircularBuffer.swift
---- a/Sources/KSPlayer/MEPlayer/CircularBuffer.swift
-+++ b/Sources/KSPlayer/MEPlayer/CircularBuffer.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/CircularBuffer.swift b/Sources/KSPlayer/MEPlayer/CircularBuffer.swift
+--- a/Sources/KSPlayer/MEPlayer/CircularBuffer.swift	2027-01-01 10:47:17.666105317 +0000
++++ b/Sources/KSPlayer/MEPlayer/CircularBuffer.swift	2027-01-01 08:40:06.372824712 +0000
 @@ -18,13 +18,22 @@
      private let expanding: Bool
      private let sorted: Bool
@@ -2321,10 +2375,8 @@ diff --git a/Sources/KSPlayer/MEPlayer/CircularBuffer.swift b/Sources/KSPlayer/M
 -            // 只有数据了。就signal。因为有可能这是最后的数据了。
 -            if _count == 1 {
 -                condition.signal()
--            }
--        }
-+            }
-+        }
+             }
+         }
 +        if waitingConsumers > 0 { condition.broadcast() }
      }
  
@@ -2487,9 +2539,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/CircularBuffer.swift b/Sources/KSPlayer/M
      }
  
      private func _doubleCapacity() {
-diff --git a/Sources/KSPlayer/MEPlayer/EmbedDataSouce.swift b/Sources/KSPlayer/MEPlayer/EmbedDataSouce.swift
---- a/Sources/KSPlayer/MEPlayer/EmbedDataSouce.swift
-+++ b/Sources/KSPlayer/MEPlayer/EmbedDataSouce.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/EmbedDataSouce.swift b/Sources/KSPlayer/MEPlayer/EmbedDataSouce.swift
+--- a/Sources/KSPlayer/MEPlayer/EmbedDataSouce.swift	2027-01-01 10:47:17.666197077 +0000
++++ b/Sources/KSPlayer/MEPlayer/EmbedDataSouce.swift	2026-12-31 19:55:31.599151445 +0000
 @@ -16,9 +16,10 @@
  
  extension FFmpegAssetTrack: KSSubtitleProtocol {
@@ -2504,9 +2556,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/EmbedDataSouce.swift b/Sources/KSPlayer/M
      }
  }
  
-diff --git a/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift b/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift
---- a/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift
-+++ b/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift b/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift
+--- a/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift	2027-01-01 10:47:17.666288518 +0000
++++ b/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift	2026-12-31 19:55:31.599151445 +0000
 @@ -7,7 +7,9 @@
  
  import AVFoundation
@@ -2607,8 +2659,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift b/Sources/KSPlayer
 -                    isConvertNALSize = false
 +                if extradataSize > 0 {
 +                    atomsData = Data(bytes: extradata, count: Int(extradataSize))
-                 }
--                atomsData = Data(bytes: extradata, count: Int(extradataSize))
++                }
 +                if codecpar.codec_id == AV_CODEC_ID_HEVC {
 +                    isAnnexB = extradataSize >= 4 && extradata[0] == 0 && extradata[1] == 0 &&
 +                        (extradata[2] == 1 || (extradata[2] == 0 && extradata[3] == 1))
@@ -2626,7 +2677,8 @@ diff --git a/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift b/Sources/KSPlayer
 +                    nalUnitHeaderLength = Int(configuration[4] & 3) + 1
 +                    configuration[4] |= 3
 +                    atomsData = configuration
-+                }
+                 }
+-                atomsData = Data(bytes: extradata, count: Int(extradataSize))
              } else {
                  if codecType.rawValue == kCMVideoCodecType_VP9 {
                      // ff_videotoolbox_vpcc_extradata_create
@@ -2662,9 +2714,8 @@ diff --git a/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift b/Sources/KSPlayer
              // kCMFormatDescriptionExtension_BitsPerComponent
              if let atomsData {
 -                dic[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] = [codecType.rawValue.avc: atomsData]
--            }
 +                atoms[videoCodecType.avc] = atomsData
-+            }
+             }
 +            dic[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] = atoms
              dic[kCVPixelBufferPixelFormatTypeKey] = format.osType(fullRange: fullRange)
              dic[kCVImageBufferPixelAspectRatioKey] = sar.aspectRatio
@@ -2723,9 +2774,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift b/Sources/KSPlayer
      var pixelFormatType: OSType? {
          let format = AVPixelFormat(codecpar.format)
          return format.osType(fullRange: formatDescription?.fullRangeVideo ?? false)
-diff --git a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift b/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift
---- a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift
-+++ b/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift b/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift
+--- a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift	2027-01-01 10:47:17.666592719 +0000
++++ b/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift	2027-01-01 08:40:06.372824712 +0000
 @@ -8,12 +8,20 @@
  import AVFoundation
  import Foundation
@@ -2761,9 +2812,23 @@ diff --git a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift b/Sources/KSPlayer/MEP
  
      func decodeFrame(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void) {
 -        guard let codecContext, avcodec_send_packet(codecContext, packet.corePacket) == 0 else {
--            return
--        }
--
++        guard let codecContext, coreFrame != nil else {
++            completionHandler(.failure(initializationError ?? NSError(errorCode: .codecContextCreate)))
+             return
+         }
++        var result = avcodec_send_packet(codecContext, packet.corePacket)
++        if result == AVError.tryAgain.code {
++            // EAGAIN does not consume this packet. Drain before retrying it.
++            guard receiveFrames(from: packet, completionHandler: completionHandler) else { return }
++            result = avcodec_send_packet(codecContext, packet.corePacket)
++        }
++        guard result == 0 else {
++            completionHandler(.failure(NSError(errorCode: packet.assetTrack.mediaType == .audio ? .codecAudioSendPacket : .codecVideoSendPacket, avErrorCode: result)))
++            return
++        }
++        _ = receiveFrames(from: packet, completionHandler: completionHandler)
++    }
+ 
 -        // 需要avcodec_send_packet之后，properties的值才会变成FF_CODEC_PROPERTY_CLOSED_CAPTIONS
 -        if packet.assetTrack.mediaType == .video {
 -            if Int32(codecContext.pointee.properties) & FF_CODEC_PROPERTY_CLOSED_CAPTIONS != 0, packet.assetTrack.closedCaptionsTrack == nil {
@@ -2780,25 +2845,6 @@ diff --git a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift b/Sources/KSPlayer/MEP
 -                    subtitle.decode()
 -                }
 -            }
--        }
--
-+        guard let codecContext, coreFrame != nil else {
-+            completionHandler(.failure(initializationError ?? NSError(errorCode: .codecContextCreate)))
-+            return
-+        }
-+        var result = avcodec_send_packet(codecContext, packet.corePacket)
-+        if result == AVError.tryAgain.code {
-+            // EAGAIN does not consume this packet. Drain before retrying it.
-+            guard receiveFrames(from: packet, completionHandler: completionHandler) else { return }
-+            result = avcodec_send_packet(codecContext, packet.corePacket)
-+        }
-+        guard result == 0 else {
-+            completionHandler(.failure(NSError(errorCode: packet.assetTrack.mediaType == .audio ? .codecAudioSendPacket : .codecVideoSendPacket, avErrorCode: result)))
-+            return
-+        }
-+        _ = receiveFrames(from: packet, completionHandler: completionHandler)
-+    }
-+
 +    func finish(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void) {
 +        guard let codecContext else {
 +            completionHandler(.failure(initializationError ?? NSError(errorCode: .codecContextCreate)))
@@ -2812,10 +2858,10 @@ diff --git a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift b/Sources/KSPlayer/MEP
 +        guard result == 0 || result == AVError.eof.code else {
 +            completionHandler(.failure(NSError(errorCode: packet.assetTrack.mediaType == .audio ? .codecAudioSendPacket : .codecVideoSendPacket, avErrorCode: result)))
 +            return
-+        }
+         }
 +        if result == 0 { _ = receiveFrames(from: packet, completionHandler: completionHandler) }
 +    }
-+
+ 
 +    private static func fourCC(_ value: OSType) -> String {
 +        let bytes = [UInt8((value >> 24) & 0xff), UInt8((value >> 16) & 0xff), UInt8((value >> 8) & 0xff), UInt8(value & 0xff)]
 +        return String(bytes: bytes, encoding: .ascii) ?? ""
@@ -2931,11 +2977,10 @@ diff --git a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift b/Sources/KSPlayer/MEP
                  filter.filter(options: options, inputFrame: inputFrame) { avframe in
                      do {
                          var frame = try frameChange.change(avframe: avframe)
-@@ -147,6 +214,19 @@
-                             }
+@@ -148,6 +215,19 @@
                              if displayData != nil || contentData != nil || ambientViewingEnvironment != nil {
                                  videoFrame.edrMetaData = EDRMetaData(displayData: displayData, contentData: contentData, ambientViewingEnvironment: ambientViewingEnvironment)
-+                            }
+                             }
 +                            if let pixel = pixelBuffer.cvPixelBuffer {
 +                                if pixelFormat == AV_PIX_FMT_VIDEOTOOLBOX {
 +                                    videoPixelFormat = Self.fourCC(CVPixelBufferGetPixelFormatType(pixel))
@@ -2948,9 +2993,10 @@ diff --git a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift b/Sources/KSPlayer/MEP
 +                                    CVBufferSetAttachment(pixel, kCVImageBufferContentLightLevelInfoKey,
 +                                        Data(bytes: &contentData, count: MemoryLayout<ContentLightMetadata>.size) as CFData, .shouldPropagate)
 +                                } else { CVBufferRemoveAttachment(pixel, kCVImageBufferContentLightLevelInfoKey) }
-                             }
++                            }
                          }
                          frame.timebase = filter.timebase
+                         // frame.timebase = Timebase(avframe.pointee.time_base)
 @@ -171,19 +251,21 @@
                          bestEffortTimestamp = timestamp &+ frame.duration
                          completionHandler(.success(frame))
@@ -2985,9 +3031,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift b/Sources/KSPlayer/MEP
      }
  
      func shutdown() {
-diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
---- a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
-+++ b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+--- a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift	2027-01-01 10:47:17.666878961 +0000
++++ b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift	2027-01-01 10:45:14.315841819 +0000
 @@ -6,7 +6,6 @@
  //
  
@@ -2996,7 +3042,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
  #if canImport(UIKit)
  import UIKit
  #else
-@@ -15,10 +14,14 @@
+@@ -15,10 +14,15 @@
  
  public class KSMEPlayer: NSObject {
      private var loopCount = 1
@@ -3011,10 +3057,11 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
 +    private var seekGeneration = UUID()
 +    private var backgroundAudioOnlyRequested: Bool
 +    private var foregroundResyncInProgress = false
++    private var pendingAudioStartCount = 0
      public private(set) var videoOutput: (VideoOutput & UIView)? {
          didSet {
              oldValue?.invalidate()
-@@ -37,43 +40,13 @@
+@@ -37,43 +41,13 @@
          }
      }
  
@@ -3062,17 +3109,19 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
  
      public var playbackRate: Float = 1 {
          didSet {
-@@ -89,6 +62,9 @@
+@@ -89,6 +63,11 @@
                      options.audioFilters = audioFilters
                  }
              }
 +            videoOutput?.playbackRate = playbackRate
-+            playerItem.setPlaybackRate(isPlaying && loadState == .playable && !isShutdown && !hasFailed
-+                                       ? Double(playbackRate) : 0)
++            if pendingAudioStartCount == 0 {
++                playerItem.setPlaybackRate(isPlaying && loadState == .playable && !isShutdown && !hasFailed
++                                           ? Double(playbackRate) : 0)
++            }
          }
      }
  
-@@ -115,7 +91,6 @@
+@@ -115,7 +94,6 @@
      }
  
      public required init(url: URL, options: KSOptions) {
@@ -3080,7 +3129,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
          audioOutput = KSOptions.audioPlayerType.init()
          playerItem = MEPlayerItem(url: url, options: options)
          if options.videoDisable {
-@@ -124,8 +99,12 @@
+@@ -124,8 +102,12 @@
              videoOutput = KSOptions.videoPlayerType.init(options: options)
          }
          self.options = options
@@ -3093,7 +3142,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
          audioOutput.renderSource = playerItem
          videoOutput?.renderSource = playerItem
          videoOutput?.displayLayerDelegate = self
-@@ -138,9 +117,6 @@
+@@ -138,9 +120,6 @@
      }
  
      deinit {
@@ -3103,7 +3152,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
          NotificationCenter.default.removeObserver(self)
          videoOutput?.invalidate()
          playerItem.shutdown()
-@@ -152,13 +128,15 @@
+@@ -152,16 +131,32 @@
  private extension KSMEPlayer {
      func playOrPause() {
          runOnMainThread { [weak self] in
@@ -3111,17 +3160,37 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
 -            let isPaused = !(self.playbackState == .playing && self.loadState == .playable)
 +            guard let self, !self.isShutdown, !self.hasFailed else { return }
 +            let isPaused = !(self.playbackState == .playing && self.loadState == .playable && !self.foregroundResyncInProgress)
-+            self.playerItem.setPlaybackRate(isPaused ? 0 : Double(self.playbackRate))
              if isPaused {
                  self.audioOutput.pause()
++                self.playerItem.setPlaybackRate(0)
                  self.videoOutput?.pause()
-             } else {
-                 self.audioOutput.play()
-+                guard self.playbackState == .playing, !self.hasFailed else { return }
+-            } else {
+-                self.audioOutput.play()
++            } else if !self.playerItem.hasAudioTrack {
++                self.playerItem.setPlaybackRate(Double(self.playbackRate))
                  self.videoOutput?.play()
++                self.delegate?.changeLoadState(player: self)
++            } else {
++                self.pendingAudioStartCount += 1
++                self.audioOutput.startPlayback { [weak self] started in
++                    runOnMainThread {
++                        guard let self else { return }
++                        self.pendingAudioStartCount -= 1
++                        guard started, self.pendingAudioStartCount == 0, self.playbackState == .playing,
++                              self.loadState == .playable, !self.isShutdown, !self.hasFailed,
++                              !self.foregroundResyncInProgress else { return }
++                        self.playerItem.setPlaybackRate(Double(self.playbackRate))
++                        self.videoOutput?.play()
++                        self.delegate?.changeLoadState(player: self)
++                    }
++                }
              }
-             self.delegate?.changeLoadState(player: self)
-@@ -192,23 +170,26 @@
+-            self.delegate?.changeLoadState(player: self)
++            if self.playerItem.hasAudioTrack { self.delegate?.changeLoadState(player: self) }
+         }
+     }
+ 
+@@ -192,23 +187,26 @@
  
  extension KSMEPlayer: MEPlayerDelegate {
      func sourceDidOpened() {
@@ -3153,7 +3222,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
              }
              delegate?.readyToPlay(player: self)
          }
-@@ -216,14 +197,23 @@
+@@ -216,30 +214,60 @@
  
      func sourceDidFailed(error: NSError?) {
          runOnMainThread { [weak self] in
@@ -3179,7 +3248,18 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
              if self.options.isLoopPlay {
                  self.loopCount += 1
                  self.delegate?.playBack(player: self, loopCount: self.loopCount)
-@@ -235,11 +225,27 @@
+-                self.audioOutput.play()
+-                self.videoOutput?.play()
++                self.audioOutput.startPlayback { [weak self] started in
++                    DispatchQueue.main.async {
++                        guard let self, started, !self.isShutdown, !self.hasFailed else { return }
++                        self.playerItem.setPlaybackRate(Double(self.playbackRate))
++                        self.videoOutput?.play()
++                    }
++                }
+             } else {
+                 self.playbackState = .finished
+             }
          }
      }
  
@@ -3211,7 +3291,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
          }
          if loadState == .playable {
              if !loadingState.isEndOfFile, loadingState.frameCount == 0, loadingState.packetCount == 0, options.preferredForwardBufferDuration != 0 {
-@@ -254,7 +260,10 @@
+@@ -254,7 +282,10 @@
          } else {
              if loadingState.isFirst {
                  if videoOutput?.pixelBuffer == nil {
@@ -3223,14 +3303,14 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
                  }
              }
              var progress = 100
-@@ -310,28 +319,7 @@
+@@ -310,29 +341,8 @@
          options.display == .plane ? playerItem.naturalSize : KSOptions.sceneSize
      }
  
 -    public var isExternalPlaybackActive: Bool { false }
 -
      public var view: UIView? { videoOutput }
--
+ 
 -    public func replace(url: URL, options: KSOptions) {
 -        KSLog("replaceUrl \(self)")
 -        shutdown()
@@ -3249,10 +3329,11 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
 -        videoOutput?.renderSource = playerItem
 -        videoOutput?.options = options
 -    }
- 
+-
      public var currentPlaybackTime: TimeInterval {
          get {
-@@ -356,11 +344,95 @@
+             playerItem.currentPlaybackTime
+@@ -356,11 +366,95 @@
          playerItem.dynamicInfo
      }
  
@@ -3350,7 +3431,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
          }
          let seekTime: TimeInterval
          if time >= duration, options.isLoopPlay {
-@@ -368,14 +440,28 @@
+@@ -368,14 +462,28 @@
          } else {
              seekTime = time
          }
@@ -3382,12 +3463,16 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
                      }
                  }
              }
-@@ -383,7 +469,16 @@
+@@ -383,7 +491,20 @@
          }
      }
  
 +    /// Interrupts this item's pending native seek, without closing the session.
 +    /// Its original completion runs only after the native operation exits.
++    public func markVideoDecoderForBackgroundRebuild() {
++        playerItem.markVideoDecoderForBackgroundRebuild()
++    }
++
 +    public func cancelSeek() {
 +        seekGeneration = UUID()
 +        playerItem.cancelSeek()
@@ -3399,7 +3484,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
          KSLog("prepareToPlay \(self)")
          options.prepareTime = CACurrentMediaTime()
          playerItem.prepareToPlay()
-@@ -391,25 +486,21 @@
+@@ -391,25 +512,21 @@
      }
  
      public func play() {
@@ -3424,23 +3509,18 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
  
      public func shutdown() {
 +        isShutdown = true
-+        playerItem.setPlaybackRate(0)
 +        audioOutput.pause()
++        playerItem.setPlaybackRate(0)
 +        videoOutput?.pause()
          KSLog("shutdown \(self)")
          playbackState = .stopped
          loadState = .idle
-@@ -427,13 +518,59 @@
+@@ -427,13 +544,59 @@
          options.readVideoTime = 0
          options.decodeAudioTime = 0
          options.decodeVideoTime = 0
 -        if KSOptions.isClearVideoWhereReplace {
 -            videoOutput?.flush()
--        }
--    }
--
--    @MainActor
--    public var contentMode: UIViewContentMode {
 +        videoOutput?.flush(removingImage: true)
 +    }
 +
@@ -3464,12 +3544,13 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
 +                video?.flush(removingImage: true)
 +                continuation.resume()
 +            }
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// Renders the destination frame after a paused-state seek without
 +    /// starting audio or resuming playback.
-+    @MainActor
+     @MainActor
+-    public var contentMode: UIViewContentMode {
 +    public func presentCurrentFrameIfPaused(timeout: Duration = .seconds(5)) async {
 +        await videoOutput?.waitAndRenderSeekFrame(timeout: timeout)
 +    }
@@ -3497,18 +3578,18 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
          get {
              view?.contentMode ?? .center
          }
-@@ -445,10 +582,6 @@
-     public func thumbnailImageAtCurrentTime() async -> CGImage? {
+@@ -446,10 +609,6 @@
          videoOutput?.pixelBuffer?.cgImage()
      }
--
+ 
 -    public func enterBackground() {}
 -
 -    public func enterForeground() {}
- 
+-
      public var isMuted: Bool {
          get {
-@@ -471,116 +604,18 @@
+             audioOutput.isMuted
+@@ -471,116 +630,18 @@
      }
  
      public func select(track: some MediaPlayerTrack) {
@@ -3628,17 +3709,16 @@ diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPla
      }
  }
  
-diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
---- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
-+++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift	2027-01-01 10:47:17.666986601 +0000
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift	2027-01-01 09:32:57.457432431 +0000
 @@ -10,12 +10,19 @@
  import Libavcodec
  import Libavfilter
  import Libavformat
--
--public final class MEPlayerItem: Sendable {
 +import os
-+
+ 
+-public final class MEPlayerItem: Sendable {
 +private let immediateInterrupt: @convention(c) (UnsafeMutableRawPointer?) -> Int32 = { _ in 1 }
 +
 +public final class MEPlayerItem: @unchecked Sendable {
@@ -3653,7 +3733,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
      private var formatCtx: UnsafeMutablePointer<AVFormatContext>?
      private var outputFormatCtx: UnsafeMutablePointer<AVFormatContext>?
      private var outputPacket: UnsafeMutablePointer<AVPacket>?
-@@ -23,26 +30,168 @@
+@@ -23,26 +30,170 @@
      private var openOperation: BlockOperation?
      private var readOperation: BlockOperation?
      private var closeOperation: BlockOperation?
@@ -3761,7 +3841,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
      public private(set) var chapters: [Chapter] = []
      public var currentPlaybackTime: TimeInterval {
 -        state == .seeking ? seekTime : (mainClock().time - startTime).seconds
-+        (mainClock().time - startTime).seconds
++        let clock = mainClock()
++        let current = clock.getTime()
++        return current.isFinite ? max(0, current - startTime.seconds) : max(0, (clock.time - startTime).seconds)
 +    }
 +
 +    /// Truthful upper bound of the media time already buffered in memory across
@@ -3829,21 +3911,19 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
      }
  
      /// 最近一帧绘制到 display layer 的 PTS——即画面上正在显示的那一帧。每次
-@@ -50,10 +199,9 @@
+@@ -50,10 +201,9 @@
      /// 与 `currentPlaybackTime` 的差别：后者跟 audioClock，而 audioClock 在 prefill /
      /// cold-start / seek 后会瞬间被推到音频 buffer 头，跑在画面之前。
      public var displayedVideoTime: TimeInterval {
 -        state == .seeking ? seekTime : (videoClock.time - startTime).seconds
--    }
--
--    private var seekTime = TimeInterval(0)
 +        (clockSnapshot().videoClock.time - startTime).seconds
-+    }
-+
+     }
+ 
+-    private var seekTime = TimeInterval(0)
      private var startTime = CMTime.zero
      public private(set) var duration: TimeInterval = 0
      public private(set) var fileSize: Double = 0
-@@ -66,25 +214,38 @@
+@@ -66,25 +216,38 @@
          }
      }
  
@@ -3890,7 +3970,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          self?.codecDidChangeCapacity()
      }
  
-@@ -97,34 +258,34 @@
+@@ -97,34 +260,34 @@
          Int(8 * (self?.audioTrack?.bitrate ?? 0))
      } videoBitrate: { [weak self] in
          Int(8 * (self?.videoTrack?.bitrate ?? 0))
@@ -3950,7 +4030,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          }
      }()
  
-@@ -132,6 +293,9 @@
+@@ -132,6 +295,9 @@
      public init(url: URL, options: KSOptions) {
          self.url = url
          self.options = options
@@ -3960,7 +4040,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          timer.fireDate = Date.distantFuture
          operationQueue.name = "KSPlayer_" + String(describing: self).components(separatedBy: ".").last!
          operationQueue.maxConcurrentOperationCount = 1
-@@ -170,6 +334,7 @@
+@@ -170,6 +336,7 @@
  
  extension MEPlayerItem {
      private func openThread() {
@@ -3968,7 +4048,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          avformat_close_input(&self.formatCtx)
          formatCtx = avformat_alloc_context()
          guard let formatCtx else {
-@@ -182,21 +347,33 @@
+@@ -182,21 +349,33 @@
              guard let ctx else {
                  return 0
              }
@@ -4011,7 +4091,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          if let pb = options.process(url: url) {
              // 如果要自定义协议的话，那就用avio_alloc_context，对formatCtx.pointee.pb赋值
              formatCtx.pointee.pb = pb.getContext()
-@@ -207,13 +384,10 @@
+@@ -207,13 +386,10 @@
          } else {
              urlString = url.absoluteString
          }
@@ -4028,7 +4108,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          guard result == 0 else {
              error = .init(errorCode: .formatOpenInput, avErrorCode: result)
              avformat_close_input(&self.formatCtx)
-@@ -231,6 +405,10 @@
+@@ -231,6 +407,10 @@
              formatCtx.pointee.max_analyze_duration = maxAnalyzeDuration
          }
          result = avformat_find_stream_info(formatCtx, nil)
@@ -4039,7 +4119,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          guard result == 0 else {
              error = .init(errorCode: .formatFindStreamInfo, avErrorCode: result)
              avformat_close_input(&self.formatCtx)
-@@ -242,25 +420,31 @@
+@@ -242,25 +422,31 @@
          maxFrameDuration = flags & AVFMT_TS_DISCONT == AVFMT_TS_DISCONT ? 10.0 : 3600.0
          options.findTime = CACurrentMediaTime()
          options.formatName = String(cString: formatCtx.pointee.iformat.pointee.name)
@@ -4075,7 +4155,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
                  }
              }
          }
-@@ -269,7 +453,7 @@
+@@ -269,7 +455,7 @@
              startRecord(url: outputURL)
          }
          if videoTrack == nil, audioTrack == nil {
@@ -4084,7 +4164,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          } else {
              state = .opened
              read()
-@@ -337,18 +521,30 @@
+@@ -337,18 +523,30 @@
      }
  
      private func createCodec(formatCtx: UnsafeMutablePointer<AVFormatContext>) {
@@ -4115,7 +4195,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
                          assetTrack.subtitle = subtitle
                          allPlayerItemTracks.append(subtitle)
                      }
-@@ -388,8 +584,10 @@
+@@ -388,8 +586,10 @@
                  options.process(assetTrack: first)
                  let frameCapacity = options.videoFrameMaxCount(fps: first.nominalFrameRate, naturalSize: naturalSize, isLive: duration == 0)
                  let track = options.syncDecodeVideo ? SyncPlayerItemTrack<VideoVTBFrame>(mediaType: .video, frameCapacity: frameCapacity, options: options) : AsyncPlayerItemTrack<VideoVTBFrame>(mediaType: .video, frameCapacity: frameCapacity, options: options)
@@ -4126,7 +4206,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
                  videoTrack = track
                  if first.codecpar.codec_id != AV_CODEC_ID_MJPEG {
                      videoAudioTracks.append(track)
-@@ -421,15 +619,19 @@
+@@ -421,15 +621,19 @@
              let fps = audios.map(\.nominalFrameRate).max() ?? 44
              let frameCapacity = options.audioFrameMaxCount(fps: fps, channelCount: Int(first.audioDescriptor?.audioFormat.channelCount ?? 2))
              let track = options.syncDecodeAudio ? SyncPlayerItemTrack<AudioFrame>(mediaType: .audio, frameCapacity: frameCapacity, options: options) : AsyncPlayerItemTrack<AudioFrame>(mediaType: .audio, frameCapacity: frameCapacity, options: options)
@@ -4147,7 +4227,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          readOperation = BlockOperation { [weak self] in
              guard let self else { return }
              Thread.current.name = (self.operationQueue.name ?? "") + "_read"
-@@ -444,100 +646,133 @@
+@@ -444,100 +648,138 @@
      }
  
      private func readThread() {
@@ -4174,6 +4254,11 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
 +                guard result >= 0 else {
 +                    error = .init(errorCode: .readFrame, avErrorCode: result)
 +                    return
++                }
++                let seekTime = CMTime(seconds: options.startPlayTime + startTime.seconds, preferredTimescale: 1000)
++                clockLock.withLock { state in
++                    state.videoClock.time = seekTime
++                    state.audioClock.time = seekTime
 +                }
 +                allPlayerItemTracks.forEach { $0.seek(time: options.startPlayTime + startTime.seconds, generation: inputGeneration) }
              }
@@ -4252,20 +4337,17 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
              } else if state == .reading {
 -                autoreleasepool {
 -                    _ = reading()
--                }
--            }
--        }
 +                autoreleasepool { _ = reading() }
 +                // Enforce the bound on the input executor, not only on the
 +                // main-thread timer: fast HTTP can otherwise read a whole film
 +                // before the next capacity notification.
 +                if shouldPauseReading() {
 +                    pause()
-+                }
-+            }
-+        }
-+    }
-+
+                 }
+             }
+         }
+     }
+ 
 +    private func performPendingSeek() {
 +        lifecycleLock.lock()
 +        guard let request = pendingSeek else {
@@ -4339,8 +4421,8 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
 +        lifecycleLock.unlock()
 +        if success { codecDidChangeCapacity() }
 +        DispatchQueue.main.async { request.completion(success) }
-     }
- 
++    }
++
      private func reading() -> Int32 {
          let packet = Packet()
 +        lifecycleLock.lock()
@@ -4357,19 +4439,19 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          if readResult == 0 {
              if let outputFormatCtx, let formatCtx {
                  let index = Int(corePacket.pointee.stream_index)
-@@ -558,6 +793,11 @@
-             }
+@@ -559,6 +801,11 @@
              if corePacket.pointee.size <= 0 {
                  return 0
-+            }
+             }
 +            var encryptionSize = 0
 +            if av_packet_get_side_data(corePacket, AV_PKT_DATA_ENCRYPTION_INFO, &encryptionSize) != nil {
 +                error = .init(errorCode: .decryptionFailed)
 +                return AVError.invalidData.code
-             }
++            }
              let first = assetTracks.first { $0.trackID == corePacket.pointee.stream_index }
              if let first, first.isEnabled {
-@@ -588,6 +828,7 @@
+                 // 区间无缝循环触发（与下方 isLoopPlay EOF 触发平行）：
+@@ -588,6 +835,7 @@
                  }
                  packet.assetTrack = first
                  if first.mediaType == .video {
@@ -4377,7 +4459,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
                      if options.readVideoTime == 0 {
                          options.readVideoTime = CACurrentMediaTime()
                      }
-@@ -612,19 +853,33 @@
+@@ -612,19 +860,33 @@
                  }
              } else {
                  //                        if IS_AVERROR_INVALIDDATA(readResult)
@@ -4412,7 +4494,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          if state == .paused {
              state = .reading
              condition.signal()
-@@ -647,6 +902,9 @@
+@@ -647,6 +909,9 @@
      }
  
      public func prepareToPlay() {
@@ -4422,7 +4504,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          state = .opening
          openOperation = BlockOperation { [weak self] in
              guard let self else { return }
-@@ -662,14 +920,48 @@
+@@ -662,14 +927,48 @@
      }
  
      public func shutdown() {
@@ -4475,7 +4557,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
              KSLog("清空formatCtx")
              // 自定义的协议才会av_class为空
              if let formatCtx = self.formatCtx, (formatCtx.pointee.flags & AVFMT_FLAG_CUSTOM_IO) != 0, let opaque = formatCtx.pointee.pb.pointee.opaque {
-@@ -679,12 +971,24 @@
+@@ -679,12 +978,24 @@
              // 不要自己来释放pb。不然第二次播放同一个url会出问题
  //            self.formatCtx?.pointee.pb = nil
              self.formatCtx?.pointee.interrupt_callback.opaque = nil
@@ -4502,19 +4584,19 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
          }
          closeOperation.queuePriority = .veryHigh
          closeOperation.qualityOfService = .userInteractive
-@@ -695,14 +999,12 @@
+@@ -695,14 +1006,12 @@
              openOperation.cancel()
              closeOperation.addDependency(openOperation)
          }
-+        self.closeOperation = closeOperation
-         operationQueue.addOperation(closeOperation)
+-        operationQueue.addOperation(closeOperation)
 -        condition.signal()
 -        if options.syncDecodeVideo || options.syncDecodeAudio {
 -            DispatchQueue.global().async { [weak self] in
 -                self?.allPlayerItemTracks.forEach { $0.shutdown() }
 -            }
 -        }
--        self.closeOperation = closeOperation
+         self.closeOperation = closeOperation
++        operationQueue.addOperation(closeOperation)
 +        lifecycleLock.unlock()
 +        condition.lock()
 +        condition.broadcast()
@@ -4522,7 +4604,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
      }
  
      func stopRecord() {
-@@ -712,36 +1014,152 @@
+@@ -712,36 +1021,152 @@
      }
  
      public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
@@ -4540,9 +4622,6 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
 -        } else if state == .seeking {
 -            seekTime = time
 -            seekingCompletionHandler = completion
--        }
--        isAudioStalled = audioTrack == nil
--    }
 +        seek(time: time, resumeVideoDecoding: false, completion: completion)
 +    }
 +
@@ -4568,7 +4647,8 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
 +                DispatchQueue.main.async { completion(true) }
 +                return
 +            }
-+        }
+         }
+-        isAudioStalled = audioTrack == nil
 +        if let previous = pendingSeek {
 +            // This request never entered native code. An active request, in
 +            // contrast, retains its own callback until performPendingSeek exits.
@@ -4635,7 +4715,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
 +        condition.lock()
 +        condition.broadcast()
 +        condition.unlock()
-+    }
+     }
 +
  }
  
@@ -4695,17 +4775,16 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
                  resume()
              }
          } else {
-@@ -752,10 +1170,20 @@
+@@ -752,10 +1177,20 @@
  
      func codecDidFinished(track: some CapacityProtocol) {
          if track.mediaType == .audio {
 -            isAudioStalled = true
--        }
--        let allSatisfy = videoAudioTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
 +            lifecycleLock.lock()
 +            withClockState { $0.isAudioStalled = true; $0.audioUnderrunFrozen = false; $0.acceptsAudio = false }
 +            lifecycleLock.unlock()
-+        }
+         }
+-        let allSatisfy = videoAudioTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
 +        let allSatisfy = activeCapacityTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
          if allSatisfy {
 +            codecDidChangeCapacity()
@@ -4719,7 +4798,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
              // 区间循环 swap：当前 iteration 的 packet/frame 全播完，把 loopPacketQueue 切换为活动 queue。
              // 与 isLoopPlay 整文件循环的差异：
              // 1. 不调 delegate?.sourceDidFinished()——避免上层把 playbackState 翻成 .finished
-@@ -767,7 +1195,7 @@
+@@ -767,7 +1202,7 @@
              // tracks 仍处 loopModel——此时若不走本分支，会掉到下方 delegate?.sourceDidFinished()
              // 把 playbackState 置为 .finished，且无法通过 play() 恢复（所有 track 已 EOF 无帧可解）。
              if !options.isLoopPlay && (audioTrack?.isLoopModel == true || videoTrack?.isLoopModel == true) {
@@ -4728,7 +4807,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
                  let trimSec: TimeInterval
                  if let loopRange = options.loopRange {
                      // 仍在循环：trim 到 lowerBound（AVSEEK_FLAG_BACKWARD 落到 ≤ lowerBound 的关键帧，
-@@ -787,7 +1215,7 @@
+@@ -787,7 +1222,7 @@
              delegate?.sourceDidFinished()
              timer.fireDate = Date.distantFuture
              if options.isLoopPlay {
@@ -4737,7 +4816,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
                  audioTrack?.isLoopModel = false
                  videoTrack?.isLoopModel = false
                  if state == .finished {
-@@ -833,93 +1261,108 @@
+@@ -833,93 +1268,115 @@
  }
  
  extension MEPlayerItem: OutputRenderSourceDelegate {
@@ -4776,9 +4855,12 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
              dynamicInfo.displayFPS = Double(videoDisplayCount) / diff
              videoDisplayCount = 0
 -            lastVideoDisplayTime = videoClock.lastMediaTime
--        }
--    }
--
++            lastVideoDisplayTime = last
+         }
++        lifecycleLock.unlock()
++        if isFirstDisplayedFrame { scheduleCapacityChange() }
+     }
+ 
 -    public func setAudio(time: CMTime, position: Int64) {
 -//        print("[audio] setAudio: \(time.seconds)")
 -        // 切换到主线程的话，那播放起来会更顺滑
@@ -4786,12 +4868,28 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
 -            self.audioClock.time = time
 -            self.audioClock.position = position
 -        }
--    }
--
++    public func markVideoDecoderForBackgroundRebuild() {
++        lifecycleLock.lock()
++        let track = videoTrack
++        lifecycleLock.unlock()
++        track?.markDecoderForReleaseOnFlush()
+     }
+ 
 -    public func getVideoOutputRender(force: Bool) -> VideoVTBFrame? {
 -        guard let videoTrack else {
 -            return nil
--        }
++    public func setAudio(time: CMTime, hostTime: TimeInterval, position: Int64) {
++        clockLock.withLock { state in
++            guard state.acceptsAudio, state.audioClock.rate > 0 else { return }
++            state.audioClock.synchronize(time: time, hostTime: hostTime, force: false)
++            state.audioClock.position = position
++            if state.videoClock.rate > 0 {
++                state.videoClock.synchronizeAnchor(to: state.audioClock.getTime(at: hostTime), hostTime: hostTime)
++            }
++            state.isAudioStalled = false
++            state.audioUnderrunFrozen = false
++            state.audioClock.isFrozen = false
+         }
 -        var type: ClockProcessType = force ? .next : .remain
 -        let predicate: ((VideoVTBFrame, Int) -> Bool)? = force ? nil : { [weak self] frame, count -> Bool in
 -            guard let self else { return true }
@@ -4835,27 +4933,6 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
 -                        dynamicInfo.droppedVideoPacketCount += 1
 -                    }
 -                } while packet != nil
--            }
--        }
--        return frame
-+            lastVideoDisplayTime = last
-+        }
-+        lifecycleLock.unlock()
-+        if isFirstDisplayedFrame { scheduleCapacityChange() }
-+    }
-+
-+    public func setAudio(time: CMTime, hostTime: TimeInterval, position: Int64) {
-+        clockLock.withLock { state in
-+            guard state.acceptsAudio else { return }
-+            state.audioClock.synchronize(time: time, hostTime: hostTime, force: false)
-+            state.audioClock.position = position
-+            if state.videoClock.rate > 0 {
-+                state.videoClock.synchronizeAnchor(to: state.audioClock.getTime(at: hostTime), hostTime: hostTime)
-+            }
-+            state.isAudioStalled = false
-+            state.audioUnderrunFrozen = false
-+            state.audioClock.isFrozen = false
-+        }
 +    }
 +
 +    public func setAudioUnderrun(_ underrun: Bool) {
@@ -4869,17 +4946,23 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
 +            } else {
 +                state.audioClock.isFrozen = false
 +                state.audioUnderrunFrozen = false
-+            }
-+        }
-+    }
-+
+             }
+         }
+-        return frame
+     }
+ 
+-    public func getAudioOutputRender() -> AudioFrame? {
+-        if let frame = audioTrack?.getOutputRender(where: nil) {
+-            SubtitleModel.audioRecognizes.first {
+-                $0.isEnabled
+-            }?.append(frame: frame)
 +    public func getVideoOutputRender(force: Bool, targetTimestamp: TimeInterval, displayDuration: TimeInterval) -> VideoVTBFrame? {
 +        guard [.reading, .paused, .finished].contains(state), let videoTrack else { return nil }
 +        if force {
 +            guard let frame = videoTrack.getOutputRender(where: nil) else { return nil }
 +            dynamicInfo.audioVideoSyncDiff = frame.seconds - mainClock().getTime(at: targetTimestamp) + options.videoDelay
 +            dynamicInfo.submittedPictures += 1
-+            return frame
+             return frame
 +        }
 +        let clock = mainClock()
 +        let desired = clock.getTime(at: targetTimestamp) - options.videoDelay
@@ -4887,9 +4970,10 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
 +        var selected: VideoVTBFrame?
 +        if let next = videoTrack.outputRenderQueue.peekFirst() {
 +            dynamicInfo.audioVideoSyncDiff = next.seconds - desired
-+        } else {
+         } else {
+-            return nil
 +            dynamicInfo.audioVideoSyncDiff = 0
-+        }
+         }
 +        while let next = videoTrack.getOutputRender(where: { frame, _ in frame.seconds <= desired + leadWindow }) {
 +            if selected != nil { dynamicInfo.droppedVideoFrameCount += 1 }
 +            selected = next
@@ -4907,25 +4991,17 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEP
 +        if selected != nil { dynamicInfo.submittedPictures += 1 }
 +        if selected != nil, videoTrack.frameCount == 0 { scheduleCapacityChange() }
 +        return selected
-     }
- 
-     public func getAudioOutputRender() -> AudioFrame? {
--        if let frame = audioTrack?.getOutputRender(where: nil) {
--            SubtitleModel.audioRecognizes.first {
--                $0.isEnabled
--            }?.append(frame: frame)
--            return frame
--        } else {
--            return nil
--        }
++    }
++
++    public func getAudioOutputRender() -> AudioFrame? {
 +        guard [.reading, .paused, .finished].contains(state) else { return nil }
 +        return audioTrack?.getOutputRender(where: nil)
      }
  }
  
-diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
---- a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
-+++ b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift	2027-01-01 10:47:17.667099882 +0000
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift	2027-01-01 09:49:21.724016151 +0000
 @@ -7,6 +7,7 @@
  import AVFoundation
  import CoreMedia
@@ -4934,7 +5010,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
  
  protocol PlayerItemTrackProtocol: CapacityProtocol, AnyObject {
      init(mediaType: AVFoundation.AVMediaType, frameCapacity: UInt8, options: KSOptions)
-@@ -14,27 +15,129 @@
+@@ -14,27 +15,136 @@
      var isLoopModel: Bool { get set }
      var isEndOfFile: Bool { get set }
      var delegate: CodecCapacityDelegate? { get set }
@@ -4949,6 +5025,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
 +    func seekInBuffer(to targetSeconds: TimeInterval) -> Bool
      func putPacket(packet: Packet)
 +    func setDecodingPaused(_ paused: Bool)
++    func markDecoderForReleaseOnFlush()
  //    func getOutputRender<Frame: ObjectQueueItem>(where predicate: ((Frame) -> Bool)?) -> Frame?
      func shutdown()
 +    func shutdownAndWait()
@@ -5003,6 +5080,12 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
 +        }
 +        stateLock.unlock()
 +        if paused { outputRenderQueue.flush() }
++    }
++
++    func markDecoderForReleaseOnFlush() {
++        stateLock.lock()
++        if codecState != .closed && codecState != .failed { releaseDecoderOnFlush = true }
++        stateLock.unlock()
 +    }
 +
 +    fileprivate func flushDecoder() {
@@ -5069,18 +5152,18 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
      let description: String
      weak var delegate: CodecCapacityDelegate?
      let mediaType: AVFoundation.AVMediaType
-@@ -47,6 +150,10 @@
- 
-     var fps: Float {
+@@ -49,6 +159,10 @@
          outputRenderQueue.fps
-+    }
-+
-+    var bufferedEndTime: TimeInterval? {
-+        outputRenderQueue.peekLast()?.seconds
      }
  
++    var bufferedEndTime: TimeInterval? {
++        outputRenderQueue.peekLast()?.seconds
++    }
++
      required init(mediaType: AVFoundation.AVMediaType, frameCapacity: UInt8, options: KSOptions) {
-@@ -65,54 +172,124 @@
+         self.options = options
+         self.mediaType = mediaType
+@@ -65,54 +179,124 @@
      }
  
      func decode() {
@@ -5160,13 +5243,12 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
 -            if state == .finished, frameCount == 0 {
 -                delegate?.codecDidFinished(track: self)
 -            }
--        }
--        return outputFecthRender
 +        while let frame = outputRenderQueue.pop(where: { [self] frame, count in
 +            frame.decodeGeneration != generation || (predicate?(frame, count) ?? true)
 +        }) {
 +            if frame.decodeGeneration == generation { return frame }
-+        }
+         }
+-        return outputFecthRender
 +        if state == .finished, frameCount == 0 {
 +            delegate?.codecDidFinished(track: self)
 +        }
@@ -5182,8 +5264,8 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
 +        activeDecoder?.wake()
 +        activeDecoderLock.unlock()
          outputRenderQueue.shutdown()
-+    }
-+
+     }
+ 
 +    func shutdownAndWait() {
 +        shutdown()
 +        decoderMap.values.forEach { $0.shutdown() }
@@ -5205,8 +5287,8 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
 +            }
 +        }
 +        if generation == self.generation, state == .decoding { state = .finished }
-     }
- 
++    }
++
      private var lastPacketBytes = Int32(0)
      private var lastPacketSeconds = Double(-1)
 +    private var appliedGeneration: UInt64 = 0
@@ -5221,7 +5303,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
          if packet.isKeyFrame, packet.assetTrack.mediaType != .subtitle {
              let seconds = packet.seconds
              let diff = seconds - lastPacketSeconds
-@@ -127,62 +304,112 @@
+@@ -127,62 +311,112 @@
              }
          }
          lastPacketBytes += packet.size
@@ -5271,6 +5353,10 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
  //                }
 -                let frame = try result.get()
 -                if self.state == .flush || self.state == .closed {
+-                    return
+-                }
+-                if self.seekTime > 0 {
+-                    let timestamp = frame.timestamp + frame.duration
 +            var frame = try result.get()
 +            if self.state == .flush || self.state == .closed {
 +                return
@@ -5282,20 +5368,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
 +            }
 +            if self.seekTime > 0 {
 +                let timestamp = frame.timestamp + frame.duration
-+//                    KSLog("seektime \(self.seekTime), frame \(frame.seconds), mediaType \(packet.assetTrack.mediaType)")
-+                if timestamp <= 0 || frame.timebase.cmtime(for: timestamp).seconds <= self.seekTime {
-                     return
-+                } else {
-+                    if frame is VideoVTBFrame, frame.seconds < self.seekTime {
-+                        frame.timestamp = Int64((self.seekTime * Double(frame.timebase.den) /
-+                            Double(frame.timebase.num)).rounded())
-+                        frame.duration = max(0, timestamp - frame.timestamp)
-+                    }
-+                    self.seekTime = 0.0
-                 }
--                if self.seekTime > 0 {
--                    let timestamp = frame.timestamp + frame.duration
--//                    KSLog("seektime \(self.seekTime), frame \(frame.seconds), mediaType \(packet.assetTrack.mediaType)")
+ //                    KSLog("seektime \(self.seekTime), frame \(frame.seconds), mediaType \(packet.assetTrack.mediaType)")
 -                    if timestamp <= 0 || frame.timebase.cmtime(for: timestamp).seconds < self.seekTime {
 -                        return
 -                    } else {
@@ -5313,17 +5386,24 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
 -                    self.decoderMap[packet.assetTrack.trackID] = FFmpegDecode(assetTrack: packet.assetTrack, options: self.options)
 -                    KSLog("VideoCodec switch to software decompression")
 -                    self.doDecode(packet: packet)
--                } else {
++                if timestamp <= 0 || frame.timebase.cmtime(for: timestamp).seconds <= self.seekTime {
++                    return
+                 } else {
 -                    self.state = .failed
--                }
--            }
++                    if frame is VideoVTBFrame, frame.seconds < self.seekTime {
++                        frame.timestamp = Int64((self.seekTime * Double(frame.timebase.den) /
++                            Double(frame.timebase.num)).rounded())
++                        frame.duration = max(0, timestamp - frame.timestamp)
++                    }
++                    self.seekTime = 0.0
+                 }
+             }
 -        }
 -        if options.decodeAudioTime == 0, mediaType == .audio {
 -            options.decodeAudioTime = CACurrentMediaTime()
 -        }
 -        if options.decodeVideoTime == 0, mediaType == .video {
 -            options.decodeVideoTime = CACurrentMediaTime()
-+            }
 +            if let frame = frame as? Frame {
 +                frame.decodeGeneration = packet.decodeGeneration
 +                self.outputRenderQueue.push(frame)
@@ -5372,7 +5452,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
      override var isLoopModel: Bool {
          didSet {
              if isLoopModel {
-@@ -193,7 +420,9 @@
+@@ -193,7 +427,9 @@
                      packetQueue.shutdown()
                      packetQueue = loopPacketQueue
                      self.loopPacketQueue = nil
@@ -5383,7 +5463,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
                          decode()
                      }
                  }
-@@ -209,6 +438,7 @@
+@@ -209,6 +445,7 @@
      }
  
      override func putPacket(packet: Packet) {
@@ -5391,7 +5471,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
          if isLoopModel {
              loopPacketQueue?.push(packet)
          } else {
-@@ -216,10 +446,21 @@
+@@ -216,10 +453,21 @@
          }
      }
  
@@ -5414,7 +5494,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
              guard let self else { return }
              Thread.current.name = self.operationQueue.name
              Thread.current.stackSize = KSOptions.stackSize
-@@ -227,27 +468,37 @@
+@@ -227,27 +475,37 @@
          }
          decodeOperation.queuePriority = .veryHigh
          decodeOperation.qualityOfService = .userInteractive
@@ -5461,7 +5541,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
                  } else {
                      guard let packet = packetQueue.pop(wait: true), state != .flush, state != .closed else {
                          continue
-@@ -260,21 +511,60 @@
+@@ -260,21 +518,60 @@
          }
      }
  
@@ -5475,8 +5555,11 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
 -        super.seek(time: time)
          loopPacketQueue = nil
 +        if decodeOperation?.isFinished == true { decode() }
-+    }
-+
+     }
+ 
+-    override func shutdown() {
+-        if state == .idle {
+-            return
 +    override func canSeekInBuffer(to targetSeconds: TimeInterval) -> Bool {
 +        guard state != .closed, state != .failed, targetSeconds.isFinite else { return false }
 +        if outputRenderQueueCovers(targetSeconds) { return true }
@@ -5504,7 +5587,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
 +            anchor = { $0.seconds <= targetSeconds }
 +        } else {
 +            return false
-+        }
+         }
 +        let applied = applyBufferedSeek(to: targetSeconds) {
 +            packetQueue.dropPrefixKeepingFromLast(where: anchor)
 +        }
@@ -5512,12 +5595,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
 +            packetQueue.wake()
 +        }
 +        return applied
-     }
- 
-     override func shutdown() {
--        if state == .idle {
--            return
--        }
++    }
++
++    override func shutdown() {
          super.shutdown()
          packetQueue.shutdown()
 +        loopPacketQueue?.shutdown()
@@ -5530,7 +5610,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
      }
  }
  
-@@ -291,18 +581,40 @@
+@@ -291,18 +588,40 @@
  }
  
  protocol DecodeProtocol {
@@ -5573,9 +5653,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlaye
                  if mediaType == .video, options.asynchronousDecompression, options.hardwareDecode,
                     let session = DecompressionSession(assetTrack: assetTrack, options: options)
                  {
-diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
---- a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
-+++ b/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
+--- a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift	2027-01-01 10:47:17.667214163 +0000
++++ b/Sources/KSPlayer/MEPlayer/MetalPlayView.swift	2027-01-01 10:45:14.316358901 +0000
 @@ -8,6 +8,10 @@
  import AVFoundation
  import Combine
@@ -5603,16 +5683,16 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
 +    @MainActor func cancelPendingFrame()
 +    @MainActor func waitForFirstFrame() async throws
 +    @MainActor func waitAndRenderSeekFrame(timeout: Duration) async
- }
- 
++}
++
 +public enum FrameOutputError: Error {
 +    case cancelled
 +    case failed
 +    case finished
 +    case timedOut
 +    case presentationUnavailable
-+}
-+
+ }
+ 
  public final class MetalPlayView: UIView, VideoOutput {
 +    private var lastAcceptedFrame: CMTime?
 +    private var lastPresentedFrame: CMTime?
@@ -5660,7 +5740,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
      public weak var renderSource: OutputRenderSourceDelegate?
      // AVSampleBufferAudioRenderer AVSampleBufferRenderSynchronizer AVSampleBufferDisplayLayer
      var displayView = AVSampleBufferDisplayView() {
-@@ -68,32 +100,85 @@
+@@ -68,27 +100,81 @@
          }
      }
  
@@ -5724,20 +5804,32 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
 +
      public func play() {
 +        guard !backgroundSuspended, !videoOutputPaused else { return }
-+        if let timebase = displayLayer.controlTimebase { CMTimebaseSetRate(timebase, rate: Double(playbackRate)) }
++        let rate = Double(playbackRate)
++        if let timebase = displayLayer.controlTimebase {
++            let anchor = lastAcceptedFrame ?? lastTimebaseTime
++            if let anchor { CMTimebaseSetTime(timebase, time: anchor) }
++            CMTimebaseSetRate(timebase, rate: rate)
++        }
++        lastTimebaseRate = rate
++        if let lastAcceptedFrame { lastTimebaseTime = lastAcceptedFrame }
          displayLink.isPaused = false
      }
  
      public func pause() {
          displayLink.isPaused = true
-+        if let timebase = displayLayer.controlTimebase { CMTimebaseSetRate(timebase, rate: 0) }
++        if let timebase = displayLayer.controlTimebase {
++            let time = CMTimebaseGetTime(timebase)
++            if time.isValid { lastTimebaseTime = time }
++            CMTimebaseSetRate(timebase, rate: 0)
++        }
++        lastTimebaseRate = 0
      }
  
      @available(*, unavailable)
-     required init(coder _: NSCoder) {
+@@ -96,6 +182,17 @@
          fatalError("init(coder:) has not been implemented")
-+    }
-+
+     }
+ 
 +    private func prepareMetalView() -> MetalView? {
 +        if let metalView { return metalView }
 +        guard MTLCreateSystemDefaultDevice() != nil else { return nil }
@@ -5747,10 +5839,12 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
 +        addSubview(view)
 +        metalView = view
 +        return view
-     }
- 
++    }
++
      override public func didAddSubview(_ subview: UIView) {
-@@ -107,9 +192,9 @@
+         super.didAddSubview(subview)
+         subview.translatesAutoresizingMaskIntoConstraints = false
+@@ -107,9 +204,9 @@
          ])
      }
  
@@ -5762,7 +5856,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
              switch contentMode {
              case .scaleToFill:
                  displayView.displayLayer.videoGravity = .resize
-@@ -142,35 +227,210 @@
+@@ -142,35 +239,210 @@
      #endif
  
      public func flush() {
@@ -5777,12 +5871,13 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
          pixelBuffer = nil
 -        if displayView.isHidden {
 -            metalView.clear()
+-        } else {
 +        if legacyPreview {
 +            legacyPreview = false
 +            metalView?.isHidden = true
 +        }
 +        if removingImage {
-+            displayView.displayLayer.flushAndRemoveImage()
+             displayView.displayLayer.flushAndRemoveImage()
 +            pixelBuffer = nil
 +            needsForegroundRestore = false
 +            if !backgroundSuspended && !videoOutputPaused {
@@ -5791,8 +5886,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
 +                metalView?.isHidden = true
 +                needsMetalClearOnForeground = true
 +            }
-         } else {
--            displayView.displayLayer.flushAndRemoveImage()
++        } else {
 +            displayView.displayLayer.flush()
          }
      }
@@ -5819,8 +5913,8 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
      public func readNextFrame() {
 +        guard !invalidated, !videoOutputPaused else { return }
          draw(force: true)
-+    }
-+
+     }
+ 
 +    /// Observe actual native picture output, without starting either output.
 +    /// Older device OS versions use the existing KS Metal renderer for the
 +    /// first still image beneath the normal sample-buffer layer.
@@ -5946,8 +6040,8 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
 +        // Apple's displayed-buffer query can wrap the same IOSurface in a
 +        // different CVPixelBuffer object. Identity is the native frame storage.
 +        return IOSurfaceGetID(displayed.takeUnretainedValue()) == IOSurfaceGetID(accepted.takeUnretainedValue())
-     }
- 
++    }
++
  //    deinit {
  //        print()
  //    }
@@ -5962,9 +6056,6 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
  extension MetalPlayView {
 -    @objc private func renderFrame() {
 -        draw(force: false)
--    }
--
--    private func draw(force: Bool) {
 +    private func updateDisplayLinkFrameRateRange() {
 +        let effectiveFPS = Float(min(120.0, max(24.0, ceil(Double(max(fps, 24)) * Double(max(playbackRate, 0.5))))))
 +        if #available(iOS 15.0, tvOS 15.0, macOS 14.0, *) {
@@ -5972,8 +6063,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
 +        } else {
 +            displayLink.preferredFramesPerSecond = Int(effectiveFPS)
 +        }
-+    }
-+
+     }
+ 
+-    private func draw(force: Bool) {
 +    private func draw(force: Bool, targetTimestamp: TimeInterval = CACurrentMediaTime(), displayDuration: TimeInterval = 1.0 / 60.0) {
 +        guard !invalidated, !backgroundSuspended, !videoOutputPaused else { return }
          autoreleasepool {
@@ -5982,7 +6074,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
                  return
              }
              pixelBuffer = frame.corePixelBuffer
-@@ -185,15 +445,19 @@
+@@ -185,15 +457,19 @@
              if let pixelBuffer = pixelBuffer.cvPixelBuffer, options.isUseDisplayLayer() {
                  if displayView.isHidden {
                      displayView.isHidden = false
@@ -6005,12 +6097,11 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
                  if !displayView.isHidden {
                      displayView.isHidden = true
                      metalView.isHidden = false
-@@ -215,27 +479,43 @@
+@@ -215,27 +491,43 @@
                      metalView.metalLayer.edrMetadata = frame.edrMetadata
                  }
                  #endif
 -                metalView.draw(pixelBuffer: pixelBuffer, display: options.display, size: size)
--            }
 +                let generation = outputGeneration
 +                guard metalView.draw(pixelBuffer: pixelBuffer, display: options.display, size: size,
 +                                     onPresented: { [weak self] in
@@ -6019,7 +6110,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
 +                        self.lastPresentedFrame = cmtime
 +                    }
 +                }) else { return }
-+            }
+             }
 +            lastAcceptedFrame = cmtime
              renderSource?.setVideo(time: cmtime, position: frame.position)
          }
@@ -6035,16 +6126,14 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
 -            }
              formatDescription = pixelBuffer.formatDescription
          }
--    }
--
--    private func set(pixelBuffer: CVPixelBuffer, time: CMTime) {
--        guard let formatDescription else { return }
--        displayView.enqueue(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time)
 +        if displayView.displayLayer.status == .failed {
 +            rebuildDisplayView()
 +        }
-+    }
-+
+     }
+ 
+-    private func set(pixelBuffer: CVPixelBuffer, time: CMTime) {
+-        guard let formatDescription else { return }
+-        displayView.enqueue(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time)
 +    private func set(pixelBuffer: CVPixelBuffer, time: CMTime) -> Bool {
 +        guard let formatDescription else { return false }
 +        if let timebase = displayLayer.controlTimebase {
@@ -6062,7 +6151,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
      }
  }
  
-@@ -266,12 +546,19 @@
+@@ -266,12 +558,19 @@
      }
  
      func clear() {
@@ -6083,20 +6172,19 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
          metalLayer.drawableSize = size
          metalLayer.pixelFormat = KSOptions.colorPixelFormat(bitDepth: pixelBuffer.bitDepth)
          let colorspace = pixelBuffer.colorspace
-@@ -295,9 +582,9 @@
+@@ -295,9 +594,9 @@
          }
          guard let drawable = metalLayer.nextDrawable() else {
              KSLog("[video] CAMetalLayer not readyForMoreMediaData")
 -            return
--        }
--        render.draw(pixelBuffer: pixelBuffer, display: display, drawable: drawable)
 +            return false
-+        }
+         }
+-        render.draw(pixelBuffer: pixelBuffer, display: display, drawable: drawable)
 +        return render.draw(pixelBuffer: pixelBuffer, display: display, drawable: drawable, onPresented: onPresented)
      }
  }
  
-@@ -321,7 +608,7 @@
+@@ -321,7 +620,7 @@
          if let controlTimebase {
              displayLayer.controlTimebase = controlTimebase
              CMTimebaseSetTime(controlTimebase, time: .zero)
@@ -6105,7 +6193,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
          }
      }
  
-@@ -330,35 +617,24 @@
+@@ -330,35 +629,24 @@
          fatalError("init(coder:) has not been implemented")
      }
  
@@ -6156,9 +6244,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/ME
      }
  }
  
-diff --git a/Sources/KSPlayer/MEPlayer/Model.swift b/Sources/KSPlayer/MEPlayer/Model.swift
---- a/Sources/KSPlayer/MEPlayer/Model.swift
-+++ b/Sources/KSPlayer/MEPlayer/Model.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/Model.swift b/Sources/KSPlayer/MEPlayer/Model.swift
+--- a/Sources/KSPlayer/MEPlayer/Model.swift	2027-01-01 10:47:17.667312603 +0000
++++ b/Sources/KSPlayer/MEPlayer/Model.swift	2027-01-01 08:40:06.373824718 +0000
 @@ -8,6 +8,7 @@
  import AVFoundation
  import CoreMedia
@@ -6259,9 +6347,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/Model.swift b/Sources/KSPlayer/MEPlayer/M
 +    let display_primaries_r_y: UInt16
      let white_point_x: UInt16
      let white_point_y: UInt16
-+    let maxLuminance: UInt32
-     let minLuminance: UInt32
--    let maxLuminance: UInt32
+-    let minLuminance: UInt32
+     let maxLuminance: UInt32
++    let minLuminance: UInt32
 +}
 +
 +extension MasteringDisplayMetadata {
@@ -6292,9 +6380,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/Model.swift b/Sources/KSPlayer/MEPlayer/M
  }
  
  public struct ContentLightMetadata {
-diff --git a/Sources/KSPlayer/MEPlayer/Resample.swift b/Sources/KSPlayer/MEPlayer/Resample.swift
---- a/Sources/KSPlayer/MEPlayer/Resample.swift
-+++ b/Sources/KSPlayer/MEPlayer/Resample.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/Resample.swift b/Sources/KSPlayer/MEPlayer/Resample.swift
+--- a/Sources/KSPlayer/MEPlayer/Resample.swift	2027-01-01 10:47:17.667502684 +0000
++++ b/Sources/KSPlayer/MEPlayer/Resample.swift	2026-12-31 19:55:31.602151461 +0000
 @@ -9,6 +9,7 @@
  import CoreGraphics
  import CoreMedia
@@ -6348,9 +6436,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/Resample.swift b/Sources/KSPlayer/MEPlaye
              var pbuf: CVPixelBuffer?
              let ret = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pbuf)
              guard let pbuf, ret == kCVReturnSuccess else {
-diff --git a/Sources/KSPlayer/MEPlayer/SubtitleDecode.swift b/Sources/KSPlayer/MEPlayer/SubtitleDecode.swift
---- a/Sources/KSPlayer/MEPlayer/SubtitleDecode.swift
-+++ b/Sources/KSPlayer/MEPlayer/SubtitleDecode.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/SubtitleDecode.swift b/Sources/KSPlayer/MEPlayer/SubtitleDecode.swift
+--- a/Sources/KSPlayer/MEPlayer/SubtitleDecode.swift	2027-01-01 10:47:17.667758206 +0000
++++ b/Sources/KSPlayer/MEPlayer/SubtitleDecode.swift	2026-12-31 19:55:31.602151461 +0000
 @@ -7,7 +7,8 @@
  
  import CoreGraphics
@@ -6400,14 +6488,14 @@ diff --git a/Sources/KSPlayer/MEPlayer/SubtitleDecode.swift b/Sources/KSPlayer/M
              frame.timestamp = timestamp
              completionHandler(.success(frame))
          }
-+    }
-+
+-        avsubtitle_free(&subtitle)
+     }
+ 
+-    func doFlushCodec() {}
 +    func doFlushCodec() {
 +        if let codecContext { avcodec_flush_buffers(codecContext) }
-         avsubtitle_free(&subtitle)
-     }
--
--    func doFlushCodec() {}
++        avsubtitle_free(&subtitle)
++    }
  
      func shutdown() {
          scale.shutdown()
@@ -6418,9 +6506,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/SubtitleDecode.swift b/Sources/KSPlayer/M
              avcodec_free_context(&self.codecContext)
          }
      }
-diff --git a/Sources/KSPlayer/MEPlayer/ThumbnailController.swift b/Sources/KSPlayer/MEPlayer/ThumbnailController.swift
---- a/Sources/KSPlayer/MEPlayer/ThumbnailController.swift
-+++ b/Sources/KSPlayer/MEPlayer/ThumbnailController.swift
+diff -ruN a/Sources/KSPlayer/MEPlayer/ThumbnailController.swift b/Sources/KSPlayer/MEPlayer/ThumbnailController.swift
+--- a/Sources/KSPlayer/MEPlayer/ThumbnailController.swift	2027-01-01 10:47:17.667918326 +0000
++++ b/Sources/KSPlayer/MEPlayer/ThumbnailController.swift	2026-12-31 19:55:31.602151461 +0000
 @@ -71,7 +71,6 @@
          }
          var codecContext = try videoStream.pointee.codecpar.pointee.createContext(options: nil)
@@ -6429,10 +6517,10 @@ diff --git a/Sources/KSPlayer/MEPlayer/ThumbnailController.swift b/Sources/KSPla
              var codecContext: UnsafeMutablePointer<AVCodecContext>? = codecContext
              avcodec_free_context(&codecContext)
          }
-diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift
---- a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift
-+++ b/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift
-@@ -5,22 +5,51 @@
+diff -ruN a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift
+--- a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift	2027-01-01 10:47:17.668023567 +0000
++++ b/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift	2027-01-01 09:51:37.153629923 +0000
+@@ -5,22 +5,52 @@
  //  Created by kintan on 2018/3/10.
  //
  
@@ -6450,8 +6538,6 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 -        didSet {
 -            VTDecompressionSessionInvalidate(oldValue.decompressionSession)
 -        }
--    }
--
 +    private struct PacketMeta {
 +        let timestamp: Int64
 +        let duration: Int64
@@ -6470,8 +6556,8 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 +        let sampleBuffer: CMSampleBuffer
 +        let retryCount: Int
 +        let handler: (Result<MEFrame, Error>) -> Void
-+    }
-+
+     }
+ 
 +    private var session: DecompressionSession
 +    private var sessionError: NSError?
      private let options: KSOptions
@@ -6484,6 +6570,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 +    private var sessionEpoch: UInt64 = 0
 +    private var isShutdown = false
 +    private var decodedPixelFormat = ""
++    private var awaitingKeyFrameAfterRebuild = false
 +
 +    var isHardwareDecoding: Bool { true }
 +    var hwDecodeFallback: Bool { false }
@@ -6491,7 +6578,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
  
      init(options: KSOptions, session: DecompressionSession) {
          self.options = options
-@@ -28,84 +57,223 @@
+@@ -28,84 +58,241 @@
      }
  
      func decodeFrame(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void) {
@@ -6503,6 +6590,10 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 -        }
 -        guard let corePacket = packet.corePacket?.pointee, let data = corePacket.data else {
 +        drainCompletions()
++        if awaitingKeyFrameAfterRebuild {
++            guard packet.isKeyFrame else { return }
++            awaitingKeyFrameAfterRebuild = false
++        }
 +        if let sessionError { completionHandler(.failure(sessionError)); return }
 +        guard let corePacket = packet.corePacket?.pointee, let data = corePacket.data,
 +              corePacket.size > 0, corePacket.flags & AV_PKT_FLAG_CORRUPT == 0
@@ -6559,8 +6650,6 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 -                            // 解决从后台切换到前台，解码失败的问题
 -                            self.needReconfig = true
 -                        }
--                    }
--                    return
 +            if status != noErr {
 +                completionCondition.lock()
 +                inFlight -= 1
@@ -6568,42 +6657,20 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 +                completionCondition.unlock()
 +                if (status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr), !isShutdown,
 +                   rebuildSession() {
-+                    retry(Completion(status: status, infoFlags: flagOut, imageBuffer: nil, meta: meta,
++                    if packet.isKeyFrame {
++                        retry(Completion(status: status, infoFlags: flagOut, imageBuffer: nil, meta: meta,
 +                                     sampleBuffer: sampleBuffer, retryCount: 0, handler: completionHandler))
-+                } else {
-+                    completionHandler(.failure(NSError(errorCode: .codecVideoReceiveFrame, avErrorCode: status)))
-                 }
++                    } else {
++                        awaitingKeyFrameAfterRebuild = true
+                     }
+-                    return
+-                }
 -                let frame = VideoVTBFrame(fps: session.assetTrack.nominalFrameRate, isDovi: session.assetTrack.dovi != nil)
 -                frame.corePixelBuffer = imageBuffer
 -                frame.timebase = session.assetTrack.timebase
 -                if packet.isKeyFrame, packetFlags & AV_PKT_FLAG_DISCARD != 0, self.lastPosition > 0 {
 -                    self.startTime = self.lastPosition - timestamp
-+            } else {
-+                drainCompletions()
-+            }
-+        } catch {
-+            completionCondition.lock()
-+            inFlight -= 1
-+            completionCondition.broadcast()
-+            completionCondition.unlock()
-+            completionHandler(.failure(error))
-+        }
-+    }
-+
-+    private func drainCompletions() {
-+        completionCondition.lock()
-+        let ready = completions
-+        completions.removeAll(keepingCapacity: true)
-+        let epoch = sessionEpoch
-+        completionCondition.unlock()
-+        for result in ready where result.meta.epoch == epoch {
-+            guard result.status == noErr else {
-+                if result.retryCount == 0,
-+                   (result.status == kVTInvalidSessionErr || result.status == kVTVideoDecoderMalfunctionErr),
-+                   !isShutdown, rebuildSession() {
-+                    retry(result)
-+                    continue
-                 }
+-                }
 -                self.lastPosition = max(self.lastPosition, timestamp)
 -                frame.position = packet.position
 -                frame.timestamp = self.startTime + timestamp
@@ -6619,13 +6686,41 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 -            } else if status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr || status == kVTVideoDecoderBadDataErr {
 -                if packet.isKeyFrame {
 -                    throw NSError(errorCode: .codecVideoReceiveFrame, avErrorCode: status)
--                } else {
+                 } else {
 -                    // 解决从后台切换到前台，解码失败的问题
 -                    needReconfig = true
--                }
--            }
--        } catch {
--            completionHandler(.failure(error))
++                    completionHandler(.failure(NSError(errorCode: .codecVideoReceiveFrame, avErrorCode: status)))
+                 }
++            } else {
++                drainCompletions()
+             }
+         } catch {
++            completionCondition.lock()
++            inFlight -= 1
++            completionCondition.broadcast()
++            completionCondition.unlock()
+             completionHandler(.failure(error))
+         }
+     }
+ 
++    private func drainCompletions() {
++        completionCondition.lock()
++        let ready = completions
++        completions.removeAll(keepingCapacity: true)
++        let epoch = sessionEpoch
++        completionCondition.unlock()
++        for result in ready where result.meta.epoch == epoch {
++            guard result.status == noErr else {
++                if result.retryCount == 0,
++                   (result.status == kVTInvalidSessionErr || result.status == kVTVideoDecoderMalfunctionErr),
++                   !isShutdown, rebuildSession() {
++                    if result.meta.isKeyFrame {
++                        retry(result)
++                    } else {
++                        awaitingKeyFrameAfterRebuild = true
++                    }
++                    break
++                }
 +                let error = NSError(errorCode: .codecVideoReceiveFrame, avErrorCode: result.status)
 +                sessionError = error
 +                result.handler(.failure(error))
@@ -6654,10 +6749,14 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 +    }
 +
 +    private func rebuildSession() -> Bool {
++        completionCondition.lock()
++        sessionEpoch &+= 1
 +        let old = session.decompressionSession
++        completionCondition.unlock()
 +        _ = VTDecompressionSessionFinishDelayedFrames(old)
 +        _ = VTDecompressionSessionWaitForAsynchronousFrames(old)
 +        completionCondition.lock()
++        completions.removeAll()
 +        inFlight = 0
 +        completionCondition.broadcast()
 +        completionCondition.unlock()
@@ -6665,6 +6764,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 +        guard let replacement = DecompressionSession(assetTrack: session.assetTrack, options: options) else { return false }
 +        session = replacement
 +        sessionError = nil
++        awaitingKeyFrameAfterRebuild = false
 +        return true
 +    }
 +
@@ -6712,9 +6812,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 +        drainCompletions()
 +        if status != noErr || waitStatus != noErr {
 +            completionHandler(.failure(NSError(errorCode: .codecVideoReceiveFrame, avErrorCode: status != noErr ? status : waitStatus)))
-         }
-     }
- 
++        }
++    }
++
      func doFlushCodec() {
 +        completionCondition.lock()
 +        sessionEpoch &+= 1
@@ -6736,6 +6836,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 +        }
 +        session = replacement
 +        sessionError = nil
++        awaitingKeyFrameAfterRebuild = false
 +    }
 +
 +    func wake() {
@@ -6748,12 +6849,6 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
  
      func shutdown() {
 -        VTDecompressionSessionInvalidate(session.decompressionSession)
--    }
--
--    func decode() {
--        lastPosition = 0
--        startTime = 0
--    }
 +        wake()
 +        completionCondition.lock()
 +        let current = session.decompressionSession
@@ -6766,37 +6861,39 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 +        completionCondition.broadcast()
 +        completionCondition.unlock()
 +        VTDecompressionSessionInvalidate(current)
-+    }
-+
+     }
+ 
+-    func decode() {
+-        lastPosition = 0
+-        startTime = 0
 +    private static func fourCC(_ value: OSType) -> String {
 +        let bytes = [UInt8((value >> 24) & 0xff), UInt8((value >> 16) & 0xff), UInt8((value >> 8) & 0xff), UInt8(value & 0xff)]
 +        return String(bytes: bytes, encoding: .ascii) ?? ""
-+    }
+     }
 +
 +    func decode() { lastPosition = 0; startTime = 0 }
  }
  
  class DecompressionSession {
-@@ -140,10 +308,14 @@
+@@ -140,10 +327,14 @@
              return nil
          }
          if #available(iOS 14.0, tvOS 14.0, macOS 11.0, *) {
 -            VTSessionSetProperty(decompressionSession, key: kVTDecompressionPropertyKey_PropagatePerFrameHDRDisplayMetadata,
 -                                 value: kCFBooleanTrue)
--        }
--        if let destinationDynamicRange = options.availableDynamicRange(nil) {
 +            let status = VTSessionSetProperty(decompressionSession, key: kVTDecompressionPropertyKey_PropagatePerFrameHDRDisplayMetadata,
 +                                             value: kCFBooleanTrue)
 +            if assetTrack.requiresDolbyVision, status != noErr {
 +                VTDecompressionSessionInvalidate(decompressionSession)
 +                return nil
 +            }
-+        }
+         }
+-        if let destinationDynamicRange = options.availableDynamicRange(nil) {
 +        if !assetTrack.requiresDolbyVision, let destinationDynamicRange = options.availableDynamicRange(nil) {
              let pixelTransferProperties = [kVTPixelTransferPropertyKey_DestinationColorPrimaries: destinationDynamicRange.colorPrimaries,
                                             kVTPixelTransferPropertyKey_DestinationTransferFunction: destinationDynamicRange.transferFunction,
                                             kVTPixelTransferPropertyKey_DestinationYCbCrMatrix: destinationDynamicRange.yCbCrMatrix]
-@@ -157,8 +329,25 @@
+@@ -157,8 +348,25 @@
  #endif
  
  extension CMFormatDescription {
@@ -6824,7 +6921,7 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
              var ioContext: UnsafeMutablePointer<AVIOContext>?
              let status = avio_open_dyn_buf(&ioContext)
              if status == 0 {
-@@ -166,30 +355,55 @@
+@@ -166,30 +374,55 @@
                  let end = data + size
                  var nalStart = data
                  while nalStart < end {
@@ -6861,14 +6958,11 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
              }
          } else {
 -            return try createSampleBuffer(data: data, size: size)
--        }
--    }
--
--    private func createSampleBuffer(data: UnsafeMutablePointer<UInt8>?, size: Int) throws -> CMSampleBuffer {
 +            return try createSampleBuffer(data: data, size: size, timing: timing)
-+        }
-+    }
-+
+         }
+     }
+ 
+-    private func createSampleBuffer(data: UnsafeMutablePointer<UInt8>?, size: Int) throws -> CMSampleBuffer {
 +    private func createSampleBuffer(data: UnsafeMutablePointer<UInt8>?, size: Int, timing: CMSampleTimingInfo) throws -> CMSampleBuffer {
 +        guard let data, size > 0 else { throw NSError(errorCode: .codecVideoSendPacket) }
          var blockBuffer: CMBlockBuffer?
@@ -6890,12 +6984,10 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
              if let sampleBuffer {
                  return sampleBuffer
              }
-@@ -197,6 +411,33 @@
-         throw NSError(errorCode: .codecVideoReceiveFrame, avErrorCode: status)
-         // swiftlint:enable line_length
+@@ -199,6 +432,33 @@
      }
-+}
-+
+ }
+ 
 +func hevcAnnexBNALUnits(data: UnsafePointer<UInt8>, size: Int) throws -> [Range<Int>] {
 +    var units = [Range<Int>]()
 +    var start: Int?
@@ -6921,10 +7013,12 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
 +    guard let start, end - start >= 2 else { throw NSError(errorCode: .codecVideoSendPacket) }
 +    units.append(start ..< end)
 +    return units
- }
- 
++}
++
  extension CMVideoCodecType {
-@@ -206,7 +447,7 @@
+     var avc: String {
+         switch self {
+@@ -206,7 +466,7 @@
              return "esds"
          case kCMVideoCodecType_H264:
              return "avcC"
@@ -6933,9 +7027,9 @@ diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlay
              return "hvcC"
          case kCMVideoCodecType_VP9:
              return "vpcC"
-diff --git a/Sources/KSPlayer/Metal/MetalRender.swift b/Sources/KSPlayer/Metal/MetalRender.swift
---- a/Sources/KSPlayer/Metal/MetalRender.swift
-+++ b/Sources/KSPlayer/Metal/MetalRender.swift
+diff -ruN a/Sources/KSPlayer/Metal/MetalRender.swift b/Sources/KSPlayer/Metal/MetalRender.swift
+--- a/Sources/KSPlayer/Metal/MetalRender.swift	2027-01-01 10:47:17.668252208 +0000
++++ b/Sources/KSPlayer/Metal/MetalRender.swift	2027-01-01 08:40:06.374824723 +0000
 @@ -86,15 +86,15 @@
          encoder.endEncoding()
          commandBuffer.present(drawable)
@@ -6972,9 +7066,9 @@ diff --git a/Sources/KSPlayer/Metal/MetalRender.swift b/Sources/KSPlayer/Metal/M
      }
  
      private func setFragmentBuffer(pixelBuffer: PixelBufferProtocol, encoder: MTLRenderCommandEncoder) {
-diff --git a/Sources/KSPlayer/Metal/PixelBufferProtocol.swift b/Sources/KSPlayer/Metal/PixelBufferProtocol.swift
---- a/Sources/KSPlayer/Metal/PixelBufferProtocol.swift
-+++ b/Sources/KSPlayer/Metal/PixelBufferProtocol.swift
+diff -ruN a/Sources/KSPlayer/Metal/PixelBufferProtocol.swift b/Sources/KSPlayer/Metal/PixelBufferProtocol.swift
+--- a/Sources/KSPlayer/Metal/PixelBufferProtocol.swift	2027-01-01 10:47:17.668558170 +0000
++++ b/Sources/KSPlayer/Metal/PixelBufferProtocol.swift	2026-12-31 19:55:31.603151466 +0000
 @@ -8,6 +8,7 @@
  import AVFoundation
  import CoreVideo
@@ -6983,9 +7077,9 @@ diff --git a/Sources/KSPlayer/Metal/PixelBufferProtocol.swift b/Sources/KSPlayer
  import Libavutil
  import simd
  import VideoToolbox
-diff --git a/Sources/KSPlayer/Subtitle/KSParseProtocol.swift b/Sources/KSPlayer/Subtitle/KSParseProtocol.swift
---- a/Sources/KSPlayer/Subtitle/KSParseProtocol.swift
-+++ b/Sources/KSPlayer/Subtitle/KSParseProtocol.swift
+diff -ruN a/Sources/KSPlayer/Subtitle/KSParseProtocol.swift b/Sources/KSPlayer/Subtitle/KSParseProtocol.swift
+--- a/Sources/KSPlayer/Subtitle/KSParseProtocol.swift	2027-01-01 10:47:17.669265333 +0000
++++ b/Sources/KSPlayer/Subtitle/KSParseProtocol.swift	2026-12-31 19:55:31.603151466 +0000
 @@ -5,7 +5,6 @@
  //  Created by kintan on 2018/8/7.
  //
@@ -6994,9 +7088,9 @@ diff --git a/Sources/KSPlayer/Subtitle/KSParseProtocol.swift b/Sources/KSPlayer/
  #if !canImport(UIKit)
  import AppKit
  #else
-diff --git a/Sources/KSPlayer/Subtitle/KSSubtitle.swift b/Sources/KSPlayer/Subtitle/KSSubtitle.swift
---- a/Sources/KSPlayer/Subtitle/KSSubtitle.swift
-+++ b/Sources/KSPlayer/Subtitle/KSSubtitle.swift
+diff -ruN a/Sources/KSPlayer/Subtitle/KSSubtitle.swift b/Sources/KSPlayer/Subtitle/KSSubtitle.swift
+--- a/Sources/KSPlayer/Subtitle/KSSubtitle.swift	2027-01-01 10:47:17.669386894 +0000
++++ b/Sources/KSPlayer/Subtitle/KSSubtitle.swift	2026-12-31 19:55:31.603151466 +0000
 @@ -9,7 +9,20 @@
  import CoreFoundation
  import CoreGraphics
@@ -7196,9 +7290,9 @@ diff --git a/Sources/KSPlayer/Subtitle/KSSubtitle.swift b/Sources/KSPlayer/Subti
 -        }
 -    }
 -}
-diff --git a/Sources/KSPlayer/Subtitle/SubtitleDataSouce.swift b/Sources/KSPlayer/Subtitle/SubtitleDataSouce.swift
---- a/Sources/KSPlayer/Subtitle/SubtitleDataSouce.swift
-+++ b/Sources/KSPlayer/Subtitle/SubtitleDataSouce.swift
+diff -ruN a/Sources/KSPlayer/Subtitle/SubtitleDataSouce.swift b/Sources/KSPlayer/Subtitle/SubtitleDataSouce.swift
+--- a/Sources/KSPlayer/Subtitle/SubtitleDataSouce.swift	2027-01-01 10:47:17.669565495 +0000
++++ b/Sources/KSPlayer/Subtitle/SubtitleDataSouce.swift	2026-12-31 19:55:31.603151466 +0000
 @@ -75,330 +75,3 @@
  public protocol SearchSubtitleDataSouce: SubtitleDataSouce {
      func searchSubtitle(query: String?, languages: [String]) async throws
@@ -7530,10 +7624,9 @@ diff --git a/Sources/KSPlayer/Subtitle/SubtitleDataSouce.swift b/Sources/KSPlaye
 -        return hash
 -    }
 -}
-diff --git a/Sources/Libavcodec/include/Libavcodec.h b/Sources/Libavcodec/include/Libavcodec.h
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libavcodec/include/Libavcodec.h
+diff -ruN a/Sources/Libavcodec/include/Libavcodec.h b/Sources/Libavcodec/include/Libavcodec.h
+--- a/Sources/Libavcodec/include/Libavcodec.h	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libavcodec/include/Libavcodec.h	2026-12-31 19:55:31.603151466 +0000
 @@ -0,0 +1,9 @@
 +#pragma once
 +#include <libavcodec/avcodec.h>
@@ -7544,45 +7637,39 @@ new file mode 100644
 +#include <libavcodec/codec_par.h>
 +#include <libavcodec/packet.h>
 +#include <libavcodec/videotoolbox.h>
-diff --git a/Sources/Libavcodec/module.c b/Sources/Libavcodec/module.c
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libavcodec/module.c
+diff -ruN a/Sources/Libavcodec/module.c b/Sources/Libavcodec/module.c
+--- a/Sources/Libavcodec/module.c	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libavcodec/module.c	2026-12-31 19:55:31.603151466 +0000
 @@ -0,0 +1 @@
 +#include "Libavcodec.h"
-diff --git a/Sources/Libavfilter/include/Libavfilter.h b/Sources/Libavfilter/include/Libavfilter.h
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libavfilter/include/Libavfilter.h
+diff -ruN a/Sources/Libavfilter/include/Libavfilter.h b/Sources/Libavfilter/include/Libavfilter.h
+--- a/Sources/Libavfilter/include/Libavfilter.h	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libavfilter/include/Libavfilter.h	2026-12-31 19:55:31.603151466 +0000
 @@ -0,0 +1,4 @@
 +#pragma once
 +#include <libavfilter/avfilter.h>
 +#include <libavfilter/buffersink.h>
 +#include <libavfilter/buffersrc.h>
-diff --git a/Sources/Libavfilter/module.c b/Sources/Libavfilter/module.c
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libavfilter/module.c
+diff -ruN a/Sources/Libavfilter/module.c b/Sources/Libavfilter/module.c
+--- a/Sources/Libavfilter/module.c	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libavfilter/module.c	2026-12-31 19:55:31.603151466 +0000
 @@ -0,0 +1 @@
 +#include "Libavfilter.h"
-diff --git a/Sources/Libavformat/include/Libavformat.h b/Sources/Libavformat/include/Libavformat.h
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libavformat/include/Libavformat.h
+diff -ruN a/Sources/Libavformat/include/Libavformat.h b/Sources/Libavformat/include/Libavformat.h
+--- a/Sources/Libavformat/include/Libavformat.h	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libavformat/include/Libavformat.h	2026-12-31 19:55:31.603151466 +0000
 @@ -0,0 +1,3 @@
 +#pragma once
 +#include <libavformat/avformat.h>
 +#include <libavformat/avio.h>
-diff --git a/Sources/Libavformat/module.c b/Sources/Libavformat/module.c
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libavformat/module.c
+diff -ruN a/Sources/Libavformat/module.c b/Sources/Libavformat/module.c
+--- a/Sources/Libavformat/module.c	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libavformat/module.c	2026-12-31 19:55:31.603151466 +0000
 @@ -0,0 +1 @@
 +#include "Libavformat.h"
-diff --git a/Sources/Libavutil/include/Libavutil.h b/Sources/Libavutil/include/Libavutil.h
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libavutil/include/Libavutil.h
+diff -ruN a/Sources/Libavutil/include/Libavutil.h b/Sources/Libavutil/include/Libavutil.h
+--- a/Sources/Libavutil/include/Libavutil.h	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libavutil/include/Libavutil.h	2026-12-31 19:55:31.604151472 +0000
 @@ -0,0 +1,22 @@
 +#pragma once
 +#include <libavutil/avutil.h>
@@ -7606,35 +7693,30 @@ new file mode 100644
 +#include <libavutil/pixfmt.h>
 +#include <libavutil/samplefmt.h>
 +#include <libavutil/uuid.h>
-diff --git a/Sources/Libavutil/module.c b/Sources/Libavutil/module.c
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libavutil/module.c
+diff -ruN a/Sources/Libavutil/module.c b/Sources/Libavutil/module.c
+--- a/Sources/Libavutil/module.c	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libavutil/module.c	2026-12-31 19:55:31.604151472 +0000
 @@ -0,0 +1 @@
 +#include "Libavutil.h"
-diff --git a/Sources/Libswresample/include/Libswresample.h b/Sources/Libswresample/include/Libswresample.h
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libswresample/include/Libswresample.h
+diff -ruN a/Sources/Libswresample/include/Libswresample.h b/Sources/Libswresample/include/Libswresample.h
+--- a/Sources/Libswresample/include/Libswresample.h	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libswresample/include/Libswresample.h	2026-12-31 19:55:31.604151472 +0000
 @@ -0,0 +1,2 @@
 +#pragma once
 +#include <libswresample/swresample.h>
-diff --git a/Sources/Libswresample/module.c b/Sources/Libswresample/module.c
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libswresample/module.c
+diff -ruN a/Sources/Libswresample/module.c b/Sources/Libswresample/module.c
+--- a/Sources/Libswresample/module.c	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libswresample/module.c	2026-12-31 19:55:31.604151472 +0000
 @@ -0,0 +1 @@
 +#include "Libswresample.h"
-diff --git a/Sources/Libswscale/include/Libswscale.h b/Sources/Libswscale/include/Libswscale.h
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libswscale/include/Libswscale.h
+diff -ruN a/Sources/Libswscale/include/Libswscale.h b/Sources/Libswscale/include/Libswscale.h
+--- a/Sources/Libswscale/include/Libswscale.h	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libswscale/include/Libswscale.h	2026-12-31 19:55:31.604151472 +0000
 @@ -0,0 +1,2 @@
 +#pragma once
 +#include <libswscale/swscale.h>
-diff --git a/Sources/Libswscale/module.c b/Sources/Libswscale/module.c
-new file mode 100644
---- /dev/null
-+++ b/Sources/Libswscale/module.c
+diff -ruN a/Sources/Libswscale/module.c b/Sources/Libswscale/module.c
+--- a/Sources/Libswscale/module.c	1970-01-01 00:00:00.000000000 +0000
++++ b/Sources/Libswscale/module.c	2026-12-31 19:55:31.604151472 +0000
 @@ -0,0 +1 @@
 +#include "Libswscale.h"

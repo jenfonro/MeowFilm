@@ -17,6 +17,14 @@ public protocol AudioOutput: FrameOutput {
     init()
     func prepare(audioFormat: AVAudioFormat)
     func shutdown(completion: @escaping () -> Void)
+    func startPlayback(completion: @escaping @Sendable (Bool) -> Void)
+}
+
+public extension AudioOutput {
+    func startPlayback(completion: @escaping @Sendable (Bool) -> Void) {
+        play()
+        completion(true)
+    }
 }
 
 public protocol AudioDynamicsProcessor {
@@ -108,10 +116,14 @@ public class AudioEnginePlayer: AudioOutput {
     private let renderActivity = AudioRenderActivity()
     private var failed = false
     public let engine = AVAudioEngine()
+    private let controlQueue = DispatchQueue(label: "ks.audio.engine.control", qos: .userInteractive)
     private var sourceNode: AVAudioSourceNode?
     private var sourceNodeAudioFormat: AVAudioFormat?
     private var configurationObserver: NSObjectProtocol?
     private var isPlayingIntent = false
+    private var _playbackRate: Float = 1
+    private var _volume: Float = 1
+    private var _isMuted = false
 
 //    private let reverb = AVAudioUnitReverb()
 //    private let nbandEQ = AVAudioUnitEQ()
@@ -134,35 +146,39 @@ public class AudioEnginePlayer: AudioOutput {
     }
 
     public var playbackRate: Float {
-        get {
-            timePitch.rate
-        }
+        get { locked { _playbackRate } }
         set {
-            timePitch.rate = min(32, max(1 / 32, newValue))
+            let value = min(32, max(1 / 32, newValue))
+            locked { _playbackRate = value }
+            controlQueue.async { [weak self] in guard let self else { return }; self.timePitch.rate = self.locked { self._playbackRate } }
         }
     }
 
-    private var _volume: Float = 1.0
-    private var _isMuted = false
-
     public var volume: Float {
-        get { _volume }
+        get { locked { _volume } }
         set {
-            _volume = newValue.isFinite ? min(1, max(0, newValue)) : 0
-            applyOutputVolume()
+            locked { _volume = newValue.isFinite ? min(1, max(0, newValue)) : 0 }
+            controlQueue.async { [weak self] in self?.applyOutputVolume() }
         }
     }
 
     public var isMuted: Bool {
-        get { _isMuted }
+        get { locked { _isMuted } }
         set {
-            _isMuted = newValue
-            applyOutputVolume()
+            locked { _isMuted = newValue }
+            controlQueue.async { [weak self] in self?.applyOutputVolume() }
         }
     }
 
+    private func locked<T>(_ body: () -> T) -> T {
+        os_unfair_lock_lock(&renderLock)
+        defer { os_unfair_lock_unlock(&renderLock) }
+        return body()
+    }
+
     private func applyOutputVolume() {
-        engine.mainMixerNode.outputVolume = _isMuted ? 0.0 : _volume
+        let (isMuted, volume) = locked { (_isMuted, _volume) }
+        engine.mainMixerNode.outputVolume = isMuted ? 0.0 : volume
     }
 
     public required init() {
@@ -173,23 +189,22 @@ public class AudioEnginePlayer: AudioOutput {
         #if !os(macOS)
         outputLatency = engine.outputNode.presentationLatency > 0 ? engine.outputNode.presentationLatency : AVAudioSession.sharedInstance().outputLatency
         #endif
-        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            guard let self, let format = self.sourceNodeAudioFormat, !self.renderActivity.isClosed else { return }
-            let shouldResume = self.isPlayingIntent
-            self.sourceNodeAudioFormat = nil
-            self.prepare(audioFormat: format)
-            if shouldResume { self.play() }
+        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            guard let self else { return }
+            self.controlQueue.async {
+                guard !self.renderActivity.isClosed, let format = self.locked({ self.sourceNodeAudioFormat }) else { return }
+                self.prepareOnControlQueue(audioFormat: format, forceRebuild: true, startIfPlaying: false)
+                if self.locked({ self.isPlayingIntent }) { try? self.engine.start(); self.updateCachedTotalLatencyOnControlQueue() }
+            }
         }
-        updateCachedTotalLatency()
-        applyOutputVolume()
+        controlQueue.sync { self.updateCachedTotalLatencyOnControlQueue(); self.applyOutputVolume() }
     }
 
-    private func updateCachedTotalLatency() {
-        let hardwareLatency = engine.outputNode.presentationLatency > 0 ? engine.outputNode.presentationLatency : outputLatency
+    private func updateCachedTotalLatencyOnControlQueue() {
+        let presentationLatency = engine.outputNode.presentationLatency
+        let hardwareLatency = presentationLatency > 0 ? presentationLatency : outputLatency
         let total = hardwareLatency + Double(timePitch.latency)
-        os_unfair_lock_lock(&renderLock)
-        cachedTotalLatency = total
-        os_unfair_lock_unlock(&renderLock)
+        locked { cachedTotalLatency = total }
     }
 
     deinit {
@@ -198,62 +213,48 @@ public class AudioEnginePlayer: AudioOutput {
 
     public func prepare(audioFormat: AVAudioFormat) {
         guard !renderActivity.isClosed else { return }
-        if sourceNodeAudioFormat == audioFormat {
-            return
+        controlQueue.async { [weak self] in
+            guard let self else { return }
+            self.prepareOnControlQueue(audioFormat: audioFormat, forceRebuild: false, startIfPlaying: self.locked { self.isPlayingIntent })
         }
-        sourceNodeAudioFormat = audioFormat
-        KSLog("[audio] outputFormat AudioFormat: \(audioFormat)")
-        if let channelLayout = audioFormat.channelLayout {
-            KSLog("[audio] outputFormat channelLayout \(channelLayout.channelDescriptions)")
-        }
-        let isRunning = engine.isRunning
-        let playbackRate = timePitch.rate
-        engine.stop()
-        engine.reset()
+    }
+
+    private func prepareOnControlQueue(audioFormat: AVAudioFormat, forceRebuild: Bool, startIfPlaying: Bool) {
+        guard !renderActivity.isClosed else { return }
+        let priorRunning = startIfPlaying
+        if !forceRebuild && locked({ sourceNodeAudioFormat == audioFormat }) { return }
+        engine.stop(); engine.reset()
         if let sourceNode { engine.detach(sourceNode) }
         sourceNode = nil
-        sourceNode = AVAudioSourceNode(format: audioFormat) { [weak self] _, timestamp, frameCount, audioBufferList in
+        let node = AVAudioSourceNode(format: audioFormat) { [weak self] _, timestamp, frameCount, audioBufferList in
             guard let self, self.renderActivity.begin() else {
-                for buffer in UnsafeMutableAudioBufferListPointer(audioBufferList) {
-                    if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
-                }
+                for buffer in UnsafeMutableAudioBufferListPointer(audioBufferList) { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
                 return noErr
             }
             defer { self.renderActivity.end() }
             if timestamp.pointee.mSampleTime == 0 {
-                for buffer in UnsafeMutableAudioBufferListPointer(audioBufferList) {
-                    if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
-                }
+                for buffer in UnsafeMutableAudioBufferListPointer(audioBufferList) { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
                 return noErr
             }
             self.audioPlayerShouldInputData(ioData: UnsafeMutableAudioBufferListPointer(audioBufferList), numberOfFrames: frameCount)
             return noErr
         }
-        guard let sourceNode else {
-            return
-        }
-        KSLog("[audio] new sourceNode inputFormat: \(sourceNode.inputFormat(forBus: 0))")
+        sourceNode = node
         sampleSize = audioFormat.sampleSize
-        engine.attach(sourceNode)
-        var nodes: [AVAudioNode] = [sourceNode]
-        nodes.append(contentsOf: audioNodes())
-        if audioFormat.channelCount > 2 {
-            nodes.append(engine.outputNode)
-        }
-        // 一定要传入format，这样多音轨音响才不会有问题。
+        engine.attach(node)
+        var nodes: [AVAudioNode] = [node] + audioNodes()
+        if audioFormat.channelCount > 2 { nodes.append(engine.outputNode) }
         engine.connect(nodes: nodes, format: audioFormat)
-        timePitch.rate = playbackRate
         configureMaximumFramesPerSlice(nodes: [engine.outputNode, engine.mainMixerNode] + nodes, outputFrames: 4096, upstreamFrames: 16384)
         engine.prepare()
-        updateCachedTotalLatency()
-        applyOutputVolume()
-        if isRunning {
-            play()
-            // 从多声道切换到2声道马上调用start会不生效。需要异步主线程才可以
-            DispatchQueue.main.async { [weak self] in
-                self?.play()
-            }
+        let (playbackRate, volume, isMuted) = locked { () -> (Float, Float, Bool) in
+            sourceNodeAudioFormat = audioFormat
+            return (_playbackRate, _volume, _isMuted)
         }
+        timePitch.rate = playbackRate
+        engine.mainMixerNode.outputVolume = isMuted ? 0 : volume
+        updateCachedTotalLatencyOnControlQueue()
+        if priorRunning && locked({ isPlayingIntent }) { try? engine.start(); updateCachedTotalLatencyOnControlQueue() }
     }
 
     func audioNodes() -> [AVAudioNode] {
@@ -275,77 +276,73 @@ public class AudioEnginePlayer: AudioOutput {
         }
     }
 
-    func startEngine() throws {
-        try engine.start()
-    }
+    func startEngine() throws { try engine.start() }
 
-    public func play() {
-        guard !renderActivity.isClosed, !failed else { return }
-        isPlayingIntent = true
-        if !engine.isRunning {
+    public func startPlayback(completion: @escaping @Sendable (Bool) -> Void) {
+        let allowed = locked { () -> Bool in
+            guard !renderActivity.isClosed, !failed else { return false }
+            isPlayingIntent = true
+            return true
+        }
+        guard allowed else { DispatchQueue.main.async { completion(false) }; return }
+        controlQueue.async { [weak self] in
+            guard let self, !self.renderActivity.isClosed, self.locked({ self.isPlayingIntent }) else {
+                DispatchQueue.main.async { completion(false) }; return
+            }
             do {
-                try startEngine()
+                if !self.engine.isRunning {
+                    do { try self.startEngine() }
+                    catch {
+                        guard !self.renderActivity.isClosed, self.locked({ self.isPlayingIntent }), let format = self.locked({ self.sourceNodeAudioFormat }) else { throw error }
+                        self.prepareOnControlQueue(audioFormat: format, forceRebuild: true, startIfPlaying: false)
+                        try self.startEngine()
+                    }
+                }
+                self.updateCachedTotalLatencyOnControlQueue()
+                guard !self.renderActivity.isClosed, self.locked({ self.isPlayingIntent }) else { self.engine.pause(); DispatchQueue.main.async { completion(false) }; return }
+                DispatchQueue.main.async { completion(true) }
             } catch {
-                failed = true
-                isPlayingIntent = false
-                engine.stop()
-                onFailure?(NSError(errorCode: .audioOutputStart))
+                self.locked { self.failed = true; self.isPlayingIntent = false }
+                self.engine.stop()
+                DispatchQueue.main.async {
+                    self.onFailure?(NSError(errorCode: .audioOutputStart))
+                    completion(false)
+                }
             }
         }
     }
 
+    public func play() { startPlayback { _ in } }
+
     public func pause() {
-        isPlayingIntent = false
-        if engine.isRunning {
-            engine.pause()
+        let shouldPause = locked { () -> Bool in let wasPlaying = isPlayingIntent; isPlayingIntent = false; return wasPlaying }
+        guard shouldPause else { return }
+        controlQueue.async { [weak self] in
+            guard let self, !self.locked({ self.isPlayingIntent }), self.engine.isRunning else { return }
+            self.engine.pause()
         }
     }
 
     public func flush() {
-        let updateLatency = { () -> (Double, Double) in
-            let presentationLatency = self.engine.outputNode.presentationLatency
-            let hardwareLatency = presentationLatency > 0 ? presentationLatency : self.outputLatency
-            #if os(macOS)
-            return (hardwareLatency, hardwareLatency + Double(self.timePitch.latency))
-            #else
-            let output = presentationLatency > 0 ? presentationLatency : AVAudioSession.sharedInstance().outputLatency
-            return (output, hardwareLatency + Double(self.timePitch.latency))
-            #endif
+        locked { flushGeneration &+= 1; currentRender = nil }
+        controlQueue.async { [weak self] in
+            guard let self, !self.renderActivity.isClosed else { return }
+            AudioUnitReset(self.timePitch.audioUnit, kAudioUnitScope_Global, 0)
+            self.updateCachedTotalLatencyOnControlQueue()
         }
-        let latency = Thread.isMainThread ? updateLatency() : DispatchQueue.main.sync(execute: updateLatency)
-        os_unfair_lock_lock(&renderLock)
-        flushGeneration &+= 1
-        currentRender = nil
-        #if !os(macOS)
-        outputLatency = latency.0
-        #endif
-        cachedTotalLatency = latency.1
-        os_unfair_lock_unlock(&renderLock)
     }
 
     public func shutdown(completion: @escaping () -> Void) {
-        isPlayingIntent = false
+        locked { isPlayingIntent = false; flushGeneration &+= 1 }
         renderActivity.close()
-        if let configurationObserver {
-            NotificationCenter.default.removeObserver(configurationObserver)
-            self.configurationObserver = nil
-        }
-        engine.stop()
-        engine.reset()
-        if let audioUnit = engine.outputNode.audioUnit {
-            AudioUnitRemoveRenderNotify(audioUnit, Self.renderNotify, Unmanaged.passUnretained(self).toOpaque())
-        }
-        if let sourceNode {
-            engine.detach(sourceNode)
-            self.sourceNode = nil
-        }
-        renderSource = nil
-        renderActivity.whenDrained { [self] in
-            os_unfair_lock_lock(&renderLock)
-            flushGeneration &+= 1
-            currentRender = nil
-            os_unfair_lock_unlock(&renderLock)
-            completion()
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver); self.configurationObserver = nil }
+        controlQueue.async { [weak self] in
+            guard let self else { completion(); return }
+            self.engine.stop(); self.engine.reset()
+            if let audioUnit = self.engine.outputNode.audioUnit { AudioUnitRemoveRenderNotify(audioUnit, Self.renderNotify, Unmanaged.passUnretained(self).toOpaque()) }
+            if let sourceNode = self.sourceNode { self.engine.detach(sourceNode); self.sourceNode = nil }
+            self.renderSource = nil
+            self.renderActivity.whenDrained { completion() }
         }
     }
 
@@ -388,6 +385,10 @@ public class AudioEnginePlayer: AudioOutput {
     private func audioPlayerShouldInputData(ioData: UnsafeMutableAudioBufferListPointer, numberOfFrames: UInt32) {
         os_unfair_lock_lock(&renderLock)
         defer { os_unfair_lock_unlock(&renderLock) }
+        guard isPlayingIntent else {
+            for buffer in ioData where buffer.mData != nil { memset(buffer.mData!, 0, Int(buffer.mDataByteSize)) }
+            return
+        }
         let renderGeneration = flushGeneration
         var ioDataWriteOffset = 0
         var numberOfSamples = numberOfFrames
@@ -439,6 +440,7 @@ public class AudioEnginePlayer: AudioOutput {
     private func audioPlayerDidRenderSample(sampleTimestamp: AudioTimeStamp) {
         os_unfair_lock_lock(&renderLock)
         defer { os_unfair_lock_unlock(&renderLock) }
+        guard isPlayingIntent else { return }
         if let currentRender {
             let currentPreparePosition = currentRender.timestamp + currentRender.duration * Int64(currentRenderReadOffset) / Int64(currentRender.numberOfSamples)
             if currentPreparePosition > 0 {
