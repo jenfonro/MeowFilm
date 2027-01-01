@@ -54,9 +54,9 @@ public final class MusicExclusionService: Sendable {
     }
 
     static func read(_ db: SQLiteConnection, scope: String) throws -> [MusicSourceExclusion] {
-        try db.query("SELECT exclusion_id,song_id,provider,platform,source_key,title,artist,excluded_at_ms FROM music_source_exclusions WHERE scope=? ORDER BY position", [.text(scope)]) {
+        try db.query("SELECT exclusion_id,song_id,provider,platform,source_key,title,artist,provider_name,excluded_at_ms FROM music_source_exclusions WHERE scope=? ORDER BY position", [.text(scope)]) {
             .init(exclusionID: try $0.text(0), songID: try $0.text(1), provider: try $0.text(2), platform: try $0.text(3),
-                sourceKey: try $0.optionalText(4), title: try $0.text(5), artist: try $0.text(6), createdAt: try $0.dateFromMillis(7))
+                sourceKey: try $0.optionalText(4), title: try $0.text(5), artist: try $0.text(6), providerName: try $0.text(7), createdAt: try $0.dateFromMillis(8))
         }
     }
 
@@ -89,24 +89,63 @@ public final class MusicExclusionService: Sendable {
         return keys
     }
 
-    public func excludeSource(songID: String, provider: String, platform: String) async throws {
+    public func excludeSource(songID: String, provider: String, platform: String, providerName: String = "") async throws {
         let song = try await songs.readSong(songID)
         guard !provider.isEmpty, MusicPlatformID(rawValue: platform) != nil else { throw MusicServiceError.invalidRequest }
         try await dataDatabase.transaction { [self] db in
-            try insertAndRevise(db, song: song, provider: MusicSourceExclusion.providerID(provider, platform: platform), platform: platform, sourceKey: nil)
+            try self.songs.persistTemporaryInTransaction(db, ids: [song.songID])
+            let normalizedProvider = MusicSourceExclusion.providerID(provider, platform: platform)
+            let name = normalizedProvider.hasPrefix("official:") ? "官方音源" : providerName
+            try insertAndRevise(db, song: song, provider: normalizedProvider, platform: platform, sourceKey: nil, providerName: name)
             try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
         }
+        try await dataDatabase.write { try self.songs.didCommit($0, ids: [song.songID]) }
         _ = try await sourceExclusions()
         publishChange()
         SyncOutboxWriter.notifyReady(domain: "music_settings")
     }
 
+    public func excludeSources(songID: String, items: [(provider: String, platform: String, providerName: String)]) async throws {
+        let song = try await songs.readSong(songID)
+        try await dataDatabase.transaction { [self] db in
+            try self.songs.persistTemporaryInTransaction(db, ids: [song.songID])
+            var changed = false
+            for item in items {
+                guard !item.provider.isEmpty, MusicPlatformID(rawValue: item.platform) != nil else { throw MusicServiceError.invalidRequest }
+                let provider = MusicSourceExclusion.providerID(item.provider, platform: item.platform)
+                let name = provider.hasPrefix("official:") ? "官方音源" : item.providerName
+                let before = try db.queryOne("SELECT 1 FROM music_source_exclusions WHERE scope=? AND song_id=? AND platform=? AND source_key IS NULL AND provider=?", [.text(scope), .text(song.songID), .text(item.platform), .text(provider)]) { _ in true }
+                try insert(db, song: song, provider: provider, platform: item.platform, sourceKey: nil, providerName: name)
+                changed = changed || before != true
+            }
+            if changed { try ensurePlaybackSettingsRow(db, scope: scope); try db.execute("UPDATE music_playback_settings SET revision=revision+1 WHERE scope=?", [.text(scope)]) }
+            if changed { try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton") }
+        }
+        try await dataDatabase.write { try self.songs.didCommit($0, ids: [song.songID]) }
+        _ = try await sourceExclusions(); publishChange(); SyncOutboxWriter.notifyReady(domain: "music_settings")
+    }
+
+    public func restoreSongExclusions(songID: String) async throws {
+        try await dataDatabase.transaction { [self] db in
+            try ensurePlaybackSettingsRow(db, scope: scope)
+            let count = try db.queryOne("SELECT count(*) FROM music_source_exclusions WHERE scope=? AND song_id=?", [.text(scope), .text(songID)]) { try $0.int64(0) } ?? 0
+            if count > 0 {
+                try db.execute("DELETE FROM music_source_exclusions WHERE scope=? AND song_id=?", [.text(scope), .text(songID)])
+                try db.execute("UPDATE music_playback_settings SET revision=revision+1 WHERE scope=?", [.text(scope)])
+                try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
+            }
+        }
+        _ = try await sourceExclusions(); publishChange(); SyncOutboxWriter.notifyReady(domain: "music_settings")
+    }
+
     public func excludeRecordingSource(songID: String, sourceKey: String) async throws {
         let song = try await songs.readSong(songID)
         try await dataDatabase.transaction { [self] db in
+            try self.songs.persistTemporaryInTransaction(db, ids: [song.songID])
             try excludeRecordingSource(db, song: song, sourceKey: sourceKey, revise: true)
             try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
         }
+        try await dataDatabase.write { try self.songs.didCommit($0, ids: [song.songID]) }
         _ = try await sourceExclusions()
         publishChange()
         SyncOutboxWriter.notifyReady(domain: "music_settings")
@@ -115,9 +154,11 @@ public final class MusicExclusionService: Sendable {
     func excludeRecordingSourceSync(songID: String, sourceKey: String) throws {
         let song = try songs.readSongSync(songID)
         try dataDatabase.transactionSync { db in
+            try self.songs.persistTemporaryInTransaction(db, ids: [song.songID])
             try excludeRecordingSource(db, song: song, sourceKey: sourceKey, revise: true)
             try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
         }
+        try dataDatabase.writeSync { try self.songs.didCommit($0, ids: [song.songID]) }
         _ = try sourceExclusionsSync()
         publishChange()
         SyncOutboxWriter.notifyReady(domain: "music_settings")
@@ -319,9 +360,9 @@ public final class MusicExclusionService: Sendable {
         return (parsed, invalid)
     }
 
-    private func insertAndRevise(_ db: SQLiteConnection, song: MusicSong, provider: String, platform: String, sourceKey: String?) throws {
+    private func insertAndRevise(_ db: SQLiteConnection, song: MusicSong, provider: String, platform: String, sourceKey: Optional<String>, providerName: String = "") throws {
         let before = try db.queryOne("SELECT count(*) FROM music_source_exclusions WHERE scope=? AND song_id=? AND platform=? AND source_key IS ? AND (? IS NOT NULL OR provider=?)", [.text(scope), .text(song.songID), .text(platform), .optional(sourceKey), .optional(sourceKey), .text(provider)]) { try $0.int64(0) } ?? 0
-        try insert(db, song: song, provider: provider, platform: platform, sourceKey: sourceKey)
+        try insert(db, song: song, provider: provider, platform: platform, sourceKey: sourceKey, providerName: providerName)
         if before == 0 { try db.execute("UPDATE music_playback_settings SET revision=revision+1 WHERE scope=?", [.text(scope)]) }
     }
 }

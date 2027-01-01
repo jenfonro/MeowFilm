@@ -73,48 +73,82 @@ public sealed class MusicQualityRow(string key, bool enabled) : ISettingsPriorit
 /// <summary>A user-confirmed wrong source of one song, until restored.</summary>
 public sealed class MusicSourceExclusionRow : INotifyPropertyChanged
 {
-    private bool canRestore;
-
     public MusicSourceExclusionRow(string songId, string provider, string platform, string title, string artist,
-        string providerName, MusicSourceExclusionTier tier = MusicSourceExclusionTier.ProviderPlatform, bool canRestore = true, string? recordingSourceKey = null)
+        string providerName, string resolvedProviderName, MusicSourceExclusionTier tier = MusicSourceExclusionTier.ProviderPlatform,
+        string? recordingSourceKey = null)
     {
-        SongId = songId; Provider = provider; Platform = platform;
-        Title = title; Artist = artist; ProviderName = providerName;
-        Tier = tier; RecordingSourceKey = recordingSourceKey;
-        this.canRestore = canRestore;
+        SongId = songId; Provider = provider; Platform = platform; Title = title; Artist = artist;
+        ProviderName = providerName; ResolvedProviderName = resolvedProviderName; Tier = tier;
+        RecordingSourceKey = recordingSourceKey;
     }
-
     public string SongId { get; }
     public string Provider { get; }
     public string Platform { get; }
     public string Title { get; }
     public string Artist { get; }
     public string ProviderName { get; }
+    public string ResolvedProviderName { get; }
     public MusicSourceExclusionTier Tier { get; }
     public bool IsRecordingExclusion => Tier == MusicSourceExclusionTier.Recording;
     public string? RecordingSourceKey { get; }
-    public string DisplayScope => IsRecordingExclusion ? $"{ProviderName}（单录音）" : ProviderName;
+    public string SourceDisplayText => $"{ResolvedProviderName} · {PlatformName}";
+    public string ScopeBadgeText => IsRecordingExclusion ? "单录音" : "全部录音";
     public string PlatformName => MusicSourceRow.PlatformName(Platform);
     public string SongText => Artist.Length == 0 ? Title : $"{Title} - {Artist}";
-    public bool CanRestore
+    public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+}
+
+public sealed class MusicExcludedSongGroup : INotifyPropertyChanged
+{
+    private string title, artist, cover;
+    public MusicExcludedSongGroup(string songId, string title, string artist, string cover)
+        => (SongId, this.title, this.artist, this.cover) = (songId, title, artist, cover);
+    public string SongId { get; }
+    public string Title { get => title; internal set => Set(ref title, value); }
+    public string Artist { get => artist; internal set => Set(ref artist, value); }
+    public string Cover { get => cover; internal set => Set(ref cover, value); }
+    public int DisabledCount => Items.Count;
+    public string CountText => $"已禁用 {DisabledCount} 个源";
+    public ObservableCollection<MusicSourceExclusionRow> Items { get; } = [];
+    internal void Update(MusicSongRecord? song)
     {
-        get => canRestore;
-        internal set
-        {
-            if (canRestore == value) return;
-            canRestore = value;
-            PropertyChanged?.Invoke(this, new(nameof(CanRestore)));
-        }
+        if (song is null) return;
+        Title = song.Title; Artist = song.Artist; Cover = song.CoverUrl;
     }
+    internal void SetItems(IReadOnlyList<MusicSourceExclusionRow> rows)
+    {
+        for (int i = 0; i < rows.Count; i++)
+        {
+            int old = -1;
+            for (int j = i; j < Items.Count; j++) if (Key(Items[j]) == Key(rows[i])) { old = j; break; }
+            if (old < 0) Items.Insert(i, rows[i]);
+            else { if (old != i) Items.Move(old, i); if (!Equals(Items[i], rows[i])) Items[i] = rows[i]; }
+        }
+        while (Items.Count > rows.Count) Items.RemoveAt(Items.Count - 1);
+        PropertyChanged?.Invoke(this, new(nameof(DisabledCount)));
+        PropertyChanged?.Invoke(this, new(nameof(CountText)));
+    }
+    private static string Key(MusicSourceExclusionRow item) => $"{item.Provider}\0{item.Platform}\0{item.RecordingSourceKey}";
+    private void Set(ref string field, string value, [CallerMemberName] string? name = null)
+    { if (field == value) return; field = value; PropertyChanged?.Invoke(this, new(name)); }
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-/// <summary>A pickable value of the manual exclusion form.</summary>
-public sealed record MusicExclusionOption(string Key, string Name, string Detail = "")
+public sealed record MusicExclusionSearchSongItem(string SongId, string Title, string Artist, string Album, string Cover, MusicSongRecord Record);
+
+public sealed class MusicExclusionSourceChoice(string provider, string platform, string providerName, string displayName, string groupTitle, bool alreadyExcluded)
+    : INotifyPropertyChanged
 {
-    public string Key { get; } = Key;
-    public string Name { get; } = Name;
-    public string Detail { get; } = Detail;
+    private bool selected;
+    public string Provider { get; } = provider;
+    public string Platform { get; } = platform;
+    public string ProviderName { get; } = providerName;
+    public string DisplayName { get; } = displayName;
+    public string GroupTitle { get; } = groupTitle;
+    public bool AlreadyExcluded { get; } = alreadyExcluded;
+    public bool CanSelect => !AlreadyExcluded;
+    public bool IsSelected { get => selected; set { if (selected == value) return; selected = value; PropertyChanged?.Invoke(this, new(nameof(IsSelected))); } }
+    public event PropertyChangedEventHandler? PropertyChanged;
 }
 
 public sealed class MusicSearchKindSettings(string kind) : INotifyPropertyChanged

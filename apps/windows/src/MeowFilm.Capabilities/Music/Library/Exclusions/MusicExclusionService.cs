@@ -98,9 +98,14 @@ public sealed class MusicExclusionService(IStorageDatabase database, MusicSongSe
         string artist,
         CancellationToken cancellationToken = default)
     {
+        Action? persisted = null;
         var result = await WriteAsync(
-            doc => Mutate(doc, add: true, songId, provider, platform, providerName, title, artist),
-            cancellationToken).ConfigureAwait(false);
+            doc =>
+            {
+                persisted = songs.PersistTemporaryInTransaction(doc, songId);
+                return Mutate(doc, add: true, songId, provider, platform, providerName, title, artist);
+            },
+            cancellationToken, onCommitted: () => persisted?.Invoke()).ConfigureAwait(false);
         if (result.Changed) SourceExclusionsChanged?.Invoke();
         return result;
     }
@@ -128,8 +133,12 @@ public sealed class MusicExclusionService(IStorageDatabase database, MusicSongSe
         string artist,
         CancellationToken cancellationToken = default)
     {
-        var result = await WriteAsync(doc => Mutate(
-            doc, true, songId, provider, platform, providerName, title, artist, sourceKey), cancellationToken).ConfigureAwait(false);
+        Action? persisted = null;
+        var result = await WriteAsync(doc =>
+        {
+            persisted = songs.PersistTemporaryInTransaction(doc, songId);
+            return Mutate(doc, true, songId, provider, platform, providerName, title, artist, sourceKey);
+        }, cancellationToken, onCommitted: () => persisted?.Invoke()).ConfigureAwait(false);
         if (result.Changed) SourceExclusionsChanged?.Invoke();
         return result;
     }
@@ -147,9 +156,63 @@ public sealed class MusicExclusionService(IStorageDatabase database, MusicSongSe
         return result;
     }
 
-    private async Task<MusicSourceExclusionChangeResult> WriteAsync(Func<DatabaseSession, (MusicSourceExclusionChangeResult Result, bool Mutate)> write, CancellationToken token)
+    public async Task<MusicSourceExclusionChangeResult> AddSourceExclusionsAsync(string songId,
+        IReadOnlyList<(string Provider, string Platform, string ProviderName)> items, string title, string artist,
+        CancellationToken token = default)
+    {
+        Action? persisted = null;
+        var saved = await database.WriteAsync<(MusicSourceExclusionChangeResult Result, bool Mutate)>(db =>
+        {
+            persisted = songs.PersistTemporaryInTransaction(db, songId);
+            MusicRules.Require(MusicRules.IsValidId(songId, null), "INVALID_REQUEST");
+            long revision = MusicSettingsStore.ReadSourceExclusionsRevision(db, scope) ?? 0;
+            var rows = MusicSettingsStore.ReadSourceExclusions(db, scope).ToList();
+            var additions = new List<MusicSourceExclusionRecord>();
+            foreach (var value in items)
+            {
+                string provider = NormalizeProvider(value.Provider);
+                MusicRules.Require(provider.Trim().Length > 0 && NativeMusicSong.Platforms.Contains(value.Platform), "INVALID_REQUEST");
+                if (rows.Any(row => row.SongId == songId && row.Provider == provider && row.Platform == value.Platform && row.SourceKey is null)) continue;
+                var next = new MusicSourceExclusionRecord(Guid.NewGuid().ToString("D"), rows.Count == 0 ? 0 : rows.Max(row => row.Ordinal) + 1,
+                    songId, provider, value.Platform, value.ProviderName, title, artist, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), null);
+                MusicSettingsStore.ApplySourceExclusionMutation(db, scope, new(next.ExclusionId, next, next.Ordinal));
+                rows.Add(next); additions.Add(next);
+            }
+            if (additions.Count == 0) return (Result: new MusicSourceExclusionChangeResult(revision, false), Mutate: false);
+            long nextRevision = checked(revision + 1);
+            MusicSettingsStore.WriteSourceExclusionsRevision(db, scope, nextRevision);
+            SyncOutboxHelper.EnqueueInTransaction(db, "music_settings", "singleton", "upsert");
+            return (Result: new MusicSourceExclusionChangeResult(nextRevision, true), Mutate: true);
+        }, token).ConfigureAwait(false);
+        persisted?.Invoke();
+        if (saved.Mutate) SyncOutboxHelper.NotifyCommitted("music_settings", "singleton");
+        if (saved.Result.Changed) SourceExclusionsChanged?.Invoke();
+        return saved.Result;
+    }
+
+    public async Task<MusicSourceExclusionChangeResult> RemoveSongExclusionsAsync(string songId, CancellationToken token = default)
+    {
+        var saved = await database.WriteAsync<(MusicSourceExclusionChangeResult Result, bool Mutate)>(db =>
+        {
+            MusicRules.Require(MusicRules.IsValidId(songId, null), "INVALID_REQUEST");
+            long revision = MusicSettingsStore.ReadSourceExclusionsRevision(db, scope) ?? 0;
+            var rows = MusicSettingsStore.ReadSourceExclusions(db, scope).Where(row => row.SongId == songId).ToArray();
+            if (rows.Length == 0) return (Result: new MusicSourceExclusionChangeResult(revision, false), Mutate: false);
+            foreach (var row in rows) MusicSettingsStore.ApplySourceExclusionMutation(db, scope, new(row.ExclusionId, null, row.Ordinal));
+            long nextRevision = checked(revision + 1);
+            MusicSettingsStore.WriteSourceExclusionsRevision(db, scope, nextRevision);
+            SyncOutboxHelper.EnqueueInTransaction(db, "music_settings", "singleton", "upsert");
+            return (Result: new MusicSourceExclusionChangeResult(nextRevision, true), Mutate: true);
+        }, token).ConfigureAwait(false);
+        if (saved.Mutate) SyncOutboxHelper.NotifyCommitted("music_settings", "singleton");
+        if (saved.Result.Changed) SourceExclusionsChanged?.Invoke();
+        return saved.Result;
+    }
+
+    private async Task<MusicSourceExclusionChangeResult> WriteAsync(Func<DatabaseSession, (MusicSourceExclusionChangeResult Result, bool Mutate)> write, CancellationToken token, Action? onCommitted = null)
     {
         var saved = await database.WriteAsync(write, token).ConfigureAwait(false);
+        onCommitted?.Invoke();
         if (saved.Mutate) SyncOutboxHelper.NotifyCommitted("music_settings", "singleton");
         return saved.Result;
     }

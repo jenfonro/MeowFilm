@@ -145,6 +145,15 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     return work;
   }
 
+  async function enrichLibraryPayload(payload) {
+    const sourceKeys = new Set([...payload.manual, ...payload.blocks].map(row => row?.sourceKey).filter(value => typeof value === 'string' && value));
+    const targetIds = new Set([...payload.manual, ...payload.blocks].map(row => row?.targetId).filter(value => typeof value === 'string' && value));
+    const [sourceNames, availableSources, targets] = await Promise.all([
+      sourceRegistry.historySourceNames(sourceKeys), sourceRegistry.catalogSources(), library.readTargetMetadata(targetIds),
+    ]);
+    return { ...payload, sourceNames: Object.fromEntries(sourceNames), availableSources, targets };
+  }
+
   const operations = {
     'session.open': async input => {
       const searchEntry = input.searchReference ? search.resolveEntry(input.searchReference) : null;
@@ -160,7 +169,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
     'play.progress': input => service.reportProgress(input),
     'play.block': input => service.blockSource(input),
     'play.chapters': input => service.recognizeMediaChapters(input),
-    'library.get': input => service.library(input),
+    'library.get': async input => enrichLibraryPayload(await service.library(input)),
     'history.get': async input => {
       const value = await service.history(input);
       const neededKeys = new Set(value.history
@@ -170,8 +179,9 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
       const sourceNames = neededKeys.size === 0 ? new Map() : await sourceRegistry.historySourceNames(neededKeys);
       return { ...value, history: value.history.map(item => catalog.history(item, sourceNames)) };
     },
-    'library.remove': input => service.removeLibrary(input),
+    'library.remove': async input => { const result = await service.removeLibrary(input); return input.kind === 'blocks' ? enrichLibraryPayload(result) : result; },
     'manual.update': input => service.updateManual(input),
+    'source.search': (input, context) => service.searchSite(input, { signal: context?.signal }),
     'rules.group.preview': input => rules.previewGroup(input),
     'rules.preview': input => rules.preview(input),
     'search.open': (input, context) => search.open(input, { signal: context?.signal }),
@@ -198,7 +208,7 @@ export function createFilmPlaybackModule({ dataRoot, openDatabase, providers, de
         if (context?.signal?.aborted) throw fail('CANCELLED');
         if (!debug) return { ok: true, contract: spec.contract, value: await handler(input, context) };
         const startedAt = performance.now();
-        const cat = operation.startsWith('search.') || operation === 'data.search' ? 'search'
+        const cat = operation.startsWith('search.') || operation === 'data.search' || operation === 'source.search' ? 'search'
           : operation.startsWith('data.') ? 'film-catalog' : 'film-playback';
         const sub = `film.${operation}`;
         debug.emit({ level: 'debug', cat, sub, event: 'film.call.start', data: { operation, input } });

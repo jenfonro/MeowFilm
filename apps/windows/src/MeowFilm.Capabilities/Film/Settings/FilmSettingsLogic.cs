@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Collections.ObjectModel;
 using System.Text.Json;
 using MeowFilm.Desktop;
 using System.Globalization;
@@ -14,17 +15,76 @@ public sealed class FilmOrderOption(string id, string label) : ISettingsPriority
     public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
 }
 
-public sealed record FilmSettingRow(string Title, JsonElement Value, bool Manual)
+public sealed record FilmAvailableSourceItem(string SourceKey, string InstallationId, string SiteId, string Name, bool Enabled, bool Searchable, bool Live);
+public sealed record FilmTargetMeta(string TargetId, string Title, string Poster, string? Kind, int? Year, string? TmdbKind, int? TmdbId);
+public sealed record FilmTmdbCandidate(string TargetId, string Title, string Poster, string Kind, int? Year, int TmdbId)
 {
-    public string Source => FilmJson.Text(Value, "sourceKey");
-    public string DetailId => FilmJson.Text(Value, "detailId");
-    public string Pan => FilmSettingsLogic.FormatPanLabel(FilmJson.Text(Value, Manual ? "provider" : "lineId"));
-    public string Season => FilmJson.Text(Value, "seasonHint");
-    public string AutoDisable => FilmJson.Bool(Value, "autoDisable") ? "开启" : "关闭";
-    public string State => $"{(FilmJson.Bool(Value, "enabled") ? "已启用" : "已停用")} · 连续失败{FilmJson.Integer(Value, "failureCount") ?? 0}次";
+    public string Subtitle => Year is { } year ? $"{year} · {Kind}" : Kind;
+}
+public sealed record FilmSiteSearchCandidate(JsonElement DetailIdValue, string Title, string Remark, string Poster)
+{
+    public string DetailId => DetailIdValue.ValueKind == JsonValueKind.String ? DetailIdValue.GetString() ?? "" : DetailIdValue.ToString();
+}
+public sealed record FilmLibraryMetadata(IReadOnlyDictionary<string, string> SourceNames,
+    IReadOnlyList<FilmAvailableSourceItem> AvailableSources, IReadOnlyDictionary<string, FilmTargetMeta> Targets);
+
+public sealed class FilmSettingRow(string title, JsonElement value, bool manual, string sourceDisplay,
+    string lineOrPanDisplay, string detailOrShareDisplay, string seasonDisplay, string failureText)
+{
+    public string Title { get; } = title;
+    public JsonElement Value { get; } = value;
+    public bool Manual { get; } = manual;
+    public string SourceDisplay { get; } = sourceDisplay;
+    public string LineOrPanDisplay { get; } = lineOrPanDisplay;
+    public string DetailOrShareDisplay { get; } = detailOrShareDisplay;
+    public string SeasonDisplay { get; } = seasonDisplay;
+    public string FailureText { get; } = failureText;
+    public string TargetId => FilmJson.Text(Value, "targetId");
+    public bool Enabled => FilmJson.Bool(Value, "enabled");
+    public bool AutoDisable => FilmJson.Bool(Value, "autoDisable");
+    public string AutoDisableText => AutoDisable ? "开启" : "关闭";
+    public string Source => SourceDisplay;
+    public string Pan => LineOrPanDisplay;
+    public string DetailId => DetailOrShareDisplay;
+    public string Season => SeasonDisplay;
+    public string State => $"{StateText} · {FailureText}";
+    public int FailureCount => FilmJson.Integer(Value, "failureCount") ?? 0;
+    public string StateText => Enabled ? "已启用" : "已停用";
 }
 
-public sealed record FilmSettingGroup(string Id, string Title, IReadOnlyList<FilmSettingRow> Rows);
+public sealed class FilmSettingGroup : INotifyPropertyChanged
+{
+    public FilmSettingGroup(string id, string title, string poster, string subtitle) =>
+        (Id, Title, Poster, Subtitle) = (id, title, poster, subtitle);
+    public string Id { get; }
+    public string Title { get; private set; }
+    public string Poster { get; private set; }
+    public string Subtitle { get; private set; }
+    public ObservableCollection<FilmSettingRow> Rows { get; } = [];
+    public string CountText => Manual ? $"已配置 {Rows.Count} 条" : $"已禁用 {Rows.Count} 条";
+    internal bool Manual { get; set; }
+    internal void ApplyFrom(FilmSettingGroup value)
+    {
+        if (Title != value.Title) { Title = value.Title; PropertyChanged?.Invoke(this, new(nameof(Title))); }
+        if (Poster != value.Poster) { Poster = value.Poster; PropertyChanged?.Invoke(this, new(nameof(Poster))); }
+        if (Subtitle != value.Subtitle) { Subtitle = value.Subtitle; PropertyChanged?.Invoke(this, new(nameof(Subtitle))); }
+        Manual = value.Manual;
+        SetRows(value.Rows.ToArray());
+    }
+    internal void SetRows(IReadOnlyList<FilmSettingRow> values)
+    {
+        for (int i = 0; i < values.Count; i++)
+        {
+            int index = -1;
+            for (int j = i; j < Rows.Count; j++) if (Rows[j].Value.GetRawText() == values[i].Value.GetRawText()) { index = j; break; }
+            if (index < 0) Rows.Insert(i, values[i]);
+            else { if (index != i) Rows.Move(index, i); if (!Equals(Rows[i], values[i])) Rows[i] = values[i]; }
+        }
+        while (Rows.Count > values.Count) Rows.RemoveAt(Rows.Count - 1);
+        PropertyChanged?.Invoke(this, new(nameof(CountText)));
+    }
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
 
 internal static class FilmSettingsLogic
 {
@@ -95,18 +155,75 @@ internal static class FilmSettingsLogic
         _ => FormatPanLabel(id)
     };
 
-    internal static FilmSettingRow[] ReadLibraryRows(JsonElement library, string field)
+    internal static FilmLibraryMetadata ParseLibraryMetadata(JsonElement library)
     {
-        if (FilmJson.Member(library, field).ValueKind != JsonValueKind.Array)
-            throw new FilmPlaybackException("INVALID_RESPONSE");
-        return FilmJson.Array(library, field).Select(value => new FilmSettingRow(
-            FilmJson.Text(value, "title") is { Length: > 0 } title ? title : FilmJson.Text(value, "targetId"),
-            value.Clone(), field == "manual")).ToArray();
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        var namesValue = FilmJson.Member(library, "sourceNames");
+        if (namesValue.ValueKind == JsonValueKind.Object)
+            foreach (var item in namesValue.EnumerateObject()) if (item.Value.ValueKind == JsonValueKind.String) names[item.Name] = item.Value.GetString() ?? "";
+        var sources = FilmJson.Array(library, "availableSources").Select(item => new FilmAvailableSourceItem(
+            FilmJson.Text(item, "sourceKey"), FilmJson.Text(item, "installationId"), FilmJson.Text(item, "siteId"),
+            FilmJson.Text(item, "name"), FilmJson.Bool(item, "enabled"), FilmJson.Bool(item, "searchable"), FilmJson.Bool(item, "live"))).ToArray();
+        var targets = new Dictionary<string, FilmTargetMeta>(StringComparer.Ordinal);
+        var targetValue = FilmJson.Member(library, "targets");
+        if (targetValue.ValueKind == JsonValueKind.Object)
+            foreach (var item in targetValue.EnumerateObject())
+            {
+                var value = item.Value;
+                var tmdb = FilmJson.Member(value, "tmdb");
+                targets[item.Name] = new(item.Name, FilmJson.Text(value, "title"), FilmJson.Text(value, "poster"),
+                    FilmJson.Text(value, "kind") is { Length: > 0 } kind ? kind : null,
+                    FilmJson.Integer(value, "year"), FilmJson.Text(tmdb, "kind") is { Length: > 0 } tk ? tk : null,
+                    FilmJson.Integer(tmdb, "id"));
+            }
+        return new(names, sources, targets);
     }
 
-    internal static FilmSettingGroup[] GroupLibraryRows(IEnumerable<FilmSettingRow> values) => values
-        .GroupBy(row => FilmJson.Text(row.Value, "targetId"))
-        .Select(group => new FilmSettingGroup(group.Key, group.First().Title, group.ToArray())).ToArray();
+    internal static FilmSettingRow[] ReadLibraryRows(JsonElement library, string field, FilmLibraryMetadata metadata)
+    {
+        if (FilmJson.Member(library, field).ValueKind != JsonValueKind.Array) throw new FilmPlaybackException("INVALID_RESPONSE");
+        bool manual = field == "manual";
+        return FilmJson.Array(library, field).Select(value =>
+        {
+            string targetId = FilmJson.Text(value, "targetId");
+            metadata.Targets.TryGetValue(targetId, out var target);
+            string title = target?.Title ?? FilmJson.Text(value, "title");
+            if (title.Length == 0) title = targetId.StartsWith("work:", StringComparison.Ordinal) ? targetId[5..] : targetId;
+            string sourceKey = FilmJson.Text(value, "sourceKey");
+            string provider = FilmJson.Text(value, "provider");
+            string shareUrl = FilmJson.Text(FilmJson.Member(value, "share"), "url");
+            bool share = manual && shareUrl.Length > 0;
+            string source = share ? ProviderLabel(provider) : metadata.SourceNames.GetValueOrDefault(sourceKey, "已移除站点");
+            string lineIdValue = IdentifierText(FilmJson.Member(value, "lineId"));
+            string detailIdValue = IdentifierText(FilmJson.Member(value, "detailId"));
+            string line = manual ? (share ? ProviderLabel(provider) : "站点全线路") :
+                (lineIdValue.Length > 0 ? ReadableLine(lineIdValue) : "全部线路");
+            string detail = share ? FilmShareLinkParser.ShortIdentity(shareUrl) : detailIdValue;
+            string season = FilmJson.Integer(value, "seasonHint") is { } number ? $"第 {number} 季" : "—";
+            int failure = FilmJson.Integer(value, "failureCount") ?? 0;
+            return new FilmSettingRow(title, value.Clone(), manual, source, line, detail, season, $"失败 {failure} 次");
+        }).ToArray();
+    }
+
+    internal static FilmSettingGroup[] GroupLibraryRows(IEnumerable<FilmSettingRow> values, FilmLibraryMetadata metadata, bool manual) =>
+        values.GroupBy(row => row.TargetId, StringComparer.Ordinal).Select(group =>
+        {
+            string id = group.Key;
+            metadata.Targets.TryGetValue(id, out var target);
+            var rows = group.ToArray();
+            var value = target ?? new FilmTargetMeta(id, rows[0].Title, "", null, null, null, null);
+            var result = new FilmSettingGroup(id, value.Title, value.Poster,
+                value.Year is { } year ? $"{year} · {value.Kind}" : value.Kind ?? "") { Manual = manual };
+            result.SetRows(rows);
+            return result;
+        }).ToArray();
+
+    private static string IdentifierText(JsonElement value) => value.ValueKind switch
+    { JsonValueKind.String => value.GetString() ?? "", JsonValueKind.Number => value.ToString(), _ => "" };
+    private static string ProviderLabel(string provider) => provider switch
+    { "baidu" => "百度网盘", "quark" => "夸克网盘", "uc" => "UC网盘", "tianyi" => "天翼云盘", "yidong" => "移动云盘", _ => "网盘分享" };
+    private static string ReadableLine(string line) => line switch
+    { "baidu" or "Baidu" => "百度网盘", "quark" or "Quark" => "夸克网盘", "uc" or "UC" => "UC网盘", "tianyi" => "天翼云盘", "yidong" => "移动云盘", _ => line };
 
     internal static string[] ParseKeywords(string value) =>
         value.Split([',', '，']).Select(word => word.Trim()).Where(word => word.Length > 0).ToArray();
