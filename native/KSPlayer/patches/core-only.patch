@@ -6314,3 +6314,657 @@
 +++ b/Sources/Libswscale/module.c
 @@ -0,0 +1 @@
 +#include "Libswscale.h"
+--- a/Sources/KSPlayer/AVPlayer/KSOptions.swift
++++ b/Sources/KSPlayer/AVPlayer/KSOptions.swift
+@@ -28,6 +28,8 @@
+     public var isAccurateSeek = KSOptions.isAccurateSeek
+     /// Applies to short videos only
+     public var isLoopPlay = KSOptions.isLoopPlay
++    public var startWithVideoDecodingPaused = false
++
+     /// 区间无缝循环 [lowerBound, upperBound]，单位秒（相对 file 内播放时间，不含 startTime offset）。
+     /// 非 nil 时 read thread 读到 PTS > upperBound 的 packet 即把 audio/video track 切到
+     /// `isLoopModel = true`（后续 packet 进 `loopPacketQueue`），并 `av_seek_frame` 回 lowerBound。
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
+@@ -20,6 +20,7 @@
+     func canSeekInBuffer(to targetSeconds: TimeInterval) -> Bool
+     func seekInBuffer(to targetSeconds: TimeInterval) -> Bool
+     func putPacket(packet: Packet)
++    func setDecodingPaused(_ paused: Bool)
+ //    func getOutputRender<Frame: ObjectQueueItem>(where predicate: ((Frame) -> Bool)?) -> Frame?
+     func shutdown()
+     func shutdownAndWait()
+@@ -32,6 +33,55 @@
+     private var lastPacketMap = [Int32: Packet]()
+     private let stateLock = NSLock()
+     private var decodeGeneration: UInt64 = 0
++    private var decodingPaused = false
++    private var releaseDecoderOnFlush = false
++
++    fileprivate var isDecodingPaused: Bool {
++        stateLock.lock()
++        defer { stateLock.unlock() }
++        return decodingPaused
++    }
++
++    fileprivate func admits(_ packet: Packet) -> Bool {
++        stateLock.lock()
++        defer { stateLock.unlock() }
++        return !decodingPaused && packet.decodeGeneration == decodeGeneration && codecState != .closed && codecState != .failed
++    }
++
++    func setDecodingPaused(_ paused: Bool) {
++        stateLock.lock()
++        guard codecState != .closed, codecState != .failed else {
++            stateLock.unlock()
++            return
++        }
++        decodingPaused = paused
++        if paused {
++            releaseDecoderOnFlush = true
++            codecState = .flush
++            isEndOfFile = false
++            isLoopModel = false
++        }
++        stateLock.unlock()
++        if paused { outputRenderQueue.flush() }
++    }
++
++    fileprivate func flushDecoder() {
++        stateLock.lock()
++        let release = releaseDecoderOnFlush
++        releaseDecoderOnFlush = false
++        stateLock.unlock()
++        if release {
++            decoderMap.values.forEach { $0.shutdown() }
++            decoderMap.removeAll()
++            lastPacketMap.removeAll()
++            appliedGeneration = 0
++        } else {
++            decoderMap.values.forEach { $0.doFlushCodec() }
++        }
++        stateLock.lock()
++        if codecState == .flush, !releaseDecoderOnFlush { codecState = .decoding }
++        stateLock.unlock()
++    }
+     var generation: UInt64 {
+         stateLock.lock()
+         defer { stateLock.unlock() }
+@@ -152,11 +202,8 @@
+     }
+ 
+     func putPacket(packet: Packet) {
+-        guard packet.decodeGeneration == generation else { return }
+-        if state == .flush {
+-            decoderMap.values.forEach { $0.doFlushCodec() }
+-            state = .decoding
+-        }
++        guard admits(packet) else { return }
++        if state == .flush { flushDecoder() }
+         if state == .decoding {
+             doDecode(packet: packet)
+         }
+@@ -207,7 +254,7 @@
+     private var appliedGeneration: UInt64 = 0
+     var bitrate = Double(0)
+     fileprivate func doDecode(packet: Packet) {
+-        guard packet.decodeGeneration == generation, state == .decoding else { return }
++        guard admits(packet), state == .decoding else { return }
+         if appliedGeneration != packet.decodeGeneration {
+             decoderMap.values.forEach { $0.doFlushCodec() }
+             lastPacketMap.removeAll()
+@@ -254,7 +301,7 @@
+     }
+ 
+     private func receive(_ result: Result<MEFrame, Error>, from packet: Packet, decoder: DecodeProtocol) {
+-        guard packet.decodeGeneration == generation, state == .decoding else { return }
++        guard admits(packet), state == .decoding else { return }
+         do {
+ //                if packet.assetTrack.mediaType == .video {
+ //                    print("[video] decode time: \(CACurrentMediaTime()-startTime)")
+@@ -353,7 +400,7 @@
+     }
+ 
+     override func putPacket(packet: Packet) {
+-        guard packet.decodeGeneration == generation, state != .closed, state != .failed else { return }
++        guard admits(packet) else { return }
+         if isLoopModel {
+             loopPacketQueue?.push(packet)
+         } else {
+@@ -361,6 +408,16 @@
+         }
+     }
+ 
++    override func setDecodingPaused(_ paused: Bool) {
++        super.setDecodingPaused(paused)
++        if paused {
++            packetQueue.flush()
++            loopPacketQueue = nil
++        }
++        packetQueue.wake()
++        if !paused, decodeOperation?.isFinished == true { decode() }
++    }
++
+     override func decode() {
+         guard state != .closed else { return }
+         isEndOfFile = false
+@@ -383,7 +440,7 @@
+             decoderMap.removeAll()
+         }
+         guard state != .closed else { return }
+-        state = .decoding
++        if state == .idle { state = .decoding }
+         decoderMap.values.forEach { $0.decode() }
+         outerLoop: while decodeOperation?.isCancelled == false {
+             switch state {
+@@ -396,9 +453,12 @@
+                 // loop swap or shutdown wakes it; no frame/packet is consumed.
+                 _ = packetQueue.pop(wait: true, where: { _, _ in false })
+             case .flush:
+-                decoderMap.values.forEach { $0.doFlushCodec() }
+-                state = .decoding
++                flushDecoder()
+             case .decoding:
++                if isDecodingPaused {
++                    _ = packetQueue.pop(wait: true)
++                    continue
++                }
+                 if isEndOfFile, packetQueue.count == 0 {
+                     finishDecoding()
+                 } else {
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+@@ -55,6 +55,58 @@
+     private var allPlayerItemTracks = [PlayerItemTrackProtocol]()
+     private var maxFrameDuration = 10.0
+     private var videoAudioTracks = [PlayerItemTrackProtocol]()
++    private var videoDecodingPaused: Bool
++
++    private var isVideoDecodingPaused: Bool {
++        lifecycleLock.lock()
++        defer { lifecycleLock.unlock() }
++        return videoDecodingPaused
++    }
++
++    private var activeCapacityTracks: [PlayerItemTrackProtocol] {
++        lifecycleLock.lock()
++        defer { lifecycleLock.unlock() }
++        if videoDecodingPaused, let audioTrack { return [audioTrack] }
++        return videoAudioTracks
++    }
++
++    var hasAudioTrack: Bool {
++        lifecycleLock.lock()
++        defer { lifecycleLock.unlock() }
++        return audioTrack != nil
++    }
++
++    var hasPlayableAudioFrame: Bool {
++        lifecycleLock.lock()
++        let track = audioTrack
++        lifecycleLock.unlock()
++        return (track?.frameCount ?? 0) > 0
++    }
++
++    var isAudioTrackExhausted: Bool {
++        lifecycleLock.lock()
++        let track = audioTrack
++        lifecycleLock.unlock()
++        guard let track else { return true }
++        return track.isEndOfFile && track.frameCount == 0 && track.packetCount == 0
++    }
++
++    func setVideoDecodingPaused(_ paused: Bool) {
++        lifecycleLock.lock()
++        videoDecodingPaused = paused
++        let track = videoTrack
++        lifecycleLock.unlock()
++        track?.setDecodingPaused(paused)
++        wakeReadThread()
++    }
++
++    func resumeReadingAfterFailedForegroundResync() {
++        setVideoDecodingPaused(false)
++        lifecycleLock.lock()
++        if sourceState == .seekCancelled, pendingSeek == nil, activeSeek == nil { state = .reading }
++        lifecycleLock.unlock()
++        wakeReadThread()
++    }
+     private var videoTrack: SyncPlayerItemTrack<VideoVTBFrame>?
+     private var audioTrack: SyncPlayerItemTrack<AudioFrame>?
+     private(set) var assetTracks = [FFmpegAssetTrack]()
+@@ -72,14 +124,14 @@
+     public var bufferedPacketBytes: Int64 {
+         lifecycleLock.lock()
+         defer { lifecycleLock.unlock() }
+-        return videoAudioTracks.reduce(Int64(0)) { $0 + $1.packetBytes }
++        return activeCapacityTracks.reduce(Int64(0)) { $0 + $1.packetBytes }
+     }
+ 
+     public func updateBufferLimits(maxDuration: TimeInterval, maxBytes: Int64) {
+         lifecycleLock.lock()
+         runtimeMaxBufferDuration = maxDuration
+         runtimeMaxBufferBytes = maxBytes
+-        let computed = options.playable(capacitys: videoAudioTracks.map { $0 as CapacityProtocol },
++        let computed = options.playable(capacitys: activeCapacityTracks.map { $0 as CapacityProtocol },
+                                         isFirst: isFirst, isSeek: isSeek)
+         let loadedTime = max(0, bufferedEndTime - currentPlaybackTime)
+         let progress = options.preferredForwardBufferDuration == 0
+@@ -98,7 +150,8 @@
+         lifecycleLock.lock()
+         defer { lifecycleLock.unlock() }
+         let byteLimit = runtimeMaxBufferBytes > 0 && bufferedPacketBytes >= runtimeMaxBufferBytes
+-        let durationLimit = runtimeMaxBufferDuration > 0 && !videoAudioTracks.isEmpty && videoAudioTracks.allSatisfy { $0.loadedTime > runtimeMaxBufferDuration }
++        let tracks = activeCapacityTracks
++        let durationLimit = runtimeMaxBufferDuration > 0 && !tracks.isEmpty && tracks.allSatisfy { $0.loadedTime > runtimeMaxBufferDuration }
+         return byteLimit || durationLimit
+     }
+ 
+@@ -116,8 +169,9 @@
+         lifecycleLock.lock()
+         let deferredErrorPending = pendingDeferredReadError != nil
+         lifecycleLock.unlock()
+-        guard !videoAudioTracks.isEmpty else { return playbackTime }
+-        let minimum = videoAudioTracks
++        let tracks = activeCapacityTracks
++        guard !tracks.isEmpty else { return playbackTime }
++        let minimum = tracks
+             .map { track in
+                 if track.isEndOfFile && duration > 0 && !deferredErrorPending {
+                     return duration
+@@ -214,6 +268,7 @@
+     public init(url: URL, options: KSOptions) {
+         self.url = url
+         self.options = options
++        videoDecodingPaused = options.startWithVideoDecodingPaused
+         runtimeMaxBufferDuration = options.maxBufferDuration
+         runtimeMaxBufferBytes = options.maxBufferBytes
+         timer.fireDate = Date.distantFuture
+@@ -501,6 +556,7 @@
+                 track.outputRenderQueue.fps = first.nominalFrameRate
+                 track.delegate = self
+                 allPlayerItemTracks.append(track)
++                if videoDecodingPaused { track.setDecodingPaused(true) }
+                 videoTrack = track
+                 if first.codecpar.codec_id != AV_CODEC_ID_MJPEG {
+                     videoAudioTracks.append(track)
+@@ -734,6 +790,7 @@
+                 }
+                 packet.assetTrack = first
+                 if first.mediaType == .video {
++                    guard !isVideoDecodingPaused else { return readResult }
+                     if options.readVideoTime == 0 {
+                         options.readVideoTime = CACurrentMediaTime()
+                     }
+@@ -760,7 +817,7 @@
+                 //                        if IS_AVERROR_INVALIDDATA(readResult)
+                 let readError = NSError(errorCode: .readFrame, avErrorCode: readResult)
+                 lifecycleLock.lock()
+-                let canDrain = !isFirst && videoAudioTracks.contains { $0.packetCount > 0 || $0.frameCount > 0 }
++                let canDrain = !isFirst && activeCapacityTracks.contains { $0.packetCount > 0 || $0.frameCount > 0 }
+                 if canDrain {
+                     pendingDeferredReadError = readError
+                     videoAudioTracks.forEach { $0.isEndOfFile = true }
+@@ -917,7 +974,7 @@
+         }
+     }
+ 
+-    public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
++    public func seek(time: TimeInterval, resumeVideoDecoding: Bool = false, completion: @escaping ((Bool) -> Void)) {
+         lifecycleLock.lock()
+         let previousState = sourceState
+         guard !shutdownRequested, time.isFinite,
+@@ -928,9 +985,10 @@
+         }
+         let target = max(0, time)
+         let targetAbs = target + startTime.seconds
+-        if target > currentPlaybackTime, !videoAudioTracks.isEmpty, pendingSeek == nil, activeSeek == nil,
+-           videoAudioTracks.allSatisfy({ $0.canSeekInBuffer(to: targetAbs) }) {
+-            if seekInBuffer(to: targetAbs) {
++        let tracks = activeCapacityTracks
++        if !resumeVideoDecoding, target > currentPlaybackTime, !tracks.isEmpty, pendingSeek == nil, activeSeek == nil,
++           tracks.allSatisfy({ $0.canSeekInBuffer(to: targetAbs) }) {
++            if seekInBuffer(to: targetAbs, tracks: tracks) {
+                 pendingDeferredReadError = nil
+                 let shouldResume = !shouldPauseReading()
+                 lifecycleLock.unlock()
+@@ -950,19 +1008,22 @@
+         inputGeneration &+= 1
+         state = .seeking
+         isAudioStalled = true
++        let resumedVideoTrack = resumeVideoDecoding ? videoTrack : nil
++        if resumeVideoDecoding { videoDecodingPaused = false }
+         allPlayerItemTracks.forEach { $0.seek(time: max(0, time) + startTime.seconds, generation: inputGeneration) }
+         assetTracks.forEach {
+             $0.closedCaptionsTrack?.subtitle?.seek(time: max(0, time) + startTime.seconds, generation: inputGeneration)
+         }
+         if previousState == .finished { read() }
+         lifecycleLock.unlock()
++        resumedVideoTrack?.setDecodingPaused(false)
+         wakeReadThread()
+     }
+ 
+     /// Moves playback forward inside the already buffered window without
+     /// touching the demuxer or the network.
+-    private func seekInBuffer(to targetAbs: TimeInterval) -> Bool {
+-        for track in videoAudioTracks where !track.seekInBuffer(to: targetAbs) {
++    private func seekInBuffer(to targetAbs: TimeInterval, tracks: [PlayerItemTrackProtocol]) -> Bool {
++        for track in tracks where !track.seekInBuffer(to: targetAbs) {
+             return false
+         }
+         let absoluteTime = CMTime(seconds: targetAbs, preferredTimescale: CMTimeScale(AV_TIME_BASE))
+@@ -1022,7 +1083,7 @@
+ 
+     func codecDidChangeCapacity() {
+         guard [.reading, .paused, .finished].contains(state) else { return }
+-        let computed = options.playable(capacitys: videoAudioTracks.map { $0 as CapacityProtocol },
++        let computed = options.playable(capacitys: activeCapacityTracks.map { $0 as CapacityProtocol },
+                                         isFirst: isFirst, isSeek: isSeek)
+         let loadedTime = max(0, bufferedEndTime - currentPlaybackTime)
+         let progress = options.preferredForwardBufferDuration == 0
+@@ -1053,7 +1114,7 @@
+             isAudioStalled = true
+             lifecycleLock.unlock()
+         }
+-        let allSatisfy = videoAudioTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
++        let allSatisfy = activeCapacityTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
+         if allSatisfy {
+             lifecycleLock.lock()
+             let deferred = pendingDeferredReadError
+--- a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
++++ b/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
+@@ -8,6 +8,9 @@
+ import AVFoundation
+ import Combine
+ import CoreMedia
++#if os(iOS)
++import UIKit
++#endif
+ import IOSurface
+ #if canImport(MetalKit)
+ import MetalKit
+@@ -28,6 +31,8 @@
+     func finish()
+     func readNextFrame()
+     func flush(removingImage: Bool)
++    @MainActor func setVideoOutputPaused(_ paused: Bool)
++    @MainActor func recoverDisplayLayerIfNeeded()
+     @MainActor func cancelPendingFrame()
+     @MainActor func waitForFirstFrame() async throws
+     @MainActor func waitAndRenderSeekFrame(timeout: Duration) async
+@@ -109,9 +114,12 @@
+         displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
+         // 一定要用common。不然在视频上面操作view的话，那就会卡顿了。
+         displayLink.add(to: .main, forMode: .common)
++        videoOutputPaused = options.startWithVideoDecodingPaused
+         pause()
+     }
+ 
++    private var videoOutputPaused = false
++    private var needsMetalClearOnForeground = false
+     private var backgroundSuspended = false
+     private var needsForegroundRestore = false
+ 
+@@ -123,12 +131,34 @@
+             pause()
+             cancelPendingFrame()
+         } else {
++            if needsMetalClearOnForeground {
++                needsMetalClearOnForeground = false
++                metalView?.clear()
++            }
+             restorePausedFrameIfNeeded()
+         }
+     }
+ 
++    @MainActor
++    public func setVideoOutputPaused(_ paused: Bool) {
++        videoOutputPaused = paused
++        if paused {
++            pause()
++            cancelPendingFrame()
++        } else if needsMetalClearOnForeground {
++            needsMetalClearOnForeground = false
++            metalView?.clear()
++        }
++    }
++
++    @MainActor
++    public func recoverDisplayLayerIfNeeded() {
++        if displayLayer.requiresFlushToResumeDecoding { displayLayer.flush() }
++        if displayLayer.status == .failed { rebuildDisplayView() }
++    }
++
+     public func play() {
+-        guard !backgroundSuspended else { return }
++        guard !backgroundSuspended, !videoOutputPaused else { return }
+         if let timebase = displayLayer.controlTimebase { CMTimebaseSetRate(timebase, rate: Double(playbackRate)) }
+         displayLink.isPaused = false
+     }
+@@ -216,7 +246,12 @@
+             displayView.displayLayer.flushAndRemoveImage()
+             pixelBuffer = nil
+             needsForegroundRestore = false
+-            metalView?.clear()
++            if !backgroundSuspended && !videoOutputPaused {
++                metalView?.clear()
++            } else {
++                metalView?.isHidden = true
++                needsMetalClearOnForeground = true
++            }
+         } else {
+             displayView.displayLayer.flush()
+         }
+@@ -242,7 +277,7 @@
+     }
+ 
+     public func readNextFrame() {
+-        guard !invalidated else { return }
++        guard !invalidated, !videoOutputPaused else { return }
+         draw(force: true)
+     }
+ 
+@@ -256,7 +291,7 @@
+         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+         while true {
+             try Task.checkCancellation()
+-            guard !invalidated, generation == outputGeneration, wait == waitGeneration else { throw FrameOutputError.cancelled }
++            guard !invalidated, !videoOutputPaused, generation == outputGeneration, wait == waitGeneration else { throw FrameOutputError.cancelled }
+             guard !failed, displayLayer.status != .failed else { throw FrameOutputError.failed }
+             if lastAcceptedFrame == nil {
+                 readNextFrame()
+@@ -309,7 +344,7 @@
+         let gen = outputGeneration
+         let wait = waitGeneration
+         let deadline = ContinuousClock.now.advanced(by: timeout)
+-        while !invalidated, gen == outputGeneration, !failed, !finished, !Task.isCancelled, wait == waitGeneration, ContinuousClock.now < deadline {
++        while !invalidated, !videoOutputPaused, gen == outputGeneration, !failed, !finished, !Task.isCancelled, wait == waitGeneration, ContinuousClock.now < deadline {
+             readNextFrame()
+             if lastAcceptedFrame != nil || lastPresentedFrame != nil {
+                 return
+@@ -320,7 +355,7 @@
+ 
+     @MainActor
+     public func restorePausedFrameIfNeeded() {
+-        guard !invalidated, !failed, !finished else { return }
++        guard !invalidated, !videoOutputPaused, !failed, !finished else { return }
+         let missing: Bool
+         if #available(iOS 17.4, macOS 14.4, tvOS 17.4, visionOS 1.1, *) {
+             missing = displayLayer.sampleBufferRenderer.displayedPixelBuffer() == nil
+@@ -382,7 +417,7 @@
+     }
+ 
+     private func draw(force: Bool) {
+-        guard !invalidated, !backgroundSuspended else { return }
++        guard !invalidated, !backgroundSuspended, !videoOutputPaused else { return }
+         autoreleasepool {
+             guard let frame = renderSource?.getVideoOutputRender(force: force) else {
+                 return
+@@ -496,6 +531,9 @@
+     }
+ 
+     func clear() {
++        #if os(iOS)
++        guard UIApplication.shared.applicationState != .background else { return }
++        #endif
+         if let drawable = metalLayer.nextDrawable() {
+             render.clear(drawable: drawable)
+         }
+@@ -503,6 +541,9 @@
+ 
+     func draw(pixelBuffer: PixelBufferProtocol, display: DisplayEnum, size: CGSize,
+               onPresented: (() -> Void)? = nil) -> Bool {
++        #if os(iOS)
++        guard UIApplication.shared.applicationState != .background else { return false }
++        #endif
+         metalLayer.drawableSize = size
+         metalLayer.pixelFormat = KSOptions.colorPixelFormat(bitDepth: pixelBuffer.bitDepth)
+         let colorspace = pixelBuffer.colorspace
+--- a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
++++ b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+@@ -20,6 +20,8 @@
+     private var isShutdown = false
+     private var hasFailed = false
+     private var seekGeneration = UUID()
++    private var backgroundAudioOnlyRequested: Bool
++    private var foregroundResyncInProgress = false
+     public private(set) var videoOutput: (VideoOutput & UIView)? {
+         didSet {
+             oldValue?.invalidate()
+@@ -97,6 +99,7 @@
+             videoOutput = KSOptions.videoPlayerType.init(options: options)
+         }
+         self.options = options
++        backgroundAudioOnlyRequested = options.startWithVideoDecodingPaused
+         super.init()
+         playerItem.delegate = self
+         audioOutput.onFailure = { [weak self] error in
+@@ -126,7 +129,7 @@
+     func playOrPause() {
+         runOnMainThread { [weak self] in
+             guard let self, !self.isShutdown, !self.hasFailed else { return }
+-            let isPaused = !(self.playbackState == .playing && self.loadState == .playable)
++            let isPaused = !(self.playbackState == .playing && self.loadState == .playable && !self.foregroundResyncInProgress)
+             self.playerItem.setPlaybackRate(isPaused ? 0 : Double(self.playbackRate))
+             if isPaused {
+                 self.audioOutput.pause()
+@@ -341,13 +344,89 @@
+         playerItem.dynamicInfo
+     }
+ 
++    @MainActor
++    public func setVideoOutputPaused(_ paused: Bool) {
++        backgroundAudioOnlyRequested = paused
++        if paused {
++            foregroundResyncInProgress = false
++            videoOutput?.setVideoOutputPaused(true)
++            playerItem.setVideoDecodingPaused(true)
++            playOrPause()
++        } else {
++            playerItem.setVideoDecodingPaused(false)
++            videoOutput?.setVideoOutputPaused(false)
++        }
++    }
++
++    @MainActor
++    public func waitForFirstAudioReady(timeout: Duration = .seconds(15)) async throws {
++        let deadline = ContinuousClock.now.advanced(by: timeout)
++        while true {
++            try Task.checkCancellation()
++            guard !isShutdown, backgroundAudioOnlyRequested else { throw FrameOutputError.cancelled }
++            guard !hasFailed, playerItem.hasAudioTrack else { throw FrameOutputError.failed }
++            if playerItem.hasPlayableAudioFrame {
++                playerItem.codecDidChangeCapacity()
++                return
++            }
++            if playerItem.isAudioTrackExhausted || playbackState == .finished { throw FrameOutputError.finished }
++            guard ContinuousClock.now < deadline else { throw FrameOutputError.timedOut }
++            try await Task.sleep(for: .milliseconds(16))
++        }
++    }
++
++    @MainActor
++    public func resyncVideoForForeground() async {
++        backgroundAudioOnlyRequested = false
++        guard !isShutdown, !hasFailed, isReadyToPlay else {
++            setVideoOutputPaused(false)
++            return
++        }
++        videoOutput?.recoverDisplayLayerIfNeeded()
++        if seekable {
++            let generation = UUID()
++            seekGeneration = generation
++            let target = max(0, currentPlaybackTime)
++            foregroundResyncInProgress = true
++            audioOutput.pause()
++            let result = await withCheckedContinuation { continuation in
++                playerItem.seek(time: target, resumeVideoDecoding: true) { continuation.resume(returning: $0) }
++            }
++            guard generation == seekGeneration, !isShutdown, !hasFailed, !backgroundAudioOnlyRequested else { return }
++            foregroundResyncInProgress = false
++            if result {
++                videoOutput?.setVideoOutputPaused(false)
++                videoOutput?.flush(removingImage: false)
++                audioOutput.flush()
++                if let controlTimebase = videoOutput?.displayLayer.controlTimebase {
++                    CMTimebaseSetTime(controlTimebase, time: CMTime(seconds: target, preferredTimescale: 600))
++                }
++            } else {
++                playerItem.resumeReadingAfterFailedForegroundResync()
++                videoOutput?.setVideoOutputPaused(false)
++            }
++        } else {
++            setVideoOutputPaused(false)
++        }
++        playOrPause()
++        if playbackState == .paused {
++            await videoOutput?.waitAndRenderSeekFrame(timeout: .seconds(5))
++        }
++    }
++
+     public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
++        seek(time: time, resumeVideoDecoding: false, completion: completion)
++    }
++
++    public func seek(time: TimeInterval, resumeVideoDecoding: Bool, completion: @escaping ((Bool) -> Void)) {
+         guard !isShutdown, !hasFailed, time.isFinite else {
+             runOnMainThread { completion(false) }
+             return
+         }
+         let generation = UUID()
+         seekGeneration = generation
++        foregroundResyncInProgress = false
++        if resumeVideoDecoding { backgroundAudioOnlyRequested = false }
+         let time = max(time, 0)
+         playbackState = .seeking
+         if time > playerItem.bufferedEndTime {
+@@ -363,11 +442,18 @@
+         }
+         audioOutput.flush()
+         videoOutput?.flush(removingImage: false)
+-        playerItem.seek(time: seekTime) { [weak self] result in
++        playerItem.seek(time: seekTime, resumeVideoDecoding: resumeVideoDecoding) { [weak self] result in
+             guard let self, generation == self.seekGeneration else {
+                 completion(false)
+                 return
+             }
++            if resumeVideoDecoding, !self.backgroundAudioOnlyRequested {
++                if !result { self.playerItem.resumeReadingAfterFailedForegroundResync() }
++                MainActor.assumeIsolated {
++                    self.videoOutput?.recoverDisplayLayerIfNeeded()
++                    self.videoOutput?.setVideoOutputPaused(false)
++                }
++            }
+             // Decoder callbacks from before the seek cannot be a new witness.
+             self.videoOutput?.flush(removingImage: false)
+             if result {
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+@@ -977 +977,5 @@
+-    public func seek(time: TimeInterval, resumeVideoDecoding: Bool = false, completion: @escaping ((Bool) -> Void)) {
++    public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
++        seek(time: time, resumeVideoDecoding: false, completion: completion)
++    }
++
++    public func seek(time: TimeInterval, resumeVideoDecoding: Bool, completion: @escaping ((Bool) -> Void)) {

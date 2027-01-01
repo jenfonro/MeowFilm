@@ -144,11 +144,15 @@ public final class AetherVideoSession {
     private var subscriptions = Set<AnyCancellable>()
     private var preparation: Task<Void, Error>?
     private var backgroundSuspended = false
+    private var backgroundAudioOnly = false
+    private var backgroundAudioReady = false
+    private var needsForegroundVideoResync = false
     private var seekOperation: Task<Double, Error>?
     private var renderings: [UUID: Task<Void, Error>] = [:]
     private var closing: Task<Void, Never>?
     #if os(iOS)
     nonisolated(unsafe) private var displayLink: CADisplayLink?
+    nonisolated(unsafe) private var backgroundProgressTimer: Timer?
     private var displayLinkProxy: DisplayLinkProxy?
     #else
     nonisolated(unsafe) private var progressTimer: Timer?
@@ -184,6 +188,7 @@ public final class AetherVideoSession {
     nonisolated deinit {
         #if os(iOS)
         displayLink?.invalidate()
+        backgroundProgressTimer?.invalidate()
         #else
         progressTimer?.invalidate()
         #endif
@@ -290,9 +295,12 @@ public final class AetherVideoSession {
                 self.failure = error
                 self.wakeFirstFrameWaiters()
                 if self.committed { self.onFailure?(error) }
-            } else if state == .ended, self.committed {
-                self.stopProgressLoop()
-                self.onEnd?()
+            } else if state == .ended {
+                if self.committed {
+                    self.stopProgressLoop()
+                    self.onEnd?()
+                }
+                self.wakeFirstFrameWaiters()
             } else if state == .playing {
                 if self.committed { self.startProgressLoop() }
                 self.wakeFirstFrameWaiters()
@@ -300,6 +308,10 @@ public final class AetherVideoSession {
                 self.stopProgressLoop()
                 self.wakeFirstFrameWaiters()
             }
+        }.store(in: &subscriptions)
+        engine.$audioTracks.sink { [weak self] _ in
+            guard let self, !self.cancelled else { return }
+            self.wakeFirstFrameWaiters()
         }.store(in: &subscriptions)
         engine.$isBuffering.sink { [weak self] _ in
             guard let self, !self.cancelled else { return }
@@ -401,7 +413,35 @@ public final class AetherVideoSession {
     }
 
     public func renderFirstVideoFrame() async throws {
-        try await waitForPresentedFrame(requireNewSurface: precedingDisplayedSurfaceID != nil)
+        if backgroundAudioOnly {
+            try await waitForBackgroundAudioReady()
+            return
+        }
+        do {
+            try await waitForPresentedFrame(requireNewSurface: precedingDisplayedSurfaceID != nil)
+        } catch {
+            if backgroundAudioOnly {
+                try await waitForBackgroundAudioReady()
+                return
+            }
+            throw error
+        }
+    }
+
+    private func waitForBackgroundAudioReady() async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while true {
+            try check()
+            if case .error = engine.state { throw Self.classify(info: engine.errorInfo) }
+            if engine.state == .ended { throw AetherVideoFailure.outputFailed }
+            if engine.isSessionReady, !engine.audioTracks.isEmpty {
+                backgroundAudioReady = true
+                needsForegroundVideoResync = true
+                return
+            }
+            guard ContinuousClock.now < deadline else { throw AetherVideoFailure.timedOut }
+            await waitForFirstFrameSignal(requireNewSurface: false, waitForBackgroundAudioReady: true, until: deadline)
+        }
     }
 
     private func tryCompletePresentedFrame(requireNewSurface: Bool) -> Bool {
@@ -450,6 +490,10 @@ public final class AetherVideoSession {
                 if activeSeekState == .failed {
                     throw AetherVideoFailure.seekFailed
                 }
+                if backgroundAudioOnly {
+                    try await waitForBackgroundAudioReady()
+                    return
+                }
                 if tryCompletePresentedFrame(requireNewSurface: requireNewSurface) {
                     return
                 }
@@ -472,7 +516,7 @@ public final class AetherVideoSession {
         try check()
     }
 
-    private func waitForFirstFrameSignal(requireNewSurface: Bool, until deadline: ContinuousClock.Instant) async {
+    private func waitForFirstFrameSignal(requireNewSurface: Bool, waitForBackgroundAudioReady: Bool = false, until deadline: ContinuousClock.Instant) async {
         let token = UUID()
         let timeoutTask = Task { @MainActor [weak self] in
             let remaining = ContinuousClock.now.duration(to: deadline)
@@ -486,7 +530,9 @@ public final class AetherVideoSession {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 if self.cancelled || self.failure != nil || self.activeSeekState == .failed
-                    || self.tryCompletePresentedFrame(requireNewSurface: requireNewSurface) {
+                    || (waitForBackgroundAudioReady
+                        ? self.engine.isSessionReady && !self.engine.audioTracks.isEmpty
+                        : self.tryCompletePresentedFrame(requireNewSurface: requireNewSurface)) {
                     continuation.resume()
                 } else {
                     self.firstFrameWaiters[token] = continuation
@@ -510,11 +556,11 @@ public final class AetherVideoSession {
 
     public func validateForCommit() throws {
         try check()
-        guard presented, engine.isSessionReady else { throw AetherVideoFailure.outputFailed }
+        guard (presented || backgroundAudioReady), engine.isSessionReady else { throw AetherVideoFailure.outputFailed }
     }
 
     public func commit(rate: Float, volume: Float) {
-        guard !cancelled, presented, failure == nil else { return }
+        guard !cancelled, presented || backgroundAudioReady, failure == nil else { return }
         committed = true
         self.volume = volume
         engine.videoGravity = desiredGravity
@@ -523,10 +569,35 @@ public final class AetherVideoSession {
         if rate > 0 { startProgressLoop() }
     }
 
+    public func setBackgroundAudioOnly(_ enabled: Bool) {
+        guard backgroundAudioOnly != enabled else { return }
+        backgroundAudioOnly = enabled
+        if enabled {
+            needsForegroundVideoResync = true
+            stopProgressLoop()
+            engine.setHostBackgroundAudioOnly(true)
+            if committed, !cancelled, !backgroundSuspended, rate > 0 { startProgressLoop() }
+        } else {
+            stopProgressLoop()
+            engine.setHostBackgroundAudioOnly(false)
+            needsForegroundVideoResync = false
+            notifyLayer()
+            if committed, !cancelled, !backgroundSuspended,
+               engine.state == .playing || rate > 0 {
+                startProgressLoop()
+            }
+        }
+        wakeFirstFrameWaiters()
+    }
+
     public func setBackgroundSuspended(_ suspended: Bool) {
         backgroundSuspended = suspended
         guard suspended else { return }
         stopProgressLoop()
+        #if os(iOS)
+        backgroundProgressTimer?.invalidate()
+        backgroundProgressTimer = nil
+        #endif
         seekOperation?.cancel()
         renderings.values.forEach { $0.cancel() }
         wakeFirstFrameWaiters()
@@ -561,7 +632,9 @@ public final class AetherVideoSession {
             try check()
             precedingDisplayedSurfaceID = displayedPixelBuffer().flatMap(Self.surfaceID(of:))
             activeSeekState = .inFlight
-            displayLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            if !backgroundAudioOnly {
+                displayLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            }
             await engine.seek(to: position, exact: true)
             if case .error = engine.state {
                 precedingDisplayedSurfaceID = nil
@@ -577,6 +650,14 @@ public final class AetherVideoSession {
             }
             try check()
             if !committed { engine.pause() }
+            if backgroundAudioOnly {
+                backgroundAudioReady = true
+                needsForegroundVideoResync = true
+                activeSeekState = .none
+                let landed = self.position
+                confirmedPosition = landed
+                return landed
+            }
             try await waitForPresentedFrame(requireNewSurface: true)
             activeSeekState = .none
             let landed = self.position
@@ -638,7 +719,17 @@ public final class AetherVideoSession {
 
     private func startProgressLoop() {
         #if os(iOS)
-        guard displayLink == nil, !cancelled, committed else { return }
+        guard !cancelled, committed else { return }
+        if backgroundAudioOnly {
+            guard backgroundProgressTimer == nil else { return }
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.emitProgressIfDue() }
+            }
+            backgroundProgressTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+            return
+        }
+        guard displayLink == nil else { return }
         let proxy = DisplayLinkProxy(owner: self); displayLinkProxy = proxy
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 4, maximum: 8, preferred: 4)
@@ -654,6 +745,8 @@ public final class AetherVideoSession {
 
     private func stopProgressLoop() {
         #if os(iOS)
+        backgroundProgressTimer?.invalidate()
+        backgroundProgressTimer = nil
         displayLink?.invalidate()
         displayLink = nil
         displayLinkProxy = nil

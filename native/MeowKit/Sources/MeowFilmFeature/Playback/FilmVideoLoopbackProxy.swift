@@ -39,6 +39,8 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
     private let cache: FilmVideoDiskCache
     private let lock = NSLock()
     private var listener: NWListener?
+    private var startTask: Task<URL, Error>?
+    private var startID: UUID?
     private var sources: [String: Source] = [:]
     private var activeConnections: [UUID: ActiveConnection] = [:]
     private var stopped = false
@@ -59,35 +61,61 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
 
     /// Starts on 127.0.0.1 and returns its ephemeral port URL.
     @discardableResult public func start() async throws -> URL {
-        if lock.withLock({ stopped }) { throw ProxyError.closed }
-        if let url = lock.withLock({ listenerAlive ? baseURL : nil }) { return url }
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-        let listener = try NWListener(using: parameters)
-        listener.newConnectionHandler = { [weak self] connection in self?.serve(connection) }
-        lock.withLock { self.listener = listener }
-        return try await withCheckedThrowingContinuation { continuation in
-            let once = OSAllocatedUnfairLock(initialState: false)
-            listener.stateUpdateHandler = { [weak self] state in
-                let claim: () -> Bool = { once.withLock { resumed in guard !resumed else { return false }; resumed = true; return true } }
-                switch state {
-                case .ready:
-                    guard claim() else { return }
-                    guard let port = listener.port, let url = URL(string: "http://127.0.0.1:\(port.rawValue)") else { continuation.resume(throwing: ProxyError.noPort); return }
-                    self?.lock.withLock { self?.baseURL = url; self?.boundPort = port; self?.listenerAlive = true; self?.hasStarted = true }
-                    continuation.resume(returning: url)
-                case .failed(let error):
-                    self?.lock.withLock { self?.listenerAlive = false }
-                    guard claim() else { return }
-                    continuation.resume(throwing: error)
-                case .cancelled:
-                    self?.lock.withLock { self?.listenerAlive = false }
-                    guard claim() else { return }
-                    continuation.resume(throwing: ProxyError.closed)
-                default: break
+        let candidateID = UUID()
+        let task = try lock.withLock { () throws -> (Task<URL, Error>, Bool) in
+            if stopped { throw ProxyError.closed }
+            if listenerAlive, let baseURL { return (Task { baseURL }, false) }
+            if let startTask { return (startTask, false) }
+            let parameters = NWParameters.tcp
+            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+            let listener = try NWListener(using: parameters)
+            listener.newConnectionHandler = { [weak self] connection in self?.serve(connection) }
+            self.listener = listener
+            let task = Task<URL, Error> {
+                try await withCheckedThrowingContinuation { continuation in
+                    let once = OSAllocatedUnfairLock(initialState: false)
+                    listener.stateUpdateHandler = { [weak self] state in
+                        let claim: () -> Bool = { once.withLock { resumed in guard !resumed else { return false }; resumed = true; return true } }
+                        switch state {
+                        case .ready:
+                            guard claim() else { return }
+                            guard let port = listener.port, let url = URL(string: "http://127.0.0.1:\(port.rawValue)") else {
+                                continuation.resume(throwing: ProxyError.noPort); return
+                            }
+                            self?.lock.withLock {
+                                guard let self, self.listener === listener else { return }
+                                self.baseURL = url; self.boundPort = port; self.listenerAlive = true; self.hasStarted = true
+                            }
+                            continuation.resume(returning: url)
+                        case .failed(let error):
+                            self?.lock.withLock {
+                                guard let self, self.listener === listener else { return }
+                                listener.cancel(); self.listener = nil; self.baseURL = nil; self.listenerAlive = false
+                            }
+                            if claim() { continuation.resume(throwing: error) }
+                        case .cancelled:
+                            self?.lock.withLock {
+                                guard let self, self.listener === listener else { return }
+                                self.listener = nil; self.baseURL = nil; self.listenerAlive = false
+                            }
+                            if claim() { continuation.resume(throwing: ProxyError.closed) }
+                        default: break
+                        }
+                    }
+                    listener.start(queue: DispatchQueue(label: "meowfilm.film.loopback", qos: .utility))
                 }
             }
-            listener.start(queue: DispatchQueue(label: "meowfilm.film.loopback", qos: .utility))
+            startTask = task
+            startID = candidateID
+            return (task, true)
+        }
+        do {
+            let url = try await task.0.value
+            if task.1 { lock.withLock { if startID == candidateID { startTask = nil; startID = nil } } }
+            return url
+        } catch {
+            if task.1 { lock.withLock { if startID == candidateID { startTask = nil; startID = nil } } }
+            throw error
         }
     }
 
@@ -120,10 +148,16 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
                     self?.lock.withLock { self?.listenerAlive = true; self?.boundPort = bound; self?.baseURL = URL(string: "http://127.0.0.1:\(bound.rawValue)") }
                     continuation.resume()
                 case .failed(let error):
-                    self?.lock.withLock { self?.listenerAlive = false }
+                    self?.lock.withLock {
+                        guard let self, self.listener === fresh else { return }
+                        fresh.cancel(); self.listener = nil; self.baseURL = nil; self.listenerAlive = false
+                    }
                     if shouldResume { continuation.resume(throwing: error) }
                 case .cancelled:
-                    self?.lock.withLock { self?.listenerAlive = false }
+                    self?.lock.withLock {
+                        guard let self, self.listener === fresh else { return }
+                        self.listener = nil; self.baseURL = nil; self.listenerAlive = false
+                    }
                     if shouldResume { continuation.resume(throwing: ProxyError.closed) }
                 default: break
                 }
@@ -167,6 +201,10 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
         let snapshot = lock.withLock { () -> (NWListener?, [UUID]) in
             stopped = true
             listenerAlive = false
+            startTask?.cancel()
+            startTask = nil
+            startID = nil
+            baseURL = nil
             let active = Array(activeConnections.keys)
             let current = listener
             listener = nil

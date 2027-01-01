@@ -106,6 +106,7 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
                     "danmaku": model.player.danmaku.debugValues,
                     "playerEngine": .string(String(describing: model.player.preferences.engine)),
                     "autoPictureInPicture": .bool(model.player.preferences.autoPictureInPicture),
+                    "backgroundPlayback": .bool(model.player.preferences.backgroundPlayback),
                     "playbackAvailable": .bool(model.playback != nil),
                     "homeVideosCount": .int(model.snapshot?.homeVideos.count ?? 0),
                     "isServerStandardUser": .bool(isServerStandardUser)
@@ -434,6 +435,22 @@ extension FilmPlayerSettingsController: DebugSettingsListConfigurable {
                 await owner.set(\.engine, engine)
                 update()
                 return .object(["key": .string("engine"), "value": .string(engine.rawValue)])
+            case "backgroundPlayback", "film.player.backgroundPlayback",
+                 "autoPictureInPicture", "film.player.autoPictureInPicture",
+                 "showsControlCenter", "film.player.showsControlCenter":
+                guard let enabled = request.params["value"]?.boolValue else {
+                    throw DebugAPIError.invalidArgument("\(key) must be bool")
+                }
+                let name = String(key.split(separator: ".").last!)
+                let path: WritableKeyPath<FilmPlayerPreferences, Bool>
+                switch name {
+                case "backgroundPlayback": path = \.backgroundPlayback
+                case "autoPictureInPicture": path = \.autoPictureInPicture
+                default: path = \.showsControlCenter
+                }
+                let saved = await owner.set(path, enabled)
+                update()
+                return .object(["key": .string(name), "value": .bool(enabled), "saved": .bool(saved)])
             default:
                 throw DebugAPIError.invalidArgument("Unsupported setting key '\(key)' on FilmPlayerSettingsController")
             }
