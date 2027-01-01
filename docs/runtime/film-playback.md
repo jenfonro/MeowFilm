@@ -200,3 +200,5 @@ B 站 XML 弹幕从 `d` 元素的 `p` 属性读取参数，属性等号两侧允
 `film.play.danmaku` 接受 `{sessionId:string,occurrenceId:string,descriptor?:{url?:string,headers?:Record<string,string>,format?:'xml'|'json'|'auto'}}`。只读取当前 occurrence 拥有的描述符，调用方可省略 descriptor，不能另指定上游。独立于起播解析 B 站 XML、DPlayer／Artplayer JSON 的 `danmuku` 或 `data.danmu`，返回 `{sessionId:string,occurrenceId:string,items:Array<{timeMs:number,mode:'scroll'|'top'|'bottom'|'advanced',color:number,text:string,weight?:number}>}`。按毫秒升序，颜色为 RGB 整数。空态或拉取失败返回空数组，不改变播放状态；接收方丢弃迟到的旧 occurrence 响应。
 
 `film_play_routes` 按来源引擎和安装身份失效，过期清理并按最近使用限制为 512 条。只保存首条非回环弹幕 URL、对应格式、开关与独立的 `film_play_route_danmaku_headers`，不持久化临时回环地址或内联内容。缓存未禁用但缺少可用弹幕，或当前回环线路失效且无其他可用结果时，按原候选重新取一次描述符以恢复线路，不替换在播媒体。
+
+剧集标题展示剥离只消费标准季度标记；末尾数字仅在连续兄弟季集合中确认为季号。电影类型优先于季号推断并保留标题原值。具体站点单季非首季目录报告其真实季号，不过滤该目录文件；单季第 1 季不创建冗余季选择。

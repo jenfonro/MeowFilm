@@ -338,6 +338,17 @@ extension MeowfilmDebugHost {
                     saved = await assembly.playerPreferences.set(\.danmakuPersonMask, enabled)
                 } else if key == "defaultRate", let rate = val.doubleValue {
                     saved = await assembly.playerPreferences.set(\.defaultRate, rate)
+                } else if ["backgroundPlayback", "autoPictureInPicture", "showsControlCenter"].contains(key) {
+                    guard let enabled = val.boolValue else {
+                        throw DebugAPIError.invalidArgument("\(key) must be bool")
+                    }
+                    let path: WritableKeyPath<FilmPlayerPreferences, Bool>
+                    switch key {
+                    case "backgroundPlayback": path = \.backgroundPlayback
+                    case "autoPictureInPicture": path = \.autoPictureInPicture
+                    default: path = \.showsControlCenter
+                    }
+                    saved = await assembly.playerPreferences.set(path, enabled)
                 } else if key.hasPrefix("danmaku.") {
                     saved = try await assembly.playerPreferences.danmaku.set(String(key.dropFirst("danmaku.".count)),
                         flag: val.boolValue, number: val.intValue)

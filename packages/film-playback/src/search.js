@@ -7,7 +7,7 @@ import { createSnapshotStream } from '@meowfilm/runtime-bridge/sse';
 import { setImmediate } from 'node:timers/promises';
 import { createSearchCache } from './search-cache.js';
 import { identity, clone, codeOf, normalizeWorkKey, object, requireValue, text } from './identity.js';
-import { filmRuleFailure } from './rules.js';
+import { filmRuleFailure, filmRuleTextPrelude } from './rules.js';
 
 const require = createRequire(import.meta.url);
 const fingerprint = sources => identity(sources.map(({ aggregateImages, generation, ...source }) => source));
@@ -40,7 +40,7 @@ const settle = async works => {
  */
 export function createFilmSearchService({ data, rules, catalog, sourceRegistry, dataRoot, openDatabase, debug = null }) {
   requireValue(catalog && typeof catalog.searchCards === 'function' && sourceRegistry);
-  const processor = new NativeJsonProgram(readFileSync(require.resolve('@meowfilm/film-search'), 'utf8'), {
+  const processor = new NativeJsonProgram([filmRuleTextPrelude, readFileSync(require.resolve('@meowfilm/film-search'), 'utf8')].join('\n'), {
     debug,
     name: 'film-search',
   });
@@ -575,13 +575,14 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       normalizeWorkKey(item.keyword || item.aggregateContentKey || item.title) === targetWorkKey;
     const groupItems = [];
     const groupItemKeys = new Set();
-    for (const item of [...(Array.isArray(selected.aggregateItems) ? selected.aggregateItems : []),
-      ...session.siteItems]) {
+    const resolvedAggregateItems = Array.isArray(selected.aggregateItems) ? selected.aggregateItems : (Array.isArray(workCard?.aggregateItems) ? workCard.aggregateItems : []);
+    for (const item of [...resolvedAggregateItems, ...session.siteItems]) {
       if (!matchesTargetWork(item)) continue;
       const key = itemIdentity(item);
       if (groupItemKeys.has(key)) continue;
       groupItemKeys.add(key);
-      groupItems.push(session.identities.get(key));
+      const base = session.identities.get(key);
+      if (base) groupItems.push({ ...base, seasonHint: item.seasonHint, seasonHintLabel: item.seasonHintLabel, keyword: item.keyword, groupKey: item.groupKey, contentKind: item.contentKind });
     }
 
     // Cross-query attachment: e.g. searched "仙逆" and clicked "仙逆高清" -> attach "仙逆" items for display only.

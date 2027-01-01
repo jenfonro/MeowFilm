@@ -47,11 +47,11 @@
   "patches": [
     {
       "path": "native/AetherKernel/patches/runtime-host.patch",
-      "sha256": "ca406d37dc810295e1e73183bfd5dc80e4caefbc43fe238f05adf3f6b6bde39e",
+      "sha256": "aeb151b5b83491c000800ea400224988392a33ba4cad2ec19e2ff505b3180fff",
       "files": {
         "AetherEngine/AetherEngine.swift": {
           "upstream": "726d34bf0062abd7b42f524888aac3e56584eb62fb49b888ec47c72dbd2a44cd",
-          "patched": "b2a7b10b140ee7a87db7d45ec5b071c576c4512589a8166ba5b41f0f5e0edb93"
+          "patched": "04852caca8d9fa8da7a5437d3465e8e0ff518ccbb99862a0f07eb821bf2b5929"
         },
         "AetherEngine/Video/HLSVideoEngine.swift": {
           "upstream": "9aab7f695f3f36aef81268df4e0503b1169406e635d31b0eb154a9997378dd77",
@@ -59,7 +59,7 @@
         },
         "AetherEngine/AetherEngine+Loading.swift": {
           "upstream": "acbe6109952bd741092c3633fc46c94666b41d761c38486b1175bf99e320b804",
-          "patched": "0698f7af4d30744a698d72bbc2d155eed211de2f452c05ec9dc2fcc73d23aa41"
+          "patched": "1d5ee0e7797ef9b44428aa06373d624cd1f8b511c8bf0f9e26fa82b7a97df0f0"
         },
         "AetherEngine/Native/SoftwarePacketReadAhead.swift": {
           "upstream": "853b0f55326f08bfb30527086e171ac7832fdf2344f97f642ab132f39b197b11",
@@ -67,11 +67,11 @@
         },
         "AetherEngine/Native/NativeAVPlayerHost.swift": {
           "upstream": "0b1477a1ed3235878931dcdf395d42c77124cd4e24929a4d9db7f2edf0cb9393",
-          "patched": "e9100881b80586d2b58ba04c2f8ca68ebaba3bab2db8e164bb19708d6f871921"
+          "patched": "28d61f63aab64547f5d4ca7e6fea8f4c226021bd999039cae4723afc8d059a72"
         },
         "AetherEngine/Native/SoftwarePlaybackHost.swift": {
           "upstream": "17ade81dd8ae6e5f3c58c8791306cb8f274df9edc8b5b5487359ce118a26407c",
-          "patched": "3220d2991d4599bc3eaf7df008eb1572b9a9e09374cef199a1cab20550b4dcbd"
+          "patched": "ce830164f16bd7e118cb1a2571c34c4d0bd0509688aac1ed350197c7bad2363e"
         },
         "AetherEngine/Diagnostics/EngineLog.swift": {
           "upstream": "9bc194bda1b995c7ba7711746d891275f69f305ff3140f144a09d825d81f8e40",
@@ -132,6 +132,10 @@
         "AetherEngine/Audio/AudioAVPlayerHost.swift": {
           "upstream": "d37b635cdc83b4d8664a4389f45ba12e35562ad19e98eac071ac6416a81d18dd",
           "patched": "0988bf8d682d05b5e38d3790e9908181561bbb0dc974c54bc8d1cc78ef45e1f1"
+        },
+        "AetherEngine/Decoder/HardwareVideoDecoder.swift": {
+          "upstream": "1d58399d3012846b8c398fd3ca0eeae2ee1c698c82a047f8e44d28c65747ee1c",
+          "patched": "d3397b44e163ce9d4f3a3dccc011535672aa955ba589c580b54f0f809b8c21ad"
         }
       }
     }

@@ -27,6 +27,7 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
     let songs: MusicSongService
     let accounts: MusicAccountAccessStore
     let artworkImages: MusicArtworkImages
+    let listImages = ArtworkListImages()
     let page: MusicPublicBrowseViewModel?
     weak var router: (any MusicUIRouting)?
     let embedded: Bool
@@ -354,7 +355,6 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         // page is hidden; nonempty display updates wait for the next appearance.
         guard isPageVisible || page?.sections.isEmpty != false else { return }
         let previousSections = sections
-        let previousRows = rows
         var uniqueSections: [MusicPublicBrowseSection] = []
         var seenSections: Set<String> = []
         rows = [:]
@@ -376,20 +376,14 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             }))
         }
         let update = projection.update(sections: projectedSections, id: \.id)
-        let snapshot = update.snapshot
         sections = uniqueSections
-        let changedItems = Set(rows.keys.filter { id in
-            guard let old = previousRows[id], let row = rows[id] else { return true }
-            return old.section.layout != row.section.layout ||
-                (id.item == nil ? old.section.items != row.section.items : old.item != row.item)
-        })
+        retainBrowseArtworks()
         let oldSections = Dictionary(previousSections.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let changedHeaders = Set(sections.filter { section in
             guard let old = oldSections[section.id] else { return true }
             return !sameHeader(old, section)
         }.map(\.id))
         dataSource.applyIfNeeded(update, animatingDifferences: false)
-        updateVisibleCells(items: changedItems)
         updateVisibleHeaders(sections: changedHeaders)
         renderState()
     }
@@ -442,10 +436,9 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
             })
     }
 
-    func updateVisibleCells(items: Set<ItemID>? = nil) {
+    func updateVisibleCells() {
         guard dataSource != nil else { return }
         for path in collection.indexPathsForVisibleItems {
-            guard let id = dataSource.itemIdentifier(for: path), items?.contains(id) != false else { continue }
             if let row = row(at: path), let cell = collection.cellForItem(at: path) {
                 configure(cell, section: row.section, item: row.item)
             }
@@ -503,7 +496,23 @@ public final class MusicBrowseViewController: MusicPageViewController, UICollect
         }
     }
 
+    private func retainBrowseArtworks() {
+        var urls = Set<URL>()
+        for section in sections {
+            urls.formUnion(section.avatars)
+            for item in section.items {
+                if let artwork = item.artwork { urls.insert(artwork) }
+                urls.formUnion(item.previewSongs.compactMap(\.coverURL))
+            }
+        }
+        urls.formUnion(fmPreviews.values.compactMap { preview in
+            preview.authorization.isActive ? preview.artwork : nil
+        })
+        listImages.retain(urls)
+    }
+
     func updateFMArtwork() {
+        retainBrowseArtworks()
         guard dataSource != nil else { return }
         for path in collection.indexPathsForVisibleItems {
             if let row = row(at: path), case .action(let action) = row.item.content,

@@ -248,6 +248,8 @@ final class FilmEpisodeThumbnailView: UIView, PageThemeable {
     private var displayIdentity = "episode"
     private var cache: FilmEpisodeFocalCache?
     private(set) var normalizedCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    var listImages: ArtworkListImages? { get { artwork.listImages } set { artwork.listImages = newValue } }
+    var defersLoadUntilListVisible: Bool { get { artwork.defersLoadUntilListVisible } set { artwork.defersLoadUntilListVisible = newValue } }
     var imageState: String { artwork.debugDescribeImage().state }
     var imageURL: URL? { currentURL }
 
@@ -268,6 +270,11 @@ final class FilmEpisodeThumbnailView: UIView, PageThemeable {
                   (self.bounds.height == 0 || self.bounds.width / self.bounds.height > image.size.width / image.size.height * 1.12
                     || image.size.height >= image.size.width * 0.75),
                   let cache = self.cache else { return }
+            if let cached = cache.cachedFocalY(for: url) {
+                self.focalY = cached
+                self.setNeedsLayout()
+                return
+            }
             Task { [weak self] in
                 guard let self else { return }
                 let value = await cache.focalY(for: url, image: image)

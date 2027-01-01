@@ -21,6 +21,7 @@ public final class MusicLibraryViewController: MusicPageViewController, MusicLib
     lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
     var projection = IndexedDiffableProjection<Int, Data, MusicCollection>()
     private var dataSource: UICollectionViewDiffableDataSource<Int, Data>!
+    private let listImages = ArtworkListImages()
     private let emptyLabel = UILabel()
     private let loadingIndicator = UIActivityIndicatorView(style: .medium)
     private var activated = false
@@ -61,7 +62,8 @@ public final class MusicLibraryViewController: MusicPageViewController, MusicLib
         dataSource = UICollectionViewDiffableDataSource(collectionView: collection) { [weak self] view, path, id in
             guard let self, let item = self.projection[id] else { return nil }
             let cell = view.dequeueReusableCell(withReuseIdentifier: "collection", for: path) as! MusicLibraryCell
-            cell.configure(item, grid: self.appearance.preferences.playlistView == .grid, theme: self.theme, images: self.model.artworkImages)
+            cell.configure(item, grid: self.appearance.preferences.playlistView == .grid, theme: self.theme,
+                           images: self.model.artworkImages, listImages: self.listImages)
             return cell
         }
         dataSource.supplementaryViewProvider = { [weak self] view, kind, path in
@@ -251,6 +253,7 @@ public final class MusicLibraryViewController: MusicPageViewController, MusicLib
     private func render() {
         guard dataSource != nil else { return }
         let values = model.library.collections
+        listImages.retain(Set(values.compactMap(\.artwork)))
         var sections: [(id: Int, items: [MusicCollection])] = []
         for section in [0, 1] {
             let group = values.filter { ($0.networkReference == nil ? 0 : 1) == section }
@@ -266,7 +269,8 @@ public final class MusicLibraryViewController: MusicPageViewController, MusicLib
         for path in collection.indexPathsForVisibleItems {
             guard let id = dataSource.itemIdentifier(for: path), let item = projection[id],
                   let cell = collection.cellForItem(at: path) as? MusicLibraryCell else { continue }
-            cell.configure(item, grid: appearance.preferences.playlistView == .grid, theme: theme, images: model.artworkImages)
+            cell.configure(item, grid: appearance.preferences.playlistView == .grid, theme: theme,
+                           images: model.artworkImages, listImages: listImages)
         }
     }
 
@@ -314,12 +318,15 @@ private final class MusicLibraryCell: UICollectionViewCell, PageThemeable {
     }
 
 
-    func configure(_ item: MusicCollection, grid: Bool, theme: PageTheme, images: MusicArtworkImages) {
+    func configure(_ item: MusicCollection, grid: Bool, theme: PageTheme, images: MusicArtworkImages,
+                   listImages: ArtworkListImages) {
         self.grid = grid
         placeholderIcon.image = item.kind == "favorites"
             ? PageIcon.image(.heart, filled: false, size: grid ? PageIconMetrics.Size.hero : PageIconMetrics.Size.pageHeader)
             : PageIcon.system(.musicNoteList, pointSize: grid ? 24 : 18)
-        artwork.load(item.artwork, images: images)
+        artwork.listImages = listImages
+        artwork.decodeMaxPixelSize = grid ? ArtworkImages.DecodeBucket.card.rawValue : ArtworkImages.DecodeBucket.thumbnail.rawValue
+        artwork.load(item.artwork, displayIdentity: item.id, images: images)
         placeholderIcon.isHidden = artwork.image != nil
         title.text = item.title
         count.text = item.networkReference.map { $0.platform.title } ?? "\(item.count)首"

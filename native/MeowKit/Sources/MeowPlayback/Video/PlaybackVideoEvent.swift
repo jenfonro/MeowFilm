@@ -35,9 +35,11 @@ public enum PlaybackVideoPictureInPictureState: String, Equatable, Sendable {
 /// Contains only identities and sanitized observations, never the media URL,
 /// ClearKey material, HTTP headers or an FFmpeg/OS error description.
 public struct PlaybackVideoEvent {
+    public enum SystemOwnerEndReason: Equatable, Sendable { case stopped, failed, released }
     public enum Kind: Equatable, Sendable {
         case preparing, prepared, started, progress, paused, ended, failed, seekFailed, stopped
-        case pictureInPictureChanged, systemOwnerEnded
+        case pictureInPictureChanged, externalIntentChanged
+        case systemOwnerEnded(SystemOwnerEndReason)
     }
     public let attemptID: String
     public let nativeAttempt: PlayAttempt?

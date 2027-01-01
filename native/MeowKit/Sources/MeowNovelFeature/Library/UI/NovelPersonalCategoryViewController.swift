@@ -10,6 +10,7 @@ public final class NovelPersonalCategoryViewController: PosterCategoryViewContro
 
     public let sectionKind: NovelPersonalSectionKind
     public let feature: NovelFeature
+    private let retainedCovers = RetainedImageStore<NovelImageStore.Key>()
     private lazy var clearButton = PageHeaderTextButton(title: "清空") { [weak self] in
         self?.requestClearHistory()
     }
@@ -96,13 +97,18 @@ public final class NovelPersonalCategoryViewController: PosterCategoryViewContro
             ? NovelPersonalLibraryViewController.orderedHistoryEntries(allEntries)
             : NovelPersonalLibraryViewController.orderedShelfEntries(allEntries)
         pageHeader.setTrailing(isHistory && !renderedEntries.isEmpty ? [clearButton] : [])
+        retainedCovers.retain(Set(renderedEntries.compactMap { entry in
+            guard let source = try? feature.source(for: entry.book), !entry.book.coverUrl.isEmpty else { return nil }
+            return NovelImageStore.Key(source: source, bookUrl: entry.book.bookUrl, url: entry.book.coverUrl, kind: "cover")
+        }))
         let sourceNames = Dictionary(uniqueKeysWithValues: feature.sources.map { ($0.id, $0.name) })
         let cards = renderedEntries.map {
             NovelPersonalLibraryViewController.makeEntryCard(
                 $0,
                 isHistory: isHistory,
                 sourceNames: sourceNames,
-                feature: feature
+                feature: feature,
+                retainedCovers: retainedCovers
             )
         }
         applyCategoryState(

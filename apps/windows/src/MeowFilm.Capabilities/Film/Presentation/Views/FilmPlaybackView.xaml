@@ -381,7 +381,7 @@
      </Grid>
      <ScrollViewer x:Name="EpisodeNavScroll" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Visibility="{x:Bind Page.HasEpisodeNavigation, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
       <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,10">
-       <ItemsControl x:Name="SeasonPicker" ItemsSource="{x:Bind Page.Seasons, Mode=OneWay}" Visibility="{x:Bind Page.HasSeasons, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+       <ItemsControl x:Name="SeasonPicker" ItemsSource="{x:Bind Page.Seasons, Mode=OneWay}" Visibility="{x:Bind Page.HasMultipleSeasons, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
         <ItemsControl.ItemsPanel>
          <ItemsPanelTemplate>
           <StackPanel Orientation="Horizontal" />
@@ -393,6 +393,16 @@
          </DataTemplate>
         </ItemsControl.ItemTemplate>
        </ItemsControl>
+       <Border x:Name="SingleSeasonBadge" MinHeight="28" Padding="10,4" CornerRadius="14"
+               Background="{ThemeResource MeowFilm.Brush.Surface}"
+               BorderBrush="{ThemeResource MeowFilm.Brush.Border}" BorderThickness="1"
+               VerticalAlignment="Center" IsHitTestVisible="False"
+               Visibility="{x:Bind Page.HasSingleNonFirstSeason, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
+        <TextBlock x:Name="SingleSeasonLabel" Text="{x:Bind Page.SingleSeasonLabel, Mode=OneWay}"
+                   FontSize="12" FontWeight="Normal"
+                   Foreground="{ThemeResource MeowFilm.Brush.Text}" VerticalAlignment="Center"
+                   AutomationProperties.Name="{x:Bind Page.SingleSeasonLabel, Mode=OneWay}" />
+       </Border>
        <Border Width="1" Height="20" Background="{ThemeResource MeowFilm.Brush.Border}" Visibility="{x:Bind Page.HasSeasonsAndRanges, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}" VerticalAlignment="Center" />
        <ItemsControl x:Name="RangePicker" ItemsSource="{x:Bind Page.EpisodeRanges, Mode=OneWay}" Visibility="{x:Bind Page.HasEpisodeRanges, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
         <ItemsControl.ItemsPanel>

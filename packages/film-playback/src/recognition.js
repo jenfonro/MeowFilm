@@ -1,3 +1,4 @@
+import { classifySiteContentKind } from './rules.js';
 import { createHash } from 'node:crypto';
 import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
@@ -326,7 +327,7 @@ export function normalizeDetail(raw, { source, panSettings = { providers: {} } }
     ...(detailId === undefined ? {} : { detailId }),
     ...(rawTitle ? { rawTitle } : {}),
     ...(remark ? { remark } : {}),
-    ...(primary.kind === undefined ? {} : { kind: primary.kind }),
+    ...((primary.kind ?? classifySiteContentKind(primary)) === null ? {} : { kind: primary.kind ?? classifySiteContentKind(primary) }),
     ...(primary.season === undefined ? {} : { season: primary.season }),
   };
 }
@@ -360,13 +361,13 @@ function mapIndex(map, key) {
   return index;
 }
 
-export function contentResults(rows, { target, rules, signal } = {}) {
-  return invokeRecognition(rules, { operation: 'recognition.content', rows, target }, { signal });
+export function contentResults(rows, { target, rules, signal, siblingContext } = {}) {
+  return invokeRecognition(rules, { operation: 'recognition.content', rows, target, siblingContext }, { signal });
 }
 
-export function matchesResults(rows, { target, contentIdentity, rules, signal } = {}) {
+export function matchesResults(rows, { target, contentIdentity, rules, signal, siblingContext } = {}) {
   return invokeRecognition(rules, { operation: 'recognition.matches', rows, target,
-    ...(contentIdentity === undefined ? {} : { contentIdentity }) }, { signal });
+    ...(contentIdentity === undefined ? {} : { contentIdentity }), siblingContext }, { signal });
 }
 
 export async function matchesResult(raw, options) {

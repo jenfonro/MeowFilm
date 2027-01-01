@@ -178,7 +178,11 @@ public extension UITableViewDiffableDataSource {
             completion?()
             return false
         }
-        apply(update.snapshot, animatingDifferences: animatingDifferences, completion: completion)
+        if animatingDifferences {
+            apply(update.snapshot, animatingDifferences: true, completion: completion)
+        } else {
+            UIView.performWithoutAnimation { apply(update.snapshot, animatingDifferences: false, completion: completion) }
+        }
         return true
     }
 }
@@ -195,7 +199,11 @@ public extension UICollectionViewDiffableDataSource {
             completion?()
             return false
         }
-        apply(update.snapshot, animatingDifferences: animatingDifferences, completion: completion)
+        if animatingDifferences {
+            apply(update.snapshot, animatingDifferences: true, completion: completion)
+        } else {
+            UIView.performWithoutAnimation { apply(update.snapshot, animatingDifferences: false, completion: completion) }
+        }
         return true
     }
 }

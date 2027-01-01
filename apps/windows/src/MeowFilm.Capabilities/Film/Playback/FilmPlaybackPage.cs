@@ -145,7 +145,10 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool Applying { get; private set; }
 
     private string DirectoryMode => snapshot?.Directory.Mode ?? "empty";
-    public bool HasSeasons => Seasons.Count > 1;
+    public bool HasMultipleSeasons => Seasons.Count > 1;
+    public bool HasSingleNonFirstSeason => Seasons.Count == 1 && Seasons[0].Season >= 2;
+    public string SingleSeasonLabel => HasSingleNonFirstSeason ? Seasons[0].Label : "";
+    public bool HasSeasons => HasMultipleSeasons || HasSingleNonFirstSeason;
     public bool HasEpisodeRanges => episodeRanges.Count > 1;
     public bool HasEpisodeNavigation => HasSeasons || HasEpisodeRanges;
     public bool HasSeasonsAndRanges => HasSeasons && HasEpisodeRanges;
@@ -309,6 +312,9 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             if (SynchronizeSelections(seasons, value.Directory.Seasons))
             {
                 Changed(nameof(Seasons));
+                Changed(nameof(HasMultipleSeasons));
+                Changed(nameof(HasSingleNonFirstSeason));
+                Changed(nameof(SingleSeasonLabel));
                 Changed(nameof(HasSeasons));
                 Changed(nameof(HasEpisodeNavigation));
                 Changed(nameof(HasSeasonsAndRanges));
