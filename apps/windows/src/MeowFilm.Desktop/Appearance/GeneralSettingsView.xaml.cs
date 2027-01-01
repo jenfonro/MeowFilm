@@ -502,18 +502,27 @@ public partial class GeneralSettingsView : UserControl
         }};
         await DesktopModalHost.ShowDialogAsync(this, request);
     }
-    private async void ExportSettings_Click(object sender, RoutedEventArgs e)
+    private void ExportSettings_Click(object sender, RoutedEventArgs e)
     {
-        if (dataManagement is null || dataManagement.IsBusy) return;
-        var includeMusicAccounts = await SyncDialogs.ShowExportMusicAccountsChoiceAsync(this);
-        if (includeMusicAccounts is null || !IsLoaded) return;
+        OpenExportOptionsDialog();
+    }
+    internal bool OpenExportOptionsDialog()
+    {
+        if (dataManagement is null || dataManagement.IsBusy || !IsLoaded) return false;
+        _ = ShowExportOptionsAndRunAsync();
+        return true;
+    }
+    private async Task ShowExportOptionsAndRunAsync()
+    {
+        if (dataManagement is null || dataManagement.IsBusy || !IsLoaded) return;
+        var options = await SyncDialogs.ShowExportOptionsAsync(this);
+        if (options is null || !IsLoaded) return;
         BeginDataTransfer(ExportSettingsButton);
         _ = RunDataTransferAsync(ExportSettingsButton,
             async () =>
             {
-                bool completed = await dataManagement.ExportAsync(this, includeMusicAccounts.Value);
-                if (completed && IsLoaded)
-                    NoticeOutlet.Post(this, "已导出全部设置数据");
+                bool completed = await dataManagement.ExportAsync(this, options.Value);
+                if (completed && IsLoaded) NoticeOutlet.Post(this, "已导出全部数据");
             },
             "导出失败，请检查目标路径权限后重试");
     }

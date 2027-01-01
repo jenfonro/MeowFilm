@@ -503,24 +503,34 @@ public static class SyncDialogs
         return result == DesktopDialogResult.Primary;
     }
 
-    /// <summary>Export all data confirmation: include or exclude music platform accounts. Returns true/false or null if cancelled.</summary>
-    public static async Task<bool?> ShowExportMusicAccountsChoiceAsync(FrameworkElement owner)
+    /// <summary>Export all data confirmation options.</summary>
+    public static async Task<SettingsExportOptions?> ShowExportOptionsAsync(FrameworkElement owner)
     {
+        var personal = new CheckBox { Content = "个人数据", IsChecked = true, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
+        AutomationProperties.SetName(personal, "个人数据");
+        var subtitle = new TextBlock
+        {
+            Text = "播放列表、播放历史、歌单、收藏、书架、阅读进度与云同步设置",
+            Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Gray),
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(28, -4, 0, 8)
+        };
+        var accounts = new CheckBox { Content = "音乐平台账号", IsChecked = false, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
+        AutomationProperties.SetName(accounts, "音乐平台账号");
+        var panel = new StackPanel { Spacing = 4 };
+        panel.Children.Add(personal);
+        panel.Children.Add(subtitle);
+        panel.Children.Add(accounts);
         var result = await DesktopModalHost.ShowDialogAsync(owner, new DesktopDialogRequest
         {
-            Title = "导出全部数据",
-            Message = "是否包含音乐平台账号？",
-            PrimaryButtonText = "包含",
-            SecondaryButtonText = "不包含",
-            CloseButtonText = "取消",
-            DefaultButton = DesktopDialogDefaultButton.Primary,
-            Width = 380
+            Title = "导出全部数据", Content = panel,
+            PrimaryButtonText = "导出", CloseButtonText = "取消",
+            DefaultButton = DesktopDialogDefaultButton.Primary, Width = 420,
+            DismissOnOutside = false
         });
-        return result switch
-        {
-            DesktopDialogResult.Primary => true,
-            DesktopDialogResult.Secondary => false,
-            _ => null
-        };
+        return result == DesktopDialogResult.Primary
+            ? new SettingsExportOptions(personal.IsChecked == true, accounts.IsChecked == true)
+            : null;
     }
 }

@@ -400,12 +400,14 @@ extension MeowfilmDebugHost {
                 guard let resources = assembly.resources else { throw DebugAPIError.invalidState("Settings transfer unavailable") }
                 let defaultPath = resources.tempRoot.appendingPathComponent("meowfilm-settings.json").path
                 let path = params["path"]?.stringValue ?? defaultPath
-                let includeMusicAccounts = params["includeMusicAccounts"]?.boolValue ?? true
-                let saved = try await assembly.settingsTransfer.exportToFile(path: path, includeMusicAccounts: includeMusicAccounts)
+                let includeMusicAccounts = params["includeMusicAccounts"]?.boolValue ?? false
+                let includePersonalData = params["includePersonalData"]?.boolValue ?? true
+                let saved = try await assembly.settingsTransfer.exportToFile(path: path, options: SettingsExportOptions(includePersonalData: includePersonalData, includeMusicAccounts: includeMusicAccounts))
                 return .object([
                     "executed": .bool(true),
                     "command": .string(cmd),
                     "path": .string(saved.path),
+                    "includePersonalData": .bool(includePersonalData),
                     "includeMusicAccounts": .bool(includeMusicAccounts),
                 ])
             }

@@ -17,16 +17,16 @@ async function withSettingsRoute(endpoint, callback, token) {
   finally { await jsonRequest(endpoint, 'POST', '/debug/v1/nav/back', {}, token); }
 }
 
-async function action(endpoint, command, path, token) {
-  return jsonRequest(endpoint, 'POST', '/debug/v1/ui/action', { action: 'setting.action', params: { domain: 'general', command, path } }, token);
+async function action(endpoint, command, path, token, options = {}) {
+  return jsonRequest(endpoint, 'POST', '/debug/v1/ui/action', { action: 'setting.action', params: { domain: 'general', command, path, ...options } }, token);
 }
 
-export async function exportSettings({ endpoint, out, token }) {
+export async function exportSettings({ endpoint, out, token, includePersonalData, includeMusicAccounts }) {
   let temporary;
   const destination = out ? resolve(out) : (temporary = join(mkdtempSync(join(tmpdir(), 'meowfilm-settings-')), 'settings.json'));
   mkdirSync(dirname(destination), { recursive: true });
   try {
-    await withSettingsRoute(endpoint, () => action(endpoint, 'export_settings', destination, token), token);
+    await withSettingsRoute(endpoint, () => action(endpoint, 'export_settings', destination, token, { ...(includePersonalData === undefined ? {} : { includePersonalData }), ...(includeMusicAccounts === undefined ? {} : { includeMusicAccounts }) }), token);
     const settings = JSON.parse(readFileSync(destination, 'utf8'));
     if (!out) return settings;
     return { path: destination };

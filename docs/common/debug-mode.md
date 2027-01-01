@@ -471,7 +471,7 @@ Windows 会话文件顶层包含 `sessionToken`；Control API 请求必须发送
 | `search.submit` | `{ query, target?: "music"\|"film"\|"novel", tab? }` | 打开或复用搜索页并提交查询 |
 | `dialog.action` | `{ action: "confirm"\|"cancel"\|"dismiss"\|"button", index?, label? }` | 操作当前活动弹窗/Dialog/Sheet |
 | `setting.set` | `{ domain: "general"\|"music"\|"film"\|"novel", section?, key, value }` | 修改指定设置项并走真实保存/回执链路 |
-| `setting.action` | `{ domain, section?, command, ...commandFields }` | 平铺参数触发设置动作。影视 `domain:"film"` 支持 `cat.import`、`cat.delete`、`refresh_sources`、`video.list`、`video.set_enabled`、`video.aggregate_images`；另支持 `account.save`、`metadata.save`、`export_settings`、`import_settings`。 |
+| `setting.action` | `{ domain, section?, command, ...commandFields }` | 平铺参数触发设置动作。影视 `domain:"film"` 支持 `cat.import`、`cat.delete`、`refresh_sources`、`video.list`、`video.set_enabled`、`video.aggregate_images`；另支持 `account.save`、`metadata.save`、`export_settings`、`import_settings`。`export_settings` 可选接收 `includePersonalData`（默认 `true`）与 `includeMusicAccounts`（默认 `false`），回显这两个字段。Windows 通用设置另支持 `domain:"general"`、`command:"open_export_dialog"` 打开导出选项框。CLI `settings-export` 支持 `--include-personal-data <true|false>` 与 `--include-music-accounts <true|false>`；选项省略时不透传，由端侧采用相同默认值。 |
 
 各端可在 `capabilities.actions` 中声明平台扩展语义动作（例如 Windows 端的 `window.close_request`、`search.scope.*`、`dropdown.*`、`nonclient.refresh`，iOS 端的 `app.quit` 与 `menu.open`／`menu.action`／`menu.reorder`／`menu.close`）。iOS 菜单通过 `ui/state.activeMenu` 反映当前活动弹出菜单；`menu.open` 使用 `source: "primary.leading"` 或 `id`／`accessibilityId` 定位控件，`nav/back` 优先关闭菜单。端侧细节见对应文档。
 

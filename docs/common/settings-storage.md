@@ -128,6 +128,12 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 
 导入成功只表示本地事务已提交；运行器通知另行报告已生效、未启动或失败，不回滚本地提交。重复导入等值项记为 `unchanged`，不推进 owner revision。书源纯排序调整不推进单源 `revision`；内容、启停或定义变化才推进。`novel_rules.timeout_ms` 必须为正整数且不超过 `3000`，schema `user_version` 保持 `1`。
 
+## `meowfilm.settings` v1 个人数据交换
+
+`personalData` 是可选的跨端个人数据块，缺省块导入采用 omit-preserve。其 `music` 包含按稳定身份去重的 `songs`、`playContexts`、`queue`、`historyDays`、`historyPlaylists`、`collections` 与 `networkPlaylists`；`film` 包含 `favorites`、`history`、`manualMatches` 与 `blockedSources`；`novel` 包含 `books` 及含 `sublineRatio`、`inTitleZone`、`variables` 的 `progress`；另含 `searchHistory`。各集合按稳定身份增量合并，输入缺失保留既有记录，显式空集合按对应集合语义处理。
+
+`personalData.cloudSync` 只交换可迁移连接设置：提供者、模式、端点／路径、账号凭据及音乐同步／小说跟随偏好。源端未配置连接时省略该块。WebDAV `credentials_hidden=1` 时不输出地址或凭据明文，使用 `meowfilm-sync-v1:` 前缀承载 HKDF-SHA256 派生密钥保护的 AES-256-GCM 密文连接包；跨端按同一协议互认。导入先验证并解密，再排空既有连接、断连并写入草稿配置，由首次连接屏障接管后续连接。`device_id`、`cached_token`、`last_server_seq`、`enabled`、`server_role`、迁移态及 `sync_outbox_events`、`sync_peer_cursors`、`sync_domain_cursors`、`sync_tombstones` 四张运行态表严格隔离，不随个人数据导出或导入。网络 URL 导入正文上限为 64 MiB。`music_accounts.share_enabled` 永不导出。
+
 ## 播放设置与同步边界
 
 共享播放偏好由原生所有者按设置作用域提交，显式设置导入导出遵循同一字段与归属。音乐 `music_playback_settings` 的 `show_main_lyric/show_translation/show_romanization` 默认分别为开、开、关；`music_playback_lists` 的 `lyricPriorityOrder` 默认依次为 `karaoke/translation/romanization/origin`。队列与历史不保存音乐播放秒数。Windows 可重建的播放地址及自定义请求头按 `account_scope/song_id/entry_kind/signature` 共同保存、读取及级联删除。

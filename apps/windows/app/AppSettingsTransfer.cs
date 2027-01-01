@@ -9,6 +9,7 @@ using MeowFilm.Capabilities;
 using MeowFilm.Core;
 using MeowFilm.Core.Debug;
 using MeowFilm.Platform.Debug;
+using MeowFilm.Platform.Storage;
 using MeowFilm.Desktop;
 
 namespace MeowFilm.App;
@@ -21,7 +22,10 @@ internal sealed class AppSettingsTransfer(
     MusicCapability music,
     FilmCapability film,
     PanAccounts panAccounts,
-    NovelCapability novel) : IDesktopDataManagement, IAsyncDisposable
+    NovelCapability novel,
+    IStorageDatabase dataStorage,
+    AppSearchHistory searchHistory,
+    SyncCoordinator? syncCoordinator) : IDesktopDataManagement, IAsyncDisposable
 {
     private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly JsonDocumentOptions ReadOptions = new() { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
@@ -31,7 +35,7 @@ internal sealed class AppSettingsTransfer(
     private Task? disposal;
     public bool IsBusy => busy;
 
-    public async Task<bool> ExportAsync(FrameworkElement owner, bool includeMusicAccounts = true)
+    public async Task<bool> ExportAsync(FrameworkElement owner, SettingsExportOptions options)
     {
         if (stopping || busy) return false;
         busy = true;
@@ -39,7 +43,7 @@ internal sealed class AppSettingsTransfer(
         {
             var path = await DesktopFilePicker.SaveAsync(owner, "导出", "meowfilm-settings", ".json");
             if (string.IsNullOrWhiteSpace(path)) return false;
-            await ExportToFileAsync(path, includeMusicAccounts, lifetime.Token); return true;
+            await ExportToFileAsync(path, options, lifetime.Token); return true;
         }
         finally { busy = false; }
     }
@@ -55,7 +59,7 @@ internal sealed class AppSettingsTransfer(
         }
         finally { busy = false; }
     }
-    public async Task ExportToFileAsync(string path, bool includeMusicAccounts = true, CancellationToken cancellationToken = default)
+    public async Task ExportToFileAsync(string path, SettingsExportOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
@@ -64,7 +68,7 @@ internal sealed class AppSettingsTransfer(
         {
             if (stopping) return;
             busy = true;
-            var obj = await BuildExportObjectAsync(includeMusicAccounts, linked.Token);
+            var obj = await BuildExportObjectAsync(options, linked.Token);
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(obj, WriteOptions);
             var directory = Path.GetDirectoryName(Path.GetFullPath(path));
             if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
@@ -136,7 +140,7 @@ internal sealed class AppSettingsTransfer(
                 {
                     var count = await stream.ReadAsync(chunk, linked.Token);
                     if (count == 0) break;
-                    if (buffer.Length + count > 8 * 1024 * 1024) throw new InvalidDataException("SETTINGS_RESPONSE_TOO_LARGE");
+                    if (buffer.Length + count > 64 * 1024 * 1024) throw new InvalidDataException("SETTINGS_RESPONSE_TOO_LARGE");
                     buffer.Write(chunk, 0, count);
                 }
                 using var json = JsonDocument.Parse(Encoding.UTF8.GetString(buffer.ToArray()).TrimStart('\uFEFF'), ReadOptions);
@@ -163,7 +167,7 @@ internal sealed class AppSettingsTransfer(
     private static void PrevalidateRoot(JsonElement root)
     {
         ValidateRoot(root);
-        foreach (var (name, kind) in new[] { ("general", JsonValueKind.Object), ("windows", JsonValueKind.Object), ("film", JsonValueKind.Object), ("pan", JsonValueKind.Object), ("music", JsonValueKind.Object), ("novel", JsonValueKind.Object) })
+        foreach (var (name, kind) in new[] { ("general", JsonValueKind.Object), ("windows", JsonValueKind.Object), ("film", JsonValueKind.Object), ("pan", JsonValueKind.Object), ("music", JsonValueKind.Object), ("novel", JsonValueKind.Object), ("personalData", JsonValueKind.Object) })
             if (root.TryGetProperty(name, out var section) && section.ValueKind is not (JsonValueKind.Null) && section.ValueKind != kind)
                 throw new InvalidDataException("SETTINGS_SECTION_INVALID:" + name);
     }
@@ -175,10 +179,10 @@ internal sealed class AppSettingsTransfer(
             throw new InvalidDataException("SETTINGS_FORMAT_UNSUPPORTED");
     }
 
-    private async Task<JsonObject> BuildExportObjectAsync(bool includeMusicAccounts, CancellationToken ct)
+    private async Task<JsonObject> BuildExportObjectAsync(SettingsExportOptions options, CancellationToken ct)
     {
         var (musicAppearance, musicCatalogSource, musicVolume, desktopLyrics, musicJson) = await music.ExportTransferAsync(ct);
-        if (!includeMusicAccounts)
+        if (!options.IncludeMusicAccounts)
             musicJson.Remove("accounts");
         var general = new JsonObject
         {
@@ -189,7 +193,7 @@ internal sealed class AppSettingsTransfer(
             ["playbackVolumes"] = new JsonObject { ["music"] = musicVolume, ["film"] = await film.ExportPlaybackVolumeTransferAsync(ct) }
         };
         if (await cachePreferences.ExportTransferFilmVideoMemoryBufferMbAsync() is int bufferMb) general["filmVideoMemoryBufferMb"] = bufferMb;
-        return new JsonObject
+        var document = new JsonObject
         {
             ["format"] = "meowfilm.settings", ["version"] = 1,
             ["general"] = general,
@@ -206,6 +210,19 @@ internal sealed class AppSettingsTransfer(
             ["music"] = musicJson,
             ["novel"] = await novel.ExportTransferJsonAsync(ct)
         };
+        if (options.IncludePersonalData)
+        {
+            var personalData = new JsonObject
+            {
+                ["music"] = await music.ExportPersonalDataTransferJsonAsync(ct),
+                ["film"] = await film.ExportPersonalDataTransferJsonAsync(ct),
+                ["novel"] = await novel.ExportPersonalDataTransferJsonAsync(ct),
+                ["searchHistory"] = await searchHistory.ExportTransferJsonAsync(ct)
+            };
+            if (CloudSyncSettingsTransfer.ExportCloudSyncJson(dataStorage) is { } cloudSync) personalData["cloudSync"] = cloudSync;
+            document["personalData"] = personalData;
+        }
+        return document;
     }
 
     private async Task<SettingsTransferReceipt> ApplyImportRootAsync(JsonElement root, CancellationToken ct)
@@ -213,6 +230,27 @@ internal sealed class AppSettingsTransfer(
         var receipt = new SettingsTransferReceipt();
         bool musicTouched = false;
         bool filmTouched = false;
+        bool hasPersonalData = root.TryGetProperty("personalData", out var personalValue) && personalValue.ValueKind == JsonValueKind.Object;
+        CloudSyncTransferDraft? cloudDraft = null;
+        if (hasPersonalData && personalValue.TryGetProperty("cloudSync", out var cloudValue) && cloudValue.ValueKind == JsonValueKind.Object)
+        {
+            var validation = CloudSyncSettingsTransfer.ValidateAndDecode(cloudValue);
+            if (validation.IsValid) cloudDraft = validation.Draft;
+            else receipt.Add(new SettingsTransferGroupResult("personalData", "cloudSync").AddUnadopted(validation.Error));
+        }
+        if (hasPersonalData)
+        {
+            var fields = new SettingsTransferGroupResult("personalData", "fields");
+            foreach (var (name, kind) in new[]
+            {
+                ("music", JsonValueKind.Object), ("film", JsonValueKind.Object), ("novel", JsonValueKind.Object),
+                ("searchHistory", JsonValueKind.Array), ("cloudSync", JsonValueKind.Object)
+            })
+                if (personalValue.TryGetProperty(name, out var field) && field.ValueKind is not (JsonValueKind.Null) && field.ValueKind != kind)
+                    fields.AddUnadopted("invalid_" + name);
+            if (fields.Unadopted != 0) receipt.Add(fields);
+        }
+        if (cloudDraft is not null && syncCoordinator is not null) await syncCoordinator.PrepareForImportedProfileAsync(ct);
         try
         {
         if (SettingsTransferJson.TryGetObject(root, "windows", out var winEl))
@@ -285,6 +323,30 @@ internal sealed class AppSettingsTransfer(
         }
         if (SettingsTransferJson.TryGetObject(root, "novel", out var novelEl))
             receipt.Groups.AddRange((await novel.ImportTransferJsonAsync(novelEl, ct)).Groups);
+        if (hasPersonalData)
+        {
+            if (personalValue.TryGetProperty("music", out var musicPersonal) && musicPersonal.ValueKind == JsonValueKind.Object)
+            {
+                var result = await music.ImportPersonalDataTransferJsonAsync(musicPersonal, ct);
+                receipt.Groups.AddRange(result.Groups);
+                musicTouched |= result.Groups.Any(group => group.Touched);
+            }
+            if (personalValue.TryGetProperty("film", out var filmPersonal) && filmPersonal.ValueKind == JsonValueKind.Object)
+            {
+                var result = await film.ImportPersonalDataTransferJsonAsync(filmPersonal, ct);
+                receipt.Groups.AddRange(result.Groups);
+                filmTouched |= result.Groups.Any(group => group.Touched);
+            }
+            if (personalValue.TryGetProperty("novel", out var novelPersonal) && novelPersonal.ValueKind == JsonValueKind.Object)
+                receipt.Groups.AddRange((await novel.ImportPersonalDataTransferJsonAsync(novelPersonal, ct)).Groups);
+            if (personalValue.TryGetProperty("searchHistory", out var searchHistoryPersonal) && searchHistoryPersonal.ValueKind == JsonValueKind.Array)
+                receipt.Add(await searchHistory.ImportTransferJsonAsync(searchHistoryPersonal, ct));
+            if (cloudDraft is not null)
+            {
+                CloudSyncSettingsTransfer.ApplyDraft(dataStorage, cloudDraft);
+                receipt.Add(new SettingsTransferGroupResult("personalData", "cloudSync") { Applied = 1 });
+            }
+        }
         }
         finally
         {
@@ -292,6 +354,18 @@ internal sealed class AppSettingsTransfer(
                 catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "music.refresh.failed", error: error); }
             if (filmTouched) try { await film.RefreshSettingsAfterImportAsync(); }
                 catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "film.refresh.failed", error: error); }
+            if (hasPersonalData)
+            {
+                try { await music.RefreshPersonalDataAfterImportAsync(CancellationToken.None); }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "music.personal.refresh.failed", error: error); }
+                try { await film.RefreshPersonalDataAfterImportAsync(); }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "film.personal.refresh.failed", error: error); }
+                try { await novel.RefreshPersonalDataAfterImportAsync(); }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "novel.personal.refresh.failed", error: error); }
+            }
+            if (cloudDraft is not null && syncCoordinator is not null)
+                try { await syncCoordinator.ReloadProfileAfterImportAsync(CancellationToken.None); }
+                catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "sync.profile.refresh.failed", error: error); }
         }
         return receipt;
     }
