@@ -97,6 +97,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         internal readonly AudioFileReceipt Receipt;
         internal readonly bool Speculative;
         internal readonly bool IsOfficial;
+        internal readonly string? Platform;
         private readonly MusicAudioFileCache owner;
 
         internal PreparedFile(MusicAudioFileCache owner, string scope, string song, string signature,
@@ -107,6 +108,7 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             ResourceKey = Key(scope, song, signature);
             Receipt = receipt; Speculative = speculative;
             IsOfficial = receipt.Info.Kind == "official";
+            Platform = receipt.Info.Platform;
             Cancellation = ownerToken.CanBeCanceled
                 ? CancellationTokenSource.CreateLinkedTokenSource(token, ownerToken)
                 : CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -759,7 +761,6 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
                     metadata => prepared.BeginFile(localPartPath, handle, mediaUri, headers, metadata)).ConfigureAwait(false);
             }
             await prepared.StopRangesAsync().ConfigureAwait(false);
-            RandomAccess.FlushToDisk(handle);
             handle.Dispose();
             partHandle = null;
             prepared.CompleteBody(size);
@@ -876,11 +877,11 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
     }
 
     /// <summary>Clears cached audio after cancelling and draining progressive transfers.</summary>
-    internal Task ClearAsync(CancellationToken token) => ClearFilesAsync(false, token);
+    internal Task ClearAsync(CancellationToken token) => ClearFilesAsync(false, null, token);
 
-    internal Task ClearOfficialAsync(CancellationToken token) => ClearFilesAsync(true, token);
+    internal Task ClearOfficialAsync(string? platform, CancellationToken token) => ClearFilesAsync(true, platform, token);
 
-    private async Task ClearFilesAsync(bool officialOnly, CancellationToken token)
+    private async Task ClearFilesAsync(bool officialOnly, string? platform, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!TryEnterOperation()) return;
@@ -891,7 +892,9 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
         {
             previousClear = clearing;
             transfers = activeByKey.Values.Concat(activeTransfers.Keys).Distinct()
-                .Where(prepared => !officialOnly || prepared.IsOfficial).ToArray();
+                .Where(prepared => !officialOnly || (prepared.IsOfficial &&
+                    (platform is null || string.Equals(prepared.Platform, platform, StringComparison.Ordinal))))
+                .ToArray();
             clearing = done.Task;
         }
         try
@@ -913,17 +916,18 @@ internal sealed partial class MusicAudioFileCache : IAsyncDisposable
             await Task.WhenAll(transfers.Where(transfer => transfer.Speculative).Select(transfer => transfer.Work)).ConfigureAwait(false);
             var rows = await database.WriteAsync(db =>
             {
-                var items = officialOnly ? AudioFileCacheStore.ReadOfficialFiles(db) :
-                    db.Query("SELECT file_name,file_size FROM windows_music_audio_files",
+                IReadOnlyList<(string FileName, long FileSize)> items = officialOnly
+                    ? (platform is null
+                        ? AudioFileCacheStore.ReadOfficialFiles(db)
+                        : db.Query("SELECT file_name,file_size FROM windows_music_audio_files WHERE info_kind='official' AND info_platform=$platform",
+                            row => (FileName: row.GetString(0), FileSize: row.GetInt64(1)),
+                            ("$platform", platform)))
+                    : db.Query("SELECT file_name,file_size FROM windows_music_audio_files",
                         row => (FileName: row.GetString(0), FileSize: row.GetInt64(1)));
                 if (officialOnly)
                 {
-                    var affectedSongs = db.Query("SELECT DISTINCT info_song_id FROM windows_music_audio_files WHERE info_kind='official'",
-                        row => row.GetString(0));
-                    AudioFileCacheStore.DeleteOfficial(db);
-                    foreach (var songId in affectedSongs)
-                        if (!db.Query("SELECT 1 FROM windows_music_audio_files WHERE info_song_id=$song LIMIT 1", row => row.GetInt32(0), ("$song", songId)).Any())
-                            db.Execute("DELETE FROM cached_music_lyrics WHERE song_id=$song", ("$song", songId));
+                    if (platform is null) AudioFileCacheStore.DeleteOfficial(db);
+                    else db.Execute("DELETE FROM windows_music_audio_files WHERE info_kind='official' AND info_platform=$platform", ("$platform", platform));
                 }
                 else
                 {

@@ -70,11 +70,12 @@ public final class MusicPlatformCatalog: Sendable {
         return try operation == "channels" ? Self.directory(result, platform: platform) : Self.discovery(result, platform: platform)
     }
     public func detail(_ collection: MusicPublicBrowseCollection, continuation cursor: MusicBrowseCursor? = nil,
-                       complete: Bool = false, target: RuntimeObject? = nil) async throws -> MusicPublicBrowseDetail {
+                       complete: Bool = false, target: RuntimeObject? = nil, refresh: Bool = false) async throws -> MusicPublicBrowseDetail {
         let continuation = try cursor?.runtimeValue() ?? .null
         var params = target ?? ["id": .string(collection.nativeID)]
         params["continuation"] = continuation; params["page"] = continuation[music: "page"].musicNumber.map(RuntimeValue.number) ?? .number(1)
         params["limit"] = .number(30)
+        if refresh { params["refresh"] = .bool(true) }
         let operation = complete && collection.kind == .playlist ? "playlist.complete" : collection.kind.rawValue
         let value = try await call(collection.platform.rawValue, operation, params)
         return .init(collection: try Self.collection(value, platform: collection.platform, kind: collection.kind),
@@ -145,12 +146,11 @@ public final class MusicPlatformCatalog: Sendable {
         try authorization.check()
         let value = try await client.request(platform: "wy", operation: "dailyStyle.save", parameters: ["categoryId": .string(selection.category),
             "tagIds": .array(selection.tags.map { .string($0.id) })], authorize: { try authorization.check() })
-        if ["notSent", "rejected"].contains(value[music: "status"].musicText) {
+        let status = value[music: "status"].musicText
+        if ["notSent", "rejected"].contains(status) {
             throw MusicPlatformClient.error(RuntimeHTTPError.remote(value[music: "errorCode"].musicText))
         }
-        let page = try Self.page(value[music: "readback"])
-        return .init(page: page, saveConfirmed: value[music: "status"] == .string("confirmed"),
-                     selectionChanged: value[music: "selectionMatches"] == .bool(false))
+        return .init(saveConfirmed: status == "confirmed")
     }
     public static func actionRequest(_ action: MusicHomeAction, preview: Bool = false, unplaySongIDs: [String] = []) -> (String, RuntimeObject) {
         switch action {

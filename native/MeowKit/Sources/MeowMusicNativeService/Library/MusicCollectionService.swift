@@ -9,7 +9,6 @@ public actor MusicCollectionService {
     private let songs: MusicSongService
     private let preferences: MusicPreferencesService
     private let queue: MusicQueueService
-    private let history: MusicHistoryService
     private let sync: MusicLibrarySyncService
     private let scope: String
     public init(dataDatabase: SQLiteDatabase, songs: MusicSongService, preferences: MusicPreferencesService,
@@ -18,7 +17,7 @@ public actor MusicCollectionService {
         self.songs = songs
         self.preferences = preferences
         self.queue = queue
-        self.history = history
+        _ = history
         self.sync = sync
         self.scope = scope
     }
@@ -69,8 +68,6 @@ public actor MusicCollectionService {
 
     private func didCommit(_ ids: Set<String>) async throws {
         try dataDatabase.writeSync { try songs.didCommit($0, ids: ids) }
-        try await queue.flushDurableState()
-        try await history.flushDurableState()
         await sync.notifyLocalMutation()
         SyncOutboxWriter.notifyReady(domain: "music_collection")
     }

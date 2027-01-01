@@ -334,8 +334,8 @@ enum MusicLyricParser {
     struct Line { var time: Double; var end: Double?; let text: String; var words: [Word]; let ordinal: Int }
     static func lines(_ raw: String, translation: String = "", romanization: String = "", duration: Double = 0) throws -> [MusicLyricLine] {
         guard let input = unwrapXML(raw) else { return [] }
-        let offset = (matches(offsetRegex, input).first.flatMap { Double($0[1]) } ?? 0) / 1000
-        guard offset.isFinite && abs(offset) <= 9_007_199_254_740 else { throw MusicServiceError.invalidLyricResponse }
+        let rawOffset = (matches(offsetRegex, input).first.flatMap { Double($0[1]) } ?? 0) / 1000
+        let offset = (rawOffset.isFinite && abs(rawOffset) <= 9_007_199_254_740) ? rawOffset : 0
         var output: [Line] = []
         for row in input.components(separatedBy: .newlines) {
             let text = row.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -386,6 +386,7 @@ enum MusicLyricParser {
                 }
             }
         }
+        output.removeAll { !$0.time.isFinite || abs($0.time) > 9_007_199_254_740 }
         output.sort { $0.time == $1.time ? $0.ordinal < $1.ordinal : $0.time < $1.time }
         var translated: [Int64: [String]] = [:]
         if !translation.isEmpty {
@@ -403,23 +404,35 @@ enum MusicLyricParser {
         }
         var result: [MusicLyricLine] = []
         var nextPosition = 0
-        for (i, row) in output.enumerated() {
+        for row in output {
             while nextPosition < output.count && output[nextPosition].time <= row.time { nextPosition += 1 }
             let next = nextPosition < output.count ? output[nextPosition].time : nil
-            let end = max(row.time, row.end ?? next ?? (duration > row.time ? duration : row.time))
-            guard row.time.isFinite && end.isFinite && abs(row.time) <= 9_007_199_254_740 else { throw MusicServiceError.invalidLyricResponse }
+            guard row.time.isFinite && abs(row.time) <= 9_007_199_254_740 else { continue }
+            let time = max(0, row.time)
+            let candidateEnd = row.end.flatMap { $0.isFinite ? $0 : nil }
+                ?? next.flatMap { $0.isFinite ? $0 : nil }
+                ?? (duration.isFinite && duration > time ? duration : time)
+            let end = candidateEnd.isFinite ? max(time, candidateEnd) : time
             var words: [MusicLyricWord] = []
             for (j, word) in row.words.enumerated() {
+                guard word.time.isFinite && abs(word.time) <= 9_007_199_254_740 else { continue }
+                let wordTime = max(0, word.time)
                 let boundary = j + 1 < row.words.count ? row.words[j + 1].time : row.end ?? next
-                let length = word.duration ?? boundary.map { max(0, $0 - word.time) } ?? 0
-                guard word.time.isFinite && length.isFinite && length >= 0 else { throw MusicServiceError.invalidLyricResponse }
-                words.append(.init(time: word.time, duration: length, text: word.text))
+                let rawLength: Double
+                if let explicit = word.duration, explicit.isFinite {
+                    rawLength = max(0, explicit)
+                } else if let boundary, boundary.isFinite {
+                    rawLength = max(0, boundary - wordTime)
+                } else {
+                    rawLength = 0
+                }
+                let length = rawLength.isFinite ? max(0, rawLength) : 0
+                words.append(.init(time: wordTime, duration: length, text: word.text))
             }
-            let time = max(0, row.time)
             let timeKey = Int64((time * 1000).rounded())
             let texts = (translated[timeKey] ?? []).filter { $0 != row.text }
             let romaTexts = (romanized[timeKey] ?? []).filter { $0 != row.text }
-            result.append(.init(index: i, time: time, end: max(time, end), text: row.text,
+            result.append(.init(index: result.count, time: time, end: end, text: row.text,
                 translation: texts.joined(separator: "\n"),
                 romanization: romaTexts.joined(separator: "\n"),
                 words: words))

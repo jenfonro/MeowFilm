@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Text.Json;
 using MeowFilm.Capabilities.Library;
 
@@ -8,14 +7,11 @@ internal sealed record MusicHomeSnapshot(string Platform, MusicCatalogSection[][
 
 internal static class MusicHomeSnapshotCodec
 {
-    internal static async Task<MusicHomeSnapshot?> ReadAsync(
-        MusicHomeSnapshotStore store,
+    internal static MusicHomeSnapshot Project(
+        HomeSnapshotRecord record,
         Func<string, MusicSongRecord?> song,
         CancellationToken token = default)
     {
-        var record = await store.ReadRecordAsync(token).ConfigureAwait(false);
-        if (record is null) return null;
-
         var songCache = new Dictionary<string, SongRow?>(StringComparer.Ordinal);
         SongRow? ResolveSong(string? songId)
         {
@@ -47,6 +43,18 @@ internal static class MusicHomeSnapshotCodec
         if (snapshot.Platform is not ("wy" or "kg") || snapshot.Pages.Length == 0) return;
         var parsed = ToRecord(snapshot, token);
         await store.SaveRecordAsync(parsed, token).ConfigureAwait(false);
+    }
+
+    internal static async Task AppendPageAsync(
+        MusicHomeSnapshotStore store,
+        string platform,
+        int pageIndex,
+        MusicCatalogSection[] sections,
+        CancellationToken token = default)
+    {
+        if (platform is not ("wy" or "kg") || pageIndex < 0) return;
+        var parsed = ToPageRecord(platform, sections, token);
+        await store.AppendPageAsync(platform, pageIndex, parsed, token).ConfigureAwait(false);
     }
 
     private static MusicCatalogSection[] ProjectPage(HomePageRecord page, Func<string?, SongRow?> resolveSong)
@@ -182,34 +190,37 @@ internal static class MusicHomeSnapshotCodec
     {
         var pages = new List<HomePageRecord>(snapshot.Pages.Length);
         foreach (var page in snapshot.Pages)
-        {
-            token.ThrowIfCancellationRequested();
-            var sections = new List<HomeSectionRecord>(page.Length);
-            foreach (var sec in page)
-            {
-                var items = sec.Items.Where(card => card.Display).Select(ToCardRecord).ToList();
-                var tabs = sec.Tabs is { Count: > 0 }
-                    ? sec.Tabs.Select(tab => new HomeTabRecord(
-                        NullIfEmpty(tab.Id),
-                        NullIfEmpty(tab.Title),
-                        tab.Items.Where(card => card.Display).Select(ToCardRecord).ToList())).ToList()
-                    : new List<HomeTabRecord>();
-                sections.Add(new HomeSectionRecord(
-                    HiddenOnly: false,
-                    Id: NullIfEmpty(sec.Id),
-                    Title: NullIfEmpty(sec.Title),
-                    Type: NullIfEmpty(sec.Type),
-                    Layout: NullIfEmpty(sec.Layout),
-                    ErrorCode: NullIfEmpty(sec.ErrorCode),
-                    RequiresAccount: sec.Action?.RequiresAccount == true ? true : null,
-                    SelectedTab: NullIfEmpty(sec.SelectedTab),
-                    Action: ParseAction(sec.Action?.Action),
-                    Items: items,
-                    Tabs: tabs));
-            }
-            pages.Add(new HomePageRecord(snapshot.Platform, sections));
-        }
+            pages.Add(ToPageRecord(snapshot.Platform, page, token));
         return new HomeSnapshotRecord(snapshot.Platform, pages);
+    }
+
+    private static HomePageRecord ToPageRecord(string platform, MusicCatalogSection[] page, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var sections = new List<HomeSectionRecord>(page.Length);
+        foreach (var sec in page)
+        {
+            var items = sec.Items.Where(card => card.Display).Select(ToCardRecord).ToList();
+            var tabs = sec.Tabs is { Count: > 0 }
+                ? sec.Tabs.Select(tab => new HomeTabRecord(
+                    NullIfEmpty(tab.Id),
+                    NullIfEmpty(tab.Title),
+                    tab.Items.Where(card => card.Display).Select(ToCardRecord).ToList())).ToList()
+                : new List<HomeTabRecord>();
+            sections.Add(new HomeSectionRecord(
+                HiddenOnly: false,
+                Id: NullIfEmpty(sec.Id),
+                Title: NullIfEmpty(sec.Title),
+                Type: NullIfEmpty(sec.Type),
+                Layout: NullIfEmpty(sec.Layout),
+                ErrorCode: NullIfEmpty(sec.ErrorCode),
+                RequiresAccount: sec.Action?.RequiresAccount == true ? true : null,
+                SelectedTab: NullIfEmpty(sec.SelectedTab),
+                Action: ParseAction(sec.Action?.Action),
+                Items: items,
+                Tabs: tabs));
+        }
+        return new HomePageRecord(platform, sections);
     }
 
     private static HomeCardRecord ToCardRecord(MusicCatalogCard card)
@@ -328,65 +339,6 @@ internal static class MusicHomeSnapshotCodec
         ["listId"] = loc.ListId, ["version"] = loc.Version, ["totalVersion"] = loc.TotalVersion,
         ["creatorId"] = loc.CreatorId, ["creatorListId"] = loc.CreatorListId
     };
-
-    private static void WriteAction(Utf8JsonWriter w, HomeActionRecord a)
-    {
-        w.WriteStartObject();
-        WriteStr(w, "type", a.Type);
-        WriteStr(w, "id", a.Id);
-        WriteStr(w, "branch", a.Branch);
-        WriteStr(w, "pageCode", a.PageCode);
-        WriteStr(w, "provider", a.Provider);
-        WriteStr(w, "mode", a.Mode);
-        WriteStr(w, "submode", a.Submode);
-        WriteStr(w, "ruleId", a.RuleId);
-        WriteStr(w, "tabTagId", a.TabTagId);
-        WriteStr(w, "sourceType", a.SourceType);
-        WriteStr(w, "sourceName", a.SourceName);
-        WriteStr(w, "entry", a.Entry);
-        WriteStr(w, "songId", a.SongId);
-        if (a.Channel is { } ch)
-        {
-            w.WriteStartObject("channel");
-            WriteStr(w, "id", ch.Id);
-            WriteStr(w, "name", ch.Name);
-            WriteStr(w, "pageCode", ch.PageCode);
-            WriteStr(w, "channelKind", ch.ChannelKind);
-            WriteStr(w, "placement", ch.Placement);
-            w.WriteEndObject();
-        }
-        if (a.Locator is { } loc) { w.WritePropertyName("locator"); WriteLocator(w, loc); }
-        if (a.SourceIds is { } sids)
-        {
-            w.WriteStartArray("sourceIds");
-            foreach (var v in sids) w.WriteStringValue(v);
-            w.WriteEndArray();
-        }
-        if (a.Ids is { } ids)
-        {
-            w.WriteStartArray("ids");
-            foreach (var v in ids) w.WriteStringValue(v);
-            w.WriteEndArray();
-        }
-        w.WriteEndObject();
-    }
-
-    private static void WriteLocator(Utf8JsonWriter w, HomeLocatorRecord loc)
-    {
-        w.WriteStartObject();
-        WriteStr(w, "kind", loc.Kind);
-        WriteStr(w, "id", loc.Id);
-        WriteStr(w, "playlistId", loc.PlaylistId);
-        WriteStr(w, "dirId", loc.DirId);
-        WriteStr(w, "listId", loc.ListId);
-        WriteStr(w, "version", loc.Version);
-        WriteStr(w, "totalVersion", loc.TotalVersion);
-        WriteStr(w, "creatorId", loc.CreatorId);
-        WriteStr(w, "creatorListId", loc.CreatorListId);
-        w.WriteEndObject();
-    }
-
-    private static void WriteStr(Utf8JsonWriter w, string name, string? val) { if (val is not null) w.WriteString(name, val); }
 
     private static string? ReadStr(JsonElement parent, string name) =>
         parent.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String ? prop.GetString() : null;

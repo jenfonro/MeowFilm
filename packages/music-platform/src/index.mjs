@@ -1,6 +1,5 @@
 import { performance } from 'node:perf_hooks';
 import { createClientContexts } from './clients.mjs';
-import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { createMusicTransport } from './protocols.mjs';
 import { fail, errorCode, MusicPlatformError } from './errors.mjs';
 import { input, object, scalar } from './model.mjs';
@@ -45,6 +44,7 @@ const isAccountOperation = operation => typeof operation === 'string' &&
 const sessionCacheable = new Set([
   'daily', 'channels', 'channel-directory', 'channel', 'home',
   'cube-protocol', 'cube-feed-tags', 'fm', 'charts', 'tags', 'ranks',
+  'song', 'song-resources', 'track-detail',
 ]);
 
 /** Shared request/parse owner. Only anonymous client state and recoverable API results live here.
@@ -58,6 +58,15 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
   let closed = false, closing;
   function invalidate(platform) {
     platformCache.clear(key => !platform || JSON.parse(key)[0] === platform);
+  }
+  function invalidateKey(platform, prefixParts) {
+    if (!Array.isArray(prefixParts) || !prefixParts.length) return;
+    const encoded = prefixParts.map(part => JSON.stringify(part));
+    platformCache.clear(key => {
+      const [keyPlatform, , parts] = JSON.parse(key);
+      return keyPlatform === platform && Array.isArray(parts) && parts.length >= encoded.length &&
+        encoded.every((part, index) => JSON.stringify(parts[index]) === part);
+    });
   }
   function guardPlatform(platform) {
     if (!Object.hasOwn(providers, platform)) fail('UNSUPPORTED');
@@ -120,6 +129,7 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
       verifyTxFeedback: () => accounts.verifyTxFeedback(c),
       dispatched() { assertCurrent(); entry.committed = true; },
       invalidateCache() { invalidate(platform); },
+      invalidateCacheKey(prefixParts) { invalidateKey(platform, prefixParts); },
       async read(recipe) { assertCurrent(); const result = await transport({ ...recipe, signal }); assertCurrent(); return result.value; },
       async xeapi(path, data, options = {}) {
         assertCurrent();
@@ -200,7 +210,7 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
             .finally(() => flightEntries.delete(flightEntry));
           return flightEntry.work;
         });
-        return cloneJSONValue(value);
+        return value;
       },
     };
     return c;
@@ -316,9 +326,6 @@ export function createMusicPlatform({ dataRoot, openDatabase, debug, tokenProvid
       object(payload, 'INVALID_REQUEST');
       const { platform } = payload;
       if (platform) guardPlatform(platform);
-      if (platform) await accounts.invalidate(platform);
-      else await Promise.all(Object.keys(providers).map(key => accounts.invalidate(key)));
-      if (!platform || platform === 'wy') await xeapi.invalidate();
       invalidate(platform);
       debug?.emit({ level: 'info', cat: 'music-platform', sub: platform ?? 'all', event: 'cache.clear', data: { platform: platform ?? null } });
       return { cleared: true };

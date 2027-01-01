@@ -136,6 +136,20 @@ enum MusicSongStore {
         }
     }
 
+    static func updateDuration(_ db: SQLiteConnection, songID: String, duration: Double) throws {
+        try db.execute(
+            "UPDATE music_songs SET duration=?,baseline_duration=COALESCE(baseline_duration,?) WHERE song_id=?",
+            [.real(duration), .real(duration), .text(songID)]
+        )
+    }
+
+    static func updateArtwork(_ db: SQLiteConnection, songID: String, coverURL: URL?, sourceKey: String?) throws {
+        try db.execute(
+            "UPDATE music_songs SET cover_url=?,artwork_source_key=? WHERE song_id=?",
+            [.text(coverURL?.absoluteString ?? ""), .optional(sourceKey), .text(songID)]
+        )
+    }
+
     /// Removes durable `music_songs` rows no longer referenced by any collection, queue, history, or exclusion table.
     static func pruneOrphans(_ db: SQLiteConnection) throws {
         try db.execute(

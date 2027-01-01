@@ -27,9 +27,14 @@ public actor MusicNativePresentationCache {
     }
 
     private static let capacity = 64
+    private static let maximumStoredEntries = 1024
+    private static let maximumStoredBytes: Int64 = 67_108_864
     private static let memoryLifetime: TimeInterval = 300
     private var memory: [String: (result: MusicLyricsResult, signature: String, expires: Date)] = [:]
     private var automaticReads: [String: MusicQueueAuthorization] = [:]
+    private var prunedOnStart = false
+    private var trackedCount: Int?
+    private var trackedBytes: Int64?
 
     private static func pruneInTransaction(_ db: SQLiteConnection, at: Date) throws {
         let cutoff = SQLiteValue.epochMillis(at.addingTimeInterval(-Self.lifetime))
@@ -37,6 +42,23 @@ public actor MusicNativePresentationCache {
             DELETE FROM cached_music_lyrics WHERE updated_at_ms<=?
             AND NOT EXISTS (SELECT 1 FROM ios_music_audio_files WHERE song_id=cached_music_lyrics.song_id)
             """, [cutoff])
+    }
+
+    private static func evictOverflowInTransaction(_ db: SQLiteConnection) throws {
+        try db.execute("""
+            DELETE FROM cached_music_lyrics WHERE song_id IN (
+                SELECT song_id FROM (
+                    SELECT song_id, row_number() OVER recent AS ordinal, sum(stored_bytes) OVER recent AS bytes
+                    FROM cached_music_lyrics WINDOW recent AS (ORDER BY updated_at_ms DESC, song_id)
+                ) WHERE ordinal > ? OR bytes > ?
+            )
+            """, [.integer(Self.maximumStoredEntries), .integer(Self.maximumStoredBytes)])
+    }
+
+    private static func readTotals(_ db: SQLiteConnection) throws -> (count: Int, bytes: Int64) {
+        try db.queryOne("SELECT count(*),coalesce(sum(stored_bytes),0) FROM cached_music_lyrics") {
+            (try $0.integer(0), try $0.int64(1))
+        } ?? (0, 0)
     }
 
     public func lyrics(songID: String, authorization: MusicQueueAuthorization, policy: MusicLyricPolicy? = nil) throws -> MusicLyricsResult? {
@@ -125,7 +147,7 @@ public actor MusicNativePresentationCache {
         let songID = result.songID, sourceKey = signature + ":" + result.sourceKey, providerLabel = result.providerLabel
         if policy != nil, automaticReads[songID] !== authorization { throw CancellationError() }
         let lines = result.lines
-        guard !lines.isEmpty, Self.usableLyrics(lines) else { throw MusicServiceError.invalidLyricResponse }
+        guard !lines.isEmpty else { throw MusicServiceError.invalidLyricResponse }
         let bytes = lines.reduce(songID.utf8.count + sourceKey.utf8.count + providerLabel.utf8.count) {
             $0 + 96 + $1.text.utf8.count + $1.translation.utf8.count + $1.romanization.utf8.count +
                 $1.words.reduce(0) { $0 + 48 + $1.text.utf8.count }
@@ -134,12 +156,15 @@ public actor MusicNativePresentationCache {
             if policy != nil { return }
             throw MusicServiceError.storageFailed
         }
-        try database.writeSync { db in
+        let needsStartupPrune = !prunedOnStart || trackedCount == nil || trackedBytes == nil
+        let priorCount = trackedCount ?? 0
+        let priorBytes = trackedBytes ?? 0
+        let nextTotals = try database.writeSync { db -> (count: Int, bytes: Int64) in
             let at = Date()
-            try SQLiteDatabase.transaction(db, commit: { action in
+            return try SQLiteDatabase.transaction(db, commit: { action in
                 try authorization.perform { try action() }
             }) { db in
-                try db.execute("DELETE FROM cached_music_lyrics WHERE song_id=?", [.text(songID)])
+                let replaced = try db.execute("DELETE FROM cached_music_lyrics WHERE song_id=?", [.text(songID)])
                 try db.execute(
                     "INSERT INTO cached_music_lyrics(song_id, source_key, provider_label, updated_at_ms, stored_bytes) VALUES(?,?,?,?,?)",
                     [.text(songID), .text(sourceKey), .text(providerLabel), .epochMillis(at), .integer(bytes)]
@@ -158,29 +183,30 @@ public actor MusicNativePresentationCache {
                         )
                     }
                 }
-                try Self.pruneInTransaction(db, at: at)
-                try db.execute("""
-                    DELETE FROM cached_music_lyrics WHERE song_id IN (
-                        SELECT song_id FROM (
-                            SELECT song_id, row_number() OVER recent AS ordinal, sum(stored_bytes) OVER recent AS bytes
-                            FROM cached_music_lyrics WINDOW recent AS (ORDER BY updated_at_ms DESC, song_id)
-                        ) WHERE ordinal > 1024 OR bytes > 67108864
-                    )
-                    """)
+                if needsStartupPrune {
+                    try Self.pruneInTransaction(db, at: at)
+                    var totals = try Self.readTotals(db)
+                    if totals.count > Self.maximumStoredEntries || totals.bytes > Self.maximumStoredBytes {
+                        try Self.evictOverflowInTransaction(db)
+                        totals = try Self.readTotals(db)
+                    }
+                    return totals
+                }
+                let estimatedCount = priorCount + (replaced == 0 ? 1 : 0)
+                let estimatedBytes = priorBytes + Int64(bytes)
+                if estimatedCount > Self.maximumStoredEntries || estimatedBytes > Self.maximumStoredBytes {
+                    try Self.pruneInTransaction(db, at: at)
+                    try Self.evictOverflowInTransaction(db)
+                    return try Self.readTotals(db)
+                }
+                return (estimatedCount, estimatedBytes)
             }
         }
+        prunedOnStart = true
+        trackedCount = nextTotals.count
+        trackedBytes = nextTotals.bytes
         if policy == nil { automaticReads.removeValue(forKey: songID)?.revoke() }
         remember(result, signature: signature, until: Date().addingTimeInterval(Self.memoryLifetime))
-    }
-
-    private static func usableLyrics(_ lines: [MusicLyricLine]) -> Bool {
-        var previous = -Double.infinity
-        return lines.allSatisfy { line in
-            defer { previous = line.time }
-            return line.time.isFinite && line.end.isFinite && line.time >= 0 && line.end >= line.time &&
-                line.time >= previous &&
-                line.words.allSatisfy { $0.time.isFinite && $0.duration.isFinite && $0.duration >= 0 }
-        }
     }
 
     public func played(songID: String, confirmedAt: Date) throws {
@@ -188,7 +214,6 @@ public actor MusicNativePresentationCache {
               confirmedAt.timeIntervalSince1970 > 0 else { return }
         let confirmedMs = SQLiteValue.epochMillis(confirmedAt)
         try database.transactionSync { db in
-            try Self.pruneInTransaction(db, at: Date())
             try db.execute(
                 "UPDATE cached_music_lyrics SET updated_at_ms=? WHERE song_id=? AND updated_at_ms<?",
                 [confirmedMs, .text(songID), confirmedMs]
@@ -211,8 +236,14 @@ public actor MusicNativePresentationCache {
             return (files, songs)
         }
         if clearAll {
+            trackedCount = 0
+            trackedBytes = 0
             invalidateAll()
         } else {
+            if !removed.isEmpty {
+                trackedCount = nil
+                trackedBytes = nil
+            }
             for songID in removed {
                 memory[songID] = nil
                 automaticReads.removeValue(forKey: songID)?.revoke()
@@ -232,6 +263,8 @@ public actor MusicNativePresentationCache {
         if database.isAvailable {
             _ = try database.transactionSync { try $0.execute("DELETE FROM cached_music_lyrics") }
         }
+        trackedCount = 0
+        trackedBytes = 0
         invalidateAll()
     }
 

@@ -635,7 +635,6 @@ final class MusicRecordDiscView: UIView {
             rotationStartTime = time
             rotationStartAngle = atan2(layer.transform.m12, layer.transform.m11)
             let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
-            if #available(iOS 15, *) { rotation.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
             rotation.fromValue = rotationStartAngle
             rotation.toValue = rotationStartAngle + .pi * 2
             rotation.duration = Self.rotationDuration

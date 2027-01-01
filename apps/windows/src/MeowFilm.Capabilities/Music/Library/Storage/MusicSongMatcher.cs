@@ -11,6 +11,8 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
     internal const long Freshness = 7L * 86400000, NotFoundRetry = 86400000;
     private readonly ConcurrentDictionary<(string Song, string Platform, string Query), Lazy<Task<MatchResult>>> flights = new();
     private readonly ConcurrentDictionary<(string Song, string Platform), SongMatchPlatformState> states = new();
+    private readonly ConcurrentDictionary<string, byte> dirtySongs = new(StringComparer.Ordinal);
+    private readonly HashSet<string> persistedSongs = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim storage = new(1, 1);
     private readonly object gate = new();
     private readonly Dictionary<Task, string> active = [];
@@ -26,7 +28,10 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
             var saved = await store.ReadAsync(token).ConfigureAwait(false);
             var collected = await songs.ReadCollectedSongIdsAsync(saved.Select(item => item.SongId).ToArray(), token).ConfigureAwait(false);
             foreach (var item in saved.Where(item => collected.Contains(item.SongId)))
+            {
+                persistedSongs.Add(item.SongId);
                 foreach (var row in item.Platforms) states[(item.SongId, row.Key)] = row.Value;
+            }
             await store.ApplyChangesAsync([], saved.Where(item => !collected.Contains(item.SongId)).Select(item => item.SongId).ToArray(), token).ConfigureAwait(false);
             loaded = true;
         }
@@ -94,7 +99,8 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
         var previous = states.GetValueOrDefault((song.SongId, platform));
         states[(song.SongId, platform)] = new(error is not null ? "failed" : found ? "matched" : "notFound", now,
             context, Query(song), error ?? "", found ? now : previous?.MatchedAt);
-        await PersistAsync(CancellationToken.None).ConfigureAwait(false);
+        dirtySongs[song.SongId] = 0;
+        await PersistSongsAsync([song.SongId], CancellationToken.None).ConfigureAwait(false);
         return new(known, error);
     }
     internal async Task InvalidateAsync(string platform)
@@ -107,21 +113,88 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
         }
         finally
         {
-            foreach (var key in states.Keys.Where(key => key.Platform == platform)) states.TryRemove(key, out _);
-            await PersistAsync(CancellationToken.None).ConfigureAwait(false);
+            var affected = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var key in states.Keys.Where(key => key.Platform == platform))
+                if (states.TryRemove(key, out _))
+                {
+                    affected.Add(key.Song);
+                    dirtySongs[key.Song] = 0;
+                }
+            if (affected.Count > 0)
+                await PersistSongsAsync(affected.ToArray(), CancellationToken.None).ConfigureAwait(false);
         }
+    }
+    private async Task PersistSongsAsync(string[] songIds, CancellationToken token)
+    {
+        if (songIds.Length == 0) return;
+        await storage.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var collected = await songs.ReadCollectedSongIdsAsync(songIds, token).ConfigureAwait(false);
+            var updated = new List<SongMatchRecord>();
+            var removed = new List<string>();
+            foreach (string songId in songIds)
+            {
+                if (!collected.Contains(songId))
+                {
+                    if (persistedSongs.Contains(songId)) removed.Add(songId);
+                    continue;
+                }
+                var platforms = new Dictionary<string, SongMatchPlatformState>(StringComparer.Ordinal);
+                foreach (var pair in states)
+                    if (pair.Key.Song == songId) platforms[pair.Key.Platform] = pair.Value;
+                if (platforms.Count > 0) updated.Add(new SongMatchRecord(songId, platforms));
+                else if (persistedSongs.Contains(songId)) removed.Add(songId);
+            }
+            if (updated.Count > 0 || removed.Count > 0)
+                await store.ApplyChangesAsync(updated, removed, token).ConfigureAwait(false);
+            foreach (var item in updated)
+            {
+                persistedSongs.Add(item.SongId);
+                dirtySongs.TryRemove(item.SongId, out _);
+            }
+            foreach (var songId in removed)
+            {
+                persistedSongs.Remove(songId);
+                dirtySongs.TryRemove(songId, out _);
+            }
+        }
+        finally { storage.Release(); }
     }
     internal async Task PersistAsync(CancellationToken token)
     {
         await storage.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var groups = states.ToArray().GroupBy(pair => pair.Key.Song).ToArray();
-            var collected = await songs.ReadCollectedSongIdsAsync(groups.Select(group => group.Key).ToArray(), token).ConfigureAwait(false);
-            var saved = await store.ReadAsync(token).ConfigureAwait(false);
-            await store.ApplyChangesAsync(groups.Where(group => collected.Contains(group.Key)).Select(group =>
-                new SongMatchRecord(group.Key, group.ToDictionary(pair => pair.Key.Platform, pair => pair.Value))).ToArray(),
-                saved.Where(item => !collected.Contains(item.SongId)).Select(item => item.SongId).ToArray(), token).ConfigureAwait(false);
+            var groups = states.ToArray().GroupBy(pair => pair.Key.Song)
+                .ToDictionary(group => group.Key, group => group.ToDictionary(pair => pair.Key.Platform, pair => pair.Value), StringComparer.Ordinal);
+            var candidateIds = groups.Keys.Union(persistedSongs, StringComparer.Ordinal).ToArray();
+            if (candidateIds.Length == 0) return;
+            var collected = await songs.ReadCollectedSongIdsAsync(candidateIds, token).ConfigureAwait(false);
+            var updated = new List<SongMatchRecord>();
+            var removed = new List<string>();
+            foreach (var (songId, platforms) in groups)
+            {
+                if (collected.Contains(songId) && (dirtySongs.ContainsKey(songId) || !persistedSongs.Contains(songId)))
+                    updated.Add(new SongMatchRecord(songId, platforms));
+            }
+            foreach (string songId in persistedSongs)
+            {
+                if (!collected.Contains(songId) || !groups.ContainsKey(songId))
+                    removed.Add(songId);
+            }
+            if (updated.Count > 0 || removed.Count > 0)
+                await store.ApplyChangesAsync(updated, removed, token).ConfigureAwait(false);
+            foreach (var item in updated)
+            {
+                persistedSongs.Add(item.SongId);
+                dirtySongs.TryRemove(item.SongId, out _);
+            }
+            foreach (var songId in removed)
+            {
+                persistedSongs.Remove(songId);
+                dirtySongs.TryRemove(songId, out _);
+            }
         }
         finally { storage.Release(); }
     }
@@ -131,7 +204,7 @@ internal sealed class MusicSongMatcher(MusicSongService songs, MusicSongMatchSto
         lock (gate) pending = active.Keys.ToArray();
         await Task.WhenAll(pending).ConfigureAwait(false);
         await storage.WaitAsync(token).ConfigureAwait(false);
-        try { states.Clear(); await store.ClearAsync(token).ConfigureAwait(false); }
+        try { states.Clear(); persistedSongs.Clear(); dirtySongs.Clear(); await store.ClearAsync(token).ConfigureAwait(false); }
         finally { storage.Release(); }
     }
     internal Task<(int SongCount, long StoredBytes, long MaximumBytes)> GetStatsAsync(CancellationToken token = default) => store.GetStatsAsync(token);

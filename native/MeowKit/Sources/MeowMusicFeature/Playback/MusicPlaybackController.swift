@@ -259,9 +259,7 @@ public final class MusicPlaybackController: ObservableObject {
         wantsPlay = true
         queue.bindPendingPlaybackToCurrent()
         if let nativeAttempt, terminalAttemptID == nil || phase == .ended {
-            guard try await isCurrentMediaAuthorized(), self.nativeAttempt == nativeAttempt,
-                  self.candidate?.attemptId == candidate?.attemptId else {
-                guard self.nativeAttempt == nativeAttempt else { return }
+            guard isCurrentMediaAuthorized() else {
                 retireSelection(reason: .ui)
                 beginPrepareCurrent(automatic: false)
                 return
@@ -274,42 +272,18 @@ public final class MusicPlaybackController: ObservableObject {
         }
     }
 
-    private func isCurrentMediaAuthorized() async throws -> Bool {
-        guard let candidate, let nativeAttempt, let current = queue.current,
-              current.id == candidate.occurrenceId, transport.isCurrent(nativeAttempt) else { return false }
-        try candidate.fileAuthorization?.check()
-        try candidate.playbackAuthorization?.check()
-        let song = try await services.songs.readSong(current.songID)
-        if try await services.exclusions.recordingExclusions(for: song).contains(candidate.resolvedSelection.sourceKey) {
+    private func isCurrentMediaAuthorized() -> Bool {
+        guard !isClosed, !isClosing,
+              let candidate, let nativeAttempt, let current = queue.current,
+              current.id == candidate.occurrenceId,
+              transport.isCurrent(nativeAttempt) else { return false }
+        do {
+            try candidate.fileAuthorization?.check()
+            try candidate.playbackAuthorization?.check()
+        } catch {
             return false
         }
-        if try await services.exclusions.isSourceExcluded(songID: song.songID,
-            provider: candidate.resolvedSelection.installationId, platform: candidate.resolvedSelection.siteId) {
-            return false
-        }
-        let isCachedOrLocal = candidate.isCachedAudio || candidate.byteSource != nil
-        if !isCachedOrLocal {
-            guard song.sources.contains(where: { $0.sourceKey == candidate.resolvedSelection.sourceKey &&
-                $0.platform == candidate.resolvedSelection.siteId }) else { return false }
-            if candidate.resolvedSelection.installationId.hasPrefix("official:") {
-                let preferences = try await services.preferences.playbackPreferences()
-                guard let platform = MusicAccountPlatform(rawValue: candidate.resolvedSelection.siteId),
-                      preferences.officialSources.contains(platform) else { return false }
-            } else {
-                let declarations = try await services.scripts.sources()
-                guard declarations.contains(where: { declaration in
-                    declaration.item.id == candidate.resolvedSelection.installationId &&
-                    declaration.generation == candidate.resolvedSelection.generation &&
-                    declaration.item.enabled &&
-                    [.idle, .starting, .ready].contains(declaration.item.state) &&
-                    declaration.capabilities.contains(where: {
-                        $0.siteID == candidate.resolvedSelection.siteId && $0.actions.contains("musicUrl")
-                    })
-                }) else { return false }
-            }
-        }
-        return self.nativeAttempt == nativeAttempt && self.candidate?.attemptId == candidate.attemptId &&
-            self.queue.current?.id == current.id && !self.isClosed && !self.isClosing
+        return true
     }
 
     private func pause() {
@@ -342,25 +316,19 @@ public final class MusicPlaybackController: ObservableObject {
                     if self?.controlIdentity === identity { self?.control = nil; self?.controlIdentity = nil }
                     return
                 }
-                do {
-                    let authorized = try await self.isCurrentMediaAuthorized()
-                    guard self.controlIdentity === identity, self.accounts.snapshots == access,
-                          self.selectionIdentity == occurrence, self.nativeAttempt == attempt,
-                          !Task.isCancelled else { return }
-                    guard authorized else {
-                        self.retireSelection(reason: .ui)
-                        self.beginPrepareCurrent(automatic: false)
-                        return
-                    }
-                    if self.terminalAttemptID != nil, self.phase != .ended {
-                        do { try await self.prepareCurrent() } catch {}
-                    } else {
-                        let terminal = self.terminalAttemptID
-                        self.terminalAttemptID = nil
-                        if !self.transport.resume(attempt: attempt) { self.terminalAttemptID = terminal }
-                    }
-                } catch {
-                    if self.restrictedSkipIdentity == nil { self.report(error) }
+                guard self.isCurrentMediaAuthorized() else {
+                    self.retireSelection(reason: .ui)
+                    self.beginPrepareCurrent(automatic: false)
+                    if self.controlIdentity === identity { self.control = nil; self.controlIdentity = nil }
+                    return
+                }
+                if self.terminalAttemptID != nil, self.phase != .ended {
+                    do { try await self.prepareCurrent() }
+                    catch { if self.restrictedSkipIdentity == nil { self.report(error) } }
+                } else {
+                    let terminal = self.terminalAttemptID
+                    self.terminalAttemptID = nil
+                    if !self.transport.resume(attempt: attempt) { self.terminalAttemptID = terminal }
                 }
                 if self.controlIdentity === identity { self.control = nil; self.controlIdentity = nil }
             }
@@ -471,11 +439,7 @@ public final class MusicPlaybackController: ObservableObject {
               candidate.occurrenceId == id,
               terminalAttemptID == candidate.attemptId, transport.isCurrent(nativeAttempt),
               !queue.queueState.failed.contains(id) else { return false }
-        guard (try? await isCurrentMediaAuthorized()) == true else { return false }
-        guard !isClosed, !isClosing, phase == .ended,
-              self.nativeAttempt == nativeAttempt,
-              self.candidate?.attemptId == candidate.attemptId,
-              transport.isCurrent(nativeAttempt) else { return false }
+        guard isCurrentMediaAuthorized() else { return false }
         wantsPlay = true
         automatic = true
         terminalAttemptID = nil
@@ -615,7 +579,7 @@ public final class MusicPlaybackController: ObservableObject {
                 try self.accounts.check(access)
                 let accepted = try await self.services.playbackSession.record(fact)
                 guard accepted, self.candidate?.attemptId == fact.attemptId else { return }
-                if fact.kind == .playing || fact.kind == .failed {
+                if fact.kind == .failed || (fact.kind == .playing && self.queue.queueState.failed.contains(fact.occurrenceId)) {
                     try await self.queue.refresh()
                 }
             } catch {

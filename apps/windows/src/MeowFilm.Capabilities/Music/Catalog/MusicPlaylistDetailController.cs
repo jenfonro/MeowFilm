@@ -222,19 +222,17 @@ public sealed class MusicPlaylistDetailController : MusicContentController
     {
         var target = Current?.Target;
         var result = await catalog.SaveDailyStyleAsync(editor, selection);
-        if (result.Status != MusicDailyStyleWriteStatus.Confirmed || result.Readback is not { } readback)
+        if (result.Status != MusicDailyStyleWriteStatus.Confirmed)
         {
-            dailyStylePendingVerify = result.Status is MusicDailyStyleWriteStatus.Unknown or MusicDailyStyleWriteStatus.Confirmed;
+            dailyStylePendingVerify = result.Status == MusicDailyStyleWriteStatus.Unknown;
             Changed(nameof(IsDailyStylePendingVerification));
             throw new MusicOperationException(result.ErrorCode ?? "COMMIT_UNKNOWN");
         }
         dailyStylePendingVerify = false; Changed(nameof(IsDailyStylePendingVerification));
-        if (target is not null && Current?.Target == target && IsActive)
+        if (target is not null)
         {
-            var sections = MusicCatalogDto.Read(readback, target.Platform, target.Operation, target.Title).ToArray();
-            var detail = Current!; detail.Sections = sections; detail.Songs = sections.SelectMany(section => section.Items)
-                .Where(card => card.Song is not null).Select(card => SongRow.FromRecord(card.Song!.Record, card.MemberId.Length > 0 ? card.Key : null)).ToList();
-            Publish(detail);
+            if (Current?.Target == target && IsActive) await RefreshAsync();
+            else foreach (var cached in details.Values.Where(d => d.Target == target)) cached.Loaded = false;
         }
     });
     public Task ChangeChartAsync(string kind, string period, int? year) => Current is { Target.Operation: "chart" } detail

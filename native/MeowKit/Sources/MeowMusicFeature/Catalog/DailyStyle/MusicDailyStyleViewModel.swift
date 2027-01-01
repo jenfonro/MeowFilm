@@ -84,15 +84,17 @@ final class MusicDailyStyleViewModel: ObservableObject {
             do {
                 let result = try await catalog.saveDailyStyle(platform: platform, selection: selection)
                 guard available else { return }
-                await page.refresh()
-                guard available else { return }
-                if let actual = result.page.dailyStyle {
-                    category = actual.category
-                    choices = [actual.category: Set(actual.tags.map(\.id))]
+                if result.saveConfirmed {
+                    await page.refresh()
+                    guard available else { return }
+                    if let actual = page.dailyStyle {
+                        category = actual.category
+                        choices = [actual.category: Set(actual.tags.map(\.id))]
+                    }
+                    saved = true
+                } else {
+                    error = MusicServiceError.upstreamInvalid.localizedDescription
                 }
-                if result.selectionChanged { error = "推荐风格与提交不一致，已显示当前生效选择" }
-                else if result.saveConfirmed { saved = true }
-                else { error = MusicServiceError.upstreamInvalid.localizedDescription }
             } catch {
                 if available { self.error = MusicServiceError.sanitized(error).localizedDescription }
             }

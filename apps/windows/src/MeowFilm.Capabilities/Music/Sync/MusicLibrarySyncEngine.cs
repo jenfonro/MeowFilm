@@ -55,15 +55,26 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
         state = snapshot.State;
     }
 
-    private async Task AdoptMembers(IEnumerable<SyncMember> members)
+    private async Task<Dictionary<string, string>> AdoptMembers(IEnumerable<SyncMember> members)
     {
-        var songs = members.Select(member => (member.Song, member.HasMetadata)).ToArray();
-        if (songs.Length == 0) return;
+        var items = members.ToArray();
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (items.Length == 0) return map;
+        var songs = items.Select(member => (member.Song, member.HasMetadata)).ToArray();
         await Guard().ConfigureAwait(false);
         snapshot = await owner.AdoptLibrarySyncSongsAsync(snapshot, songs, token).ConfigureAwait(false);
         GuardLeases();
         // Preserve unsaved membership/journal edits. Songs remain in the repository,
         // not in checkpoint snapshots.
+        var sources = items.SelectMany(member => member.Song.Sources).DistinctBy(source => source.SourceKey).ToArray();
+        if (sources.Length > 0)
+        {
+            var resolved = await songService.FindSourceSongsAsync(sources, token).ConfigureAwait(false);
+            foreach (var (songId, song) in resolved)
+                foreach (var source in song.Sources)
+                    map[source.SourceKey] = songId;
+        }
+        return map;
     }
 
     private MusicCollectionRecord Collection(string id) => library.Collections.Single(c => c.CollectionId == id);
@@ -239,8 +250,8 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
         {
             await ProtectPull();
             exclusionSnapshot = await exclusions.ReadSyncExclusionSnapshotAsync(token);
-            await AdoptMembers(pulls.SelectMany(p => p.Value.Collections.Where(r => !Suppressed(p.Key, p.Value.AccountId, r.Id))).SelectMany(r => r.Members));
-            await Merge(pulls);
+            var adopted = await AdoptMembers(pulls.SelectMany(p => p.Value.Collections.Where(r => !Suppressed(p.Key, p.Value.AccountId, r.Id))).SelectMany(r => r.Members));
+            await Merge(pulls, adopted);
             foreach (string platform in pulls.Keys)
                 SetPlatform(platform, state.Platforms[platform] with { ApprovedConfirmationToken = null });
             state = state with { Confirmation = null };
@@ -282,8 +293,8 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
         pulls[platform] = raw;
         var retained = raw.Collections.Where(r => r.Kind == "favorites" ? kind == "favorites" || !row.Favorites :
             plan.Collections.Any(t => t.Remote == r && !t.Delete)).ToArray();
-        await AdoptMembers(retained.SelectMany(r => r.Members));
-        await Merge(new() { [platform] = raw with { Collections = retained } });
+        var adopted = await AdoptMembers(retained.SelectMany(r => r.Members));
+        await Merge(new() { [platform] = raw with { Collections = retained } }, adopted);
         if (kind == "playlists") MergeOverwriteSubscriptions(adapter, raw);
         Status("pushing");
         await Save();
@@ -404,15 +415,18 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
         return created;
     }
 
-    private async Task<string> MergeMember(SyncMember member)
+    private async Task<string> MergeMember(SyncMember member, IReadOnlyDictionary<string, string>? adopted = null)
     {
         // Pull and readback register every real member source before mapping it.
         // File occurrence keys cannot substitute for this source ownership.
-        return await songService.FindSourceSongIdAsync(NativeMusicSong.SourceKey(member.Song), token).ConfigureAwait(false)
+        string sourceKey = NativeMusicSong.SourceKey(member.Song);
+        if (adopted is not null && adopted.TryGetValue(sourceKey, out var cached))
+            return cached;
+        return await songService.FindSourceSongIdAsync(sourceKey, token).ConfigureAwait(false)
             ?? throw new MusicLibraryException("SONG_NOT_FOUND");
     }
 
-    private async Task Merge(Dictionary<string, SyncDirectory> pulls)
+    private async Task Merge(Dictionary<string, SyncDirectory> pulls, IReadOnlyDictionary<string, string>? adopted = null)
     {
         var firstBindings = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (platform, pull) in pulls)
@@ -477,7 +491,7 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
                     var ids = new List<string>();
                     foreach (var member in r.Members)
                     {
-                        string id = await MergeMember(member);
+                        string id = await MergeMember(member, adopted);
                         map[member.Key] = id;
                         ids.Add(id);
                     }
@@ -500,7 +514,7 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
                 var fresh = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (var member in r.Members)
                 {
-                    string id = await MergeMember(member);
+                    string id = await MergeMember(member, adopted);
                     fresh[member.Key] = id;
                     if (sequenceSeen.Add(id)) sequence.Add(id);
                 }

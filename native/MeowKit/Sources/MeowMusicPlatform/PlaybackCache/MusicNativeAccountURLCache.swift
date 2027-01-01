@@ -72,7 +72,7 @@ public struct MusicNativeAccountURLCache: Sendable {
         let value = try database.readSync { db in
             try db.queryOne("SELECT url,full,actual_quality,bitrate,sample_rate,duration,expires_at_ms FROM ios_music_audio_urls WHERE scope=? AND platform=? AND native_id=? AND quality=? AND saved_at_ms>? AND (expires_at_ms IS NULL OR expires_at_ms>?)",
                 key.cells + [.epochMillis(now.addingTimeInterval(-Self.retention)), .epochMillis(now.addingTimeInterval(10))]) { c -> MusicCachedAudio in
-                guard let url = URL(string: try c.text(0)), Self.validateURL(url) else { throw MusicServiceError.corruptStorage }
+                guard let url = URL(string: try c.text(0)) else { throw MusicServiceError.corruptStorage }
                 return .init(url: url, full: try c.optionalBool(1), actualQuality: try c.optionalText(2), bitrate: try c.optionalDouble(3),
                     sampleRate: try c.optionalDouble(4), duration: try c.optionalDouble(5), expiresAtMs: try c.optionalInt64(6).map(Double.init))
             }

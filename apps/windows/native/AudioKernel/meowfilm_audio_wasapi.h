@@ -92,6 +92,9 @@ MEOW_AUDIO_API int32_t meow_audio_output_start(
 MEOW_AUDIO_API int32_t meow_audio_output_pause(
     meow_audio_output* output);
 
+MEOW_AUDIO_API int32_t meow_audio_output_flush(
+    meow_audio_output* output);
+
 MEOW_AUDIO_API int32_t meow_audio_output_set_volume(
     meow_audio_output* output,
     float volume);

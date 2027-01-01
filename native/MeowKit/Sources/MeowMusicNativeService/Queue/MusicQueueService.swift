@@ -135,12 +135,60 @@ public actor MusicQueueService {
 
     public func selectEntry(_ id: String, expectedRevision: Int) throws -> MusicQueueState {
         var value = try state()
+        guard value.revision == expectedRevision else { throw MusicServiceError.staleRevision }
         guard value.entries.contains(where: { $0.id == id }) else { throw MusicServiceError.notFound }
-        if let previous = value.currentID { value.history.append(previous) }
+        let appendedHistory = value.currentID
+        if let previous = appendedHistory { value.history.append(previous) }
+        let removedPriority = value.priority.contains(id)
+        let removedFailed = value.failed.contains(id)
         value.currentID = id
         value.priority.removeAll { $0 == id }
         value.failed.removeAll { $0 == id }
-        return try updateState(value, expectedRevision: expectedRevision)
+        value.revision = expectedRevision + 1
+        value.runID = songs.runID
+        try dataDatabase.transactionSync {
+            try MusicQueueStore.selectCurrent(
+                $0, scope: scope, state: value, expectedRevision: expectedRevision,
+                appendedHistoryID: appendedHistory,
+                removedPriorityID: removedPriority ? id : nil,
+                removedFailedID: removedFailed ? id : nil
+            )
+        }
+        current = value
+        return value
+    }
+
+    public func advanceSelection(to id: String, poppedHistoryCount: Int = 0, appendingHistory: Bool = true,
+                                 expectedRevision: Int) throws -> MusicQueueState {
+        var value = try state()
+        guard value.revision == expectedRevision else { throw MusicServiceError.staleRevision }
+        guard value.entries.contains(where: { $0.id == id }) else { throw MusicServiceError.notFound }
+        let actualPopped = min(max(0, poppedHistoryCount), value.history.count)
+        if actualPopped > 0 {
+            value.history.removeLast(actualPopped)
+        }
+        let appendedHistory: String?
+        if appendingHistory, let previous = value.currentID, previous != id {
+            value.history.append(previous)
+            appendedHistory = previous
+        } else {
+            appendedHistory = nil
+        }
+        let removedPriority = value.priority.contains(id)
+        value.currentID = id
+        value.priority.removeAll { $0 == id }
+        value.revision = expectedRevision + 1
+        value.runID = songs.runID
+        try dataDatabase.transactionSync {
+            try MusicQueueStore.selectCurrent(
+                $0, scope: scope, state: value, expectedRevision: expectedRevision,
+                appendedHistoryID: appendedHistory,
+                poppedHistoryCount: actualPopped,
+                removedPriorityID: removedPriority ? id : nil
+            )
+        }
+        current = value
+        return value
     }
 
     public func removeEntries(_ ids: Set<String>, expectedRevision: Int) throws -> MusicQueueState {
@@ -187,7 +235,18 @@ public actor MusicQueueService {
             value.currentID = entries.first?.id
             value.priority.removeAll { $0 == entries.first?.id }
         }
-        return try intent.perform { try updateState(value, expectedRevision: expectedRevision) }
+        if priority {
+            return try intent.perform { try updateState(value, expectedRevision: expectedRevision) }
+        }
+        value.revision = expectedRevision + 1
+        value.runID = songs.runID
+        return try intent.perform {
+            try dataDatabase.transactionSync {
+                try MusicQueueStore.appendEntries($0, scope: scope, entries: entries, state: value, expectedRevision: expectedRevision)
+            }
+            current = value
+            return value
+        }
     }
 
     public func reorderEntries(_ ids: [String], expectedRevision: Int) throws -> MusicQueueState {
@@ -209,9 +268,17 @@ public actor MusicQueueService {
 
     public func markFailed(_ id: String, expectedRevision: Int) throws -> MusicQueueState {
         var value = try state()
+        guard value.revision == expectedRevision else { throw MusicServiceError.staleRevision }
         guard value.entries.contains(where: { $0.id == id }) else { throw MusicServiceError.notFound }
-        if !value.failed.contains(id) { value.failed.append(id) }
-        return try updateState(value, expectedRevision: expectedRevision)
+        let inserted = !value.failed.contains(id)
+        if inserted { value.failed.append(id) }
+        value.revision = expectedRevision + 1
+        value.runID = songs.runID
+        try dataDatabase.transactionSync {
+            try MusicQueueStore.setFailed($0, scope: scope, entryID: id, failed: inserted ? true : nil, state: value, expectedRevision: expectedRevision)
+        }
+        current = value
+        return value
     }
 
     /// A confirmed play clears any earlier transient failure for the occurrence.
@@ -220,7 +287,13 @@ public actor MusicQueueService {
         guard value.failed.contains(id) else { return value }
         var next = value
         next.failed.removeAll { $0 == id }
-        return try updateState(next, expectedRevision: value.revision)
+        next.revision = value.revision + 1
+        next.runID = songs.runID
+        try dataDatabase.transactionSync {
+            try MusicQueueStore.setFailed($0, scope: scope, entryID: id, failed: false, state: next, expectedRevision: value.revision)
+        }
+        current = next
+        return next
     }
 
     public func close() throws {

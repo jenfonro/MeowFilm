@@ -46,6 +46,7 @@ public actor NativeMusicScriptService {
     private var closing: Task<Void, Error>?
     private var closed = false
     private var onRemoved: (@Sendable (String) async throws -> Void)?
+    private var onSourceInvalidated: (@Sendable (String) async throws -> Void)?
     private struct Work: Sendable {
         let cancel: @Sendable () -> Void
         let drain: @Sendable () async -> Void
@@ -119,6 +120,7 @@ public actor NativeMusicScriptService {
         if let closing { return try await closing.value }
         closed = true
         onRemoved = nil
+        onSourceInvalidated = nil
         starting?.cancel()
         let work = Array(pending.values)
         for item in work { item.cancel() }
@@ -230,7 +232,11 @@ public actor NativeMusicScriptService {
             }
             if let enabled { parameters["enabled"] = .bool(enabled) }
             if suppressed { parameters["suppressOutbox"] = .bool(true) }
-            return try Self.item(await service.row("sources.download", parameters))
+            let updated = try Self.item(await service.row("sources.download", parameters))
+            if let installationID, !installationID.isEmpty {
+                try await service.onSourceInvalidated?(installationID)
+            }
+            return updated
         }
         await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
         return item
@@ -240,12 +246,15 @@ public actor NativeMusicScriptService {
         let item = try await perform { service in
             var parameters: RuntimeObject = ["installationId": .string(id)]
             if suppressed { parameters["suppressOutbox"] = .bool(true) }
-            return try Self.item(await service.row(enabled ? "sources.enable" : "sources.disable", parameters))
+            let updated = try Self.item(await service.row(enabled ? "sources.enable" : "sources.disable", parameters))
+            if !enabled { try await service.onSourceInvalidated?(id) }
+            return updated
         }
         await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
         return item
     }
     public func setOnRemoved(_ handler: (@Sendable (String) async throws -> Void)?) { onRemoved = handler }
+    public func setOnSourceInvalidated(_ handler: (@Sendable (String) async throws -> Void)?) { onSourceInvalidated = handler }
     public func removeScriptSource(_ id: String) async throws {
         let suppressed = SQLiteSyncOutboxSuppression.isActive
         let wasNetwork = suppressed ? false : await isNetworkInstallation(id)
@@ -282,7 +291,9 @@ public actor NativeMusicScriptService {
         let item = try await perform { service in
             var parameters: RuntimeObject = ["installationId": .string(id)]
             if suppressed { parameters["suppressOutbox"] = .bool(true) }
-            return try Self.item(await service.row("sources.update", parameters))
+            let updated = try Self.item(await service.row("sources.update", parameters))
+            try await service.onSourceInvalidated?(id)
+            return updated
         }
         await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
         return item
@@ -290,8 +301,10 @@ public actor NativeMusicScriptService {
     public func updateScriptSource(_ id: String, data: Data, fileName: String) async throws -> MusicScriptSourceItem {
         let suppressed = SQLiteSyncOutboxSuppression.isActive
         let item = try await perform { service in
-            try await service.upload(data, fileName: fileName, operation: "sources.update",
-                                     installationID: id, suppressOutbox: suppressed)
+            let updated = try await service.upload(data, fileName: fileName, operation: "sources.update",
+                                                   installationID: id, suppressOutbox: suppressed)
+            try await service.onSourceInvalidated?(id)
+            return updated
         }
         await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
         return item
@@ -301,7 +314,9 @@ public actor NativeMusicScriptService {
         let item = try await perform { service in
             var parameters: RuntimeObject = ["installationId": .string(id)]
             if suppressed { parameters["suppressOutbox"] = .bool(true) }
-            return try Self.item(await service.row("sources.rollback", parameters))
+            let updated = try Self.item(await service.row("sources.rollback", parameters))
+            try await service.onSourceInvalidated?(id)
+            return updated
         }
         await notifyOutboxIfNetwork(item.id, suppressed: suppressed)
         return item

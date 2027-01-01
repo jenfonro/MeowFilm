@@ -86,11 +86,134 @@ enum MusicQueueStore {
         try MusicSongStore.pruneOrphans(db)
     }
 
-    private static func writeEntries(_ db: SQLiteConnection, table: String, scope: String, entries: [MusicQueueEntry]) throws {
-        for (position, entry) in entries.enumerated() {
+    static func appendEntries(
+        _ db: SQLiteConnection,
+        scope: String,
+        entries: [MusicQueueEntry],
+        state: MusicQueueState,
+        expectedRevision: Int
+    ) throws {
+        try ensureQueueStateRow(db, scope: scope)
+        let isFM = state.source?.sourceType == "fm"
+        var persistedEntries: [MusicQueueEntry] = []
+        if !isFM, !entries.isEmpty {
+            var referenced = Set(entries.map(\.songID))
+            for entry in entries {
+                if let id = entry.context.similarBasedOnSongId { referenced.insert(id) }
+            }
+            let persistedSongIDs = try MusicSongStore.filterPersistedSongIDs(db, ids: referenced)
+            persistedEntries = entries.filter { persistedSongIDs.contains($0.songID) }.map {
+                MusicQueueEntry(id: $0.id, songID: $0.songID, context: sanitized($0.context, persistedSongIDs: persistedSongIDs))
+            }
+        }
+        guard try db.execute(
+            "UPDATE music_queue_state SET current_id=?,serial=?,revision=? WHERE scope=? AND revision=?",
+            [.optional(state.currentID), .integer(state.serial), .integer(state.revision), .text(scope), .integer(expectedRevision)]
+        ) == 1 else {
+            throw MusicServiceError.staleRevision
+        }
+        try upsertRunID(db, scope: scope, runID: state.runID)
+        guard !isFM, !persistedEntries.isEmpty else { return }
+        let startPosition = try db.queryOne(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM music_queue_entries WHERE scope=?",
+            [.text(scope)],
+            map: { try $0.integer(0) }
+        ) ?? 0
+        try writeEntries(db, table: "music_queue_entries", scope: scope, entries: persistedEntries, startPosition: startPosition)
+    }
+
+    static func selectCurrent(
+        _ db: SQLiteConnection,
+        scope: String,
+        state: MusicQueueState,
+        expectedRevision: Int,
+        appendedHistoryID: String? = nil,
+        poppedHistoryCount: Int = 0,
+        removedPriorityID: String? = nil,
+        removedFailedID: String? = nil
+    ) throws {
+        try ensureQueueStateRow(db, scope: scope)
+        guard try db.execute(
+            "UPDATE music_queue_state SET current_id=?,revision=? WHERE scope=? AND revision=?",
+            [.optional(state.currentID), .integer(state.revision), .text(scope), .integer(expectedRevision)]
+        ) == 1 else {
+            throw MusicServiceError.staleRevision
+        }
+        try upsertRunID(db, scope: scope, runID: state.runID)
+        guard state.source?.sourceType != "fm" else { return }
+        if poppedHistoryCount > 0 {
+            try db.execute(
+                "DELETE FROM music_queue_list_items WHERE scope=? AND list_kind='history' AND position IN (" +
+                "SELECT position FROM music_queue_list_items WHERE scope=? AND list_kind='history' ORDER BY position DESC LIMIT ?)",
+                [.text(scope), .text(scope), .integer(poppedHistoryCount)]
+            )
+        }
+        if let appendedHistoryID {
+            try appendListItem(db, scope: scope, kind: "history", value: appendedHistoryID)
+        }
+        if let removedPriorityID {
+            try deleteListItem(db, scope: scope, kind: "priority", value: removedPriorityID)
+        }
+        if let removedFailedID {
+            try deleteListItem(db, scope: scope, kind: "failed", value: removedFailedID)
+        }
+    }
+
+    static func setFailed(
+        _ db: SQLiteConnection,
+        scope: String,
+        entryID: String,
+        failed: Bool?,
+        state: MusicQueueState,
+        expectedRevision: Int
+    ) throws {
+        try ensureQueueStateRow(db, scope: scope)
+        guard try db.execute(
+            "UPDATE music_queue_state SET revision=? WHERE scope=? AND revision=?",
+            [.integer(state.revision), .text(scope), .integer(expectedRevision)]
+        ) == 1 else {
+            throw MusicServiceError.staleRevision
+        }
+        try upsertRunID(db, scope: scope, runID: state.runID)
+        guard state.source?.sourceType != "fm", let failed else { return }
+        if failed {
+            try appendListItem(db, scope: scope, kind: "failed", value: entryID)
+        } else {
+            try deleteListItem(db, scope: scope, kind: "failed", value: entryID)
+        }
+    }
+
+    private static func upsertRunID(_ db: SQLiteConnection, scope: String, runID: String?) throws {
+        try db.execute(
+            "INSERT INTO ios_music_queue_extras(scope,run_id) VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET run_id=excluded.run_id",
+            [.text(scope), .optional(runID)]
+        )
+    }
+
+    private static func appendListItem(_ db: SQLiteConnection, scope: String, kind: String, value: String) throws {
+        let nextPosition = try db.queryOne(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM music_queue_list_items WHERE scope=? AND list_kind=?",
+            [.text(scope), .text(kind)],
+            map: { try $0.integer(0) }
+        ) ?? 0
+        try db.execute(
+            "INSERT INTO music_queue_list_items(scope,list_kind,position,item_value) VALUES(?,?,?,?)",
+            [.text(scope), .text(kind), .integer(nextPosition), .text(value)]
+        )
+    }
+
+    private static func deleteListItem(_ db: SQLiteConnection, scope: String, kind: String, value: String) throws {
+        try db.execute(
+            "DELETE FROM music_queue_list_items WHERE scope=? AND list_kind=? AND item_value=?",
+            [.text(scope), .text(kind), .text(value)]
+        )
+    }
+
+    private static func writeEntries(_ db: SQLiteConnection, table: String, scope: String, entries: [MusicQueueEntry], startPosition: Int = 0) throws {
+        for (offset, entry) in entries.enumerated() {
             let contextID = try MusicPlayContextStore.upsert(db, context: entry.context)
             try db.execute("INSERT INTO \(table)(scope,entry_id,position,song_id,context_id) VALUES(?,?,?,?,?)",
-                [.text(scope), .text(entry.id), .integer(position), .text(entry.songID), .optional(contextID)])
+                [.text(scope), .text(entry.id), .integer(startPosition + offset), .text(entry.songID), .optional(contextID)])
         }
     }
 

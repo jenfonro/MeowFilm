@@ -8,7 +8,7 @@ extension MusicPublicBrowseViewModel {
     func read(_ request: MusicPublicBrowseRequest, cursor: MusicBrowseCursor?, refresh: Bool) async throws -> Loaded {
         switch request {
         case .detail(let collection):
-            let result = try await catalog.publicDetail(collection, cursor: cursor)
+            let result = try await catalog.publicDetail(collection, cursor: cursor, refresh: refresh)
             return songPage(result.songs, id: collection.id, title: result.collection.title,
                 collection: result.collection, notice: result.notice, consumed: result.consumed)
         case .accountRecommendation(let platform, let kind, let title):

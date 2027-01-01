@@ -37,7 +37,6 @@ public final class MusicSearchResultsModel: ObservableObject {
         var songs: [MusicSearchStore.SongItem] = []
         var playlists: [MusicPublicBrowseCollection] = []
         var ranks: [String: Double] = [:]
-        var pages: [MusicSongPage] = []
         var lastPage = 0
         var remainingPagesInRound = 0
         var next: Int? = 1
@@ -124,7 +123,6 @@ public final class MusicSearchResultsModel: ObservableObject {
     private enum ReadMode { case initial, more, retry, resumeBackground }
     private let catalog: MusicCatalogService
     private let repository: MusicSongService
-    private let matcher: MusicSongMatcher
     private let accounts: MusicAccountAccessStore
     private let cache: MusicSearchResultsCache.Storage
     private let activity: MusicSearchActivityTracker?
@@ -133,6 +131,7 @@ public final class MusicSearchResultsModel: ObservableObject {
     private var states: [MusicSearchSection: SectionResults] = [:]
     private var tasks: [MusicSearchSection: Task<Void, Never>] = [:]
     private var rounds: [MusicSearchSection: Int] = [:]
+    private var observedSongIDs: Set<String> = []
     private var accountSnapshot: [MusicAccountPlatform: MusicAccountSnapshot]
     private var visible = false
     private lazy var projection = MusicSongProjectionObserver(songs: repository, apply: { [weak self] in
@@ -145,7 +144,7 @@ public final class MusicSearchResultsModel: ObservableObject {
          accounts: MusicAccountAccessStore, cache: MusicSearchResultsCache.Storage, activity: MusicSearchActivityTracker? = nil) {
         self.catalog = catalog
         repository = songs
-        self.matcher = matcher
+        _ = matcher
         self.accounts = accounts
         self.cache = cache
         self.activity = activity
@@ -219,6 +218,7 @@ public final class MusicSearchResultsModel: ObservableObject {
         songsLoaded = false
         playlistsLoaded = false
         automaticPaginationHeld = false
+        observedSongIDs.removeAll()
         projection.close()
         activity?.changed()
     }
@@ -280,9 +280,16 @@ public final class MusicSearchResultsModel: ObservableObject {
     }
 
     public func batchSongs() async throws -> [MusicSong] {
-        var values: [MusicSong] = []
-        for song in songs { values.append(try await refreshTrack(song)) }
-        return values
+        guard isCurrentQuery(query) else { throw MusicServiceError.staleResult }
+        let snapshot = songs
+        let ids = Set(snapshot.map(\.track.songID))
+        guard !ids.isEmpty else { return [] }
+        let rows = try await repository.readSongs(ids)
+        guard isCurrentQuery(query) else { throw MusicServiceError.staleResult }
+        return try snapshot.map { row in
+            guard let value = rows[row.track.songID] else { throw MusicServiceError.notFound }
+            return value
+        }
     }
 
     private func load(_ section: MusicSearchSection, mode: ReadMode) {
@@ -356,16 +363,6 @@ public final class MusicSearchResultsModel: ObservableObject {
                 }
             }
             guard self.accepts(section, request: request, access: access, work: active) else { return }
-            if section == .songs {
-                do {
-                    let pages = order.flatMap { results.providers[$0]?.pages ?? [] }
-                    let references: [MusicReference] = order.flatMap { results.providers[$0]?.songs.map { $0.track.ref } ?? [] }
-                    try await self.matcher.observeSearchPages(pages, references: references)
-                } catch {
-                    DebugRuntime.logError(.search, sub: "music.results", event: "observations.failed", error: error)
-                }
-            }
-            guard self.accepts(section, request: request, access: access, work: active) else { return }
             self.publish(section, results: results)
             self.tasks[section] = nil
             if section == .songs { self.songsLoading = false } else { self.playlistsLoading = false }
@@ -423,7 +420,6 @@ public final class MusicSearchResultsModel: ObservableObject {
                             state.ranks[key] = offset + Double((song.sourcePosition ?? index) + 1)
                             state.songs.append((key, song))
                         }
-                        state.pages.append(page)
                         state.next = page.nextPage
                     case .playlists(let page):
                         for (index, item) in page.items.enumerated() where !state.playlists.contains(where: { $0.id == item.id }) {
@@ -484,15 +480,18 @@ public final class MusicSearchResultsModel: ObservableObject {
     private func observeSongs() {
         let ids = Set(songs.flatMap(\.variants).map(\.songID))
         projection.observe(ids)
+        let added = ids.subtracting(observedSongIDs)
+        observedSongIDs = ids
+        guard !added.isEmpty else { return }
         Task { [weak self] in
             guard let self else { return }
-            do { self.project(try await self.repository.readSongs(ids)) }
+            do { self.project(try await self.repository.readSongs(added)) }
             catch { DebugRuntime.logError(.search, sub: "music.results", event: "projection.failed", error: error) }
         }
     }
 
     private func project(_ current: [String: MusicSong]) {
-        guard let results = states[.songs] else { return }
+        guard !current.isEmpty, let results = states[.songs] else { return }
         for platform in results.order {
             let rows = results.providers[platform]?.songs.map { (key: $0.key, track: current[$0.track.songID] ?? $0.track) }
             results.providers[platform]?.songs = rows ?? []

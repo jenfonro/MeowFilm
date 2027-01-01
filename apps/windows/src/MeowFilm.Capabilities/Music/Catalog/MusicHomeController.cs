@@ -21,6 +21,7 @@ public sealed class MusicHomeController : MusicContentController
     private readonly Dictionary<HomeKey, Task<HomePage>> flights = [];
     private readonly Dictionary<HomeKey, HomePage> cache = [];
     private HomeScope? active;
+    private MusicHomeSnapshot? hydratedSnapshot;
     private JsonElement? continuation;
     private bool more;
     private Task? hydration;
@@ -70,8 +71,9 @@ public sealed class MusicHomeController : MusicContentController
             .SelectMany(card => new[] { card.RefSongId }.Concat(card.Previews?.Select(preview => preview.SongId) ?? []))
             .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
         var records = await songs.ReadSongsAsync(ids);
-        var snapshot = await MusicHomeSnapshotCodec.ReadAsync(store, id => records.GetValueOrDefault(id));
-        if (snapshot is null) return;
+        var snapshot = MusicHomeSnapshotCodec.Project(record, id => records.GetValueOrDefault(id));
+        if (snapshot.Pages.Length == 0) return;
+        hydratedSnapshot = snapshot;
         Platform = snapshot.Platform;
         ReconcileSections(HomeSections, MusicCatalogDispatcher.MergeSections([], snapshot.Pages.SelectMany(page => page).ToArray())
             .Select(section => section.DisplayableCards(false)).ToArray());
@@ -86,6 +88,15 @@ public sealed class MusicHomeController : MusicContentController
         active = new(source.Platform, session is null ? "" : session.Scope + "/" + session.UserId);
         Platform = source.Platform;
         var key = new HomeKey(active, "");
+        if (hydratedSnapshot is { } restored)
+        {
+            hydratedSnapshot = null;
+            if (!refresh && restored.Platform == active.Platform && !cache.ContainsKey(key))
+            {
+                var merged = MusicCatalogDispatcher.MergeSections([], restored.Pages.SelectMany(page => page).ToArray());
+                cache[key] = new HomePage(merged, null, false);
+            }
+        }
         if (!refresh && cache.ContainsKey(key)) Publish(active);
         else await LoadAsync(key, null, refresh);
     });
@@ -153,17 +164,30 @@ public sealed class MusicHomeController : MusicContentController
             {
                 cache[key] = page;
                 if ((await preferences.GetCatalogSourceAsync()).Platform == key.Scope.Platform && active == key.Scope)
-                await MusicHomeSnapshotCodec.SaveAsync(store, new(key.Scope.Platform, Pages(key.Scope).Select(item => item.Sections).ToArray()));
+                {
+                    if (key.Cursor.Length == 0)
+                        await MusicHomeSnapshotCodec.SaveAsync(store, new(key.Scope.Platform, [page.Sections]));
+                    else
+                    {
+                        var allPages = Pages(key.Scope);
+                        int pageIndex = -1;
+                        for (int i = 0; i < allPages.Count; i++)
+                            if (ReferenceEquals(allPages[i], page)) { pageIndex = i; break; }
+                        if (pageIndex > 0)
+                            await MusicHomeSnapshotCodec.AppendPageAsync(store, key.Scope.Platform, pageIndex, page.Sections);
+                    }
+                }
             }
             return page;
         }
         finally { NotifyAll(); }
     }
     private void SourceChanged(MusicCatalogSourceRecord source) => _ = Dispatcher.EnqueueAsync(async () =>
-    { active = null; Platform = source.Platform; more = false; ReconcileSections(HomeSections, []); NotifyAll(); if (IsActive) await SelectSourceAsync(false); });
+    { hydratedSnapshot = null; active = null; Platform = source.Platform; more = false; ReconcileSections(HomeSections, []); NotifyAll(); if (IsActive) await SelectSourceAsync(false); });
     private void SessionChanged(string platform) => _ = Dispatcher.EnqueueAsync(async () =>
     {
         foreach (var key in flights.Keys.Where(key => key.Scope.Platform == platform).ToArray()) flights.Remove(key);
+        if (hydratedSnapshot?.Platform == platform) hydratedSnapshot = null;
         if (platform != Platform) return;
         active = null; more = false;
         foreach (var key in cache.Keys.Where(key => key.Scope.Platform == platform).ToArray()) cache.Remove(key);

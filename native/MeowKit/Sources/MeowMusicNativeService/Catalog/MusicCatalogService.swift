@@ -42,17 +42,31 @@ public actor MusicCatalogService {
         return try restore(saved.page)
     }
     private func restore(_ page: MusicPublicBrowsePage) throws -> MusicPublicBrowsePage {
-        func items(_ values: [MusicPublicBrowseItem]) throws -> [MusicPublicBrowseItem] {
-            try values.map { value in
+        var ids = Set<String>()
+        func collect(_ values: [MusicPublicBrowseItem]) {
+            for value in values {
+                if case .track(let reference) = value.content {
+                    ids.insert(reference.songID)
+                }
+                for preview in value.previewSongs where !preview.songID.isEmpty {
+                    ids.insert(preview.songID)
+                }
+            }
+        }
+        for section in page.sections {
+            collect(section.items)
+            for tab in section.tabs { collect(tab.items) }
+        }
+        let resolved = ids.isEmpty ? [:] : try songs.readSongsSync(ids)
+        func items(_ values: [MusicPublicBrowseItem]) -> [MusicPublicBrowseItem] {
+            values.map { value in
                 let content: MusicPublicBrowseContent
                 if case .track(let reference) = value.content {
-                    do { content = .track(try songs.readSongSync(reference.songID)) }
-                    catch MusicServiceError.notFound { content = .unavailable }
+                    content = resolved[reference.songID].map(MusicPublicBrowseContent.track) ?? .unavailable
                 } else { content = value.content }
-                let previews = try value.previewSongs.map { preview in
+                let previews = value.previewSongs.map { preview in
                     guard !preview.songID.isEmpty else { return preview }
-                    do { return try songs.readSongSync(preview.songID) }
-                    catch MusicServiceError.notFound { return preview }
+                    return resolved[preview.songID] ?? preview
                 }
                 return .init(id: value.id, title: value.title, subtitle: value.subtitle, artwork: value.artwork,
                     content: content, ranking: value.ranking, previewSongs: previews, coverLabel: value.coverLabel,
@@ -61,11 +75,11 @@ public actor MusicCatalogService {
                     playCount: value.playCount)
             }
         }
-        return .init(sections: try page.sections.map { section in
-            .init(id: section.id, title: section.title, items: try items(section.items), layout: section.layout,
+        return .init(sections: page.sections.map { section in
+            .init(id: section.id, title: section.title, items: items(section.items), layout: section.layout,
                 avatars: section.avatars, channel: section.channel, filters: section.filters,
                 selectedFilter: section.selectedFilter, error: section.error,
-                tabs: try section.tabs.map { .init(id: $0.id, title: $0.title, items: try items($0.items)) },
+                tabs: section.tabs.map { .init(id: $0.id, title: $0.title, items: items($0.items)) },
                 selectedTab: section.selectedTab)
         })
     }
@@ -97,7 +111,6 @@ public actor MusicCatalogService {
         let selection = try preferences.homeSourceSelectionSync()
         guard let platform = selection.selected.accountPlatform else { throw MusicServiceError.unsupported }
         let account = try await accountSessions.acquireSession(platform: platform, authenticated: false)
-        if refresh { try await platformCatalog.client.clear(platform: platform.rawValue) }
         if !refresh, cursor == nil, let home, home.selection == selection, home.account == account, home.expires > Date() { return home.page }
         let page = try await browse(.home, platform: selection.selected, cursor: cursor, refresh: refresh)
         guard try preferences.homeSourceSelectionSync() == selection else { throw MusicServiceError.staleResult }
@@ -157,40 +170,57 @@ public actor MusicCatalogService {
     }
 
     private func adopt(_ page: MusicPublicBrowsePage) throws -> MusicPublicBrowsePage {
-        let policy = try preferences.metadataPreferencesSync()
-        func items(_ rows: [MusicPublicBrowseItem]) throws -> [MusicPublicBrowseItem] {
-            try rows.map { row in
-                let content: MusicPublicBrowseContent
+        var collected: [MusicSong] = []
+        func collect(_ rows: [MusicPublicBrowseItem]) {
+            for row in rows {
                 if case .track(let song) = row.content {
-                    content = .track(try songs.adoptSongsSync([song], authoritative: true, metadataPolicy: policy)[0])
+                    collected.append(song)
+                }
+                collected.append(contentsOf: row.previewSongs)
+            }
+        }
+        for section in page.sections {
+            collect(section.items)
+            for tab in section.tabs { collect(tab.items) }
+        }
+        guard !collected.isEmpty else { return page }
+        let policy = try preferences.metadataPreferencesSync()
+        let adopted = try songs.adoptSongsSync(collected, authoritative: true, metadataPolicy: policy)
+        var offset = 0
+        func items(_ rows: [MusicPublicBrowseItem]) -> [MusicPublicBrowseItem] {
+            rows.map { row in
+                let content: MusicPublicBrowseContent
+                if case .track = row.content {
+                    content = .track(adopted[offset])
+                    offset += 1
                 } else { content = row.content }
-                let preview = try songs.adoptSongsSync(row.previewSongs, authoritative: true, metadataPolicy: policy)
+                let previewCount = row.previewSongs.count
+                let preview = previewCount > 0 ? Array(adopted[offset..<(offset + previewCount)]) : []
+                offset += previewCount
                 return .init(id: row.id, title: row.title, subtitle: row.subtitle, artwork: row.artwork, content: content,
                     ranking: row.ranking, previewSongs: preview, coverLabel: row.coverLabel, requiresAccount: row.requiresAccount,
                     kind: row.kind, label: row.label, presentation: row.presentation, coverRef: row.coverRef,
                     contextText: row.contextText, playCount: row.playCount)
             }
         }
-        return .init(sections: try page.sections.map { section in
-            .init(id: section.id, title: section.title, items: try items(section.items), layout: section.layout,
+        return .init(sections: page.sections.map { section in
+            .init(id: section.id, title: section.title, items: items(section.items), layout: section.layout,
                 avatars: section.avatars, channel: section.channel, filters: section.filters, selectedFilter: section.selectedFilter,
-                error: section.error, tabs: try section.tabs.map { .init(id: $0.id, title: $0.title, items: try items($0.items)) },
+                error: section.error, tabs: section.tabs.map { .init(id: $0.id, title: $0.title, items: items($0.items)) },
                 selectedTab: section.selectedTab)
         }, continuation: page.continuation, filters: page.filters, selectedFilter: page.selectedFilter,
             notice: page.notice, consumed: page.consumed)
     }
 
-    public func publicDetail(_ collection: MusicPublicBrowseCollection, cursor: MusicBrowseCursor? = nil) async throws -> MusicPublicBrowseDetail {
-        let result = try await platformCatalog.detail(collection, continuation: cursor)
+    public func publicDetail(_ collection: MusicPublicBrowseCollection, cursor: MusicBrowseCursor? = nil,
+                             refresh: Bool = false) async throws -> MusicPublicBrowseDetail {
+        let result = try await platformCatalog.detail(collection, continuation: cursor, refresh: refresh)
         var page = result.songs
         page.items = try songs.adoptSongsSync(page.items, authoritative: true, metadataPolicy: preferences.metadataPreferencesSync())
         return .init(collection: result.collection, songs: page, notice: result.notice, consumed: result.consumed)
     }
     public func publicPlaylistSummaries(platform: MusicPlatformID, ids: [String]) async throws -> [MusicPublicBrowseCollection] {
         try await platformCatalog.playlistSummaries(platform: platform, ids: ids)
-    }
-    public func refreshPublicCollection(_ collection: MusicPublicBrowseCollection) async throws {
-        try await platformCatalog.client.clear(platform: collection.platform.rawValue)
     }
     public func collectionTracks(_ collection: MusicPublicBrowseCollection) async throws -> [MusicSong] {
         var result = try await platformCatalog.detail(collection, complete: true)
@@ -245,8 +275,6 @@ public actor MusicCatalogService {
         return try await accountSessions.perform(account: account) { try await catalog.dailyStyle(platform: platform) }
     }
     public func saveDailyStyle(platform: MusicAccountPlatform, selection: MusicDailyStyleSelection) async throws -> MusicDailyStyleSave {
-        let categories = try await dailyStyleCategories(platform: platform)
-        try selection.validate(in: categories)
         let account = try await accountSessions.acquireSession(platform: platform)
         let catalog = platformCatalog
         return try await accountSessions.perform(account: account) { try await catalog.saveDailyStyle(selection, authorization: .init()) }

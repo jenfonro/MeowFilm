@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+using System.Globalization;
+using System.Text;
 using MeowFilm.Capabilities.Library;
 
 namespace MeowFilm.Capabilities.Sync;
@@ -76,7 +78,9 @@ internal sealed partial class MusicLibrarySyncEngine
             { throw new MusicLibraryException("CREATE_UNCONFIRMED"); }
             MusicRules.Require(!string.IsNullOrEmpty(created.Id), "CREATE_UNCONFIRMED");
             await SetPendingReceipt(state.Pending! with { AcknowledgedId = created.Id, AcknowledgedName = created.Name });
-            current = (await RecoverPending())!;
+            current = adapter.Platform == "wy" || adapter.Platform == "tx" && !string.IsNullOrEmpty(created.DirId)
+                ? await SettleConfirmedCreate(cid, adapter, target.Name, created)
+                : (await RecoverPending())!;
             MusicRules.Require(current.Members.Count == 0, "REMOTE_CHANGED");
         }
         if (target.Rename) current = (await Perform(cid, adapter, current, "rename", [], []))!;
@@ -120,12 +124,14 @@ internal sealed partial class MusicLibrarySyncEngine
     {
         MusicRules.Require(remote.Writable && remote.Owner == adapter.AccountId, "READ_ONLY");
         await Journal(cid, adapter, remote, operation, ids, desired);
+        bool confirmed = false;
         try
         {
             if (operation == "delete") await adapter.DeleteAsync(remote);
             else if (operation == "rename") await adapter.RenameAsync(remote, Collection(cid).Name);
             else if (operation == "order") await adapter.OrderAsync(remote, desired);
             else await adapter.ChangeAsync(remote, operation == "add", ids, songs!);
+            confirmed = true;
         }
         catch (MusicSyncWriteException error) when (error.Status is "notSent" or "rejected")
         { await SetPendingReceipt(null); throw; }
@@ -135,7 +141,187 @@ internal sealed partial class MusicLibrarySyncEngine
             MeowFilm.Core.Debug.DebugLog.Warn(MeowFilm.Core.Debug.DebugCategories.MusicLibrary, "sync",
                 "sync_write_unknown", new { operation, code = Error(error) });
         }
+        if (confirmed && adapter.Platform is "wy" or "tx")
+            return await SettleConfirmedWrite(cid, adapter, remote, operation, ids, desired, songs);
         return await RecoverPending();
+    }
+
+    private static string MemberKey(string memberId, int occurrence)
+    {
+        var sb = new StringBuilder();
+        sb.Append('[');
+        MusicRules.AppendQuoted(sb, memberId);
+        sb.Append(',');
+        sb.Append(occurrence.ToString(CultureInfo.InvariantCulture));
+        sb.Append(']');
+        return sb.ToString();
+    }
+
+    private async Task<SyncRemote> SettleConfirmedCreate(string cid, MusicSyncAdapter adapter, string fallbackName, SyncCreation created)
+    {
+        var w = state.Pending!;
+        string platform = adapter.Platform, target = created.Id!;
+        string key = BindingKey(platform, adapter.AccountId, target);
+        MusicRules.Require(!w.Directory.Contains(target) &&
+            !library.Collections.Any(c => c.Bindings.Any(b => BindingKey(b) == key)), "CREATE_UNCONFIRMED");
+        string name = !string.IsNullOrEmpty(created.Name) ? created.Name : fallbackName;
+        var locator = platform == "tx"
+            ? MusicNodeSongCodec.BuildObject(writer => writer.WriteString("dirId", created.DirId!))
+            : MusicNodeSongCodec.BuildObject(_ => { });
+        var actual = new SyncRemote(target, name, "playlist", true, adapter.AccountId, [], locator, false);
+        if (pulls.TryGetValue(platform, out var previous))
+        {
+            pulls[platform] = previous with
+            {
+                Directory = [.. previous.Directory, new SyncDirectoryEntry(target, true, "playlist", name, true, adapter.AccountId, false, 0)],
+                Collections = [.. previous.Collections.Where(r => r.Id != target), actual]
+            };
+        }
+        var c = Collection(cid);
+        ReplaceCollection(c with { Bindings = [.. c.Bindings, NewBinding(adapter, actual)] });
+        Acknowledge();
+        await SettlePending(w);
+        return actual;
+    }
+
+    private async Task<SyncRemote?> SettleConfirmedWrite(string cid, MusicSyncAdapter adapter, SyncRemote remote, string operation,
+        string[] ids, string[] desired, IReadOnlyDictionary<string, MusicSongSourceRecord>? songs)
+    {
+        var w = state.Pending!;
+        string platform = adapter.Platform, target = remote.Id;
+        string key = BindingKey(platform, adapter.AccountId, target);
+        if (operation == "delete")
+        {
+            if (pulls.TryGetValue(platform, out var prev))
+            {
+                pulls[platform] = w.SystemDefault
+                    ? prev with { Collections = [.. prev.Collections.Where(r => r.Id != target), remote with { Members = [] }] }
+                    : prev with
+                    {
+                        Directory = prev.Directory.Where(d => d.Id != target).ToArray(),
+                        Collections = prev.Collections.Where(r => r.Id != target).ToArray()
+                    };
+            }
+            var c = library.Collections.SingleOrDefault(col => col.CollectionId == cid);
+            if (c is not null)
+                ReplaceCollection(c with { Bindings = c.Bindings.Where(b => BindingKey(b) != key).ToArray() });
+            if (w.SystemDefault && !Suppressed(platform, w.AccountId, target))
+                library = library with { SuppressedRemoteCollections = [.. library.SuppressedRemoteCollections, new(platform, w.AccountId, target)] };
+            await SettlePending(w);
+            return null;
+        }
+
+        if (operation == "rename")
+        {
+            var actual = remote with { Name = w.Name };
+            if (pulls.TryGetValue(platform, out var prev))
+            {
+                pulls[platform] = prev with
+                {
+                    Directory = prev.Directory.Select(d => d.Id == target ? d with { Name = actual.Name } : d).ToArray(),
+                    Collections = [.. prev.Collections.Where(r => r.Id != target), actual]
+                };
+            }
+            var b = Binding(cid, key);
+            ReplaceBinding(cid, key, b with { Name = actual.Name, Baseline = actual.Keys, Writable = actual.Writable, SystemDefault = actual.SystemDefault });
+            Acknowledge();
+            await SettlePending(w);
+            return actual;
+        }
+
+        var binding = Binding(cid, key);
+        var nextMembers = new List<SyncMember>();
+        var nextMap = new Dictionary<string, string>(StringComparer.Ordinal);
+        var occurrences = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        if (operation == "remove")
+        {
+            var removedSet = new HashSet<string>(ids, StringComparer.Ordinal);
+            foreach (var member in remote.Members)
+            {
+                if (removedSet.Contains(member.Id)) continue;
+                int occ = occurrences.GetValueOrDefault(member.Id);
+                occurrences[member.Id] = occ + 1;
+                string newKey = MemberKey(member.Id, occ);
+                string songId = binding.Map.TryGetValue(member.Key, out var mapped) ? mapped : await MergeMember(member);
+                nextMembers.Add(member with { Key = newKey });
+                nextMap[newKey] = songId;
+            }
+        }
+        else if (operation == "add")
+        {
+            foreach (var member in remote.Members)
+            {
+                int occ = occurrences.GetValueOrDefault(member.Id);
+                occurrences[member.Id] = occ + 1;
+                string newKey = MemberKey(member.Id, occ);
+                string songId = binding.Map.TryGetValue(member.Key, out var mapped) ? mapped : await MergeMember(member);
+                nextMembers.Add(member with { Key = newKey });
+                nextMap[newKey] = songId;
+            }
+            var addedSources = ids.Select(id => songs![id]).DistinctBy(s => s.SourceKey).ToArray();
+            var bySourceKey = new Dictionary<string, MusicSongRecord>(StringComparer.Ordinal);
+            if (addedSources.Length > 0)
+            {
+                var resolved = await songService.FindSourceSongsAsync(addedSources, token).ConfigureAwait(false);
+                foreach (var song in resolved.Values)
+                    foreach (var src in song.Sources)
+                        bySourceKey[src.SourceKey] = song;
+            }
+            foreach (string addedId in ids)
+            {
+                var source = songs![addedId];
+                int occ = occurrences.GetValueOrDefault(addedId);
+                occurrences[addedId] = occ + 1;
+                string newKey = MemberKey(addedId, occ);
+                if (!bySourceKey.TryGetValue(source.SourceKey, out var songRecord))
+                {
+                    string songId = await songService.FindSourceSongIdAsync(source.SourceKey, token).ConfigureAwait(false)
+                        ?? throw new MusicLibraryException("SONG_NOT_FOUND");
+                    songRecord = new MusicSongRecord(songId, source.Name ?? "", source.Singer ?? "", source.AlbumName ?? "",
+                        source.Duration, source.Duration, source.Img ?? "", null, null, null, source.ArtistNames, [source]);
+                }
+                nextMembers.Add(new SyncMember(addedId, newKey, songRecord));
+                nextMap[newKey] = songRecord.SongId;
+            }
+        }
+        else if (operation == "order")
+        {
+            var remaining = remote.Members.GroupBy(m => m.Id).ToDictionary(
+                g => g.Key, g => new Queue<SyncMember>(g), StringComparer.Ordinal);
+            foreach (string id in desired)
+            {
+                if (!remaining.TryGetValue(id, out var queue) || !queue.TryDequeue(out var member))
+                    return await RecoverPending();
+                int occ = occurrences.GetValueOrDefault(id);
+                occurrences[id] = occ + 1;
+                string newKey = MemberKey(id, occ);
+                string songId = binding.Map.TryGetValue(member.Key, out var mapped) ? mapped : await MergeMember(member);
+                nextMembers.Add(member with { Key = newKey });
+                nextMap[newKey] = songId;
+            }
+        }
+
+        var updatedRemote = remote with { Members = nextMembers.ToArray() };
+        if (pulls.TryGetValue(platform, out var previousPull))
+        {
+            pulls[platform] = previousPull with
+            {
+                Directory = previousPull.Directory.Select(d => d.Id == target ? d with { Count = updatedRemote.Members.Count } : d).ToArray(),
+                Collections = [.. previousPull.Collections.Where(r => r.Id != target), updatedRemote]
+            };
+        }
+        ReplaceBinding(cid, key, binding with
+        {
+            Map = nextMap,
+            Baseline = updatedRemote.Keys,
+            Writable = updatedRemote.Writable,
+            Name = updatedRemote.Name,
+            SystemDefault = updatedRemote.SystemDefault
+        });
+        Acknowledge();
+        await SettlePending(w);
+        return updatedRemote;
     }
 
     private async Task SetPendingReceipt(MusicSyncPendingRecord? pending)
@@ -237,10 +423,10 @@ internal sealed partial class MusicLibrarySyncEngine
 
     private async Task UpdateBaseline(string cid, string key, SyncRemote remote)
     {
-        await AdoptMembers(remote.Members);
+        var adopted = await AdoptMembers(remote.Members);
         var b = Binding(cid, key);
         var map = new Dictionary<string, string>(b.Map, StringComparer.Ordinal);
-        foreach (var m in remote.Members) map[m.Key] = await MergeMember(m);
+        foreach (var m in remote.Members) map[m.Key] = await MergeMember(m, adopted);
         ReplaceBinding(cid, key, b with { Map = map, Baseline = remote.Keys, Writable = remote.Writable, Name = remote.Name, SystemDefault = remote.SystemDefault });
     }
 }

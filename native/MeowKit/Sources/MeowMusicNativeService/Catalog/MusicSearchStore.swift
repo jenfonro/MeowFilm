@@ -56,42 +56,111 @@ public struct MusicSearchStore: Sendable {
             var pages: [MusicPlatformID: Page] = [:]
             try db.scan("SELECT platform,next_page,has_more FROM cached_music_search_providers WHERE \(whereKey) AND completed=1", key.bindings) { c in
                 guard let platform = MusicPlatformID(rawValue: try c.text(0)) else { throw MusicServiceError.invalidResponse }
-                var page = Page(next: try c.bool(2) ? c.integer(1) : nil)
-                let args = key.bindings + [SQLiteValue.text(platform.rawValue)]
+                pages[platform] = Page(next: try c.bool(2) ? c.integer(1) : nil)
+            }
+            guard !pages.isEmpty else { return (round, pages) }
+
+            struct ItemLocator: Hashable {
+                let platform: String
+                let position: Int
+            }
+            struct SourceLocator: Hashable {
+                let platform: String
+                let itemPosition: Int
+                let sourcePosition: Int
+            }
+
+            let isSongs = key.bindings[1] == .text("songs")
+            var itemArtists: [ItemLocator: [String]] = [:]
+            var itemSources: [ItemLocator: [MusicSongSource]] = [:]
+
+            if isSongs {
                 try db.scan("""
-                    SELECT position,rank,item_key,song_id,remote_id,title,artist,album,duration_sec,cover_url,creator,song_count,play_count
-                    FROM cached_music_search_items AS i WHERE \(whereKey) AND platform=? AND \(Self.eligibleItem) ORDER BY position
-                    """, args) { item in
-                    let itemKey = try item.text(2)
-                    page.fusedRanks[itemKey] = try item.integer(1)
-                    let cover = MusicArtworkURL.normalized(try item.text(9))
-                    if let id = try item.optionalText(3) {
-                        let row = args + [SQLiteValue.integer(try item.integer(0))]
-                        let filter = whereKey + " AND platform=? AND item_position=?"
-                        let artists = try db.query("SELECT name FROM cached_music_search_item_artists WHERE \(filter) ORDER BY artist_position", row) { try $0.text(0) }
-                        let sources = try db.query("""
-                            SELECT source_position,source_key,source_platform,info_source,songmid,mid,native_id,hash,name,singer,album_name,duration,img,quality_known
-                            FROM cached_music_search_item_sources WHERE \(filter) ORDER BY source_position
-                            """, row) { source in
-                            let sourceArgs = row + [SQLiteValue.integer(try source.integer(0))]
-                            let sourceFilter = filter + " AND source_position=?"
-                            let names = try db.query("SELECT name FROM cached_music_search_item_source_artists WHERE \(sourceFilter) ORDER BY artist_position", sourceArgs) { try $0.text(0) }
-                            let extras = try db.query("""
-                                SELECT node_id,parent_id,prop_key,item_index,value_kind,bool_value,int_value,real_value,text_value
-                                FROM cached_music_search_item_source_extras WHERE \(sourceFilter) ORDER BY node_id
-                                """, sourceArgs) { try SQLiteValueTree.readNodeRow($0) }
-                            return try MusicSongStore.decodeSource(source, artists: names.isEmpty ? nil : names, extras: extras.isEmpty ? nil : extras)
-                        }
-                        let track = try MusicSong(songID: id, title: item.text(5), artists: artists, artistText: item.text(6),
-                            album: item.text(7), durationSeconds: item.optionalDouble(8) ?? 0, coverURL: cover, sources: sources)
-                        page.songs.append((itemKey, track))
-                    } else {
-                        page.playlists.append(try MusicPublicBrowseCollection(platform: platform, nativeID: item.text(4),
-                            title: item.text(5), creator: item.text(10), artwork: cover, count: item.optionalInteger(11),
-                            playCount: item.optionalInteger(12)))
-                    }
+                    SELECT platform,item_position,name
+                    FROM cached_music_search_item_artists
+                    WHERE \(whereKey)
+                    ORDER BY platform,item_position,artist_position
+                    """, key.bindings) { c in
+                    itemArtists[ItemLocator(platform: try c.text(0), position: try c.integer(1)), default: []].append(try c.text(2))
                 }
-                pages[platform] = page
+
+                var sourceArtists: [SourceLocator: [String]] = [:]
+                try db.scan("""
+                    SELECT platform,item_position,source_position,name
+                    FROM cached_music_search_item_source_artists
+                    WHERE \(whereKey)
+                    ORDER BY platform,item_position,source_position,artist_position
+                    """, key.bindings) { c in
+                    let locator = SourceLocator(platform: try c.text(0), itemPosition: try c.integer(1), sourcePosition: try c.integer(2))
+                    sourceArtists[locator, default: []].append(try c.text(3))
+                }
+
+                var sourceExtras: [SourceLocator: [SQLiteTreeNodeRow]] = [:]
+                try db.scan("""
+                    SELECT platform,item_position,source_position,node_id,parent_id,prop_key,item_index,value_kind,bool_value,int_value,real_value,text_value
+                    FROM cached_music_search_item_source_extras
+                    WHERE \(whereKey)
+                    ORDER BY platform,item_position,source_position,node_id
+                    """, key.bindings) { c in
+                    let locator = SourceLocator(platform: try c.text(0), itemPosition: try c.integer(1), sourcePosition: try c.integer(2))
+                    sourceExtras[locator, default: []].append(try SQLiteValueTree.readNodeRow(c, offset: 3))
+                }
+
+                try db.scan("""
+                    SELECT source_position,source_key,source_platform,info_source,songmid,mid,native_id,hash,name,singer,album_name,duration,img,quality_known,platform,item_position
+                    FROM cached_music_search_item_sources
+                    WHERE \(whereKey)
+                    ORDER BY platform,item_position,source_position
+                    """, key.bindings) { c in
+                    let sourcePosition = try c.integer(0)
+                    let platform = try c.text(14)
+                    let itemPosition = try c.integer(15)
+                    let locator = SourceLocator(platform: platform, itemPosition: itemPosition, sourcePosition: sourcePosition)
+                    let names = sourceArtists[locator]
+                    let extras = sourceExtras[locator]
+                    let decoded = try MusicSongStore.decodeSource(
+                        c,
+                        artists: names.flatMap { $0.isEmpty ? nil : $0 },
+                        extras: extras.flatMap { $0.isEmpty ? nil : $0 }
+                    )
+                    itemSources[ItemLocator(platform: platform, position: itemPosition), default: []].append(decoded)
+                }
+            }
+
+            try db.scan("""
+                SELECT platform,position,rank,item_key,song_id,remote_id,title,artist,album,duration_sec,cover_url,creator,song_count,play_count
+                FROM cached_music_search_items AS i WHERE \(whereKey) AND \(Self.eligibleItem) ORDER BY platform,position
+                """, key.bindings) { item in
+                let rawPlatform = try item.text(0)
+                guard let platform = MusicPlatformID(rawValue: rawPlatform), pages[platform] != nil else { return }
+                let position = try item.integer(1)
+                let itemKey = try item.text(3)
+                pages[platform]?.fusedRanks[itemKey] = try item.integer(2)
+                let cover = MusicArtworkURL.normalized(try item.text(10))
+                if let id = try item.optionalText(4) {
+                    let locator = ItemLocator(platform: rawPlatform, position: position)
+                    let track = try MusicSong(
+                        songID: id,
+                        title: item.text(6),
+                        artists: itemArtists[locator] ?? [],
+                        artistText: item.text(7),
+                        album: item.text(8),
+                        durationSeconds: item.optionalDouble(9) ?? 0,
+                        coverURL: cover,
+                        sources: itemSources[locator] ?? []
+                    )
+                    pages[platform]?.songs.append((itemKey, track))
+                } else {
+                    pages[platform]?.playlists.append(try MusicPublicBrowseCollection(
+                        platform: platform,
+                        nativeID: item.text(5),
+                        title: item.text(6),
+                        creator: item.text(11),
+                        artwork: cover,
+                        count: item.optionalInteger(12),
+                        playCount: item.optionalInteger(13)
+                    ))
+                }
             }
             return (round, pages)
         }

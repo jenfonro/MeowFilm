@@ -275,6 +275,8 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
                         if (state.Current is not null && !Same(state.Current, value) ||
                             state.Verified is not null && !Same(state.Verified, value))
                         { state.Identity = new(); state.Verified = null; state.Current = null; changed.Add(platform); }
+                        else if (!state.Revoked)
+                        { state.Current = value; }
                     }
                 }
                 items.Add(Status(platform, value));
@@ -314,14 +316,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         {
             Guard(op);
             writeToken.ThrowIfCancellationRequested();
-            var snapshot = await ReadSnapshot(writeToken, op.Platform).ConfigureAwait(false);
-            Guard(op);
-            var current = snapshot.Get(op.Platform);
-            AccountRules.Require(current.Generation == before.Generation &&
-                current.Scope == before.Scope &&
-                current.Profile?.UserId == before.Profile?.UserId, "STORAGE_CONFLICT");
-            AccountRules.Require(next.Generation == current.Generation + 1 && next.Generation <= AccountRules.MaxInteger, "LIMIT");
-            var (committed, _) = await store.ReplaceAsync(op.Platform, before, next, snapshot.Revision, writeToken).ConfigureAwait(false);
+            var (committed, _) = await store.ReplaceAsync(op.Platform, before, next, null, writeToken).ConfigureAwait(false);
             Transition(op.Platform, before, committed);
             return committed;
         }, writeToken);
@@ -331,7 +326,7 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
         {
             Guard(op); writeToken.ThrowIfCancellationRequested();
             var state = states[op.Platform]; state.Identity = new(); committedIdentity = state.Identity;
-            state.Revoked = false; state.Current = null; state.Verified = cookie is null ? null : committed; FenceDetailsLocked(op.Platform);
+            state.Revoked = false; state.Current = committed; state.Verified = cookie is null ? null : committed; FenceDetailsLocked(op.Platform);
         }
         if (observation is not null)
             await SaveDetailsCacheAsync(op.Platform, new(committed.Scope!,
@@ -435,11 +430,8 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
                 await DiskAsync(async () =>
                 {
                     Guard(op);
-                    var snapshot = await ReadSnapshot(op.Token, p).ConfigureAwait(false);
-                    var current = snapshot.Get(p);
-                    AccountRules.Require(current.Generation == before.Generation && current.Scope == before.Scope, "STORAGE_CONFLICT");
-                    var (committed, rev) = await store.ReplaceAsync(p, before, next, snapshot.Revision, CancellationToken.None, skipIfDirtyAfterSeq: forceOverwrite ? null : afterSeq).ConfigureAwait(false);
-                    if (rev == snapshot.Revision && committed.Generation == before.Generation)
+                    var (committed, _) = await store.ReplaceAsync(p, before, next, null, CancellationToken.None, skipIfDirtyAfterSeq: forceOverwrite ? null : afterSeq).ConfigureAwait(false);
+                    if (committed.Generation == before.Generation)
                     {
                         skippedBecauseDirty = true;
                         return committed;
@@ -601,16 +593,31 @@ public sealed partial class MusicAccountOwner : IMusicPlatformSessionSource, IAs
     public ValueTask<MusicPlatformSession?> AcquireAsync(string platform, CancellationToken cancellationToken = default) =>
         AcquireCoreAsync(platform, cancellationToken, awaitPhysical: false);
 
-    private async ValueTask<MusicPlatformSession?> AcquireCoreAsync(string platform, CancellationToken cancellationToken,
+    private ValueTask<MusicPlatformSession?> AcquireCoreAsync(string platform, CancellationToken cancellationToken,
         bool awaitPhysical)
     {
         AccountRules.Platform(platform); cancellationToken.ThrowIfCancellationRequested();
         object identity;
         lock (gate)
         {
-            if (closed || states[platform].Revoked || states[platform].Active is not null) return null;
-            identity = states[platform].Identity;
+            var state = states[platform];
+            if (closed || state.Revoked || state.Active is not null) return new((MusicPlatformSession?)null);
+            if (state.Current is { } cached)
+            {
+                if (cached.Cookie is null) return new((MusicPlatformSession?)null);
+                var leased = new MusicPlatformSession(platform, cached.Scope!, cached.Generation, cached.Profile!.UserId,
+                    cached.Cookie, isValidated: cached.ValidatedAt is not null);
+                leases.Add(leased, new(state.Identity));
+                return new(leased);
+            }
+            identity = state.Identity;
         }
+        return AcquireFromDiskAsync(platform, identity, cancellationToken, awaitPhysical);
+    }
+
+    private async ValueTask<MusicPlatformSession?> AcquireFromDiskAsync(string platform, object identity,
+        CancellationToken cancellationToken, bool awaitPhysical)
+    {
         Enter();
         try
         {
