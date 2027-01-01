@@ -155,12 +155,17 @@ public actor NativeMusicAudioFileCache {
         try await database.read { try $0.queryOne("SELECT coalesce(sum(file_size),0) FROM ios_music_audio_files") { try $0.int64(0) }! }
     }
     private func makeRoom(_ bytes: Int64, excluding key: String, directory: NativeMusicAudioCacheDirectory) async throws {
-        let baseTotal = try await indexedBytes() + pendingDeletes.values.reduce(0, +) + bytes
+        var baseTotal = try await indexedBytes() + pendingDeletes.values.reduce(0, +) + bytes
+        if baseTotal <= Self.capacity { return }
+        try await prune(directory)
+        baseTotal = try await indexedBytes() + pendingDeletes.values.reduce(0, +) + bytes
+        if baseTotal <= Self.capacity { return }
         let pendingKeys = Set(pending.values.map(\.key))
         let leasedFiles = Set(activeReadLeases.compactMap { $0.value > 0 ? $0.key : nil })
         let capacity = Self.capacity
+        let startTotal = baseTotal
         let (victims, remainingTotal) = try await database.read { db -> ([MusicAudioFileIndexRow], Int64) in
-            var total = baseTotal
+            var total = startTotal
             var collected: [MusicAudioFileIndexRow] = []
             do {
                 try db.scan(MusicAudioFileIndexRow.selectSQL + " ORDER BY last_played_at_ms,cache_key") { cursor in
@@ -179,7 +184,7 @@ public actor NativeMusicAudioFileCache {
                        accepts: @escaping @Sendable (MusicAudioFileCacheIdentity, String?) -> Bool) async throws -> MusicAudioFileCacheEntry? {
         try authorization.check()
         guard database.isAvailable else { return nil }
-        let directory = try await open(); try await prune(directory)
+        let directory = try await open()
         for entry in try await rows(" WHERE song_id=? AND expires_at_ms>? ORDER BY last_played_at_ms DESC,cache_key DESC", [.text(songID), .epochMillis(Date())]) where accepts(entry.identity, entry.quality) {
             guard directory.matches(entry.file, expectedSize: entry.fileSize) else { try await removeRows([entry], directory: directory); continue }
             try authorization.check()
@@ -199,7 +204,7 @@ public actor NativeMusicAudioFileCache {
                            rank: @escaping @Sendable (MusicAudioFileCacheIdentity, String) -> Int) async throws -> MusicAudioFileCacheEntry? {
         try authorization.check()
         guard database.isAvailable else { return nil }
-        let directory = try await open(); try await prune(directory)
+        let directory = try await open()
         let entries = try await rows(" WHERE song_id=? AND expires_at_ms>? ORDER BY last_played_at_ms DESC,cache_key DESC",
                                      [.text(songID), .epochMillis(Date())])
         var invalidRows: [MusicAudioFileIndexRow] = []
@@ -273,7 +278,7 @@ public actor NativeMusicAudioFileCache {
     }
     public func preparePlayback(_ request: MusicAudioFilePlaybackRequest) async throws -> NativeMusicAudioCacheSink {
         try request.authorization.check(); try request.playbackAuthorization.check(); try request.audio.playbackAuthorization?.check()
-        let directory = try await open(); try await prune(directory)
+        let directory = try await open()
         let id = UUID(), authorization = MusicQueueAuthorization(parent: request.authorization)
         let sink = try NativeMusicAudioCacheSink(id: id, directory: directory, access: authorization,
             playbackAuthorization: request.playbackAuthorization,
@@ -340,7 +345,7 @@ public actor NativeMusicAudioFileCache {
         if detached[id] != nil { return }
         guard let value = pending[id], value.reserved == 0, bytes > 0, bytes <= Self.capacity else { throw NativeMusicAudioCacheFailure.miss }
         try value.authorization.check()
-        let directory = try await open(); try await prune(directory)
+        let directory = try await open()
         try await makeRoom(bytes + pending.values.reduce(0) { $0 + $1.reserved }, excluding: value.key, directory: directory)
         if detached[id] != nil { return }
         guard let current = pending[id] else { throw NativeMusicAudioCacheFailure.miss }
@@ -830,7 +835,6 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
             guard descriptor >= 0, !sealed, bodyComplete, !cancelled, let expected, received == expected else {
                 throw NativeMusicAudioCacheFailure.miss
             }
-            guard fsync(descriptor) == 0 else { throw NativeMusicAudioCacheFailure.miss }
             let pinnedSize = try NativeMusicAudioCacheDirectory.pinnedSize(descriptor)
             guard pinnedSize == expected else { throw NativeMusicAudioCacheFailure.miss }
             sealed = true; sealedSize = pinnedSize
@@ -982,7 +986,8 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
     }
 
     public func readAvailable(offset: Int64, count: Int) throws -> Data? {
-        guard offset >= 0, count > 0, count <= 65_536 else { throw NativeMusicAudioCacheFailure.miss }
+        guard offset >= 0, count > 0 else { throw NativeMusicAudioCacheFailure.miss }
+        let clampedCount = min(count, 65_536)
         try authorization.check()
         let step: (fd: Int32, length: Int)? = try lock.withLock {
             if readerRetired { throw CancellationError() }
@@ -991,7 +996,7 @@ public final class NativeMusicAudioCacheSink: PlaybackByteSource, @unchecked Sen
             if offset == expected { return (-1, 0) }
             let available = availableLength(at: offset)
             if available > 0 {
-                let length = Int(min(Int64(count), available))
+                let length = Int(min(Int64(clampedCount), available))
                 activePreads += 1
                 return (descriptor, length)
             }

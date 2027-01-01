@@ -235,9 +235,14 @@ public final class MusicSongService: @unchecked Sendable {
         guard db.isInTransaction else { throw MusicServiceError.storageConflict }
         var accepted: [String: MusicSong] = [:]
         var owners = temporaryPool.withLock { $0.sourceOwners }
+        let explicitIDs = Set(input.compactMap { $0.songID.isEmpty ? nil : $0.songID })
+        var persistedIDs = explicitIDs.isEmpty ? Set<String>() : try MusicSongStore.filterPersistedSongIDs(db, ids: explicitIDs)
         func existing(_ id: String) throws -> MusicSong? {
             if let song = accepted[id] { return song }
-            if let song = try MusicSongStore.read(db, id: id) { return song }
+            if let song = try MusicSongStore.read(db, id: id) {
+                persistedIDs.insert(id)
+                return song
+            }
             return temporaryPool.withLock { pool in
                 guard let song = pool.songs[id] else { return nil }
                 pool.touch(id)
@@ -303,9 +308,10 @@ public final class MusicSongService: @unchecked Sendable {
             if merged.baselineDuration == nil { merged.baselineDuration = proposed.recording.duration }
             let failed = temporaryPool.withLock { $0.failedImages[songID] ?? [] }
             projectArtwork(&merged, policy: metadataPolicy, failedURLs: failed, force: false)
-            let persisted = try MusicSongStore.filterPersistedSongIDs(db, ids: [songID]).contains(songID)
-            if durable || persisted { try MusicSongStore.upsert(db, song: merged) }
-            else {
+            if durable || persistedIDs.contains(songID) {
+                try MusicSongStore.upsert(db, song: merged)
+                persistedIDs.insert(songID)
+            } else {
                 temporaryPool.withLock { pool in
                     undo.captureSong(songID, from: pool)
                     if let existingTemp = pool.songs[songID] {
@@ -379,15 +385,25 @@ public final class MusicSongService: @unchecked Sendable {
             guard !pool.closed else { throw MusicServiceError.closed }
             return (Set(pool.songs.keys), pool.failedImages)
         }
-        let ids = try db.query("SELECT song_id FROM music_songs") { try $0.text(0) }
+        let persistedIDs = Set(try db.query("SELECT song_id FROM music_songs") { try $0.text(0) })
+        let persistedSongs = persistedIDs.isEmpty ? [:] : try MusicSongStore.readSongs(db, ids: persistedIDs)
         var updated: [String: MusicSong] = [:]
+        var changedIDs = Set<String>()
         try SQLiteDatabase.transaction(db, commit: { try $0() }) { db in
-            for id in Set(ids).union(tempKeys) {
+            for id in persistedIDs.union(tempKeys) {
                 let tempSong = temporaryPool.withLock { $0.songs[id] }
-                guard var song = try MusicSongStore.read(db, id: id) ?? tempSong else { throw MusicServiceError.notFound }
+                guard var song = persistedSongs[id] ?? tempSong else { throw MusicServiceError.notFound }
+                let oldCover = song.coverURL
+                let oldSourceKey = song.artworkSourceKey
                 projectArtwork(&song, policy: metadataPolicy, failedURLs: failedBySong[id] ?? [], force: true)
-                if tempSong == nil { try MusicSongStore.upsert(db, song: song) }
-                else { updated[id] = song }
+                if song.coverURL != oldCover || song.artworkSourceKey != oldSourceKey {
+                    changedIDs.insert(id)
+                    if persistedSongs[id] != nil {
+                        try MusicSongStore.updateArtwork(db, songID: id, coverURL: song.coverURL, sourceKey: song.artworkSourceKey)
+                    } else {
+                        updated[id] = song
+                    }
+                }
             }
         }
         if !updated.isEmpty {
@@ -397,7 +413,9 @@ public final class MusicSongService: @unchecked Sendable {
                 }
             }
         }
-        notifyObservers(Set(ids).union(updated.keys))
+        if !changedIDs.isEmpty {
+            notifyObservers(changedIDs)
+        }
     }
 
     public func failedArtwork(songID: String, url: URL) async throws -> URL? {
@@ -452,7 +470,7 @@ public final class MusicSongService: @unchecked Sendable {
             }
             if !updatedTemp {
                 try SQLiteDatabase.transaction(db, commit: { try $0() }) {
-                    try MusicSongStore.upsert($0, song: song)
+                    try MusicSongStore.updateDuration($0, songID: songID, duration: durationSeconds)
                 }
             }
             notifyObservers([songID])
@@ -496,7 +514,9 @@ public final class MusicSongService: @unchecked Sendable {
             return true
         }
         if !updatedTemp {
-            try SQLiteDatabase.transaction(db, commit: { try $0() }) { try MusicSongStore.upsert($0, song: song) }
+            try SQLiteDatabase.transaction(db, commit: { try $0() }) {
+                try MusicSongStore.updateArtwork($0, songID: song.songID, coverURL: song.coverURL, sourceKey: song.artworkSourceKey)
+            }
         }
         notifyObservers([song.songID])
     }

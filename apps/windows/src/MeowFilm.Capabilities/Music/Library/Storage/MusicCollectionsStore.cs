@@ -5,6 +5,318 @@ namespace MeowFilm.Capabilities.Library;
 
 internal static class MusicCollectionsStore
 {
+    internal static bool HasLibraryState(DatabaseSession db, string scope) =>
+        db.Scalar<long?>("SELECT 1 FROM music_library_state WHERE scope=$scope LIMIT 1", ("$scope", scope)) is not null;
+
+    internal static bool IsNetworkPlaylist(DatabaseSession db, string scope, string id) =>
+        db.Scalar<long?>("SELECT 1 FROM windows_music_network_playlists WHERE scope=$scope AND playlist_id=$id LIMIT 1",
+            ("$scope", scope), ("$id", id)) is not null;
+
+    internal static bool? TryReadCollectionDeleted(DatabaseSession db, string scope, string collectionId) =>
+        db.TryQuerySingle(
+            "SELECT deleted FROM music_collections WHERE scope=$scope AND collection_id=$cid",
+            r => r.GetBool(0),
+            out var deleted,
+            ("$scope", scope), ("$cid", collectionId))
+            ? deleted
+            : null;
+
+    internal static MusicCollectionRecord? ReadCollection(DatabaseSession db, string scope, string collectionId)
+    {
+        if (!db.TryQuerySingle("""
+            SELECT name,kind,revision,manual_order,deleted,locally_created,rename_conflict
+            FROM music_collections
+            WHERE scope=$scope AND collection_id=$cid
+            """,
+            r => (
+                Name: r.GetString(0),
+                Kind: r.GetString(1),
+                Revision: r.GetInt64(2),
+                ManualOrder: r.GetBool(3),
+                Deleted: r.GetBool(4),
+                LocallyCreated: r.GetBool(5),
+                RenameConflict: r.GetBool(6)),
+            out var header,
+            ("$scope", scope), ("$cid", collectionId)))
+            return null;
+
+        var order = db.Query("""
+            SELECT song_id FROM music_collection_songs
+            WHERE scope=$scope AND collection_id=$cid
+            ORDER BY position
+            """, r => r.GetString(0), ("$scope", scope), ("$cid", collectionId)).ToArray();
+
+        var bindingHeaders = db.Query("""
+            SELECT binding_index,platform,account_id,remote_id,writable,name,system_default
+            FROM music_collection_bindings
+            WHERE scope=$scope AND collection_id=$cid
+            ORDER BY binding_index
+            """, r => (
+                Idx: r.GetInt32(0),
+                Platform: r.GetString(1),
+                AccountId: r.GetString(2),
+                RemoteId: r.GetString(3),
+                Writable: r.GetBool(4),
+                Name: r.GetNullableString(5) ?? "",
+                SystemDefault: r.GetBool(6)),
+            ("$scope", scope), ("$cid", collectionId));
+
+        MusicCollectionBindingRecord[] bindings;
+        if (bindingHeaders.Count == 0)
+        {
+            bindings = [];
+        }
+        else
+        {
+            var baselineByIdx = new Dictionary<int, List<string>>();
+            foreach (var (idx, nid) in db.Query("""
+                SELECT binding_index,native_id
+                FROM music_collection_binding_baseline
+                WHERE scope=$scope AND collection_id=$cid
+                ORDER BY binding_index, position
+                """, r => (r.GetInt32(0), r.GetString(1)), ("$scope", scope), ("$cid", collectionId)))
+            {
+                if (!baselineByIdx.TryGetValue(idx, out var list)) baselineByIdx[idx] = list = [];
+                list.Add(nid);
+            }
+
+            var mapByIdx = new Dictionary<int, Dictionary<string, string>>();
+            foreach (var (idx, sid, reid) in db.Query("""
+                SELECT binding_index,song_id,remote_entry_id
+                FROM music_collection_binding_map
+                WHERE scope=$scope AND collection_id=$cid
+                ORDER BY binding_index, remote_entry_id
+                """, r => (r.GetInt32(0), r.GetString(1), r.GetString(2)), ("$scope", scope), ("$cid", collectionId)))
+            {
+                if (!mapByIdx.TryGetValue(idx, out var dict))
+                    mapByIdx[idx] = dict = new Dictionary<string, string>(StringComparer.Ordinal);
+                dict[reid] = sid;
+            }
+
+            bindings = new MusicCollectionBindingRecord[bindingHeaders.Count];
+            for (int i = 0; i < bindingHeaders.Count; i++)
+            {
+                var b = bindingHeaders[i];
+                bindings[i] = new MusicCollectionBindingRecord(
+                    b.Platform,
+                    b.AccountId,
+                    b.RemoteId,
+                    b.Writable,
+                    b.Name,
+                    baselineByIdx.TryGetValue(b.Idx, out var bl) ? bl.ToArray() : [],
+                    mapByIdx.TryGetValue(b.Idx, out var mp) ? mp : new Dictionary<string, string>(StringComparer.Ordinal),
+                    b.SystemDefault);
+            }
+        }
+
+        var intentRows = db.Query("""
+            SELECT intent_key,present,pending,origin
+            FROM music_collection_intents
+            WHERE scope=$scope AND collection_id=$cid
+            ORDER BY intent_key
+            """, r => (
+                Key: r.GetString(0),
+                Present: r.GetBool(1),
+                Pending: r.GetBool(2),
+                Origin: r.GetNullableString(3) ?? "local"),
+            ("$scope", scope), ("$cid", collectionId));
+
+        var intents = new Dictionary<string, MusicCollectionIntentRecord>(intentRows.Count, StringComparer.Ordinal);
+        if (intentRows.Count > 0)
+        {
+            var acksByKey = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (var (ikey, ack) in db.Query("""
+                SELECT intent_key,ack_value
+                FROM music_collection_intent_acks
+                WHERE scope=$scope AND collection_id=$cid
+                ORDER BY intent_key, position
+                """, r => (r.GetString(0), r.GetString(1)), ("$scope", scope), ("$cid", collectionId)))
+            {
+                if (!acksByKey.TryGetValue(ikey, out var list)) acksByKey[ikey] = list = [];
+                list.Add(ack);
+            }
+
+            foreach (var row in intentRows)
+            {
+                intents[row.Key] = new MusicCollectionIntentRecord(
+                    row.Present,
+                    row.Pending,
+                    row.Origin,
+                    acksByKey.TryGetValue(row.Key, out var acks) ? acks.ToArray() : []);
+            }
+        }
+
+        return new MusicCollectionRecord(
+            collectionId,
+            header.Name,
+            header.Kind,
+            header.Revision,
+            header.ManualOrder,
+            header.Deleted,
+            header.LocallyCreated,
+            order,
+            bindings,
+            intents,
+            header.RenameConflict);
+    }
+
+    private static void EnsureLibraryState(DatabaseSession db, string scope)
+    {
+        db.Execute("""
+            INSERT OR IGNORE INTO music_library_state(scope,revision,owner_id,library_revision,next_id)
+            VALUES($scope,0,$scope,0,1)
+            """, ("$scope", scope));
+    }
+
+    private static void EnsureCollectionRow(DatabaseSession db, string scope, MusicCollectionRecord col)
+    {
+        db.Execute("""
+            INSERT OR IGNORE INTO music_collections(
+                scope,collection_id,position,name,kind,revision,manual_order,deleted,locally_created,rename_conflict)
+            VALUES($scope,$cid,0,$name,$kind,$rev,$manual,$del,$local,$conflict)
+            """,
+            ("$scope", scope), ("$cid", col.CollectionId),
+            ("$name", col.Name), ("$kind", col.Kind), ("$rev", col.Revision),
+            ("$manual", col.ManualOrder), ("$del", col.Deleted),
+            ("$local", col.LocallyCreated), ("$conflict", col.RenameConflict));
+    }
+
+    private static void BumpLibraryRevision(DatabaseSession db, string scope)
+    {
+        db.Execute("""
+            UPDATE music_library_state
+            SET revision = library_revision + 1,
+                library_revision = library_revision + 1
+            WHERE scope=$scope
+            """, ("$scope", scope));
+    }
+
+    private static void SyncIntents(DatabaseSession db, string scope, string collectionId,
+        IReadOnlyDictionary<string, MusicCollectionIntentRecord>? prevIntents,
+        IReadOnlyDictionary<string, MusicCollectionIntentRecord> nextIntents)
+    {
+        if (prevIntents is not null)
+        {
+            foreach (var ikey in prevIntents.Keys)
+                if (!nextIntents.ContainsKey(ikey))
+                    db.Execute("DELETE FROM music_collection_intents WHERE scope=$scope AND collection_id=$cid AND intent_key=$ikey",
+                        ("$scope", scope), ("$cid", collectionId), ("$ikey", ikey));
+        }
+        foreach (var (ikey, intent) in nextIntents)
+        {
+            MusicCollectionIntentRecord? oldIntent = null;
+            if (prevIntents is not null && prevIntents.TryGetValue(ikey, out oldIntent) && intent.ContentEquals(oldIntent))
+                continue;
+            db.Execute("""
+                INSERT INTO music_collection_intents(scope,collection_id,intent_key,present,pending,origin)
+                VALUES($scope,$cid,$ikey,$pres,$pend,$orig)
+                ON CONFLICT(scope,collection_id,intent_key) DO UPDATE SET
+                    present=excluded.present,pending=excluded.pending,origin=excluded.origin
+                """,
+                ("$scope", scope), ("$cid", collectionId), ("$ikey", ikey),
+                ("$pres", intent.Present), ("$pend", intent.Pending), ("$orig", intent.Origin));
+            bool acksSame = (oldIntent?.Acknowledged ?? []).SequenceEqual(intent.Acknowledged ?? [], StringComparer.Ordinal);
+            if (!acksSame)
+            {
+                db.Execute("DELETE FROM music_collection_intent_acks WHERE scope=$scope AND collection_id=$cid AND intent_key=$ikey",
+                    ("$scope", scope), ("$cid", collectionId), ("$ikey", ikey));
+                if (intent.Acknowledged is { Length: > 0 } acks)
+                    for (int i = 0; i < acks.Length; i++)
+                        db.Execute("""
+                            INSERT INTO music_collection_intent_acks(scope,collection_id,intent_key,position,ack_value)
+                            VALUES($scope,$cid,$ikey,$pos,$val)
+                            """, ("$scope", scope), ("$cid", collectionId), ("$ikey", ikey), ("$pos", i), ("$val", acks[i]));
+            }
+        }
+    }
+
+    internal static void AppendSongs(DatabaseSession db, string scope, MusicCollectionRecord previous,
+        MusicCollectionRecord next, IReadOnlyList<string> appendedSongIds)
+    {
+        EnsureLibraryState(db, scope);
+        EnsureCollectionRow(db, scope, previous);
+        db.Execute("""
+            UPDATE music_collections
+            SET revision=$rev, manual_order=$manual
+            WHERE scope=$scope AND collection_id=$cid
+            """, ("$rev", next.Revision), ("$manual", next.ManualOrder), ("$scope", scope), ("$cid", next.CollectionId));
+
+        int basePos = previous.Order.Length;
+        for (int i = 0; i < appendedSongIds.Count; i++)
+        {
+            db.Execute("""
+                INSERT INTO music_collection_songs(scope,collection_id,position,song_id)
+                VALUES($scope,$cid,$pos,$sid)
+                """, ("$scope", scope), ("$cid", next.CollectionId), ("$pos", basePos + i), ("$sid", appendedSongIds[i]));
+        }
+
+        if (!previous.IntentsEqual(next))
+            SyncIntents(db, scope, next.CollectionId, previous.Intents, next.Intents);
+
+        BumpLibraryRevision(db, scope);
+        SyncOutboxHelper.EnqueueInTransaction(db, "music_collection", next.CollectionId, "upsert");
+    }
+
+    internal static void RemoveSong(DatabaseSession db, string scope, MusicCollectionRecord previous,
+        MusicCollectionRecord next, int removedIndex)
+    {
+        EnsureLibraryState(db, scope);
+        EnsureCollectionRow(db, scope, previous);
+        db.Execute("""
+            UPDATE music_collections
+            SET revision=$rev, manual_order=$manual
+            WHERE scope=$scope AND collection_id=$cid
+            """, ("$rev", next.Revision), ("$manual", next.ManualOrder), ("$scope", scope), ("$cid", next.CollectionId));
+
+        db.Execute("DELETE FROM music_collection_songs WHERE scope=$scope AND collection_id=$cid AND position>=$pos",
+            ("$scope", scope), ("$cid", next.CollectionId), ("$pos", removedIndex));
+        for (int i = removedIndex; i < next.Order.Length; i++)
+        {
+            db.Execute("""
+                INSERT INTO music_collection_songs(scope,collection_id,position,song_id)
+                VALUES($scope,$cid,$pos,$sid)
+                """, ("$scope", scope), ("$cid", next.CollectionId), ("$pos", i), ("$sid", next.Order[i]));
+        }
+
+        if (!previous.IntentsEqual(next))
+            SyncIntents(db, scope, next.CollectionId, previous.Intents, next.Intents);
+
+        BumpLibraryRevision(db, scope);
+        SyncOutboxHelper.EnqueueInTransaction(db, "music_collection", next.CollectionId, "upsert");
+    }
+
+    internal static void UpdateCollectionMeta(DatabaseSession db, string scope, MusicCollectionRecord previous,
+        MusicCollectionRecord next)
+    {
+        EnsureLibraryState(db, scope);
+        EnsureCollectionRow(db, scope, previous);
+        db.Execute("""
+            UPDATE music_collections
+            SET name=$name, revision=$rev, manual_order=$manual, deleted=$del, rename_conflict=$conflict
+            WHERE scope=$scope AND collection_id=$cid
+            """,
+            ("$name", next.Name), ("$rev", next.Revision), ("$manual", next.ManualOrder),
+            ("$del", next.Deleted), ("$conflict", next.RenameConflict),
+            ("$scope", scope), ("$cid", next.CollectionId));
+
+        if (!previous.Order.SequenceEqual(next.Order, StringComparer.Ordinal))
+        {
+            int prefix = CommonPrefixLength(previous.Order, next.Order, StringComparer.Ordinal);
+            if (prefix < previous.Order.Length)
+                db.Execute("DELETE FROM music_collection_songs WHERE scope=$scope AND collection_id=$cid AND position>=$pos",
+                    ("$scope", scope), ("$cid", next.CollectionId), ("$pos", prefix));
+            for (int sIdx = prefix; sIdx < next.Order.Length; sIdx++)
+                db.Execute("INSERT INTO music_collection_songs(scope,collection_id,position,song_id) VALUES($scope,$cid,$pos,$sid)",
+                    ("$scope", scope), ("$cid", next.CollectionId), ("$pos", sIdx), ("$sid", next.Order[sIdx]));
+        }
+
+        if (!previous.IntentsEqual(next))
+            SyncIntents(db, scope, next.CollectionId, previous.Intents, next.Intents);
+
+        BumpLibraryRevision(db, scope);
+        SyncOutboxHelper.EnqueueInTransaction(db, "music_collection", next.CollectionId, next.Deleted ? "delete" : "upsert");
+    }
+
     internal static MusicCollectionMembership GetCollectionMembership(DatabaseSession db, string scope, string collectionId, string targetSongId, IReadOnlyList<string> sourceKeys)
     {
         var revision = db.Scalar<long?>("SELECT revision FROM music_collections WHERE scope=$scope AND collection_id=$cid", ("$scope", scope), ("$cid", collectionId)) ?? 0;
@@ -353,40 +665,7 @@ internal static class MusicCollectionsStore
 
             if (oldCol is null || !col.IntentsEqual(oldCol))
             {
-                var prevIntents = oldCol?.Intents;
-                if (prevIntents is not null)
-                {
-                    foreach (var ikey in prevIntents.Keys)
-                        if (!col.Intents.ContainsKey(ikey))
-                            db.Execute("DELETE FROM music_collection_intents WHERE scope=$scope AND collection_id=$cid AND intent_key=$ikey",
-                                ("$scope", scope), ("$cid", col.CollectionId), ("$ikey", ikey));
-                }
-                foreach (var (ikey, intent) in col.Intents)
-                {
-                    MusicCollectionIntentRecord? oldIntent = null;
-                    if (prevIntents is not null && prevIntents.TryGetValue(ikey, out oldIntent) && intent.ContentEquals(oldIntent))
-                        continue;
-                    db.Execute("""
-                        INSERT INTO music_collection_intents(scope,collection_id,intent_key,present,pending,origin)
-                        VALUES($scope,$cid,$ikey,$pres,$pend,$orig)
-                        ON CONFLICT(scope,collection_id,intent_key) DO UPDATE SET
-                            present=excluded.present,pending=excluded.pending,origin=excluded.origin
-                        """,
-                        ("$scope", scope), ("$cid", col.CollectionId), ("$ikey", ikey),
-                        ("$pres", intent.Present), ("$pend", intent.Pending), ("$orig", intent.Origin));
-                    bool acksSame = (oldIntent?.Acknowledged ?? []).SequenceEqual(intent.Acknowledged ?? [], StringComparer.Ordinal);
-                    if (!acksSame)
-                    {
-                        db.Execute("DELETE FROM music_collection_intent_acks WHERE scope=$scope AND collection_id=$cid AND intent_key=$ikey",
-                            ("$scope", scope), ("$cid", col.CollectionId), ("$ikey", ikey));
-                        if (intent.Acknowledged is { Length: > 0 } acks)
-                            for (int i = 0; i < acks.Length; i++)
-                                db.Execute("""
-                                    INSERT INTO music_collection_intent_acks(scope,collection_id,intent_key,position,ack_value)
-                                    VALUES($scope,$cid,$ikey,$pos,$val)
-                                    """, ("$scope", scope), ("$cid", col.CollectionId), ("$ikey", ikey), ("$pos", i), ("$val", acks[i]));
-                    }
-                }
+                SyncIntents(db, scope, col.CollectionId, oldCol?.Intents, col.Intents);
             }
 
             if (collectionMutated)

@@ -330,7 +330,7 @@ final class PlaybackHTTPStreamInput: NSObject, AudioByteInput, URLSessionDataDel
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let mime = (rawMime?.isEmpty == false ? rawMime! : (http.mimeType ?? "application/octet-stream").lowercased())
             if PlaybackNetworkPlan.hlsMIMEs.contains(mime) { throw PlaybackNetworkError.hlsRequiresExplicitFormat }
-            guard !["text/html", "text/plain", "application/json"].contains(mime) else {
+            guard !["text/html", "application/json"].contains(mime) else {
                 throw PlaybackNetworkError.unsupportedContent
             }
             let totalLength: Int64?

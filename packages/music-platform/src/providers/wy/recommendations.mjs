@@ -86,28 +86,11 @@ export const wyRecommendations = {
     c.accountRequired();
     if (!Array.isArray(tagIds)) fail('INVALID_REQUEST');
     const encodedTags = encodeProtocolJSON({ categoryId: protocolInteger(categoryId), tagIds: tagIds.map(protocolInteger) });
-    const expectedCategory = scalar(categoryId);
-    const expectedTagIds = tagIds.map(scalar);
-    c.invalidateCache();
     const write = await settleWrite(c, async callbacks => {
       await c.xeapi('/api/homepage/daily/song/tag/save', { tags: encodedTags }, { dataStatus: true, ...callbacks });
       return {};
     });
-    const { status } = write; let error = write.errorCode;
-    c.invalidateCache();
-    let readback = null;
-    const receipt = { ...write, readback: null, selectionMatches: null };
-    if (c.isCurrent()) {
-      try {
-        const value = await c.readback(receipt, () => wyRecommendations.daily(c, { branch: 'style' }));
-        if (c.isCurrent()) readback = value;
-      } catch (failure) {
-        const code = c.errorCode(failure);
-        if (!['STALE_SESSION', 'CANCELLED', 'CLOSED'].includes(code)) error ??= code;
-      }
-    }
-    return { status, readback, selectionMatches: readback ? readback.category === expectedCategory &&
-      new Set(readback.tags.map(tag => tag.id)).size === new Set(expectedTagIds).size &&
-      expectedTagIds.every(id => readback.tags.some(tag => tag.id === id)) : null, errorCode: error };
+    if (write.status === 'confirmed' || write.status === 'unknown') c.invalidateCacheKey(['daily', 'style']);
+    return { status: write.status, errorCode: write.errorCode };
   },
 };

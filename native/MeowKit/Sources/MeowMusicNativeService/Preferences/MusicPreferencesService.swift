@@ -76,6 +76,7 @@ public final class MusicPreferencesService: Sendable {
     public var cachedPlaybackPreferences: MusicPlaybackPreferences? { state.withLock { $0.playback } }
 
     private let homeSourceInvalidation = Mutex<(@Sendable () async throws -> Void)?>(nil)
+    private let playbackPolicyInvalidation = Mutex<(@Sendable ([MusicAccountPlatform], Bool) async -> Void)?>(nil)
     private let changeObservers = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
 
     private func cache(_ value: MusicPlaybackPreferences) {
@@ -115,6 +116,9 @@ public final class MusicPreferencesService: Sendable {
     }
     func setHomeSourceInvalidation(_ handler: (@Sendable () async throws -> Void)?) {
         homeSourceInvalidation.withLock { $0 = handler }
+    }
+    func setPlaybackPolicyInvalidation(_ handler: (@Sendable ([MusicAccountPlatform], Bool) async -> Void)?) {
+        playbackPolicyInvalidation.withLock { $0 = handler }
     }
     public init(dataDatabase: SQLiteDatabase, songs: MusicSongService, scope: String = "device") {
         self.dataDatabase = dataDatabase
@@ -186,20 +190,33 @@ public final class MusicPreferencesService: Sendable {
     }
 
     public func updatePlaybackPreferences(_ change: MusicSettingsChange) async throws -> MusicPlaybackPreferences {
-        let value = try await dataDatabase.transaction { [self] db in try applyPlaybackChange(db, change: change) }
+        let (previous, value) = try await dataDatabase.transaction { [self] db in try applyPlaybackChange(db, change: change) }
         cache(value)
+        let disabledOfficial = previous.officialSources.filter { !value.officialSources.contains($0) }
+        let sourcePolicyChanged = !previous.sourcePolicyMatches(value)
+        if !disabledOfficial.isEmpty || sourcePolicyChanged {
+            let handler = playbackPolicyInvalidation.withLock { $0 }
+            await handler?(disabledOfficial, sourcePolicyChanged)
+        }
         SyncOutboxWriter.notifyReady(domain: "music_settings")
         return value
     }
 
     func updatePlaybackPreferencesSync(_ change: MusicSettingsChange) throws -> MusicPlaybackPreferences {
-        let value = try dataDatabase.transactionSync { db in try applyPlaybackChange(db, change: change) }
+        let (previous, value) = try dataDatabase.transactionSync { db in try applyPlaybackChange(db, change: change) }
         cache(value)
+        let disabledOfficial = previous.officialSources.filter { !value.officialSources.contains($0) }
+        let sourcePolicyChanged = !previous.sourcePolicyMatches(value)
+        if !disabledOfficial.isEmpty || sourcePolicyChanged {
+            if let handler = playbackPolicyInvalidation.withLock({ $0 }) {
+                Task { await handler(disabledOfficial, sourcePolicyChanged) }
+            }
+        }
         SyncOutboxWriter.notifyReady(domain: "music_settings")
         return value
     }
 
-    private func applyPlaybackChange(_ db: SQLiteConnection, change: MusicSettingsChange) throws -> MusicPlaybackPreferences {
+    private func applyPlaybackChange(_ db: SQLiteConnection, change: MusicSettingsChange) throws -> (previous: MusicPlaybackPreferences, updated: MusicPlaybackPreferences) {
         for (values, allowed) in [(change.qualityOrder, MusicQualityPolicy.groups), (change.qualityEnabled, MusicQualityPolicy.groups),
                                   (change.spatialOrder, MusicQualityPolicy.spatialTypes), (change.spatialEnabled, MusicQualityPolicy.spatialTypes)] {
             if let values {
@@ -219,6 +236,7 @@ public final class MusicPreferencesService: Sendable {
             guard request == "auto" || MusicQualityPolicy.qualities.contains(request) else { throw MusicServiceError.invalidRequest }
         }
 
+        let previous = try readPlayback(db)
         try advanceRevision(db, expected: change.ifRevision)
         if let mode = change.mode { try db.execute("UPDATE music_playback_settings SET mode=? WHERE scope=?", [.integer(mode.rawValue), .text(scope)]) }
         if let lyrics = change.lyricsEnabled { try db.execute("UPDATE music_playback_settings SET lyrics_enabled=? WHERE scope=?", [.bool(lyrics), .text(scope)]) }
@@ -233,7 +251,7 @@ public final class MusicPreferencesService: Sendable {
             if let values { try Self.writeList(db, scope: scope, kind: kind, values: values) }
         }
         try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton")
-        return try readPlayback(db)
+        return (previous, try readPlayback(db))
     }
 
     public func homeSourceSelection() async throws -> MusicHomeSourceSelection {

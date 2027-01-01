@@ -303,7 +303,6 @@ public actor MusicOfficialAudioClient {
             var fresh = try await platformCatalog.officialAudio(
                 platform: platform, nativeID: source.nativeID, quality: selection.quality, candidate: lease.candidateValue
             )
-            guard fresh.url != rejecting else { throw MusicServiceError.invalidMediaCandidate }
             if !MusicAudioHeaderProbe.isMeasured(fresh.delivery) {
                 if let measured = try await MusicAudioHeaderProbe.probe(url: fresh.url, headers: fresh.headers) {
                     fresh = .init(url: fresh.url, headers: fresh.headers, expiresAt: fresh.expiresAt,
@@ -374,7 +373,6 @@ public actor MusicOfficialAudioClient {
                 if account.status.phase == .signedOut { throw MusicServiceError.permissionDenied }
                 throw error
             }
-            guard fresh.url != rejecting else { throw MusicServiceError.invalidMediaCandidate }
             if !MusicAudioHeaderProbe.isMeasured(fresh.delivery) {
                 if let measured = try await MusicAudioHeaderProbe.probe(url: fresh.url, headers: fresh.headers) {
                     fresh = .init(url: fresh.url, headers: fresh.headers, expiresAt: fresh.expiresAt,

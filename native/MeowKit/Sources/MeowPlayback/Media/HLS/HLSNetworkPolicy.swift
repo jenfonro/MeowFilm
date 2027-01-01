@@ -86,7 +86,7 @@ struct HLSUpstreamResponse {
         let length = rawLength.flatMap(PlaybackNetworkPlan.unsignedInt64)
         let rawType = response.value(forHTTPHeaderField: "Content-Type")?.split(separator: ";", maxSplits: 1).first.map(String.init)
         let mime = rawType?.trimmingCharacters(in: .whitespaces).lowercased() ?? "application/octet-stream"
-        guard mime != "text/html" else { throw PlaybackNetworkError.unsupportedContent }
+        guard !["text/html", "application/json"].contains(mime) else { throw PlaybackNetworkError.unsupportedContent }
         if kind == .playlist {
             guard response.statusCode == 200 else { throw PlaybackNetworkError.httpStatus(response.statusCode) }
             return .init(status: 200, length: length, mime: mime, contentRange: nil, discardBody: false)
@@ -98,15 +98,15 @@ struct HLSUpstreamResponse {
         case 206:
             guard let wanted = request.range, let raw = response.value(forHTTPHeaderField: "Content-Range"),
                   let actual = PlaybackNetworkPlan.parseContentRange(raw),
-                  wanted.resolved(total: actual.total) == (actual.start...actual.end) else {
+                  let expected = wanted.resolved(total: actual.total),
+                  actual.start == expected.lowerBound, actual.end >= actual.start, actual.end <= expected.upperBound else {
                 throw PlaybackNetworkError.invalidResponse
             }
             return .init(status: 206, length: actual.end - actual.start + 1, mime: mime,
                          contentRange: raw, discardBody: request.method == "HEAD")
         case 416:
-            guard let wanted = request.range, let raw = response.value(forHTTPHeaderField: "Content-Range"),
-                  raw.hasPrefix("bytes */"), let total = PlaybackNetworkPlan.unsignedInt64(String(raw.dropFirst(8))),
-                  wanted.resolved(total: total) == nil else { throw PlaybackNetworkError.invalidResponse }
+            guard request.range != nil else { throw PlaybackNetworkError.invalidResponse }
+            let raw = response.value(forHTTPHeaderField: "Content-Range")
             return .init(status: 416, length: 0, mime: mime, contentRange: raw, discardBody: true)
         default: throw PlaybackNetworkError.httpStatus(response.statusCode)
         }

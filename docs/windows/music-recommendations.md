@@ -8,7 +8,7 @@
 
 分类、标签及顺序来自平台，不猜测标签数量限制。`MusicNativeApplication` 经同一目录 owner 转发 `OpenDailyStyleEditorAsync/SaveDailyStyleAsync`；编辑器捕获 `AccountScope/AccountGeneration/UserId`，保存前复核真实账号。确认前关闭不写，确认准入后冻结草稿并提交一次，关闭浮层不取消已准入写入。
 
-`Confirmed` 仅说明写回执，只有真实 `Readback` 更新歌曲及已选标签。`Unknown` 或 confirmed 缺少 readback 时撤销旧成员动作资格，阻止再次确认，显式重新读取核对，不自动重试；关闭重开也不解除这个边界。账号／页面变化退休旧草稿和发布资格，不声称已提交写回滚。开始及结算都退休该账号旧风格快照，同账号返回时只接受真实回读，不发布到其他账号。默认推荐快照不被风格保存清除。
+`dailyStyle.save` 写入后仅失效 `['daily', 'style']` 单条缓存并返回 `{ status, errorCode }`（不再附带 `readback`）。收到 `Confirmed` 后由当前风格日推页单次 `RefreshAsync()` 刷新歌曲及已选标签；`Unknown` 时置待核对状态并提示错误，不自动重试。账号／页面变化退休旧草稿和发布资格，不声称已提交写回滚；默认推荐快照不被风格保存清除。
 
 ## 所有权
 

@@ -23,7 +23,7 @@
 ## 输入和准备
 
 - 本地文件在 decoder worker 上读取；业务提供的 `PlaybackByteSource` 保持原顺序下载／读取租约语义。seek 只改变本端读取位置，不移动业务下载位置。
-- 所有非 HLS HTTP(S) 音频（无论是否携带请求头）统一经单一流式 `PlaybackHTTPStreamInput` 读取，不再保留逐块 Range 双轨。支持开放式 Range `206`、CDN 分块子范围 `206`（段尾自动续拉）及 `200 OK` 顺序流，采用 O(1) 分块 FIFO 队列、缓冲命中快速 seek、单缓冲水位回压（256 KiB 暂停 / 128 KiB 恢复）、总长度一致性校验与惰性 `URLSession` 初始化；只有真实 `206` 响应允许 seek。请求头快照（含 `Referer` 等自定义头）与标准 Basic userinfo 透传到根、重定向与子请求，限制最大跳转次数（10 次），不增加跨源剥头、域名白名单、内网 IP 封禁或全局字节配额。HLS 使用本地环回改写路由，将清单中的分片与密钥映射到本地回环并保留请求头，嵌套打开限制在当前路由根下。
+- 所有非 HLS HTTP(S) 音频（无论是否携带请求头）统一经单一流式 `PlaybackHTTPStreamInput` 读取，不再保留逐块 Range 双轨。支持开放式 Range `206`、CDN 分块子范围 `206`（段尾自动续拉）及 `200 OK` 顺序流，采用 O(1) 分块 FIFO 队列、缓冲命中快速 seek、单缓冲水位回压（256 KiB 暂停 / 128 KiB 恢复）、总长度一致性校验与惰性 `URLSession` 初始化；只有真实 `206` 响应允许 seek。非 HLS 与 HLS 响应均仅拒收 `text/html` 与 `application/json` 错误页（放行 `text/plain` 等音频流）。请求头快照（含 `Referer` 等自定义头）与标准 Basic userinfo 透传到根、重定向与子请求，限制最大跳转次数（10 次），不增加跨源剥头、域名白名单、内网 IP 封禁或全局字节配额。HLS 使用本地环回改写路由，将清单中的分片与密钥映射到本地回环并保留请求头，嵌套打开限制在当前路由根下；带 Range 的 HLS 请求仍严格拒收 `200 OK`（保护 `#EXT-X-BYTERANGE` 语义），同时允许上游 `206` 返回起点对齐的 CDN 子范围响应（按实际区间长度校验并转发）及 `416` 透传可选 `Content-Range`。
 - 准备只打开输入、解码信息及第一块 PCM；FFmpeg 解码器在首帧解码与交接阶段导出实测流元信息（`codec`、`lossless`、`bit_depth`、`bitrate`、`sample_rate`、`channels`），用于运行时音质分类与 URL 缓存 `actual_quality` 回填，并以 50 ms（20 Hz）节奏上报播放位置。静音候选、暂停准备和缓存探测都不创建 AVAudioEngine 输出。音频准入成功并且当前播放意图仍有效，才创建并启动输出图。
 - 定位能力由当前 decoder 的 seekable 与实际 duration 共同确认。准备前可排队；准备后确认不支持定位时，以 `seekFailed` 单次失败并释放当前媒体，不向 decoder 派发 seek。当前生产只在准备完成时取得时长，仍未知的可定位媒体按既有预算超时，不合成时间范围或声称具备后续时长订阅。
 - `PlaybackPreparedReplacement` 保留独立无输出 decoder。定位以真实时间戳裁剪后的首帧为准；交接时长、15 秒预算和 0.25 秒差值政策见[音源管理](music-sources.md)，不是另建策略。
@@ -33,7 +33,7 @@
 
 decoder 操作与输入撤权由同一锁核对：取消尚未执行的请求不打断当前执行者，旧取消不能晚到下一次已恢复读取。临时取消实际退出后清除 AVIO 的 error／eof，不丢弃已保留字节。seek 先撤销旧输出 callback、取消并等待 read pump，再定位及准备新 PCM。
 
-输出 callback、准备、seek、配置重建和交接均受当前播放身份与 `attempt` 围栏保护；旧完成不能发布新曲状态，暂停态不会由已排缓冲误报自然结束，失败不再先发伪 buffering。已消费但取消未交付的 PCM 至多保留一块，普通 read 连续恢复，seek／close 清除。EOF 要求主 AVIO 与 HLS 嵌套分片 AVIO 均无传输错误，且 codec、重采样器及输出队列都排空，自然结束只交付一次，失败不会伪装为自然结束；对于严格帧校验下仅在物理文件尾附带非音频杂字节的媒体，解码器在同时满足「零 I/O 与取消错误」「本轮已解码有效音频帧」「时间线抵达真实曲末容差内」「有界尾字节内真实抵达物理 `AVERROR_EOF`」四条不变量时丢弃损坏尾包并排空剩余有效 PCM 按正常 EOF 收尾（中途损坏与半截截断仍严格报错）。自然播完排空后立即暂停 `AVAudioEngine` 并停止进度采样，后台自动切歌过渡期的系统会话保活由协调器统一通过 `transitionOwnership` 持有活跃 `AVAudioSession` 与有界 `UIBackgroundTask` 承担，不再让引擎在曲末空转输出静音。
+输出 callback、准备、seek、配置重建和交接均受当前播放身份与 `attempt` 围栏保护；旧完成不能发布新曲状态，暂停态不会由已排缓冲误报自然结束，失败不再先发伪 buffering。已消费但取消未交付的 PCM 至多保留一块，普通 read 连续恢复，seek／close 清除。解码器保持 FFmpeg 默认容错配置（`error_recognition = 0` / `err_recognition = 0`），不启用 `AV_EF_EXPLODE`，也不因单帧 `AV_FRAME_FLAG_CORRUPT` 或 `decode_error_flags` 终止播放；解码循环遇单个坏包或尾部杂字节（`AVERROR_INVALIDDATA`）时跳过坏包继续读取直至 `AVERROR_EOF`（受单流连续无进展上限保护，首帧零有效 PCM 产出仍返回 `INVALID_MEDIA`）；非有限浮点采样在输出前原地置 `0.0f`，仍保留真实 I/O 错误、取消中断与格式参数非法判定。EOF 要求主 AVIO 与 HLS 嵌套分片 AVIO 均无传输错误，且 codec、重采样器及输出队列都排空，自然结束只交付一次，失败不会伪装为自然结束。自然播完排空后立即暂停 `AVAudioEngine` 并停止进度采样，后台自动切歌过渡期的系统会话保活由协调器统一通过 `transitionOwnership` 持有活跃 `AVAudioSession` 与有界 `UIBackgroundTask` 承担，不再让引擎在曲末空转输出静音。
 
 输出配置重建经 100 ms 去抖，跳过中断态并从实际渲染位置保留并重排尚未消费的 PCM，不重开非 Range 输入；`setPreferredRate` 经 `drivePlayback()` 统一遵守音频激活与输出准入（启动输出前直接核查系统音频会话实际激活态），`cancelSeek` 标记解码器位置脏态以便恢复时重同步。系统中断与媒体服务重置不再调用 `setActive(false)`，由系统会话仅标记失活并决定是否恢复。
 
@@ -43,7 +43,7 @@ Stop 先同步撤销输入及输出；`AudioDecoder.close()` 严格串行化为 
 
 ## 缓存流元信息复用与驱动隔离
 
-音频文件缓存落盘直接复用播放期实时解码器导出的 `AudioMeasuredStreamInfo` 进行纯内存归一化（容器、音质与估算 `decoded_frames`），不再二次打开文件或独立解码至 EOF；不将重采样后的 float 精度冒充源位深。
+音频文件缓存落盘直接复用播放期实时解码器导出的 `AudioMeasuredStreamInfo` 进行纯内存归一化（容器、音质与估算 `decoded_frames`），不再二次打开文件或独立解码至 EOF；不将重采样后的 float 精度冒充源位深。缓存过期清理仅在目录初始化及写路径容量超限时执行，不在 `lookup`／`lookupBest`／`preparePlayback` 读热路径触发；可重建缓存文件封口依赖原子重命名与长度核对而不执行 `fsync`，`readAvailable` 对超过单次读取上限（64 KiB）的请求按上限钳制返回。
 
 `MusicAudioDriver` 以会话所有权 token 隔离状态与进度监听。异步 detach 仅能撤销其所拥有的监听；旧会话的释放晚于新会话 attach 时，不得取消新会话的订阅或进度发布。
 

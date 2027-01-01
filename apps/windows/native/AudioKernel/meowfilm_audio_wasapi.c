@@ -324,7 +324,7 @@ struct meow_audio_output {
     uint64_t clock_frequency;
 };
 
-enum { CMD_NONE, CMD_START, CMD_PAUSE, CMD_VOLUME };
+enum { CMD_NONE, CMD_START, CMD_PAUSE, CMD_VOLUME, CMD_FLUSH };
 
 static uint64_t meow_double_to_bits(double v) {
     uint64_t bits = 0;
@@ -477,12 +477,59 @@ static unsigned __stdcall meow_render_thread_proc(void* arg) {
                 }
             } else if (command == CMD_PAUSE) {
                 command_hr = IAudioClient_Stop(output->audio_client);
+            } else if (command == CMD_FLUSH) {
+                uint32_t cur_state = (uint32_t)atomic_load_explicit(&output->state, memory_order_acquire);
+                if (cur_state == MEOW_AUDIO_STATE_DRAINED ||
+                    cur_state == MEOW_AUDIO_STATE_DEVICE_INVALIDATED ||
+                    cur_state == MEOW_AUDIO_STATE_FAILED) {
+                    command_hr = cur_state == MEOW_AUDIO_STATE_DEVICE_INVALIDATED
+                        ? AUDCLNT_E_DEVICE_INVALIDATED
+                        : E_FAIL;
+                } else {
+                    command_hr = IAudioClient_Stop(output->audio_client);
+                    if (SUCCEEDED(command_hr)) {
+                        command_hr = IAudioClient_Reset(output->audio_client);
+                    }
+                    if (SUCCEEDED(command_hr)) {
+                        atomic_store_explicit(&output->write_frames, 0u, memory_order_release);
+                        atomic_store_explicit(&output->read_frames, 0u, memory_order_release);
+                        if (output->queued_media && output->buffer_frame_count > 0) {
+                            memset(output->queued_media, 0, output->buffer_frame_count);
+                        }
+                        submitted_frames = 0;
+                        consumed_frames = 0;
+                        consumed_media = 0;
+                        output->fade_frames_remaining = 0;
+                        output->fade_frames_total = 0;
+                        atomic_store_explicit(&output->eof_marked, false, memory_order_release);
+                        atomic_store_explicit(&output->playing_requested, false, memory_order_release);
+                        atomic_store_explicit(&output->first_frame_rendered, 0u, memory_order_release);
+                        atomic_store_explicit(&output->is_buffering, 0u, memory_order_release);
+                        atomic_store_explicit(&output->rendered_frames, 0u, memory_order_release);
+                        atomic_store_explicit(&output->buffered_frames, 0u, memory_order_release);
+                        atomic_store_explicit(&output->media_position_bits, meow_double_to_bits(0.0), memory_order_release);
+                        atomic_store_explicit(&output->buffered_seconds_bits, meow_double_to_bits(0.0), memory_order_release);
+                        atomic_store_explicit(&output->state, MEOW_AUDIO_STATE_PAUSED, memory_order_release);
+                        prev_state = MEOW_AUDIO_STATE_PAUSED;
+                        prev_buffering = 0u;
+                        prev_first = 0u;
+                        ResetEvent(output->sample_ready_event);
+                        if (output->space_available_event) SetEvent(output->space_available_event);
+                    } else {
+                        atomic_store_explicit(&output->last_hresult, (int32_t)command_hr, memory_order_release);
+                        atomic_store_explicit(&output->state,
+                            command_hr == AUDCLNT_E_DEVICE_INVALIDATED ? MEOW_AUDIO_STATE_DEVICE_INVALIDATED : MEOW_AUDIO_STATE_FAILED,
+                            memory_order_release);
+                        if (output->state_event_handle) SetEvent(output->state_event_handle);
+                    }
+                }
             }
-            if (command != CMD_NONE && command != CMD_VOLUME) {
+            if (command == CMD_START || command == CMD_PAUSE) {
                 bool ok = SUCCEEDED(command_hr) || (command == CMD_START && command_hr == AUDCLNT_E_NOT_STOPPED);
                 if (ok) {
                     atomic_store(&output->playing_requested, command == CMD_START);
                     atomic_store(&output->state, command == CMD_START ? MEOW_AUDIO_STATE_PLAYING : MEOW_AUDIO_STATE_PAUSED);
+                    prev_state = command == CMD_START ? MEOW_AUDIO_STATE_PLAYING : MEOW_AUDIO_STATE_PAUSED;
                 } else {
                     atomic_store(&output->last_hresult, command_hr);
                     atomic_store(&output->state, command_hr == AUDCLNT_E_DEVICE_INVALIDATED ? MEOW_AUDIO_STATE_DEVICE_INVALIDATED : MEOW_AUDIO_STATE_FAILED);
@@ -790,6 +837,38 @@ int32_t meow_audio_output_pause(meow_audio_output* output) {
         SetEvent(output->state_event_handle);
     }
     return S_OK;
+}
+
+int32_t meow_audio_output_flush(meow_audio_output* output) {
+    if (!output) return E_INVALIDARG;
+    EnterCriticalSection(&output->control_lock);
+    if (atomic_load_explicit(&output->stop_requested, memory_order_acquire) || !output->render_thread) {
+        LeaveCriticalSection(&output->control_lock);
+        return E_FAIL;
+    }
+    uint32_t st = (uint32_t)atomic_load_explicit(&output->state, memory_order_acquire);
+    if (st == MEOW_AUDIO_STATE_DRAINED ||
+        st == MEOW_AUDIO_STATE_DEVICE_INVALIDATED ||
+        st == MEOW_AUDIO_STATE_FAILED) {
+        HRESULT existing_hr = (HRESULT)atomic_load_explicit(&output->last_hresult, memory_order_acquire);
+        LeaveCriticalSection(&output->control_lock);
+        if (st == MEOW_AUDIO_STATE_DEVICE_INVALIDATED) {
+            return FAILED(existing_hr) ? (int32_t)existing_hr : (int32_t)AUDCLNT_E_DEVICE_INVALIDATED;
+        }
+        return FAILED(existing_hr) ? (int32_t)existing_hr : (int32_t)E_FAIL;
+    }
+    ResetEvent(output->control_done_event);
+    output->control_cmd = CMD_FLUSH;
+    SetEvent(output->control_event);
+    HANDLE wh[2] = { output->control_done_event, output->render_thread };
+    DWORD wr = WaitForMultipleObjects(2, wh, FALSE, INFINITE);
+    HRESULT hr = wr == WAIT_OBJECT_0 ? output->control_hr : E_FAIL;
+    if (wr == WAIT_OBJECT_0 + 1) {
+        HRESULT last_hr = (HRESULT)atomic_load_explicit(&output->last_hresult, memory_order_acquire);
+        if (FAILED(last_hr)) hr = last_hr;
+    }
+    LeaveCriticalSection(&output->control_lock);
+    return (int32_t)hr;
 }
 
 int32_t meow_audio_output_set_volume(meow_audio_output* output, float volume) {

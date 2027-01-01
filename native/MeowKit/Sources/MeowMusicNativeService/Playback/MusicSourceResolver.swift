@@ -247,6 +247,9 @@ public actor MusicSourceResolver {
         else { history[songID] = rows }
     }
     public func scriptRemoved(_ installationID: String) async throws {
+        try await scriptInvalidated(installationID)
+    }
+    public func scriptInvalidated(_ installationID: String) async throws {
         for songID in Array(history.keys) {
             guard var rows = history[songID] else { continue }
             rows.removeAll { $0.selection.installationId == installationID }

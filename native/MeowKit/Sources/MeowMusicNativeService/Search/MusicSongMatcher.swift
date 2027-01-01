@@ -74,62 +74,31 @@ public actor MusicSongMatcher {
     public func recordSearchPage(_ page: MusicSongPage, observation: MusicSearchObservation) async throws -> [MusicSong] {
         guard !closed else { throw MusicServiceError.closed }
         let policy = try await preferences.metadataPreferences()
-        var result: [MusicSong] = []
-        for input in page.items {
-            let matches = try await songs.matchingSongs(input)
-            var observations: [MusicSearchObservation] = []
-            if cacheDatabase.isAvailable {
-                for song in matches {
-                    let songID = song.songID
-                    observations += try await cacheDatabase.read { try MusicSongMatchStore.observations($0, songID: songID) }
-                }
-            }
-            if observations.contains(where: { $0.platform == observation.platform && $0.isNewer(than: observation) }) {
-                result += matches
-                continue
-            }
-            result += try await songs.adoptSongs([input], authoritative: true, metadataPolicy: policy)
-        }
+        let result = page.items.isEmpty ? [] : try await songs.adoptSongs(page.items, authoritative: true, metadataPolicy: policy)
         let found = Set(result.map(\.songID))
         let known = try await songs.songsMatchingQuery(observation.query)
-        for song in result + known where found.contains(song.songID) || dedicated(observation, song: song) {
-            let keys = found.contains(song.songID) ? song.sources.filter { $0.platform == observation.platform }.map(\.sourceKey) : []
-            let scope: MusicSearchObservation.Scope = dedicated(observation, song: song) ? .recording : .page
+        let checkedAt = Date().timeIntervalSince1970 * 1000
+        var recordedIDs = Set<String>()
+        var records: [(songID: String, observation: MusicSearchObservation, sourceKeys: [String])] = []
+        for song in result + known {
+            let isFound = found.contains(song.songID)
+            let isDedicated = dedicated(observation, song: song)
+            guard isFound || isDedicated else { continue }
+            guard recordedIDs.insert(song.songID).inserted else { continue }
+            let keys = isFound ? song.sources.filter { $0.platform == observation.platform }.map(\.sourceKey) : []
+            let scope: MusicSearchObservation.Scope = isDedicated ? .recording : .page
             let outcome: MusicSearchObservation.Outcome = keys.isEmpty ? (scope == .recording ? .notFound : .incomplete) : .found
-            let finished = observation.result(outcome, scope: scope, checkedAt: Date().timeIntervalSince1970 * 1000)
-            let songID = song.songID
-            if cacheDatabase.isAvailable {
-                try await cacheDatabase.transaction { try MusicSongMatchStore.record($0, songID: songID, observation: finished, sourceKeys: keys) }
+            let finished = observation.result(outcome, scope: scope, checkedAt: checkedAt)
+            records.append((song.songID, finished, keys))
+        }
+        if cacheDatabase.isAvailable, !records.isEmpty {
+            try await cacheDatabase.transaction { db in
+                for entry in records {
+                    try MusicSongMatchStore.record(db, songID: entry.songID, observation: entry.observation, sourceKeys: entry.sourceKeys)
+                }
             }
         }
         return result
-    }
-
-    private func recordSearchPage(_ page: MusicSongPage, observation: MusicSearchObservation, songID: String) async throws {
-        let song = try await songs.readSong(songID)
-        guard dedicated(observation, song: song) else { return }
-        let previous = cacheDatabase.isAvailable
-            ? try await cacheDatabase.read { try MusicSongMatchStore.observations($0, songID: songID) }
-            : []
-        guard !previous.contains(where: { $0.platform == observation.platform && $0.isNewer(than: observation) }) else { return }
-        let matches = page.items.filter { song.recording.matches($0.recording) }
-        let policy = try await preferences.metadataPreferences()
-        let adopted = try await songs.adoptSongs(matches, authoritative: true, metadataPolicy: policy)
-        let keys = adopted.flatMap { $0.sources.filter { $0.platform == observation.platform }.map(\.sourceKey) }
-        let current = observation.result(keys.isEmpty ? .notFound : .found, scope: .recording)
-        if cacheDatabase.isAvailable {
-            try await cacheDatabase.transaction { try MusicSongMatchStore.record($0, songID: songID, observation: current, sourceKeys: keys) }
-        }
-    }
-
-    public func observeSearchPages(_ pages: [MusicSongPage], references: [MusicReference]) async throws {
-        guard !closed else { throw MusicServiceError.closed }
-        for page in pages {
-            guard let observation = page.observation else { continue }
-            for reference in references {
-                try await recordSearchPage(page, observation: observation, songID: reference.id)
-            }
-        }
     }
 
     public func clear() throws {

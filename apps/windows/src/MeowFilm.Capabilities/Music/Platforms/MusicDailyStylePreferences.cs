@@ -9,8 +9,7 @@ public sealed record MusicDailyStyleEditor(string AccountScope, long AccountGene
     IReadOnlyList<MusicDailyStyleCategory> Categories);
 public sealed record MusicDailyStyleSelection(string CategoryId, IReadOnlyList<string> TagIds);
 public enum MusicDailyStyleWriteStatus { NotSent, Rejected, Confirmed, Unknown }
-public sealed record MusicDailyStyleSaveResult(MusicDailyStyleWriteStatus Status, JsonElement? Readback,
-    bool? SelectionMatches, string? ErrorCode);
+public sealed record MusicDailyStyleSaveResult(MusicDailyStyleWriteStatus Status, string? ErrorCode);
 
 public sealed partial class MusicPlatformCatalog
 {
@@ -42,10 +41,10 @@ public sealed partial class MusicPlatformCatalog
             result = await client.RequestAsync("wy", "dailyStyle.save", new
             { categoryId = selection.CategoryId, tagIds = selection.TagIds.ToArray() }, account, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) { return new(MusicDailyStyleWriteStatus.NotSent, null, null, "CANCELLED"); }
-        catch (MusicPlatformException error) { return new(MusicDailyStyleWriteStatus.NotSent, null, null, error.Code); }
+        catch (OperationCanceledException) { return new(MusicDailyStyleWriteStatus.NotSent, "CANCELLED"); }
+        catch (MusicPlatformException error) { return new(MusicDailyStyleWriteStatus.NotSent, error.Code); }
         catch (MeowFilm.Capabilities.Accounts.MusicAccountException error)
-        { return new(MusicDailyStyleWriteStatus.NotSent, null, null, error.Code); }
+        { return new(MusicDailyStyleWriteStatus.NotSent, error.Code); }
         try
         {
             var status = result.GetProperty("status").GetString() switch
@@ -54,10 +53,8 @@ public sealed partial class MusicPlatformCatalog
                 "unknown" => MusicDailyStyleWriteStatus.Unknown, "notSent" => MusicDailyStyleWriteStatus.NotSent,
                 _ => throw new MusicPlatformException("INVALID_RESPONSE")
             };
-            return new(status, result.TryGetProperty("readback", out var readback) && readback.ValueKind != JsonValueKind.Null ? readback.Clone() : null,
-                result.TryGetProperty("selectionMatches", out var matches) && matches.ValueKind != JsonValueKind.Null ? matches.GetBoolean() : null,
-                result.TryGetProperty("errorCode", out var error) ? error.GetString() : null);
+            return new(status, result.TryGetProperty("errorCode", out var error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null);
         }
-        catch { return new(MusicDailyStyleWriteStatus.Unknown, null, null, "INVALID_RESPONSE"); }
+        catch { return new(MusicDailyStyleWriteStatus.Unknown, "INVALID_RESPONSE"); }
     }
 }

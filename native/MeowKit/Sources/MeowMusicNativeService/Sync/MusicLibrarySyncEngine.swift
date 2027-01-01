@@ -745,7 +745,12 @@ public actor MusicLibrarySyncEngine {
         case .notDispatched(let failure), .rejected(let failure):
             try dataDatabase.transactionSync { try MusicSyncStore.removeFence($0, scope: scope, index: fence.index) }
             throw failure
-        case .acknowledged(let id, let name):
+        case .acknowledged(let id, let name, let dirID):
+            if Self.canSettleDirectly(platform: account.platform, action: mutation.action,
+                                      acknowledgedID: id, acknowledgedDirID: dirID) {
+                return try settleConfirmed(fence, acknowledgedID: id, acknowledgedName: name,
+                                           acknowledgedDirID: dirID, snapshot: &snapshot)
+            }
             if mutation.action == .create {
                 fence.acknowledgedID = id
                 fence.acknowledgedName = name
@@ -758,6 +763,279 @@ public actor MusicLibrarySyncEngine {
         let id = mutation.action == .create ? fence.acknowledgedID! : mutation.collectionID!
         snapshot.patch(settled, collectionID: mutation.action.isSubscription ? nil : id)
         return id
+    }
+
+    private static func canSettleDirectly(platform: MusicAccountPlatform, action: MusicSyncMutation.Action,
+                                          acknowledgedID: String?, acknowledgedDirID: String?) -> Bool {
+        if action.isSubscription {
+            // KuGou subscribe allocates a server listId without returning it in sync.write,
+            // so retain subscriptionsOnly readback to capture rel_relation_id and locator.listId.
+            return !(platform == .kugou && action == .subscribe)
+        }
+        switch platform {
+        case .netease:
+            return action != .create || acknowledgedID?.isEmpty == false
+        case .qq:
+            if action == .create {
+                return acknowledgedID?.isEmpty == false && acknowledgedDirID?.isEmpty == false
+            }
+            return true
+        case .kugou:
+            return false
+        }
+    }
+
+    private static func updatingObject(_ value: RuntimeValue?, _ transform: (inout RuntimeObject) -> Void) -> RuntimeValue {
+        var object: RuntimeObject
+        if case .object(let existing)? = value { object = existing }
+        else { object = [:] }
+        transform(&object)
+        return .object(object)
+    }
+
+    private static func rawMemberValues(_ members: [MusicSyncMember]) -> RuntimeValue {
+        .array(members.map { .object(["id": .string($0.nativeID), "key": .string($0.occurrenceID), "sort": .null]) })
+    }
+
+    private func settleConfirmed(_ fence: MusicSyncFence, acknowledgedID: String?, acknowledgedName: String?,
+                                 acknowledgedDirID: String?, snapshot: inout MusicSyncSnapshot) throws -> String {
+        guard snapshot.accountID == fence.accountID else { throw MusicServiceError.targetChanged }
+        let mutation = fence.mutation
+        guard let target = mutation.action == .create ? acknowledgedID : mutation.collectionID, !target.isEmpty else {
+            throw mutation.action == .create ? MusicServiceError.createUnconfirmed : MusicServiceError.writeUnconfirmed
+        }
+        if mutation.action == .create, fence.directoryIDs.contains(target) {
+            throw MusicServiceError.createUnconfirmed
+        }
+
+        var nextSnapshot = snapshot
+        var updatedCollection: MusicSyncCollection?
+        var nextSubscription: MusicSyncSubscription?
+
+        if mutation.action.isSubscription {
+            if mutation.action == .subscribe {
+                let relationID = mutation.subscriptionTarget?[music: "relationId"].stringValue ?? target
+                let subName = mutation.name ?? mutation.subscriptionTarget?[music: "name"].musicText ?? ""
+                let subCreator = mutation.subscriptionTarget?[music: "creator"].musicText ?? ""
+                let subCover = mutation.subscriptionTarget?[music: "cover"].musicText ?? ""
+                let subCount = mutation.subscriptionTarget?[music: "count"].intValue
+                let sub = MusicSyncSubscription(
+                    remoteID: target, relationID: relationID, name: subName,
+                    creator: subCreator, artwork: subCover, count: subCount
+                )
+                nextSubscription = sub
+                nextSnapshot.subscriptions.removeAll { $0.remoteID == target }
+                nextSnapshot.subscriptions.append(sub)
+                let rawSub = Self.updatingObject(mutation.subscriptionTarget) {
+                    $0["id"] = .string(target)
+                    $0["remoteId"] = .string(target)
+                    $0["relationId"] = .string(relationID)
+                    $0["name"] = .string(subName)
+                    $0["cover"] = .string(subCover)
+                    if let subCount { $0["count"] = .number(Double(subCount)) }
+                }
+                nextSnapshot.rawSubscriptions.removeAll { $0[music: "remoteId"].musicText == target }
+                nextSnapshot.rawSubscriptions.append(rawSub)
+                nextSnapshot.includesSubscriptions = true
+                if !nextSnapshot.directory.contains(where: { $0["id"].stringValue == relationID || $0["id"].stringValue == target }) {
+                    let dirRow: RuntimeValue = .object([
+                        "id": .string(relationID), "name": .string(subName), "kind": .string("playlist"),
+                        "owned": .bool(false), "writable": .bool(false), "ownerId": .string(""),
+                        "count": subCount.map { .number(Double($0)) } ?? .null,
+                        "systemDefault": .bool(false),
+                        "locator": mutation.subscriptionTarget?[music: "locator"] ?? .object([:])
+                    ])
+                    nextSnapshot.directory.append(dirRow)
+                    if !nextSnapshot.directoryIDs.contains(relationID) { nextSnapshot.directoryIDs.append(relationID) }
+                    nextSnapshot.revision = try MusicSyncAdapter.directoryRevision(for: nextSnapshot.directory)
+                }
+            } else {
+                nextSnapshot.subscriptions.removeAll { $0.remoteID == target }
+                nextSnapshot.rawSubscriptions.removeAll { $0[music: "remoteId"].musicText == target }
+                nextSnapshot.includesSubscriptions = true
+                let relationID = mutation.beforeSubscription?.relationID
+                nextSnapshot.directory.removeAll { row in
+                    !row["owned"].musicBool && (row["id"].stringValue == target || (relationID != nil && row["id"].stringValue == relationID))
+                }
+                nextSnapshot.directoryIDs = nextSnapshot.directory.compactMap { $0["id"].stringValue }
+                nextSnapshot.revision = try MusicSyncAdapter.directoryRevision(for: nextSnapshot.directory)
+            }
+        } else if mutation.action == .delete {
+            if mutation.before?.systemDefault == true, let before = mutation.before {
+                let rawRow = Self.updatingObject(nextSnapshot.rawCollections[target]) {
+                    $0["members"] = .array([])
+                }
+                let rev = try MusicSyncAdapter.collectionRevision(for: rawRow)
+                let cleared = MusicSyncCollection(
+                    id: before.id, name: before.name, kind: before.kind, writable: before.writable,
+                    canRename: before.canRename, canDelete: before.canDelete, canOrder: before.canOrder,
+                    systemDefault: true, members: [], revision: rev
+                )
+                nextSnapshot.collections.removeAll { $0.id == target }
+                nextSnapshot.collections.append(cleared)
+                nextSnapshot.rawCollections[target] = rawRow
+                if let dirIndex = nextSnapshot.directory.firstIndex(where: { $0["id"].stringValue == target }) {
+                    nextSnapshot.directory[dirIndex] = Self.updatingObject(nextSnapshot.directory[dirIndex]) {
+                        $0["count"] = .number(0)
+                    }
+                    nextSnapshot.revision = try MusicSyncAdapter.directoryRevision(for: nextSnapshot.directory)
+                }
+            } else {
+                nextSnapshot.collections.removeAll { $0.id == target }
+                nextSnapshot.rawCollections.removeValue(forKey: target)
+                nextSnapshot.directory.removeAll { $0["id"].stringValue == target }
+                nextSnapshot.directoryIDs.removeAll { $0 == target }
+                nextSnapshot.ownedCollectionIDs.removeAll { $0 == target }
+                nextSnapshot.revision = try MusicSyncAdapter.directoryRevision(for: nextSnapshot.directory)
+            }
+        } else if mutation.action == .create {
+            let createdName = (acknowledgedName?.isEmpty == false ? acknowledgedName! : mutation.name) ?? ""
+            let locator: RuntimeValue = fence.platform == .qq && acknowledgedDirID?.isEmpty == false
+                ? .object(["dirId": .string(acknowledgedDirID!)])
+                : .object([:])
+            let rawRow: RuntimeValue = .object([
+                "id": .string(target), "name": .string(createdName), "kind": .string("playlist"),
+                "writable": .bool(true), "owner": .string(snapshot.accountID),
+                "systemDefault": .bool(false), "locator": locator, "members": .array([])
+            ])
+            let rev = try MusicSyncAdapter.collectionRevision(for: rawRow)
+            let created = MusicSyncCollection(
+                id: target, name: createdName, kind: .playlist, writable: true,
+                canRename: true, canDelete: true, canOrder: fence.platform != .qq,
+                systemDefault: false, members: [], revision: rev
+            )
+            updatedCollection = created
+            nextSnapshot.collections.removeAll { $0.id == target }
+            nextSnapshot.collections.append(created)
+            nextSnapshot.rawCollections[target] = rawRow
+            let dirRow: RuntimeValue = .object([
+                "id": .string(target), "name": .string(createdName), "kind": .string("playlist"),
+                "owned": .bool(true), "writable": .bool(true), "ownerId": .string(snapshot.accountID),
+                "count": .number(0), "systemDefault": .bool(false), "locator": locator
+            ])
+            nextSnapshot.directory.removeAll { $0["id"].stringValue == target }
+            nextSnapshot.directory.append(dirRow)
+            if !nextSnapshot.directoryIDs.contains(target) { nextSnapshot.directoryIDs.append(target) }
+            if !nextSnapshot.ownedCollectionIDs.contains(target) { nextSnapshot.ownedCollectionIDs.append(target) }
+            nextSnapshot.revision = try MusicSyncAdapter.directoryRevision(for: nextSnapshot.directory)
+        } else {
+            guard let before = mutation.before else { throw MusicServiceError.writeUnconfirmed }
+            let nextName: String
+            let nextMembers: [MusicSyncMember]
+            switch mutation.action {
+            case .rename:
+                guard let renamed = mutation.name else { throw MusicServiceError.writeUnconfirmed }
+                nextName = renamed
+                nextMembers = before.members
+            case .add:
+                nextName = before.name
+                var counts: [String: Int] = [:]
+                for member in before.members { counts[member.nativeID, default: 0] += 1 }
+                var added: [MusicSyncMember] = []
+                added.reserveCapacity(mutation.members.count)
+                for member in mutation.members {
+                    let occ = counts[member.nativeID, default: 0]
+                    counts[member.nativeID] = occ + 1
+                    let key = try MusicSyncAdapter.occurrenceKey(nativeID: member.nativeID, occurrence: occ)
+                    added.append(MusicSyncMember(nativeID: member.nativeID, occurrenceID: key,
+                                                 hasMetadata: member.hasMetadata, song: member.song))
+                }
+                nextMembers = before.members + added
+            case .remove:
+                nextName = before.name
+                let removed = Set(mutation.members.map(\.nativeID))
+                nextMembers = before.members.filter { !removed.contains($0.nativeID) }
+            case .order:
+                nextName = before.name
+                nextMembers = mutation.members
+            default:
+                throw MusicServiceError.writeUnconfirmed
+            }
+            let rawRow = Self.updatingObject(nextSnapshot.rawCollections[target]) {
+                $0["id"] = .string(before.id)
+                $0["name"] = .string(nextName)
+                $0["kind"] = .string(before.kind.rawValue)
+                $0["writable"] = .bool(before.writable)
+                $0["systemDefault"] = .bool(before.systemDefault)
+                $0["members"] = Self.rawMemberValues(nextMembers)
+            }
+            let rev = try MusicSyncAdapter.collectionRevision(for: rawRow)
+            let updated = MusicSyncCollection(
+                id: before.id, name: nextName, kind: before.kind, writable: before.writable,
+                canRename: before.canRename, canDelete: before.canDelete, canOrder: before.canOrder,
+                systemDefault: before.systemDefault, members: nextMembers, revision: rev
+            )
+            updatedCollection = updated
+            nextSnapshot.collections.removeAll { $0.id == target }
+            nextSnapshot.collections.append(updated)
+            nextSnapshot.rawCollections[target] = rawRow
+            if let dirIndex = nextSnapshot.directory.firstIndex(where: { $0["id"].stringValue == target }) {
+                nextSnapshot.directory[dirIndex] = Self.updatingObject(nextSnapshot.directory[dirIndex]) {
+                    $0["name"] = .string(nextName)
+                    $0["count"] = .number(Double(nextMembers.count))
+                }
+                nextSnapshot.revision = try MusicSyncAdapter.directoryRevision(for: nextSnapshot.directory)
+            }
+        }
+
+        var adopted = Set<String>()
+        try dataDatabase.transactionSync { db in
+            let localKey: [SQLiteValue] = [.text(scope), .text(fence.localID)]
+            if mutation.action.isSubscription {
+                let actual = mutation.action == .subscribe
+                let local = try db.queryOne("SELECT present FROM ios_music_network_references WHERE scope=? AND ref_id=?", localKey) { try $0.bool(0) }
+                if let local {
+                    if !actual && !local {
+                        try db.execute("DELETE FROM ios_music_network_references WHERE scope=? AND ref_id=?", localKey)
+                    } else {
+                        let pending = local != actual
+                        try db.execute("UPDATE ios_music_network_references SET rel_account_id=?,rel_baseline=?,rel_relation_id=?,pending=?,intent_account_id=?,intent_present=? WHERE scope=? AND ref_id=?",
+                            [.text(fence.accountID), .bool(actual), .optional(nextSubscription?.relationID), .bool(pending),
+                             .optional(pending ? fence.accountID : nil), pending ? .bool(local) : .null] + localKey)
+                    }
+                }
+            } else if mutation.action == .delete {
+                if mutation.before?.systemDefault == true {
+                    try db.execute("INSERT OR IGNORE INTO music_sync_suppressed_remote_collections(scope,platform,account_id,remote_id) VALUES(?,?,?,?)",
+                                   [.text(scope), .text(fence.platform.rawValue), .text(fence.accountID), .text(target)])
+                }
+                try db.execute("DELETE FROM music_collection_bindings WHERE scope=? AND collection_id=? AND platform=? AND account_id=? AND remote_id=?",
+                               localKey + [.text(fence.platform.rawValue), .text(fence.accountID), .text(target)])
+                try db.execute("DELETE FROM music_collection_intents WHERE scope=? AND collection_id=? AND NOT EXISTS(SELECT 1 FROM music_collection_bindings WHERE scope=? AND collection_id=?)", localKey + localKey)
+            } else {
+                if mutation.action == .create {
+                    let conflict = try db.queryOne("SELECT 1 FROM music_collection_bindings WHERE scope=? AND platform=? AND account_id=? AND (remote_id=? OR collection_id=?) LIMIT 1",
+                        [.text(scope), .text(fence.platform.rawValue), .text(fence.accountID), .text(target), .text(fence.localID)]) { _ in true }
+                    guard conflict == nil else { throw MusicServiceError.createUnconfirmed }
+                }
+                guard var verified = updatedCollection else { throw MusicServiceError.writeUnconfirmed }
+                var missingSongIDIndices: [Int] = []
+                for idx in verified.members.indices {
+                    guard let song = verified.members[idx].song else { throw MusicServiceError.upstreamInvalid }
+                    if song.songID.isEmpty { missingSongIDIndices.append(idx) }
+                }
+                if !missingSongIDIndices.isEmpty {
+                    let metadata = try MusicPreferencesService.readMetadata(db, scope: scope)
+                    let toAdopt = missingSongIDIndices.map { verified.members[$0].song! }
+                    let adoptedRows = try songs.adoptInTransaction(db, songs: toAdopt, authoritative: false, durable: true, metadataPolicy: metadata)
+                    for (offset, idx) in missingSongIDIndices.enumerated() {
+                        verified.members[idx].song = adoptedRows[offset]
+                        adopted.insert(adoptedRows[offset].songID)
+                    }
+                    nextSnapshot.collections.removeAll { $0.id == target }
+                    nextSnapshot.collections.append(verified)
+                }
+                let index = try Self.bindingIndex(db, scope: scope, collectionID: fence.localID, platform: fence.platform, accountID: fence.accountID, remoteID: target)
+                try Self.saveBinding(db, scope: scope, collectionID: fence.localID, index: index, platform: fence.platform, accountID: fence.accountID, remote: verified)
+            }
+            try MusicSyncStore.removeFence(db, scope: scope, index: fence.index)
+            if !mutation.action.isSubscription {
+                try acknowledge(db, ledger: MusicSyncStore.read(db, scope: scope), collectionID: fence.localID)
+            }
+        }
+        try committed(adopted)
+        snapshot = nextSnapshot
+        return target
     }
 
     private func readback(_ fence: MusicSyncFence, account: MusicAccountSnapshot, authorization: MusicQueueAuthorization) async throws -> MusicSyncSnapshot {

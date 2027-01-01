@@ -104,18 +104,33 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
     public bool CanRecommendCurrent => HasCurrentRecommendationIdentity && !RecommendationLoading;
     public bool CanHeartbeatCurrent => CanRecommendCurrent && state is { } current && current.Entries.FirstOrDefault(item => item.EntryId == current.CurrentId)?.Context is { } context &&
         (context.PlaylistId == "favorites" || context.HeartbeatPlaylistId is { Length: > 0 });
-    public async Task OpenQueueSurfaceAsync() { open = true; await RefreshAsync(); ScrollToCurrentRequested?.Invoke(this, EventArgs.Empty); }
+    public async Task OpenQueueSurfaceAsync() { open = true; await RefreshAsync(forceReloadSongs: true); ScrollToCurrentRequested?.Invoke(this, EventArgs.Empty); }
     public void CloseQueueSurface() => open = false;
-    public async Task RefreshAsync()
+    public async Task RefreshAsync(bool forceReloadSongs = false)
     {
         var next = await queue.ReadQueueAsync();
-        state = next; if (open) await PublishRowsAsync(next);
+        state = next; if (open) await PublishRowsAsync(next, forceReloadSongs);
     }
-    private async Task PublishRowsAsync(MusicQueueStateRecord next)
+    private async Task PublishRowsAsync(MusicQueueStateRecord next, bool forceReloadSongs = false)
     {
         var entries = next.Entries;
-        var records = await songs.ReadSongsAsync(entries.Select(item => item.SongId).Distinct().ToArray());
-        if (!open || !ReferenceEquals(state, next)) return;
+        var records = new Dictionary<string, MusicSongRecord>(StringComparer.Ordinal);
+        if (!forceReloadSongs)
+        {
+            foreach (var existingRow in QueueSurfaceRows)
+                records.TryAdd(existingRow.Song.Id, existingRow.Song.Record);
+        }
+        var missingIds = entries.Select(item => item.SongId)
+            .Where(id => !records.ContainsKey(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (missingIds.Length > 0)
+        {
+            var fetched = await songs.ReadSongsAsync(missingIds);
+            if (!open || !ReferenceEquals(state, next)) return;
+            foreach (var (id, record) in fetched)
+                records[id] = record;
+        }
         var retained = QueueSurfaceRows.ToDictionary(item => item.EntryId);
         var rows = entries.SelectMany(entry =>
         {
@@ -135,14 +150,13 @@ public sealed class MusicQueueProjection : MusicStateObject, IDisposable
         RaisePropertyChanged(nameof(CurrentEntryId)); RaisePropertyChanged(nameof(QueueSurfaceCountText)); RaisePropertyChanged(nameof(CanClearQueueSurface));
     }
     public Task PlayQueueSurfaceItemAsync(MusicQueueSurfaceRow row) => row.IsCurrent && playback.OwnsCurrent ? playback.TogglePlaybackAsync() : play.SelectAsync(row.EntryId);
-    public async Task RemoveQueueSurfaceItemAsync(MusicQueueSurfaceRow row) { var saved = await queue.RemoveQueueEntryAsync(row.EntryId); await playback.RefreshQueueAsync(saved); await RefreshAsync(); }
-    public async Task ClearQueueSurfaceAsync() { var saved = await queue.ClearQueueAsync(); await playback.RefreshQueueAsync(saved); await RefreshAsync(); }
+    public async Task RemoveQueueSurfaceItemAsync(MusicQueueSurfaceRow row) { var saved = await queue.RemoveQueueEntryAsync(row.EntryId); await playback.RefreshQueueAsync(saved); }
+    public async Task ClearQueueSurfaceAsync() { var saved = await queue.ClearQueueAsync(); await playback.RefreshQueueAsync(saved); }
     public async Task FavoriteQueueSurfaceAsync()
     {
         var snapshot = await queue.ReadQueueAsync();
         var records = await songs.ReadSongsAsync(snapshot.Entries.Select(item => item.SongId).Distinct().ToArray());
-        var detail = await collections.GetCollectionDetailAsync("favorites", 0, 1);
-        await collections.AddSongsToCollectionAsync("favorites", detail.Collection.Revision, records.Values.ToArray());
+        await collections.AddSongsToCollectionAsync("favorites", null, records.Values.ToArray());
     }
     public Task ChooseRecommendationAsync(MusicRecommendationCandidate candidate) => recommendations.ChooseAsync(candidate.SessionId, candidate.Id);
     public Task ReturnRecommendationAsync() => recommendation is { } active ? recommendations.ReturnAsync(active.Id) : Task.CompletedTask;

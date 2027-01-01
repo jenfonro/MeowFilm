@@ -29,6 +29,8 @@ public final class MusicQueueController: ObservableObject {
     private weak var playback: MusicPlaybackController?
     private weak var accounts: MusicAccountAccessStore?
     private var recommendationObservation: Task<Void, Never>?
+    private var preferencesObservation: Task<Void, Never>?
+    private var exclusionsObservation: Task<Void, Never>?
     private var command: MusicQueueAuthorization?
     private var mutationTail: Task<Void, Never>?
     private var closed = false
@@ -52,7 +54,19 @@ public final class MusicQueueController: ObservableObject {
     private func syncTracks(for state: MusicQueueState) async throws {
         let ids = Set(state.entries.map(\.songID))
         songObserver.observe(ids)
-        tracksByID = ids.isEmpty ? [:] : try await services.songs.readSongs(ids)
+        guard !ids.isEmpty else {
+            if !tracksByID.isEmpty { tracksByID = [:] }
+            return
+        }
+        let missing = ids.subtracting(tracksByID.keys)
+        let fetched = missing.isEmpty ? [:] : try await services.songs.readSongs(missing)
+        var next = tracksByID.filter { ids.contains($0.key) }
+        for (id, song) in fetched {
+            next[id] = song
+        }
+        if next != tracksByID {
+            tracksByID = next
+        }
     }
 
     public init(services: MusicNativeApplication) {
@@ -115,13 +129,48 @@ public final class MusicQueueController: ObservableObject {
         catch { if MusicServiceError.sanitized(error) != .cancelled { lastError = MusicServiceError.sanitized(error).localizedDescription } }
         try await refreshRecommendations()
         try await loadHistory()
-        guard recommendationObservation == nil else { return }
-        let stream = await services.recommendations.changes()
-        recommendationObservation = Task { [weak self] in
-            for await _ in stream {
-                guard let self, !Task.isCancelled, !self.closed else { return }
-                do { try await self.refreshRecommendations() }
-                catch { if MusicServiceError.sanitized(error) != .cancelled { self.lastError = MusicServiceError.sanitized(error).localizedDescription } }
+        guard !closed else { return }
+        if recommendationObservation == nil {
+            let stream = await services.recommendations.changes()
+            guard !closed else { return }
+            recommendationObservation = Task { [weak self] in
+                for await _ in stream {
+                    guard let self, !Task.isCancelled, !self.closed else { return }
+                    do { try await self.refreshRecommendations() }
+                    catch { if MusicServiceError.sanitized(error) != .cancelled { self.lastError = MusicServiceError.sanitized(error).localizedDescription } }
+                }
+            }
+        }
+        if preferencesObservation == nil {
+            let stream = services.preferences.changes()
+            preferencesObservation = Task { [weak self] in
+                for await _ in stream {
+                    guard let self, !Task.isCancelled, !self.closed else { return }
+                    await self.refreshPlaybackPreferences()
+                }
+            }
+        }
+        if exclusionsObservation == nil {
+            let stream = services.exclusions.changes()
+            exclusionsObservation = Task { [weak self] in
+                for await _ in stream {
+                    guard let self, !Task.isCancelled, !self.closed else { return }
+                    await self.refreshPlaybackPreferences()
+                }
+            }
+        }
+    }
+
+    private func refreshPlaybackPreferences() async {
+        do {
+            let next = try await services.preferences.playbackPreferences()
+            guard !Task.isCancelled, !closed else { return }
+            if next.revision >= preferences.revision, next != preferences {
+                preferences = next
+            }
+        } catch {
+            if !Task.isCancelled, !closed, MusicServiceError.sanitized(error) != .cancelled {
+                lastError = MusicServiceError.sanitized(error).localizedDescription
             }
         }
     }
@@ -287,11 +336,9 @@ public final class MusicQueueController: ObservableObject {
                     self.isChangingQueue = false
                 }
             }
-            var next = latest
-            if let old = next.currentID, old != selected { next.history.append(old) }
-            next.currentID = selected
-            next.priority.removeAll { $0 == selected }
-            let value = try await self.services.queue.updateState(next, expectedRevision: latest.revision)
+            let value = try await self.services.queue.advanceSelection(
+                to: selected, poppedHistoryCount: 0, appendingHistory: true, expectedRevision: latest.revision
+            )
             guard permission.isActive else { return (.skipped, false, false) }
             guard self.accounts?.snapshots == access, !self.closed else { throw MusicServiceError.staleAccess }
             let changedSelection = latest.currentID != value.currentID
@@ -503,16 +550,24 @@ public final class MusicQueueController: ObservableObject {
                                                 automatic: automatic, random: { $0.randomElement()?.id }) else {
                 throw MusicServiceError.notFound
             }
-            var value = latest
-            let previous = value.currentID
+            var poppedHistoryCount = 0
+            let appendingHistory: Bool
             if direction == .previous, self.preferences.mode == .shuffle {
-                while let last = value.history.popLast() {
+                var remainingHistory = latest.history
+                while let last = remainingHistory.popLast() {
+                    poppedHistoryCount += 1
                     if last == selected { break }
                 }
-            } else if let old = previous, old != selected { value.history.append(old) }
-            value.currentID = selected
-            value.priority.removeAll { $0 == selected }
-            let state = try await self.services.queue.updateState(value, expectedRevision: latest.revision)
+                appendingHistory = false
+            } else {
+                appendingHistory = true
+            }
+            let state = try await self.services.queue.advanceSelection(
+                to: selected,
+                poppedHistoryCount: poppedHistoryCount,
+                appendingHistory: appendingHistory,
+                expectedRevision: latest.revision
+            )
             return QueueMutationResult(state, shouldPrefetchTail: shouldPrefetchTail,
                                        consumedRecommendations: consumedRecommendations)
         }
@@ -826,6 +881,10 @@ public final class MusicQueueController: ObservableObject {
         cancelPendingPlayback()
         recommendationObservation?.cancel()
         recommendationObservation = nil
+        preferencesObservation?.cancel()
+        preferencesObservation = nil
+        exclusionsObservation?.cancel()
+        exclusionsObservation = nil
     }
 }
 #endif

@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.Text;
 using MeowFilm.Capabilities.Library;
 using MeowFilm.Capabilities.Platforms;
 using MeowFilm.Platform.Storage;
@@ -9,7 +9,6 @@ public sealed partial class MusicSearchCoordinator
 {
     private const string Match = "scope=$s AND kind=$k AND query_text=$q AND policy_signature=$sig";
     private const string MatchPlatform = Match + " AND platform=$p";
-    private const string MatchItem = MatchPlatform + " AND item_position=$i";
     private const string Extras = "cached_music_search_item_source_extras";
     private static string Kind(Query query) => query.Kind == MusicSearchKind.Songs ? "songs" : "playlists";
     private static (string, object?)[] Key(Query query) =>
@@ -27,22 +26,87 @@ public sealed partial class MusicSearchCoordinator
             var key = Key(query);
             if (!db.TryQuerySingle($"SELECT round FROM cached_music_search_queries WHERE {Match}", r => r.GetInt32(0), out int current, key)) return 0;
             db.Execute($"UPDATE cached_music_search_queries SET last_used_at_ms=$now WHERE {Match}", [.. key, ("$now", NativeSearchCache.Now)]);
+            var cursors = db.Query($"SELECT platform,next_page,has_more,completed FROM cached_music_search_providers WHERE {Match}",
+                r => (Platform: r.GetString(0), Page: r.GetInt32(1), More: r.GetBoolean(2), Completed: r.GetBoolean(3)), key)
+                .ToDictionary(row => row.Platform, StringComparer.Ordinal);
+            var itemsByPlatform = new Dictionary<string, List<(int Position, long Rank, string Key, string? Song, string? Remote,
+                string Title, string Artist, string Album, double? Duration, string Cover, string Creator, int? Count)>>(StringComparer.Ordinal);
+            foreach (var row in db.Query($"""
+                SELECT platform,position,rank,item_key,song_id,remote_id,title,artist,album,duration_sec,cover_url,creator,song_count
+                FROM cached_music_search_items WHERE {Match} ORDER BY platform,position
+                """, r => (Platform: r.GetString(0), Position: r.GetInt32(1), Rank: r.GetInt64(2), Key: r.GetString(3), Song: r.GetNullableString(4),
+                    Remote: r.GetNullableString(5), Title: r.GetString(6), Artist: r.GetString(7), Album: r.GetString(8),
+                    Duration: r.GetNullableDouble(9), Cover: r.GetString(10), Creator: r.GetString(11), Count: r.GetNullableInt32(12)), key))
+            {
+                if (!itemsByPlatform.TryGetValue(row.Platform, out var list))
+                    itemsByPlatform[row.Platform] = list = [];
+                list.Add((row.Position, row.Rank, row.Key, row.Song, row.Remote, row.Title, row.Artist, row.Album,
+                    row.Duration, row.Cover, row.Creator, row.Count));
+            }
+            Dictionary<(string Platform, int ItemPos), List<string>>? artistsByItem = null;
+            Dictionary<(string Platform, int ItemPos), List<(int SourcePos, MusicSongSourceRecord Source)>>? sourcesByItem = null;
+            Dictionary<(string Platform, int ItemPos, int SourcePos), List<string>>? sourceArtistsBySource = null;
+            Dictionary<(string Platform, int ItemPos, int SourcePos), List<TypedValueNodes.NodeRow>>? extrasBySource = null;
+            if (query.Kind == MusicSearchKind.Songs)
+            {
+                artistsByItem = [];
+                foreach (var row in db.Query($"""
+                    SELECT platform,item_position,name FROM cached_music_search_item_artists
+                    WHERE {Match} ORDER BY platform,item_position,artist_position
+                    """, r => (Platform: r.GetString(0), ItemPos: r.GetInt32(1), Name: r.GetString(2)), key))
+                {
+                    var itemKey = (row.Platform, row.ItemPos);
+                    if (!artistsByItem.TryGetValue(itemKey, out var list))
+                        artistsByItem[itemKey] = list = [];
+                    list.Add(row.Name);
+                }
+                sourcesByItem = [];
+                foreach (var row in db.Query($"""
+                    SELECT platform,item_position,source_position,source_key,source_platform,info_source,songmid,mid,native_id,hash,name,singer,album_name,duration,img,quality_known
+                    FROM cached_music_search_item_sources WHERE {Match} ORDER BY platform,item_position,source_position
+                    """, r => (Platform: r.GetString(0), ItemPos: r.GetInt32(1), SourcePos: r.GetInt32(2),
+                        Source: new MusicSongSourceRecord(r.GetString(3), r.GetString(4), r.GetString(5), r.GetNullableString(6),
+                            r.GetNullableString(7), r.GetNullableString(8), r.GetNullableString(9), r.GetNullableString(10),
+                            r.GetNullableString(11), r.GetNullableString(12), r.GetNullableDouble(13), r.GetNullableString(14),
+                            r.GetNullableBool(15), [], null)), key))
+                {
+                    var itemKey = (row.Platform, row.ItemPos);
+                    if (!sourcesByItem.TryGetValue(itemKey, out var list))
+                        sourcesByItem[itemKey] = list = [];
+                    list.Add((row.SourcePos, row.Source));
+                }
+                sourceArtistsBySource = [];
+                foreach (var row in db.Query($"""
+                    SELECT platform,item_position,source_position,name FROM cached_music_search_item_source_artists
+                    WHERE {Match} ORDER BY platform,item_position,source_position,artist_position
+                    """, r => (Platform: r.GetString(0), ItemPos: r.GetInt32(1), SourcePos: r.GetInt32(2), Name: r.GetString(3)), key))
+                {
+                    var srcKey = (row.Platform, row.ItemPos, row.SourcePos);
+                    if (!sourceArtistsBySource.TryGetValue(srcKey, out var list))
+                        sourceArtistsBySource[srcKey] = list = [];
+                    list.Add(row.Name);
+                }
+                extrasBySource = [];
+                foreach (var row in db.Query($"""
+                    SELECT platform,item_position,source_position,node_id,parent_id,prop_key,item_index,value_kind,bool_value,int_value,real_value,text_value
+                    FROM {Extras} WHERE {Match} ORDER BY platform,item_position,source_position,node_id
+                    """, r => (Platform: r.GetString(0), ItemPos: r.GetInt32(1), SourcePos: r.GetInt32(2), Node: TypedValueNodes.ReadRow(r, 3)), key))
+                {
+                    var srcKey = (row.Platform, row.ItemPos, row.SourcePos);
+                    if (!extrasBySource.TryGetValue(srcKey, out var list))
+                        extrasBySource[srcKey] = list = [];
+                    list.Add(row.Node);
+                }
+            }
             foreach (var provider in providers)
             {
-                (string, object?)[] id = [.. key, ("$p", provider.Platform)];
                 provider.Remaining = query.Pages;
-                if (!db.TryQuerySingle($"SELECT next_page,has_more,completed FROM cached_music_search_providers WHERE {MatchPlatform}",
-                    r => (Page: r.GetInt32(0), More: r.GetBoolean(1), Completed: r.GetBoolean(2)), out var cursor, id)) continue;
+                if (!cursors.TryGetValue(provider.Platform, out var cursor)) continue;
                 provider.Page = cursor.Page;
                 provider.Remaining = Math.Clamp(current * query.Pages - cursor.Page + 1, 1, query.Pages);
                 provider.More = cursor.More;
                 provider.Completed = cursor.Completed;
-                var rows = db.Query($"""
-                    SELECT position,rank,item_key,song_id,remote_id,title,artist,album,duration_sec,cover_url,creator,song_count
-                    FROM cached_music_search_items WHERE {MatchPlatform} ORDER BY position
-                    """, r => (Position: r.GetInt32(0), Rank: r.GetInt64(1), Key: r.GetString(2), Song: r.GetNullableString(3),
-                        Remote: r.GetNullableString(4), Title: r.GetString(5), Artist: r.GetString(6), Album: r.GetString(7),
-                        Duration: r.GetNullableDouble(8), Cover: r.GetString(9), Creator: r.GetString(10), Count: r.GetNullableInt32(11)), id);
+                if (!itemsByPlatform.TryGetValue(provider.Platform, out var rows)) continue;
                 int? firstMissing = null;
                 foreach (var row in rows)
                 {
@@ -52,33 +116,39 @@ public sealed partial class MusicSearchCoordinator
                             new(row.Remote!, row.Title, row.Cover, row.Count, row.Creator, provider.Platform, "", ""), row.Rank));
                         continue;
                     }
-                    (string, object?)[] item = [.. id, ("$i", row.Position)];
-                    var sources = db.Query($"""
-                        SELECT source_key,source_platform,info_source,songmid,mid,native_id,hash,name,singer,album_name,duration,img,quality_known
-                        FROM cached_music_search_item_sources WHERE {MatchItem} ORDER BY source_position
-                        """, r => new MusicSongSourceRecord(r.GetString(0), r.GetString(1), r.GetString(2), r.GetNullableString(3),
-                            r.GetNullableString(4), r.GetNullableString(5), r.GetNullableString(6), r.GetNullableString(7),
-                            r.GetNullableString(8), r.GetNullableString(9), r.GetNullableDouble(10), r.GetNullableString(11),
-                            r.GetNullableBool(12), [], null), item).ToArray();
-                    if (sources.Length == 0)
+                    var itemKey = (provider.Platform, row.Position);
+                    if (!sourcesByItem!.TryGetValue(itemKey, out var rawSources) || rawSources.Count == 0)
                     {
                         firstMissing ??= provider.Items.Count;
                         continue;
                     }
-                    var artists = db.Query($"SELECT name FROM cached_music_search_item_artists WHERE {MatchItem} ORDER BY artist_position", r => r.GetString(0), item);
-                    for (int j = 0; j < sources.Length; j++)
-                        sources[j] = sources[j] with
+                    string[] artists = artistsByItem!.TryGetValue(itemKey, out var artistList) ? artistList.ToArray() : [];
+                    var sources = new MusicSongSourceRecord[rawSources.Count];
+                    for (int j = 0; j < rawSources.Count; j++)
+                    {
+                        var (sourcePos, source) = rawSources[j];
+                        var srcKey = (provider.Platform, row.Position, sourcePos);
+                        StorageValue? wireExtras = null;
+                        if (extrasBySource!.TryGetValue(srcKey, out var extraRows) && extraRows.Count > 0)
                         {
-                            ArtistNames = db.Query($"SELECT name FROM cached_music_search_item_source_artists WHERE {MatchItem} AND source_position=$j ORDER BY artist_position",
-                                r => r.GetString(0), [.. item, ("$j", j)]).ToArray(),
-                            WireExtras = TypedValueNodes.ReadObject(db, Extras, SourceKey(query, provider.Platform, row.Position, j), "value_kind")
+                            var decoded = TypedValueNodes.Decode(extraRows);
+                            if (decoded is null || decoded.Kind != StorageValueKind.Object)
+                                throw new StorageException(StorageError.Corrupt);
+                            wireExtras = decoded;
+                        }
+                        sources[j] = source with
+                        {
+                            ArtistNames = sourceArtistsBySource!.TryGetValue(srcKey, out var srcArtists) ? srcArtists.ToArray() : [],
+                            WireExtras = wireExtras
                         };
+                    }
                     provider.Items.Add(new(provider.Platform, row.Key, new(row.Song!, row.Title, row.Artist, row.Album,
-                        row.Duration, row.Duration, row.Cover, null, null, null, artists.ToArray(), sources), null, row.Rank));
+                        row.Duration, row.Duration, row.Cover, null, null, null, artists, sources), null, row.Rank));
                 }
                 if (firstMissing is { } start)
                 {
                     // Keep positions contiguous for subsequent page-prefix checks. The provider cursor is unchanged.
+                    (string, object?)[] id = [.. key, ("$p", provider.Platform)];
                     db.Execute($"DELETE FROM cached_music_search_items WHERE {MatchPlatform} AND position >= $i",
                         [.. id, ("$i", start)]);
                     for (int i = start; i < provider.Items.Count; i++)
@@ -153,7 +223,7 @@ public sealed partial class MusicSearchCoordinator
             }
 
             long now = NativeSearchCache.Now;
-            long bytes = prefixes.Values.Sum(prefix => JsonSerializer.SerializeToUtf8Bytes(prefix).LongLength);
+            long bytes = prefixes.Values.Sum(EstimateCandidatesBytes);
             db.Execute("""
                 INSERT INTO cached_music_search_queries VALUES($s,$k,$q,$sig,$round,$now,$now,$expires,$bytes)
                 ON CONFLICT(scope,kind,query_text,policy_signature) DO UPDATE SET
@@ -228,5 +298,35 @@ public sealed partial class MusicSearchCoordinator
             if (source.WireExtras is not null)
                 TypedValueNodes.Replace(db, Extras, SourceKey(query, platform, i, j), source.WireExtras, kindColumn: "value_kind");
         }
+    }
+
+    private static long EstimateCandidatesBytes(SearchCandidate[] candidates)
+    {
+        static int StrBytes(string? value) => string.IsNullOrEmpty(value) ? 0 : Encoding.UTF8.GetByteCount(value);
+        long total = 0;
+        foreach (var candidate in candidates)
+        {
+            total += 64 + StrBytes(candidate.Platform) + StrBytes(candidate.Key);
+            if (candidate.Song is { } song)
+            {
+                total += 96 + StrBytes(song.SongId) + StrBytes(song.Title) + StrBytes(song.Artist) +
+                    StrBytes(song.Album) + StrBytes(song.CoverUrl);
+                foreach (var artist in song.ArtistNames) total += 16 + StrBytes(artist);
+                foreach (var source in song.Sources)
+                {
+                    total += 128 + StrBytes(source.SourceKey) + StrBytes(source.Platform) + StrBytes(source.InfoSource) +
+                        StrBytes(source.SongMid) + StrBytes(source.Mid) + StrBytes(source.NativeId) + StrBytes(source.Hash) +
+                        StrBytes(source.Name) + StrBytes(source.Singer) + StrBytes(source.AlbumName) + StrBytes(source.Img);
+                    foreach (var artist in source.ArtistNames) total += 16 + StrBytes(artist);
+                    if (source.WireExtras is { } extras) total += extras.EstimateBytes();
+                }
+            }
+            if (candidate.Playlist is { } list)
+            {
+                total += 96 + StrBytes(list.Id) + StrBytes(list.Name) + StrBytes(list.Cover) +
+                    StrBytes(list.Creator) + StrBytes(list.Source) + StrBytes(list.Engine) + StrBytes(list.Description);
+            }
+        }
+        return total;
     }
 }

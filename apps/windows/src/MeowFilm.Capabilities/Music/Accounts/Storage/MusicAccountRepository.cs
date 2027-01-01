@@ -48,18 +48,19 @@ internal sealed class MusicAccountRepository(IStorageDatabase database)
         string platform,
         StoredAccount expected,
         StoredAccount next,
-        StorageRevision expectedRevision,
+        StorageRevision? expectedRevision,
         CancellationToken token,
         long? skipIfDirtyAfterSeq = null)
     {
         string target = AccountRules.Platform(platform);
         return database.WriteAsync(db =>
         {
+            var currentRevision = db.Revision(MusicAccountOwner.StorageOwner);
             if (skipIfDirtyAfterSeq is { } afterSeq &&
                 SyncOutboxHelper.HasNewerOutboxInTransaction(db, "music_accounts", target, afterSeq))
-                return (expected, expectedRevision);
+                return (expected, currentRevision);
 
-            if (db.Revision(MusicAccountOwner.StorageOwner) != expectedRevision)
+            if (expectedRevision is { } rev && currentRevision != rev)
                 throw new StorageException(StorageError.Conflict);
 
             var current = ReadPlatform(db, target) ?? new StoredAccount();
@@ -113,7 +114,7 @@ internal sealed class MusicAccountRepository(IStorageDatabase database)
                 ("$pAvatar", committedAccount.Profile?.Avatar),
                 ("$share", committedAccount.ShareEnabled));
 
-            var actual = db.CommitRevision(MusicAccountOwner.StorageOwner, expectedRevision);
+            var actual = db.CommitRevision(MusicAccountOwner.StorageOwner, currentRevision);
             SyncOutboxHelper.EnqueueInTransaction(db, "music_accounts", target, committedAccount.Cookie is null ? "delete" : "upsert");
             return (committedAccount, actual);
         }, token);

@@ -11,13 +11,17 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
     private const string scope = "local";
     private static readonly MusicQueueStateRecord Empty = new(null, 0, 0, null, [], []);
     public event Action<MusicQueueStateRecord>? QueueChanged;
+    public event Action<int>? PlaybackModeChanged;
     private MusicQueueStateRecord? queue;
+    private bool queueRowPersisted;
     private MusicRecommendationSessionRecord? recommendationSession;
     private Dictionary<string, MusicRecommendationCheckpointRecord> checkpoints = new(StringComparer.Ordinal);
     private void Load(DatabaseSession db)
     {
         if (queue is not null) return;
-        var loaded = MusicQueueStore.ReadRecord(db, scope) ?? Empty;
+        var stored = MusicQueueStore.ReadRecord(db, scope);
+        queueRowPersisted = stored is not null;
+        var loaded = stored ?? Empty;
         if (loaded.Entries.Length > 0 && (loaded.CurrentId is null || !loaded.Entries.Any(entry => entry.EntryId == loaded.CurrentId)))
             loaded = loaded with { CurrentId = loaded.Entries[0].EntryId };
         Validate(loaded);
@@ -30,6 +34,7 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
         var loaded = await database.ReadSnapshotAsync(db =>
         {
             queue = null;
+            queueRowPersisted = false;
             recommendationSession = null;
             checkpoints = new(StringComparer.Ordinal);
             Load(db);
@@ -72,26 +77,92 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
             var ids = projected.Entries.Select(entry => entry.EntryId).ToHashSet(StringComparer.Ordinal);
             return value with { Queue = projected, History = value.History.Where(ids.Contains).ToArray(), Failed = value.Failed.Where(ids.Contains).ToArray() };
         }).Where(value => value.Queue.Entries.Length > 0).ToArray();
-    private void Persist(DatabaseSession db, MusicQueueStateRecord next, MusicRecommendationSessionRecord? session,
-        IReadOnlyDictionary<string, MusicRecommendationCheckpointRecord> nextCheckpoints)
+    private static bool CheckpointEquals(MusicRecommendationCheckpointRecord a, MusicRecommendationCheckpointRecord b) =>
+        a.CheckpointId == b.CheckpointId &&
+        a.Queue.ContentEquals(b.Queue) &&
+        a.History.SequenceEqual(b.History, StringComparer.Ordinal) &&
+        a.Failed.SequenceEqual(b.Failed, StringComparer.Ordinal);
+
+    private static bool SessionEquals(MusicRecommendationSessionRecord? a, MusicRecommendationSessionRecord? b)
     {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        return a.SessionId == b.SessionId &&
+            a.Kind == b.Kind &&
+            a.Platform == b.Platform &&
+            a.SourceType == b.SourceType &&
+            a.Seed == b.Seed &&
+            a.FixedSeed == b.FixedSeed &&
+            a.Restore == b.Restore &&
+            a.ContinueEnabled == b.ContinueEnabled &&
+            a.Exhausted == b.Exhausted &&
+            a.OffsetVal == b.OffsetVal &&
+            a.Batch == b.Batch &&
+            a.RecommendationStarted == b.RecommendationStarted &&
+            a.CheckpointId == b.CheckpointId &&
+            a.HeartbeatEntry == b.HeartbeatEntry &&
+            a.HeartbeatPlaylistId == b.HeartbeatPlaylistId &&
+            a.HeartbeatStartMusicId == b.HeartbeatStartMusicId &&
+            a.HeartbeatSongId == b.HeartbeatSongId &&
+            a.HeartbeatFromHome == b.HeartbeatFromHome &&
+            a.HeartbeatCount == b.HeartbeatCount &&
+            a.HeartbeatAccountId == b.HeartbeatAccountId &&
+            a.SourceIds.SequenceEqual(b.SourceIds, StringComparer.Ordinal) &&
+            a.Attempted.SequenceEqual(b.Attempted, StringComparer.Ordinal);
+    }
+
+    private void Persist(
+        DatabaseSession db,
+        MusicQueueStateRecord? previous,
+        MusicQueueStateRecord next,
+        MusicRecommendationSessionRecord? previousSession,
+        MusicRecommendationSessionRecord? nextSession,
+        IReadOnlyDictionary<string, MusicRecommendationCheckpointRecord> previousCheckpoints,
+        IReadOnlyDictionary<string, MusicRecommendationCheckpointRecord> nextCheckpoints,
+        bool syncRecommendations,
+        bool pruneOrphans)
+    {
+        var prevPersistent = queueRowPersisted && previous is not null ? PersistentQueue(db, previous) : null;
         var persistent = PersistentQueue(db, next);
-        MusicQueueStore.Save(db, scope, MusicQueueStore.ReadRecord(db, scope) ?? Empty, persistent);
-        var projected = PersistentCheckpoints(db, nextCheckpoints.Values);
-        var ids = projected.Select(value => value.CheckpointId).ToHashSet(StringComparer.Ordinal);
-        foreach (var old in MusicRecommendationStore.ReadCheckpoints(db, scope))
-            if (!ids.Contains(old.CheckpointId)) MusicRecommendationStore.ApplyCheckpointMutation(db, scope, new(old.CheckpointId, null));
-        foreach (var value in projected) MusicRecommendationStore.ApplyCheckpointMutation(db, scope, new(value.CheckpointId, value));
-        MusicRecommendationStore.WriteSession(db, scope, session is not null && ids.Contains(session.CheckpointId) ? session : null);
-        MusicPlayContextStore.PruneOrphans(db);
-        MusicSongService.PruneUnreferencedSongs(db);
+        MusicQueueStore.Save(db, scope, prevPersistent, persistent);
+        if (syncRecommendations)
+        {
+            var projected = PersistentCheckpoints(db, nextCheckpoints.Values);
+            var ids = projected.Select(value => value.CheckpointId).ToHashSet(StringComparer.Ordinal);
+            foreach (var oldId in previousCheckpoints.Keys)
+                if (!ids.Contains(oldId))
+                    MusicRecommendationStore.ApplyCheckpointMutation(db, scope, new(oldId, null));
+            foreach (var value in projected)
+                if (!previousCheckpoints.TryGetValue(value.CheckpointId, out var prevCp) || !CheckpointEquals(prevCp, value))
+                    MusicRecommendationStore.ApplyCheckpointMutation(db, scope, new(value.CheckpointId, value));
+            var storedPrevSession = previousSession is not null && previousCheckpoints.ContainsKey(previousSession.CheckpointId) ? previousSession : null;
+            var storedNextSession = nextSession is not null && ids.Contains(nextSession.CheckpointId) ? nextSession : null;
+            if (!SessionEquals(storedPrevSession, storedNextSession))
+                MusicRecommendationStore.WriteSession(db, scope, storedNextSession);
+        }
+        if (pruneOrphans)
+        {
+            MusicPlayContextStore.PruneOrphans(db);
+            MusicSongService.PruneUnreferencedSongs(db);
+        }
     }
     public Task FlushDurableStateAsync(CancellationToken token = default) => queue is null
         ? Task.CompletedTask
         : database.WriteAsync(db =>
         {
-            Load(db); Persist(db, queue!, recommendationSession, checkpoints); return true;
-        }, token);
+            Load(db);
+            var persistent = PersistentQueue(db, queue!);
+            MusicQueueStore.Save(db, scope, MusicQueueStore.ReadRecord(db, scope), persistent);
+            var projected = PersistentCheckpoints(db, checkpoints.Values);
+            var ids = projected.Select(value => value.CheckpointId).ToHashSet(StringComparer.Ordinal);
+            foreach (var old in MusicRecommendationStore.ReadCheckpoints(db, scope))
+                if (!ids.Contains(old.CheckpointId)) MusicRecommendationStore.ApplyCheckpointMutation(db, scope, new(old.CheckpointId, null));
+            foreach (var value in projected) MusicRecommendationStore.ApplyCheckpointMutation(db, scope, new(value.CheckpointId, value));
+            MusicRecommendationStore.WriteSession(db, scope, recommendationSession is not null && ids.Contains(recommendationSession.CheckpointId) ? recommendationSession : null);
+            MusicPlayContextStore.PruneOrphans(db);
+            MusicSongService.PruneUnreferencedSongs(db);
+            return true;
+        }, token, commit: commit => { commit(); queueRowPersisted = true; });
 
     public Task<MusicQueueStateRecord> ReplaceQueueAsync(IReadOnlyList<MusicSongRecord> songs, int index,
         MusicPlayContextRecord? context = null, MusicQueueSourceRecord? queueSource = null,
@@ -104,40 +175,110 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
             var entries = adopted.DistinctBy(song => song.SongId).Select(song => new MusicQueueEntryRecord("entry-" + checked(++serial), song.SongId,
                 context ?? MusicPlayContextRecord.Empty)).ToArray();
             return new(entries.First(entry => entry.SongId == adopted[index].SongId).EntryId, serial, current.Revision, queueSource, entries, []);
-        }, expectedVersion, cancellationToken, clearRecommendation: true);
+        }, expectedVersion, cancellationToken, clearRecommendation: true, pruneOrphans: true);
 
-    public Task<MusicQueueStateRecord> AppendQueueAsync(IReadOnlyList<MusicSongRecord> songs,
+    public async Task<MusicQueueStateRecord> AppendQueueAsync(IReadOnlyList<MusicSongRecord> songs,
         MusicPlayContextRecord? context = null, bool next = false, long? expectedVersion = null,
-        CancellationToken cancellationToken = default) => MutateAsync((db, current) =>
+        CancellationToken cancellationToken = default)
+    {
+        MusicRules.Require(songs.Count > 0);
+        MusicQueueStateRecord? nextCommitted = null;
+        bool mutated = false;
+        var saved = await database.WriteAsync(db =>
         {
-            MusicRules.Require(songs.Count > 0);
-            long serial = current.Serial;
-            var existing = current.Entries.ToDictionary(entry => entry.SongId);
-            var added = new List<MusicQueueEntryRecord>();
-            foreach (var song in Adopt(db, songs, current.Source?.Kind != "fm").DistinctBy(song => song.SongId))
+            Load(db);
+            var current = queue!;
+            if (expectedVersion is { } expected) MusicRules.Require(current.Revision == expected, "REVISION_CONFLICT");
+            transactionRollbacks = [];
+            try
             {
-                if (!existing.TryGetValue(song.SongId, out var entry))
-                    added.Add(new("entry-" + checked(++serial), song.SongId, context ?? MusicPlayContextRecord.Empty));
-                else if (next && entry.EntryId != current.CurrentId) added.Add(entry);
+                long serial = current.Serial;
+                var existing = current.Entries.ToDictionary(entry => entry.SongId);
+                var added = new List<MusicQueueEntryRecord>();
+                foreach (var song in Adopt(db, songs, current.Source?.Kind != "fm").DistinctBy(song => song.SongId))
+                {
+                    if (!existing.TryGetValue(song.SongId, out var entry))
+                        added.Add(new("entry-" + checked(++serial), song.SongId, context ?? MusicPlayContextRecord.Empty));
+                    else if (next && entry.EntryId != current.CurrentId) added.Add(entry);
+                }
+                if (added.Count == 0)
+                {
+                    mutated = false;
+                    return current;
+                }
+                var moved = added.Select(entry => entry.EntryId).ToHashSet(StringComparer.Ordinal);
+                var retained = current.Entries.Where(entry => !moved.Contains(entry.EntryId)).ToList();
+                int index = next && current.CurrentId is not null
+                    ? retained.FindIndex(entry => entry.EntryId == current.CurrentId) + 1 : retained.Count;
+                retained.InsertRange(index, added);
+                var nextQueue = current with
+                {
+                    Serial = Math.Max(current.Serial, serial),
+                    Revision = checked(current.Revision + 1),
+                    CurrentId = current.CurrentId ?? added[0].EntryId,
+                    Entries = retained.ToArray(),
+                    Priority = next
+                        ? added.Select(entry => entry.EntryId).Where(id => id != (current.CurrentId ?? added[0].EntryId))
+                            .Concat(current.Priority.Where(id => !moved.Contains(id))).ToArray()
+                        : current.Priority
+                };
+                Validate(nextQueue);
+                bool tailOnly = !next && index == current.Entries.Length;
+                MusicQueueStore.AppendEntries(db, scope, queueRowPersisted ? current : null, nextQueue, added, tailOnly);
+                nextCommitted = nextQueue;
+                mutated = true;
+                return nextQueue;
             }
-            if (added.Count == 0) return current;
-            var moved = added.Select(entry => entry.EntryId).ToHashSet();
-            var retained = current.Entries.Where(entry => !moved.Contains(entry.EntryId)).ToList();
-            int index = next && current.CurrentId is not null
-                ? retained.FindIndex(entry => entry.EntryId == current.CurrentId) + 1 : retained.Count;
-            retained.InsertRange(index, added);
-            return current with { Serial = serial, CurrentId = current.CurrentId ?? added[0].EntryId,
-                Entries = retained.ToArray(),
-                Priority = next ? added.Select(entry => entry.EntryId).Where(id => id != (current.CurrentId ?? added[0].EntryId))
-                    .Concat(current.Priority.Where(id => !moved.Contains(id))).ToArray() : current.Priority };
-        }, expectedVersion, cancellationToken);
-
-    public Task<MusicQueueStateRecord> SelectQueueEntryAsync(string id, CancellationToken cancellationToken = default) =>
-        MutateAsync((_, current) =>
+            catch { RollbackAdoptions(); throw; }
+        }, cancellationToken, commit: commit =>
         {
+            try
+            {
+                commit();
+                if (mutated && nextCommitted is not null)
+                {
+                    queue = nextCommitted;
+                    queueRowPersisted = true;
+                }
+                transactionRollbacks.Clear();
+                history.CommitArchive();
+            }
+            catch { RollbackAdoptions(); throw; }
+        }).ConfigureAwait(false);
+        if (mutated) QueueChanged?.Invoke(saved);
+        return saved;
+    }
+
+    public async Task<MusicQueueStateRecord> SelectQueueEntryAsync(string id, CancellationToken cancellationToken = default)
+    {
+        MusicQueueStateRecord? nextQueue = null;
+        var saved = await database.WriteAsync(db =>
+        {
+            Load(db);
+            var current = queue!;
             MusicRules.Require(current.Entries.Any(entry => entry.EntryId == id), "ENTRY_NOT_FOUND");
-            return current with { CurrentId = id, Priority = current.Priority.Where(key => key != id).ToArray() };
-        }, null, cancellationToken);
+            var next = current with
+            {
+                CurrentId = id,
+                Priority = current.Priority.Where(key => key != id).ToArray(),
+                Revision = checked(current.Revision + 1)
+            };
+            Validate(next);
+            MusicQueueStore.SelectCurrent(db, scope, queueRowPersisted ? current : null, next);
+            nextQueue = next;
+            return next;
+        }, cancellationToken, commit: commit =>
+        {
+            commit();
+            if (nextQueue is not null)
+            {
+                queue = nextQueue;
+                queueRowPersisted = true;
+            }
+        }).ConfigureAwait(false);
+        QueueChanged?.Invoke(saved);
+        return saved;
+    }
 
     public async Task<MusicQueueStateRecord?> AdvanceQueueAsync(string expectedCurrentId,
         Func<MusicQueueStateRecord, string?> selectTarget, CancellationToken cancellationToken = default)
@@ -159,13 +300,17 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
                 Revision = checked(current.Revision + 1)
             };
             Validate(next);
-            Persist(db, next, recommendationSession, checkpoints);
+            MusicQueueStore.SelectCurrent(db, scope, queueRowPersisted ? current : null, next);
             nextQueue = next;
             return next;
         }, cancellationToken, commit: commit =>
         {
             commit();
-            if (nextQueue is not null) queue = nextQueue;
+            if (nextQueue is not null)
+            {
+                queue = nextQueue;
+                queueRowPersisted = true;
+            }
         }).ConfigureAwait(false);
         if (saved is not null) QueueChanged?.Invoke(saved);
         return saved;
@@ -179,16 +324,16 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
             var entries = current.Entries.Where(entry => entry.EntryId != id).ToArray();
             return current with { Entries = entries, Priority = current.Priority.Where(key => key != id).ToArray(),
                 CurrentId = current.CurrentId != id ? current.CurrentId : entries.Length == 0 ? null : entries[Math.Min(index, entries.Length - 1)].EntryId };
-        }, null, cancellationToken);
+        }, null, cancellationToken, pruneOrphans: true);
 
     public Task<MusicQueueStateRecord> ClearQueueAsync(CancellationToken cancellationToken = default) =>
-        MutateAsync((_, current) => Empty with { Serial = current.Serial }, null, cancellationToken, clearRecommendation: true);
+        MutateAsync((_, current) => Empty with { Serial = current.Serial }, null, cancellationToken, clearRecommendation: true, pruneOrphans: true);
 
     public Task<MusicQueueStateRecord> SaveQueueAsync(MusicQueueStateRecord next, long ifRevision, CancellationToken token = default) =>
-        MutateAsync((_, _) => next, ifRevision, token);
+        MutateAsync((_, _) => next, ifRevision, token, pruneOrphans: true);
 
     private async Task<MusicQueueStateRecord> MutateAsync(Func<DatabaseSession, MusicQueueStateRecord, MusicQueueStateRecord> mutate,
-        long? expectedVersion, CancellationToken token, bool clearRecommendation = false)
+        long? expectedVersion, CancellationToken token, bool clearRecommendation = false, bool pruneOrphans = false)
     {
         var cleared = clearRecommendation ? new Dictionary<string, MusicRecommendationCheckpointRecord>(StringComparer.Ordinal) : null;
         var saved = await database.WriteAsync(db =>
@@ -202,7 +347,9 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
                 var candidate = mutate(db, current);
                 var next = candidate with { Revision = checked(current.Revision + 1), Serial = Math.Max(current.Serial, candidate.Serial) };
                 Validate(next);
-                Persist(db, next, clearRecommendation ? null : recommendationSession, cleared ?? checkpoints);
+                bool syncRecommendations = clearRecommendation && (recommendationSession is not null || checkpoints.Count > 0);
+                Persist(db, current, next, recommendationSession, clearRecommendation ? null : recommendationSession,
+                    checkpoints, cleared ?? checkpoints, syncRecommendations: syncRecommendations, pruneOrphans: pruneOrphans);
                 pendingQueue = next;
                 return next;
             }
@@ -213,7 +360,7 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
             {
                 commit();
                 if (cleared is not null) { recommendationSession = null; checkpoints = cleared; }
-                queue = pendingQueue; pendingQueue = null; transactionRollbacks.Clear(); history.CommitArchive();
+                queue = pendingQueue; pendingQueue = null; queueRowPersisted = true; transactionRollbacks.Clear(); history.CommitArchive();
             }
             catch { RollbackAdoptions(); throw; }
         }).ConfigureAwait(false);
@@ -249,7 +396,18 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
     public async Task SaveRecommendationSessionAsync(MusicRecommendationSessionRecord? session, CancellationToken token = default)
     {
         var cleared = session is null ? new Dictionary<string, MusicRecommendationCheckpointRecord>(StringComparer.Ordinal) : null;
-        await database.WriteAsync(db => { Load(db); Persist(db, queue!, session, cleared ?? checkpoints); return true; }, token,
+        await database.WriteAsync(db =>
+        {
+            Load(db);
+            var nextCheckpoints = cleared ?? checkpoints;
+            bool syncRecommendations = !SessionEquals(recommendationSession, session) || cleared is not null && checkpoints.Count > 0;
+            if (syncRecommendations)
+            {
+                Persist(db, queue!, queue!, recommendationSession, session, checkpoints, nextCheckpoints,
+                    syncRecommendations: true, pruneOrphans: cleared is not null && checkpoints.Count > 0);
+            }
+            return true;
+        }, token,
             commit: commit => { commit(); recommendationSession = session; if (cleared is not null) checkpoints = cleared; }).ConfigureAwait(false);
     }
 
@@ -259,14 +417,14 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
     public async Task<int> SetPlaybackModeAsync(int mode, CancellationToken token = default)
     {
         MusicRules.Require(mode is >= 1 and <= 3);
-        var saved = await database.WriteAsync(db =>
+        await database.WriteAsync(db =>
         {
             MusicSettingsStore.WritePlaybackMode(db, scope, new(mode));
             SyncOutboxHelper.EnqueueInTransaction(db, "music_settings", "singleton", "upsert");
-            Load(db); return queue!;
+            return true;
         }, token).ConfigureAwait(false);
         SyncOutboxHelper.NotifyCommitted("music_settings", "singleton");
-        QueueChanged?.Invoke(saved);
+        PlaybackModeChanged?.Invoke(mode);
         return mode;
     }
 
@@ -294,7 +452,8 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
             try
             {
                 PersistReferencedSongs(db, next, nextCheckpoints);
-                Persist(db, next, session, nextCheckpoints);
+                Persist(db, previous, next, recommendationSession, session, this.checkpoints, nextCheckpoints,
+                    syncRecommendations: true, pruneOrphans: true);
                 return next;
             }
             catch { RollbackAdoptions(); throw; }
@@ -303,7 +462,7 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
             try
             {
                 commit(); this.queue = queue with { Revision = checked(ifRevision + 1), Serial = Math.Max(this.queue!.Serial, queue.Serial) };
-                this.checkpoints = updated!; recommendationSession = session; transactionRollbacks.Clear();
+                this.checkpoints = updated!; recommendationSession = session; queueRowPersisted = true; transactionRollbacks.Clear();
             }
             catch { RollbackAdoptions(); throw; }
         }).ConfigureAwait(false);

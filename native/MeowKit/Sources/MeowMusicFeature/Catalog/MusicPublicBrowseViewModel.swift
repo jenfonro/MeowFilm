@@ -41,8 +41,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
     var closed = false
     var visible = false
     var displayVisible = false
-    var homeNeedsRefresh = true
-    var playlistNeedsRefresh = true
+    var homeNeedsRefresh = false
     var displayedHomeSource: MusicHomeSourceSelection?
     var contentDay: Date?
     var contentLoadedAt: Date?
@@ -118,9 +117,6 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
 
     public func appear() {
         guard !closed else { return }
-        if !visible, case .detail(let value) = request, value.kind == .playlist {
-            playlistNeedsRefresh = true
-        }
         visible = true
         setDisplayVisible(true)
         refreshSongProjections()
@@ -413,7 +409,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
             notice = page.notice
             loaded = true
             contentIsCurrent = true
-            refreshSongProjections()
+            _ = observeSongProjections()
         } catch { self.error = MusicServiceError.notification(error) }
     }
 
@@ -422,13 +418,6 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
         invalidate(clear: false)
         contentIsCurrent = false
         homeNeedsRefresh = false
-        if case .detail(let value) = request {
-            playlistNeedsRefresh = false
-            let own = request
-            do { try await catalog.refreshPublicCollection(value) }
-            catch { self.error = MusicServiceError.notification(error); return }
-            guard !closed, visible, request == own, !Task.isCancelled else { return }
-        }
         await load(cursor: nil, direction: 0, refresh: true)
     }
 
@@ -441,10 +430,7 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
             } catch { self.error = MusicServiceError.notification(error); return }
         }
         let expired = contentLoadedAt.map { Date().timeIntervalSince($0) >= Self.discoveryCacheTTL } == true
-        if needsDateRefresh || expired || isHome && homeNeedsRefresh || {
-            if case .detail(let value) = request { return value.kind == .playlist && playlistNeedsRefresh }
-            return false
-        }() {
+        if needsDateRefresh || expired || (isHome && homeNeedsRefresh) {
             await refresh()
         } else if !loaded, error == nil {
             await load(cursor: nil, direction: 0)
@@ -646,8 +632,9 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
         }
     }
 
-    func refreshSongProjections() {
-        guard !closed, visible else { return }
+    @discardableResult
+    private func observeSongProjections() -> Set<String> {
+        guard !closed, visible else { return [] }
         if songObserver == nil {
             songObserver = MusicSongProjectionObserver(songs: songs, apply: { [weak self] values in
                 self?.projectSongs(values)
@@ -658,6 +645,11 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
         let ids = (sections + loadedPages.values.flatMap { $0.page.sections })
             .reduce(into: Set<String>()) { $0.formUnion($1.songIDs) }
         songObserver?.observe(ids)
+        return ids
+    }
+
+    func refreshSongProjections() {
+        let ids = observeSongProjections()
         guard !ids.isEmpty else { return }
         Task { [weak self] in
             guard let self, !self.closed, self.visible else { return }

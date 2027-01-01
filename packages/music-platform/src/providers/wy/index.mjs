@@ -311,7 +311,8 @@ export const wyProvider = {
     if (!Array.isArray(requested)) fail('INVALID_REQUEST');
     requested = requested.map(input);
     if (requested[0] !== '128k') {
-      const resources = await c.wy('/api/song/music/detail/get', { songId: id }, false, { dataStatus: true });
+      const resources = await c.cached(['song-resources', id],
+        fc => fc.wy('/api/song/music/detail/get', { songId: id }, false, { dataStatus: true }), 3600000);
       const fields = { '128k': 'l', '192k': 'm', '320k': 'h', flac: 'sq', flac24bit: 'hr',
         master: 'jm', jyeffect: 'je', dolby: 'db', sky: 'sk', vivid: 'vi' };
       quality = requested.find(value => resources.data?.[fields[value]] != null);

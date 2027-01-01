@@ -36,7 +36,8 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
     private readonly MusicLocalLyricsService local;
     private readonly MusicPreferencesService preferences;
     private readonly OwnerDispatcher dispatcher;
-    private sealed record LyricRead(SongRow Song, string? Source, string? ProviderLabel, string Policy, string? ActiveSourceKey, string? ActivePlatform);
+    private sealed record LyricRead(SongRow Song, string? Source, string? ProviderLabel, string Policy,
+        string? ActiveSourceKey, string? ActivePlatform, bool AllowOnline);
     private LyricRead? selected;
     private readonly ConcurrentDictionary<Task, byte> reads = new();
     private MusicLyricSourceRow? selectedSource;
@@ -153,8 +154,9 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
             if (closed || !detailOpen && !IsDesktopLyricsOpen || !ReferenceEquals(playback.CurrentSong, song)) return;
             LyricsEnabled = online.LyricsEnabled;
             if (!LyricsEnabled) { selected = null; Lyrics.Clear(); Publish(); return; }
+            bool allowOnline = !song.IsOnline || selectedSource is not null || playback.ActiveSourceKey is not null;
             var request = new LyricRead(song, selectedSource?.SourceKey, selectedSource?.ProviderLabel,
-                string.Join("-", policy.LyricPriorityOrder), playback.ActiveSourceKey, playback.ActiveSourcePlatform);
+                string.Join("-", policy.LyricPriorityOrder), playback.ActiveSourceKey, playback.ActiveSourcePlatform, allowOnline);
             if (selected == request)
             {
                 if (loading is { IsCompleted: false } existing) await existing;
@@ -176,7 +178,7 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
         if (closed || playback.CurrentSong is not { } song || song.Id != candidate.SongId) return;
         var result = candidate.Payload;
         selectedSource = new(result.SourceKey!, candidate.Label, candidate.Label);
-        var request = new LyricRead(song, result.SourceKey, candidate.Label, "", playback.ActiveSourceKey, playback.ActiveSourcePlatform);
+        var request = new LyricRead(song, result.SourceKey, candidate.Label, "", playback.ActiveSourceKey, playback.ActiveSourcePlatform, true);
         selected = request;
         await application.SaveAsync(song.Id, result);
         if (ReferenceEquals(selected, request)) { Apply(song, result); Publish(); }
@@ -186,7 +188,7 @@ public sealed class MusicLyricCoordinator : MusicStateObject, IAsyncDisposable
         await Task.Yield();
         var result = await application.LookupAsync(request.Song.Record, request.Source, request.ProviderLabel,
             request.ActiveSourceKey, request.ActivePlatform, request.Policy.Split('-'), () => !closed && ReferenceEquals(selected, request) &&
-                (detailOpen || IsDesktopLyricsOpen));
+                (detailOpen || IsDesktopLyricsOpen), allowOnline: request.AllowOnline);
         if (closed || !ReferenceEquals(selected, request) || !ReferenceEquals(playback.CurrentSong, request.Song) ||
             !LyricsEnabled || result.State == "disabled") return;
         if (result.State == "none" && !detailOpen && !IsDesktopLyricsOpen) { selected = null; return; }

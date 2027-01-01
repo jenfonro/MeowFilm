@@ -224,7 +224,7 @@ export const kgProvider = {
     quality = requested[0];
     let info = musicInfo;
     if (quality !== '128k' && !info._types?.[quality] || requested.length > 1)
-      info = (await details(c, hash)).sources[0]?.musicInfo ?? {};
+      info = (await kgProvider.song(c, { id: hash })).sources[0]?.musicInfo ?? {};
     quality = requested.find(value => value === '128k' || info._types?.[value]) ?? quality;
     if (quality !== '128k' && !info._types?.[quality]) fail('QUALITY_UNAVAILABLE');
     const resourceHash = quality === '128k' ? hash : required(info._types?.[quality]?.hash);
@@ -258,17 +258,21 @@ export const kgProvider = {
     for (const record of records) {
       for (const key of ['is_free_part', 'IsFreePart', 'free_part'])
         if (record[key] != null && record[key] !== '' && flagNumber(record[key]) !== 0) fail('TRIAL_ONLY');
-      const fails = tokensOf(record.fail_process);
-      if (fails.some(token => ['4', 'vip', 'svip', 'pkg', 'buy', 'pay'].includes(token)) || !url &&
-          (valuesOf(record.pay_type).some(v => v !== 0) ||
-           valuesOf(record.privilege).some(v => v >= 8))) fail('TRIAL_ONLY');
     }
-    for (const record of records) {
-      for (const key of ['pay_type', 'privilege'])
-        if (valuesOf(record[key]).some(v => v !== 0)) fail('MEDIA_UNAVAILABLE');
-      if (tokensOf(record.fail_process).some(token => token !== '0')) fail('MEDIA_UNAVAILABLE');
+    if (!url) {
+      for (const record of records) {
+        const fails = tokensOf(record.fail_process);
+        if (fails.some(token => ['4', 'vip', 'svip', 'pkg', 'buy', 'pay'].includes(token)) ||
+            valuesOf(record.pay_type).some(v => v !== 0) ||
+            valuesOf(record.privilege).some(v => v >= 8)) fail('TRIAL_ONLY');
+      }
+      for (const record of records) {
+        for (const key of ['pay_type', 'privilege'])
+          if (valuesOf(record[key]).some(v => v !== 0)) fail('MEDIA_UNAVAILABLE');
+        if (tokensOf(record.fail_process).some(token => token !== '0')) fail('MEDIA_UNAVAILABLE');
+      }
+      if (codes.every(code => code === '0')) fail('MEDIA_UNAVAILABLE');
     }
-    if (!url && codes.every(code => code === '0')) fail('MEDIA_UNAVAILABLE');
     for (const record of records) {
       for (const key of ['error_code', 'errcode', 'err_code'])
         if (valuesOf(record[key]).some(v => v !== 0)) fail('UPSTREAM_ERROR');
@@ -281,7 +285,7 @@ export const kgProvider = {
       duration: info.duration ?? null, size: number(first(result.fileSize, result.filesize)), expiresAt: null, full: true };
   },
   async 'audio.options'(c, { id }) {
-    const info = (await details(c, input(id))).sources[0]?.musicInfo ?? {};
+    const info = (await kgProvider.song(c, { id: input(id) })).sources[0]?.musicInfo ?? {};
     return { qualities: ['128k', ...['320k', 'flac', 'flac24bit'].filter(quality => info._types?.[quality])] };
   },
 };
