@@ -4,92 +4,234 @@ namespace MeowFilm.Media;
 
 public sealed partial class FilmPlayback
 {
+    private sealed record SlotEntry(string OccurrenceId, Session Session, bool IsLocalComplete);
+    private readonly Dictionary<int, SlotEntry> shortVideoSlots = [];
+    private readonly Dictionary<int, (CancellationTokenSource Cts, Task Done)> shortVideoPrebuffering = [];
+
     public void SetShortVideoEnabled(bool enabled)
     {
+        if (shortVideo == enabled) return;
         shortVideo = enabled;
-        if (!enabled) _ = Task.Run(DrainShortVideoRingAsync);
+        if (!enabled) _ = Task.Run(async () =>
+        {
+            await operations.WaitAsync();
+            try { if (!shortVideo) await DrainShortVideoRingAsync(); }
+            finally { operations.Release(); }
+        });
     }
 
-    public Task PrebufferShortVideoAsync(string occurrenceId, IReadOnlyList<FilmPlaybackCandidate> candidates, CancellationToken token = default) => Task.Run(async () =>
+    public Task PrebufferShortVideoAsync(int direction, string occurrenceId,
+        IReadOnlyList<FilmPlaybackCandidate> candidates, bool isLocalComplete, CancellationToken token = default,
+        double startPosition = 0) => Task.Run(async () =>
     {
-        if (!shortVideo || disposed || string.IsNullOrWhiteSpace(occurrenceId) || candidates.Count == 0) return;
-        var activeTarget = Volatile.Read(ref target); if (activeTarget is null) return;
+        await operations.WaitAsync(token);
+        bool held = true;
         CancellationTokenSource prebufferCts;
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (ringGate)
+        IFilmVideoTarget? previewTarget = null;
+        try
         {
-            if (Volatile.Read(ref current)?.Identity == occurrenceId || Volatile.Read(ref pending)?.Identity == occurrenceId || shortVideoRing.ContainsKey(occurrenceId) || shortVideoPrebuffering.ContainsKey(occurrenceId)) return;
+            if (!shortVideo || disposed || direction is not (-1 or 1) ||
+                TargetForDirection(direction) is not { } videoTarget ||
+                current?.Identity == occurrenceId) return;
+            previewTarget = videoTarget;
+            lock (ringGate)
+                if (shortVideoSlots.TryGetValue(direction, out var existing) &&
+                    existing.OccurrenceId == occurrenceId &&
+                    ReferenceEquals(existing.Session.Target, previewTarget)) return;
+            await CancelShortVideoPrebufferingAsync(direction);
+            SlotEntry? removed;
+            lock (ringGate) shortVideoSlots.Remove(direction, out removed);
+            if (removed is not null) await RetireAsync(removed.Session);
+            token.ThrowIfCancellationRequested();
             prebufferCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            shortVideoPrebuffering[occurrenceId] = (prebufferCts, done.Task);
+            lock (ringGate) shortVideoPrebuffering[direction] = (prebufferCts, done.Task);
+            held = false;
+            operations.Release();
         }
+        finally
+        {
+            if (held)
+            {
+                held = false;
+                operations.Release();
+            }
+        }
+
         Session? session = null;
         try
         {
-            session = CreateSession(occurrenceId, activeTarget, CancellationToken.None);
-            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(session.Token, prebufferCts.Token);
+            prebufferCts.Token.ThrowIfCancellationRequested();
+            var prebufferSession = CreateSession(occurrenceId, previewTarget!, CancellationToken.None);
+            session = prebufferSession;
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(prebufferSession.Token, prebufferCts.Token);
+            double initialPos = double.IsFinite(startPosition) && startPosition > 0 ? startPosition : 0;
             foreach (var candidate in candidates)
             {
+                waitCts.Token.ThrowIfCancellationRequested();
                 try
                 {
-                    await InitializeSessionAsync(session, activeTarget, candidate, 0, isPrebuffer: true);
-                    session.SelectedCandidate = candidate; session.Loaded = false;
-                    session.Renderer!.ResetFirstPresent(); StartEventLoop(session);
-                    Command(session.Handle, "loadfile", candidate.Address.AbsoluteUri, "replace");
-                    await session.FirstFrame.Task.WaitAsync(TimeSpan.FromSeconds(30), waitCts.Token);
-                    session.Loaded = true; break;
+                    prebufferSession.FirstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    prebufferSession.Loaded = prebufferSession.VideoConfigured = prebufferSession.HasPresentedFrame = prebufferSession.EventDisposed = false;
+                    prebufferSession.Error = null;
+                    await InitializeSessionAsync(prebufferSession, previewTarget!, candidate, initialPos, isPrebuffer: true);
+                    prebufferSession.SelectedCandidate = candidate;
+                    prebufferSession.Renderer!.ResetFirstPresent();
+                    StartEventLoop(prebufferSession);
+                    Command(prebufferSession.Handle, "loadfile", candidate.Address.AbsoluteUri, "replace");
+                    await prebufferSession.FirstFrame.Task.WaitAsync(TimeSpan.FromSeconds(30), waitCts.Token);
+                    await prebufferSession.Renderer!.CommitToTargetAsync(waitCts.Token, previewTarget);
+                    prebufferSession.Loaded = true;
+                    prebufferSession.IsLocalComplete = isLocalComplete;
+                    prebufferSession.RetainedPosition = TryReadNumber(prebufferSession.Handle, "time-pos") is >= 0 and var pos ? pos : initialPos;
+                    prebufferSession.RetainedDuration = TryReadNumber(prebufferSession.Handle, "duration") is >= 0 and var dur ? dur : 0;
+                    lock (ringGate)
+                    {
+                        if (shortVideo && !disposed && !waitCts.IsCancellationRequested &&
+                            (ReferenceEquals(TargetForDirection(direction), previewTarget) ||
+                             ReferenceEquals(Volatile.Read(ref target), previewTarget)))
+                        {
+                            shortVideoSlots[direction] = new(occurrenceId, prebufferSession, isLocalComplete);
+                            session = null;
+                        }
+                    }
+                    break;
                 }
-                catch
+                catch (Exception) when (!waitCts.IsCancellationRequested)
                 {
-                    await CloseAttemptAsync(session);
+                    await CloseAttemptAsync(session!);
+                    if (candidate == candidates[^1]) throw;
                 }
-            }
-            if (!session.Loaded) return;
-            bool keep = shortVideo && !disposed && Volatile.Read(ref current)?.Identity != occurrenceId && Volatile.Read(ref pending)?.Identity != occurrenceId;
-            if (keep)
-            {
-                Session? evicted = null; lock (ringGate) { shortVideoRing[occurrenceId] = session; if (shortVideoRing.Count > 2) { var x=shortVideoRing.First(); shortVideoRing.Remove(x.Key); evicted=x.Value; } }
-                if (evicted is not null) await RetireAsync(evicted); session = null;
             }
         }
+        catch (OperationCanceledException) when (prebufferCts.IsCancellationRequested) { }
         catch (Exception error)
         {
             if (DebugLog.IsEnabled)
                 DebugLog.Warn(DebugCategories.FilmPlayback, "mpv", "shortvideo.prebuffer_failed",
                     new { identity = occurrenceId }, error: error);
+            throw;
         }
         finally
         {
-            if (session is not null) await RetireAsync(session);
-            lock (ringGate)
+            try { if (session is not null) await RetireAsync(session); }
+            finally
             {
-                if (shortVideoPrebuffering.TryGetValue(occurrenceId, out var entry) && ReferenceEquals(entry.Cts, prebufferCts))
-                    shortVideoPrebuffering.Remove(occurrenceId);
-                prebufferCts.Dispose();
+                lock (ringGate)
+                {
+                    shortVideoPrebuffering.Remove(direction);
+                    prebufferCts.Dispose();
+                    done.TrySetResult();
+                }
             }
-            done.TrySetResult();
         }
     }, token);
 
-    private Session? TakeShortVideoSession(string id)
+    private async Task CancelShortVideoPrebufferingAsync(int? direction = null)
+    {
+        (CancellationTokenSource Cts, Task Done)[] entries;
+        lock (ringGate)
+        {
+            entries = shortVideoPrebuffering.Where(pair => direction is null || direction == pair.Key)
+                .Select(pair => pair.Value).ToArray();
+            foreach (var entry in entries) entry.Cts.Cancel();
+        }
+        await Task.WhenAll(entries.Select(entry => entry.Done));
+    }
+
+    private async Task<Session?> TakeShortVideoSessionAsync(int direction, string occurrenceId,
+        IReadOnlyList<FilmPlaybackCandidate> candidates, IFilmVideoTarget activeTarget)
+    {
+        while (true)
+        {
+            (CancellationTokenSource Cts, Task Done)? pendingEntry;
+            lock (ringGate)
+                pendingEntry = shortVideoPrebuffering.TryGetValue(direction, out var entry) ? entry : null;
+            if (pendingEntry is not { } work) break;
+            await work.Done;
+        }
+        SlotEntry? slot;
+        lock (ringGate)
+        {
+            if (!shortVideoSlots.TryGetValue(direction, out slot) ||
+                !ReferenceEquals(slot.Session.Target, activeTarget) ||
+                !candidates.Any(candidate => candidate.Id == slot.Session.SelectedCandidate?.Id &&
+                    candidate.Address == slot.Session.SelectedCandidate?.Address) ||
+                (slot.OccurrenceId != occurrenceId && !slot.IsLocalComplete)) return null;
+            shortVideoSlots.Remove(direction);
+        }
+        slot.Session.Identity = occurrenceId;
+        return slot.Session;
+    }
+
+    private async Task RetainPreviousAsync(Session session, int direction, IFilmVideoTarget expectedTarget)
+    {
+        if (session.EventDisposed || session.EventTask is not { IsCompleted: false } || session.SelectedCandidate is null ||
+            session.Renderer is not { RenderFailure: null } || !session.Loaded || session.Error is not null ||
+            !ReferenceEquals(session.Target, expectedTarget))
+        {
+            await RetireAsync(session);
+            return;
+        }
+        session.Renderer.SetActivePlayback(false);
+        await commands.WaitAsync();
+        try
+        {
+            ApplyBufferOptions(session.Handle, true);
+            SetProperty(session.Handle, "pause", "yes");
+            SetProperty(session.Handle, "mute", "yes");
+            session.RetainedPosition = TryReadNumber(session.Handle, "time-pos") is >= 0 and var pos
+                ? pos : Volatile.Read(ref position);
+            session.RetainedDuration = TryReadNumber(session.Handle, "duration") is >= 0 and var dur
+                ? dur : Volatile.Read(ref duration);
+        }
+        finally { commands.Release(); }
+        SlotEntry? removed;
+        lock (ringGate)
+        {
+            shortVideoSlots.Remove(direction, out removed);
+            shortVideoSlots[direction] = new(session.Identity, session, session.IsLocalComplete);
+        }
+        if (removed is not null) await RetireAsync(removed.Session);
+    }
+
+    public (double Position, double Duration)? TryGetShortVideoSlotProgress(int direction)
     {
         lock (ringGate)
         {
-            if (shortVideoPrebuffering.TryGetValue(id, out var entry)) { entry.Cts.Cancel(); return null; }
-            if (!shortVideoRing.Remove(id, out var session)) return null; return session;
+            if (!shortVideoSlots.TryGetValue(direction, out var slot) || !slot.Session.Loaded) return null;
+            return (slot.Session.RetainedPosition, slot.Session.RetainedDuration);
         }
     }
 
-    private async Task RetainPreviousAsync(Session session)
+    public int[] GetPreviewSlotDirections()
     {
-        if (session.EventDisposed || session.EventTask is not { IsCompleted: false } || session.SelectedCandidate is null || session.Renderer is null || session.Renderer.RenderFailure is not null || !session.Loaded || session.Error is not null || string.IsNullOrWhiteSpace(session.Identity)) { await RetireAsync(session); return; }
-        await commands.WaitAsync(); try { if (session.Handle != 0) { ApplyBufferOptions(session.Handle, true); SetProperty(session.Handle,"pause","yes"); SetProperty(session.Handle,"mute","yes"); SetProperty(session.Handle,"time-pos","0"); } } finally { commands.Release(); }
-        Session? evicted = null; lock (ringGate) { shortVideoRing[session.Identity] = session; if (shortVideoRing.Count > 2) { var x=shortVideoRing.First(); shortVideoRing.Remove(x.Key); evicted=x.Value; } }
-        if (evicted is not null) await RetireAsync(evicted);
+        lock (ringGate)
+        {
+            return shortVideoSlots
+                .Where(pair => pair.Value.Session.Loaded && ReferenceEquals(pair.Value.Session.Target, TargetForDirection(pair.Key)))
+                .Select(pair => pair.Key)
+                .Order()
+                .ToArray();
+        }
     }
 
-    private async Task DrainShortVideoRingAsync()
+    private async Task DrainShortVideoRingAsync(SlotEntry? keep = null)
     {
-        Session[] sessions; (CancellationTokenSource Cts, Task Done)[] entries; lock (ringGate) { entries=shortVideoPrebuffering.Values.ToArray(); foreach(var entry in entries) entry.Cts.Cancel(); shortVideoPrebuffering.Clear(); sessions=shortVideoRing.Values.ToArray(); shortVideoRing.Clear(); }
-        await Task.WhenAll(entries.Select(entry => entry.Done).Concat(sessions.Select(RetireAsync)));
+        await CancelShortVideoPrebufferingAsync();
+        SlotEntry[] slots;
+        lock (ringGate)
+        {
+            slots = shortVideoSlots.Values.Where(slot => keep is null || !ReferenceEquals(slot, keep)).ToArray();
+            foreach (var slot in slots)
+                foreach (var key in shortVideoSlots.Where(pair => ReferenceEquals(pair.Value, slot)).Select(pair => pair.Key).ToArray())
+                    shortVideoSlots.Remove(key);
+        }
+        await Task.WhenAll(slots.Select(slot => RetireAsync(slot.Session)));
+    }
+
+    public (int ResidentWarmSlotCount, int[] WarmSlotOffsets) GetShortVideoRingSnapshot()
+    {
+        lock (ringGate) return (shortVideoSlots.Count, shortVideoSlots.Keys.Order().ToArray());
     }
 }

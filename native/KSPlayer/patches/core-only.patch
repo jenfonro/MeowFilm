@@ -4589,19 +4589,18 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift b/Sources/KSPlayer/
      var pixelFormatType: OSType? {
          let format = AVPixelFormat(codecpar.format)
          return format.osType(fullRange: formatDescription?.fullRangeVideo ?? false)
-diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
---- a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
-+++ b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+--- a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift	2027-01-01 19:36:53.349819200 +0000
++++ b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift	2027-01-01 19:36:53.349961760 +0000
 @@ -6,7 +6,6 @@
  //
- 
+
  import AVFoundation
 -import AVKit
  #if canImport(UIKit)
  import UIKit
  #else
-@@ -15,10 +14,15 @@
- 
+@@ -15,10 +14,17 @@
+
  public class KSMEPlayer: NSObject {
      private var loopCount = 1
 -    private var playerItem: MEPlayerItem
@@ -4616,13 +4615,15 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
 +    private var backgroundAudioOnlyRequested: Bool
 +    private var foregroundResyncInProgress = false
 +    private var pendingAudioStartCount = 0
++    private var pendingAudioFormat: AVAudioFormat?
++    private var isAudioOutputPrepared = false
      public private(set) var videoOutput: (VideoOutput & UIView)? {
          didSet {
              oldValue?.invalidate()
-@@ -37,43 +41,13 @@
+@@ -37,43 +43,13 @@
          }
      }
- 
+
 -    private lazy var _pipController: Any? = {
 -        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *), let videoOutput {
 -            let contentSource = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: videoOutput.displayLayer, playbackDelegate: self)
@@ -4664,30 +4665,30 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
      public private(set) var isReadyToPlay = false
 -    public var allowsExternalPlayback: Bool = false
 -    public var usesExternalPlaybackWhileExternalScreenIsActive: Bool = false
- 
+
      public var playbackRate: Float = 1 {
          didSet {
-@@ -88,6 +62,11 @@
-                     }
+@@ -89,6 +65,11 @@
                      options.audioFilters = audioFilters
                  }
-+            }
+             }
 +            videoOutput?.playbackRate = playbackRate
 +            if pendingAudioStartCount == 0 {
 +                playerItem.setPlaybackRate(isPlaying && loadState == .playable && !isShutdown && !hasFailed
 +                                           ? Double(playbackRate) : 0)
-             }
++            }
          }
      }
-@@ -115,7 +94,6 @@
+
+@@ -115,7 +96,6 @@
      }
- 
+
      public required init(url: URL, options: KSOptions) {
 -        KSOptions.setAudioSession()
          audioOutput = KSOptions.audioPlayerType.init()
          playerItem = MEPlayerItem(url: url, options: options)
          if options.videoDisable {
-@@ -124,8 +102,15 @@
+@@ -124,8 +104,15 @@
              videoOutput = KSOptions.videoPlayerType.init(options: options)
          }
          self.options = options
@@ -4703,9 +4704,9 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
          audioOutput.renderSource = playerItem
          videoOutput?.renderSource = playerItem
          videoOutput?.displayLayerDelegate = self
-@@ -138,9 +123,6 @@
+@@ -138,9 +125,6 @@
      }
- 
+
      deinit {
 -        #if !os(macOS)
 -        try? AVAudioSession.sharedInstance().setPreferredOutputNumberOfChannels(2)
@@ -4713,7 +4714,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
          NotificationCenter.default.removeObserver(self)
          videoOutput?.invalidate()
          playerItem.shutdown()
-@@ -152,16 +134,32 @@
+@@ -152,19 +136,48 @@
  private extension KSMEPlayer {
      func playOrPause() {
          runOnMainThread { [weak self] in
@@ -4725,15 +4726,14 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
                  self.audioOutput.pause()
 +                self.playerItem.setPlaybackRate(0)
                  self.videoOutput?.pause()
+-            } else {
+-                self.audioOutput.play()
 +            } else if !self.playerItem.hasAudioTrack {
 +                self.playerItem.setPlaybackRate(Double(self.playbackRate))
-+                self.videoOutput?.play()
+                 self.videoOutput?.play()
 +                self.delegate?.changeLoadState(player: self)
-             } else {
--                self.audioOutput.play()
--                self.videoOutput?.play()
--            }
--            self.delegate?.changeLoadState(player: self)
++            } else {
++                self.preparePendingAudioOutputIfNeeded()
 +                self.pendingAudioStartCount += 1
 +                self.audioOutput.startPlayback { [weak self] started in
 +                    runOnMainThread {
@@ -4747,13 +4747,29 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
 +                        self.delegate?.changeLoadState(player: self)
 +                    }
 +                }
-+            }
+             }
+-            self.delegate?.changeLoadState(player: self)
 +            if self.playerItem.hasAudioTrack { self.delegate?.changeLoadState(player: self) }
          }
      }
- 
-@@ -192,23 +190,26 @@
- 
+
++    private func preparePendingAudioOutputIfNeeded() {
++        guard !isAudioOutputPrepared else { return }
++        let format = tracks(mediaType: .audio).first { $0.isEnabled }.flatMap {
++            $0 as? FFmpegAssetTrack
++        }?.audioDescriptor?.audioFormat ?? pendingAudioFormat
++        guard let format else { return }
++        pendingAudioFormat = nil
++        isAudioOutputPrepared = true
++        KSLog("[audio] audio type: \(audioOutput) prepare audioFormat )")
++        audioOutput.prepare(audioFormat: format)
++    }
++
+     @objc private func spatialCapabilityChange(notification _: Notification) {
+         KSLog("[audio] spatialCapabilityChange")
+         for track in tracks(mediaType: .audio) {
+@@ -192,23 +205,25 @@
+
  extension KSMEPlayer: MEPlayerDelegate {
      func sourceDidOpened() {
 -        isReadyToPlay = true
@@ -4770,22 +4786,25 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
          }?.audioDescriptor
          runOnMainThread { [weak self] in
 -            guard let self else { return }
-+            guard let self, !self.isShutdown, !self.hasFailed else { return }
-+            isReadyToPlay = true
-             if let audioDescriptor {
-                 KSLog("[audio] audio type: \(audioOutput) prepare audioFormat )")
-                 audioOutput.prepare(audioFormat: audioDescriptor.audioFormat)
-             }
+-            if let audioDescriptor {
+-                KSLog("[audio] audio type: \(audioOutput) prepare audioFormat )")
+-                audioOutput.prepare(audioFormat: audioDescriptor.audioFormat)
+-            }
 -            if let controlTimebase = videoOutput?.displayLayer.controlTimebase, options.startPlayTime > 1 {
 -                CMTimebaseSetTime(controlTimebase, time: CMTimeMake(value: Int64(options.startPlayTime), timescale: 1))
++            guard let self, !self.isShutdown, !self.hasFailed else { return }
++            isReadyToPlay = true
++            pendingAudioFormat = audioDescriptor?.audioFormat
++            isAudioOutputPrepared = false
++            (videoOutput as? MetalPlayView)?.videoRotationDegrees = playerItem.videoRotationDegrees
 +            if let controlTimebase = videoOutput?.displayLayer.controlTimebase,
 +               options.startPlayTime.isFinite, options.startPlayTime >= 0 {
 +                CMTimebaseSetTime(controlTimebase, time: CMTime(seconds: options.startPlayTime, preferredTimescale: 600))
              }
              delegate?.readyToPlay(player: self)
          }
-@@ -216,30 +217,60 @@
- 
+@@ -216,30 +231,61 @@
+
      func sourceDidFailed(error: NSError?) {
          runOnMainThread { [weak self] in
 -            guard let self else { return }
@@ -4801,7 +4820,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
              self.delegate?.finish(player: self, error: error)
          }
      }
- 
+
      func sourceDidFinished() {
          runOnMainThread { [weak self] in
 -            guard let self else { return }
@@ -4812,6 +4831,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
                  self.delegate?.playBack(player: self, loopCount: self.loopCount)
 -                self.audioOutput.play()
 -                self.videoOutput?.play()
++                self.preparePendingAudioOutputIfNeeded()
 +                self.audioOutput.startPlayback { [weak self] started in
 +                    DispatchQueue.main.async {
 +                        guard let self, started, !self.isShutdown, !self.hasFailed else { return }
@@ -4824,7 +4844,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
              }
          }
      }
- 
+
 +    public var bufferedPacketBytes: Int64 { playerItem.bufferedPacketBytes }
 +
 +    public func updateBufferLimits(maxDuration: TimeInterval, maxBytes: Int64) {
@@ -4853,7 +4873,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
          }
          if loadState == .playable {
              if !loadingState.isEndOfFile, loadingState.frameCount == 0, loadingState.packetCount == 0, options.preferredForwardBufferDuration != 0 {
-@@ -254,7 +285,10 @@
+@@ -254,7 +300,10 @@
          } else {
              if loadingState.isFirst {
                  if videoOutput?.pixelBuffer == nil {
@@ -4865,14 +4885,14 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
                  }
              }
              var progress = 100
-@@ -310,28 +344,7 @@
+@@ -310,29 +359,8 @@
          options.display == .plane ? playerItem.naturalSize : KSOptions.sceneSize
      }
- 
+
 -    public var isExternalPlaybackActive: Bool { false }
 -
      public var view: UIView? { videoOutput }
--
+
 -    public func replace(url: URL, options: KSOptions) {
 -        KSLog("replaceUrl \(self)")
 -        shutdown()
@@ -4891,13 +4911,14 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
 -        videoOutput?.renderSource = playerItem
 -        videoOutput?.options = options
 -    }
- 
+-
      public var currentPlaybackTime: TimeInterval {
          get {
-@@ -356,11 +369,95 @@
+             playerItem.currentPlaybackTime
+@@ -356,11 +384,95 @@
          playerItem.dynamicInfo
      }
- 
+
 +    @MainActor
 +    public func setVideoOutputPaused(_ paused: Bool) {
 +        backgroundAudioOnlyRequested = paused
@@ -4992,7 +5013,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
          }
          let seekTime: TimeInterval
          if time >= duration, options.isLoopPlay {
-@@ -368,14 +465,28 @@
+@@ -368,14 +480,28 @@
          } else {
              seekTime = time
          }
@@ -5024,10 +5045,10 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
                      }
                  }
              }
-@@ -383,7 +494,20 @@
+@@ -383,7 +509,20 @@
          }
      }
- 
+
 +    /// Interrupts this item's pending native seek, without closing the session.
 +    /// Its original completion runs only after the native operation exits.
 +    public func markVideoDecoderForBackgroundRebuild() {
@@ -5045,9 +5066,9 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
          KSLog("prepareToPlay \(self)")
          options.prepareTime = CACurrentMediaTime()
          playerItem.prepareToPlay()
-@@ -391,25 +515,21 @@
+@@ -391,29 +530,27 @@
      }
- 
+
      public func play() {
 +        guard !isShutdown, !hasFailed else { return }
          KSLog("play \(self)")
@@ -5059,7 +5080,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
 -            pipController?.invalidatePlaybackState()
 -        }
      }
- 
+
      public func pause() {
          KSLog("pause \(self)")
          playbackState = .paused
@@ -5067,7 +5088,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
 -            pipController?.invalidatePlaybackState()
 -        }
      }
- 
+
      public func shutdown() {
 +        isShutdown = true
 +        audioOutput.pause()
@@ -5076,17 +5097,18 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
          KSLog("shutdown \(self)")
          playbackState = .stopped
          loadState = .idle
-@@ -427,13 +547,59 @@
+         isReadyToPlay = false
++        pendingAudioFormat = nil
++        isAudioOutputPrepared = false
+         loopCount = 0
+         playerItem.shutdown()
+         options.prepareTime = 0
+@@ -427,13 +564,59 @@
          options.readVideoTime = 0
          options.decodeAudioTime = 0
          options.decodeVideoTime = 0
 -        if KSOptions.isClearVideoWhereReplace {
 -            videoOutput?.flush()
--        }
--    }
--
--    @MainActor
--    public var contentMode: UIViewContentMode {
 +        videoOutput?.flush(removingImage: true)
 +    }
 +
@@ -5110,12 +5132,13 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
 +                video?.flush(removingImage: true)
 +                continuation.resume()
 +            }
-+        }
-+    }
-+
+         }
+     }
+
 +    /// Renders the destination frame after a paused-state seek without
 +    /// starting audio or resuming playback.
-+    @MainActor
+     @MainActor
+-    public var contentMode: UIViewContentMode {
 +    public func presentCurrentFrameIfPaused(timeout: Duration = .seconds(5)) async {
 +        await videoOutput?.waitAndRenderSeekFrame(timeout: timeout)
 +    }
@@ -5143,34 +5166,24 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
          get {
              view?.contentMode ?? .center
          }
-@@ -445,10 +611,6 @@
-     public func thumbnailImageAtCurrentTime() async -> CGImage? {
+@@ -446,10 +629,6 @@
          videoOutput?.pixelBuffer?.cgImage()
      }
--
+
 -    public func enterBackground() {}
 -
 -    public func enterForeground() {}
- 
+-
      public var isMuted: Bool {
          get {
-@@ -471,103 +633,26 @@
+             audioOutput.isMuted
+@@ -471,103 +650,42 @@
      }
- 
+
      public func select(track: some MediaPlayerTrack) {
 -        let isSeek = playerItem.select(track: track)
 -        if isSeek {
-+        guard !isShutdown else { return }
-+        let result = playerItem.select(track: track) { [weak self] format in
-+            guard let self else { return }
-+            self.audioOutput.flush()
-+            if let format { self.audioOutput.prepare(audioFormat: format) }
-+        }
-+        switch result {
-+        case .ignored, .audioSeamless:
-+            break
-+        case .fullSeek(let videoChanged):
-             audioOutput.flush()
+-            audioOutput.flush()
 -        }
 -    }
 -}
@@ -5232,7 +5245,17 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
 -            }
 -            if self.playbackState != .paused {
 -                self.pause()
--            }
++        guard !isShutdown else { return }
++        let result = playerItem.select(track: track) { [weak self] format in
++            guard let self else { return }
++            self.audioOutput.flush()
++            if let format {
++                if self.isAudioOutputPrepared {
++                    self.audioOutput.prepare(audioFormat: format)
++                } else {
++                    self.pendingAudioFormat = format
++                }
+             }
 -            completionHandler()
 -        }
 -    }
@@ -5252,23 +5275,36 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
 -        guard bufferingCommand.expectedCurrentItemIdentifier == (playbackCoordinator as? AVDelegatingPlaybackCoordinator)?.currentItemIdentifier else {
 -            completionHandler()
 -            return
--        }
+         }
 -        DispatchQueue.main.async { [weak self] in
 -            guard let self else {
 -                return
--            }
++        switch result {
++        case .ignored, .audioSeamless:
++            break
++        case .fullSeek(let videoChanged):
++            audioOutput.flush()
++            if track.mediaType == .audio, let assetTrack = track as? FFmpegAssetTrack,
++               let format = assetTrack.audioDescriptor?.audioFormat {
++                if isAudioOutputPrepared {
++                    audioOutput.prepare(audioFormat: format)
++                } else {
++                    pendingAudioFormat = format
++                }
+             }
 -            guard self.loadState != .playable, let countDown = bufferingCommand.completionDueDate?.timeIntervalSinceNow else {
 -                completionHandler()
 -                return
--            }
++            if videoChanged {
++                runOnMainThread { [weak self] in
++                    guard let self else { return }
++                    (self.videoOutput as? MetalPlayView)?.videoRotationDegrees = self.playerItem.videoRotationDegrees
++                }
+             }
 -            self.bufferingCountDownTimer?.invalidate()
 -            self.bufferingCountDownTimer = nil
 -            self.bufferingCountDownTimer = Timer(timeInterval: countDown, repeats: false) { _ in
 -                completionHandler()
-+            if track.mediaType == .audio, let assetTrack = track as? FFmpegAssetTrack,
-+               let format = assetTrack.audioDescriptor?.audioFormat {
-+                audioOutput.prepare(audioFormat: format)
-+            }
 +            videoOutput?.flush(removingImage: false)
 +            if videoChanged && playbackState == .paused && !backgroundAudioOnlyRequested {
 +                Task { @MainActor [weak self] in
@@ -5277,8 +5313,8 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
              }
          }
      }
-@@ -575,12 +660,7 @@
- 
+@@ -575,12 +693,7 @@
+
  extension KSMEPlayer: DisplayLayerDelegate {
      public func change(displayLayer: AVSampleBufferDisplayLayer) {
 -        if #available(iOS 15.0, tvOS 15.0, macOS 12.0, *) {
@@ -5290,18 +5326,16 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlay
 +        onDisplayLayerChanged?(displayLayer)
      }
  }
- 
-diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+
 --- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
 +++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
 @@ -10,39 +10,202 @@
  import Libavcodec
  import Libavfilter
  import Libavformat
--
--public final class MEPlayerItem: Sendable {
 +import os
-+
+
+-public final class MEPlayerItem: Sendable {
 +private let immediateInterrupt: @convention(c) (UnsafeMutableRawPointer?) -> Int32 = { _ in 1 }
 +
 +public final class MEPlayerItem: @unchecked Sendable {
@@ -5504,29 +5538,35 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +        let clamped = max(playbackTime, minimum)
 +        return duration > 0 ? min(duration, clamped) : clamped
      }
- 
+
      /// 最近一帧绘制到 display layer 的 PTS——即画面上正在显示的那一帧。每次
-@@ -50,10 +213,9 @@
+@@ -50,14 +213,14 @@
      /// 与 `currentPlaybackTime` 的差别：后者跟 audioClock，而 audioClock 在 prefill /
      /// cold-start / seek 后会瞬间被推到音频 buffer 头，跑在画面之前。
      public var displayedVideoTime: TimeInterval {
 -        state == .seeking ? seekTime : (videoClock.time - startTime).seconds
--    }
--
--    private var seekTime = TimeInterval(0)
 +        (clockSnapshot().videoClock.time - startTime).seconds
-+    }
-+
+     }
+
+-    private var seekTime = TimeInterval(0)
      private var startTime = CMTime.zero
      public private(set) var duration: TimeInterval = 0
      public private(set) var fileSize: Double = 0
-@@ -66,25 +228,38 @@
+     public private(set) var naturalSize = CGSize.zero
++    public private(set) var videoRotationDegrees: Int = 0
+     private var error: NSError? {
+         didSet {
+             if error != nil {
+@@ -66,25 +229,76 @@
          }
      }
- 
+
 -    private var state = MESourceState.idle {
 -        didSet {
 -            switch state {
++    private var isPlaybackActive = false
++    private var needsPlayableDelivery = true
++    private var isCapacityTimerRunning = false
 +    private var sourceState = MESourceState.idle
 +    private var state: MESourceState {
 +        get {
@@ -5541,33 +5581,70 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +                return
 +            }
 +            sourceState = newValue
++            let shouldNotifyCapacity = (newValue == .paused || newValue == .finished)
++                && (needsPlayableDelivery || isFirst || isSeek)
 +            lifecycleLock.unlock()
 +            switch newValue {
              case .opened:
                  delegate?.sourceDidOpened()
-             case .reading:
+-            case .reading:
 -                timer.fireDate = Date.distantPast
-+                runOnMainThread { [weak self] in self?.timer.fireDate = Date.distantPast }
              case .closed:
 -                timer.invalidate()
-+                runOnMainThread { [weak self] in self?.timer.invalidate() }
++                runOnMainThread { [weak self] in
++                    guard let self else { return }
++                    self.isCapacityTimerRunning = false
++                    self.timer.invalidate()
++                }
              case .failed:
                  delegate?.sourceDidFailed(error: error)
 -                timer.fireDate = Date.distantFuture
 -            case .idle, .opening, .seeking, .paused, .finished:
-+                runOnMainThread { [weak self] in self?.timer.fireDate = Date.distantFuture }
-+            case .idle, .opening, .seeking, .seekCancelled, .paused, .finished:
-                 break
+-                break
++                runOnMainThread { [weak self] in
++                    guard let self else { return }
++                    self.isCapacityTimerRunning = false
++                    self.timer.fireDate = Date.distantFuture
++                }
++            case .idle, .opening, .reading, .seeking, .seekCancelled, .paused, .finished:
++                updateCapacityTimerState()
++                if shouldNotifyCapacity {
++                    scheduleCapacityChange()
++                }
++            }
++        }
++    }
++
++    private func updateCapacityTimerState() {
++        runOnMainThread { [weak self] in
++            guard let self else { return }
++            self.lifecycleLock.lock()
++            let currentState = self.sourceState
++            let active = self.isPlaybackActive
++            let pendingPlayable = self.needsPlayableDelivery || self.isFirst || self.isSeek
++            let isShutdown = self.shutdownRequested
++            self.lifecycleLock.unlock()
++            guard !isShutdown, currentState != .closed else { return }
++            let shouldRun = currentState == .reading
++                || ((active || pendingPlayable) && (currentState == .paused || currentState == .finished))
++            if shouldRun {
++                if !self.isCapacityTimerRunning {
++                    self.isCapacityTimerRunning = true
++                    self.timer.fireDate = Date.distantPast
++                }
++            } else if self.isCapacityTimerRunning {
++                self.isCapacityTimerRunning = false
++                self.timer.fireDate = Date.distantFuture
              }
          }
      }
- 
+
 -    private lazy var timer: Timer = .scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
 +    private lazy var timer: Timer = .scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
          self?.codecDidChangeCapacity()
      }
- 
-@@ -97,34 +272,34 @@
+
+@@ -97,34 +311,34 @@
          Int(8 * (self?.audioTrack?.bitrate ?? 0))
      } videoBitrate: { [weak self] in
          Int(8 * (self?.videoTrack?.bitrate ?? 0))
@@ -5586,7 +5663,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +    } audioUnderruns: { [weak self] in
 +        self?.clockSnapshot().audioUnderruns ?? 0
      }
- 
+
      private static var onceInitial: Void = {
 -        var result = avformat_network_init()
 -        av_log_set_callback { ptr, level, format, args in
@@ -5626,8 +5703,8 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +            Unmanaged<KSOptions>.fromOpaque(opaque).takeUnretainedValue().filter(log: log)
          }
      }()
- 
-@@ -132,6 +307,9 @@
+
+@@ -132,6 +346,9 @@
      public init(url: URL, options: KSOptions) {
          self.url = url
          self.options = options
@@ -5637,10 +5714,10 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
          timer.fireDate = Date.distantFuture
          operationQueue.name = "KSPlayer_" + String(describing: self).components(separatedBy: ".").last!
          operationQueue.maxConcurrentOperationCount = 1
-@@ -139,37 +317,61 @@
+@@ -139,37 +356,74 @@
          _ = MEPlayerItem.onceInitial
      }
- 
+
 -    func select(track: some MediaPlayerTrack) -> Bool {
 -        if track.isEnabled {
 -            return false
@@ -5690,43 +5767,50 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +            return .audioSeamless
          }
          if assetTrack.mediaType == .video {
-+            let rotation = assetTrack.rotation
-+            naturalSize = abs(rotation - 90) <= 1 || abs(rotation - 270) <= 1 ? assetTrack.naturalSize.reverse : assetTrack.naturalSize
-+            videoTrack?.outputRenderQueue.fps = assetTrack.nominalFrameRate
-             findBestAudio(videoTrack: assetTrack)
+-            findBestAudio(videoTrack: assetTrack)
 -        } else if assetTrack.mediaType == .subtitle {
 -            if assetTrack.isImageSubtitle {
 -                if !options.isSeekImageSubtitle {
 -                    return false
--                }
--            } else {
++            let rotation = assetTrack.rotation
++            if rotation > 0, options.autoRotate {
++                if abs(rotation - 90) <= 1 {
++                    videoRotationDegrees = 90
++                } else if abs(rotation - 180) <= 1 {
++                    videoRotationDegrees = 180
++                } else if abs(rotation - 270) <= 1 {
++                    videoRotationDegrees = 270
++                } else {
++                    videoRotationDegrees = 0
+                 }
+             } else {
 -                return false
--            }
--        }
++                videoRotationDegrees = 0
+             }
++            naturalSize = abs(rotation - 90) <= 1 || abs(rotation - 270) <= 1 ? assetTrack.naturalSize.reverse : assetTrack.naturalSize
++            videoTrack?.outputRenderQueue.fps = assetTrack.nominalFrameRate
++            findBestAudio(videoTrack: assetTrack)
++            seek(time: currentPlaybackTime) { _ in }
++            return .fullSeek(videoChanged: true)
+         }
 -        seek(time: currentPlaybackTime) { _ in
--        }
++        if assetTrack.mediaType == .subtitle {
++            if assetTrack.isImageSubtitle && options.isSeekImageSubtitle { seek(time: currentPlaybackTime) { _ in }; return .fullSeek(videoChanged: false) }
+         }
 -        return true
--    }
++        return .ignored
+     }
 -}
 -
 -// MARK: private functions
--
+
 -extension MEPlayerItem {
-+            seek(time: currentPlaybackTime) { _ in }
-+            return .fullSeek(videoChanged: true)
-+        }
-+        if assetTrack.mediaType == .subtitle {
-+            if assetTrack.isImageSubtitle && options.isSeekImageSubtitle { seek(time: currentPlaybackTime) { _ in }; return .fullSeek(videoChanged: false) }
-+        }
-+        return .ignored
-+    }
-+
      private func openThread() {
 +        guard state != .closed else { return }
          avformat_close_input(&self.formatCtx)
          formatCtx = avformat_alloc_context()
          guard let formatCtx else {
-@@ -182,21 +384,33 @@
+@@ -182,21 +436,33 @@
              guard let ctx else {
                  return 0
              }
@@ -5769,7 +5853,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
          if let pb = options.process(url: url) {
              // 如果要自定义协议的话，那就用avio_alloc_context，对formatCtx.pointee.pb赋值
              formatCtx.pointee.pb = pb.getContext()
-@@ -207,13 +421,10 @@
+@@ -207,13 +473,10 @@
          } else {
              urlString = url.absoluteString
          }
@@ -5786,7 +5870,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
          guard result == 0 else {
              error = .init(errorCode: .formatOpenInput, avErrorCode: result)
              avformat_close_input(&self.formatCtx)
-@@ -231,6 +442,10 @@
+@@ -231,6 +494,10 @@
              formatCtx.pointee.max_analyze_duration = maxAnalyzeDuration
          }
          result = avformat_find_stream_info(formatCtx, nil)
@@ -5797,7 +5881,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
          guard result == 0 else {
              error = .init(errorCode: .formatFindStreamInfo, avErrorCode: result)
              avformat_close_input(&self.formatCtx)
-@@ -242,25 +457,31 @@
+@@ -242,25 +509,31 @@
          maxFrameDuration = flags & AVFMT_TS_DISCONT == AVFMT_TS_DISCONT ? 10.0 : 3600.0
          options.findTime = CACurrentMediaTime()
          options.formatName = String(cString: formatCtx.pointee.iformat.pointee.name)
@@ -5833,7 +5917,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
                  }
              }
          }
-@@ -269,10 +490,14 @@
+@@ -269,10 +542,14 @@
              startRecord(url: outputURL)
          }
          if videoTrack == nil, audioTrack == nil {
@@ -5849,10 +5933,10 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +            delegate?.sourceDidOpened()
          }
      }
- 
-@@ -337,18 +562,30 @@
+
+@@ -337,18 +614,31 @@
      }
- 
+
      private func createCodec(formatCtx: UnsafeMutablePointer<AVFormatContext>) {
 +        lifecycleLock.lock()
 +        defer { lifecycleLock.unlock() }
@@ -5862,6 +5946,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
          videoAdaptation = nil
          videoTrack = nil
          audioTrack = nil
++        videoRotationDegrees = 0
 +        withClockState { state in
 +            state.acceptsAudio = false
 +            state.isAudioStalled = true
@@ -5881,7 +5966,27 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
                          assetTrack.subtitle = subtitle
                          allPlayerItemTracks.append(subtitle)
                      }
-@@ -388,8 +625,10 @@
+@@ -372,15 +662,14 @@
+                 first.isEnabled = true
+                 let rotation = first.rotation
+                 if rotation > 0, options.autoRotate {
+-                    options.hardwareDecode = false
+                     if abs(rotation - 90) <= 1 {
+-                        options.videoFilters.append("transpose=clock")
++                        videoRotationDegrees = 90
+                     } else if abs(rotation - 180) <= 1 {
+-                        options.videoFilters.append("hflip")
+-                        options.videoFilters.append("vflip")
++                        videoRotationDegrees = 180
+                     } else if abs(rotation - 270) <= 1 {
+-                        options.videoFilters.append("transpose=cclock")
++                        videoRotationDegrees = 270
+                     } else if abs(rotation) > 1 {
++                        options.hardwareDecode = false
+                         options.videoFilters.append("rotate=\(rotation)*PI/180")
+                     }
+                 }
+@@ -388,8 +677,10 @@
                  options.process(assetTrack: first)
                  let frameCapacity = options.videoFrameMaxCount(fps: first.nominalFrameRate, naturalSize: naturalSize, isLive: duration == 0)
                  let track = options.syncDecodeVideo ? SyncPlayerItemTrack<VideoVTBFrame>(mediaType: .video, frameCapacity: frameCapacity, options: options) : AsyncPlayerItemTrack<VideoVTBFrame>(mediaType: .video, frameCapacity: frameCapacity, options: options)
@@ -5892,7 +5997,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
                  videoTrack = track
                  if first.codecpar.codec_id != AV_CODEC_ID_MJPEG {
                      videoAudioTracks.append(track)
-@@ -421,123 +660,265 @@
+@@ -421,123 +712,266 @@
              let fps = audios.map(\.nominalFrameRate).max() ?? 44
              let frameCapacity = options.audioFrameMaxCount(fps: fps, channelCount: Int(first.audioDescriptor?.audioFormat.channelCount ?? 2))
              let track = options.syncDecodeAudio ? SyncPlayerItemTrack<AudioFrame>(mediaType: .audio, frameCapacity: frameCapacity, options: options) : AsyncPlayerItemTrack<AudioFrame>(mediaType: .audio, frameCapacity: frameCapacity, options: options)
@@ -5902,12 +6007,11 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
              audioTrack = track
              videoAudioTracks.append(track)
 -            isAudioStalled = false
--        }
 +            withClockState { $0.isAudioStalled = false; $0.acceptsAudio = true; $0.audioUnderrunFrozen = false }
-+        }
+         }
 +        assetTracks.forEach { $0.applyDiscardToStream() }
      }
- 
+
      private func read() {
 -        readOperation = BlockOperation { [weak self] in
 -            guard let self else { return }
@@ -5925,7 +6029,8 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 -        readOperation?.qualityOfService = .userInteractive
 -        if let readOperation {
 -            operationQueue.addOperation(readOperation)
--        }
++            self.readThread(for: op)
+         }
 -    }
 -
 -    private func readThread() {
@@ -5938,10 +6043,6 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 -                audioClock.time = timestamp
 -                videoClock.time = timestamp
 -                KSLog("start PlayTime: \(timestamp.seconds) spend Time: \(CACurrentMediaTime() - seekStartTime)")
--            }
--            state = .reading
-+            self.readThread(for: op)
-+        }
 +        readOperation = op
 +        readLoopRunning = true
 +        op.queuePriority = .veryHigh
@@ -5992,11 +6093,12 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +                            generation: $0.mediaType == .audio ? initialAudioGen : initialVideoGen)
 +                }
 +                if sourceState == .opened { sourceState = .reading }
-+            }
+             }
+-            state = .reading
 +            lifecycleLock.unlock()
 +        }
 +        if state == .reading {
-+            runOnMainThread { [weak self] in self?.timer.fireDate = Date.distantPast }
++            updateCapacityTimerState()
          }
          allPlayerItemTracks.forEach { $0.decode() }
 -        while [MESourceState.paused, .seeking, .reading].contains(state) {
@@ -6083,14 +6185,12 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 -                autoreleasepool {
 -                    _ = reading()
 -                }
--            }
--        }
 +                autoreleasepool { _ = reading() }
 +                if shouldPauseReading() && !hasPendingAudioSwitch { pause() }
-+            }
-+        }
-+    }
-+
+             }
+         }
+     }
+
 +    private func performPendingAudioSwitch() {
 +        lifecycleLock.lock()
 +        guard let request = pendingAudioSwitch, !shutdownRequested, sourceState != .failed else {
@@ -6205,6 +6305,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +        activeSeek = nil
 +        if success {
 +            isSeek = true
++            needsPlayableDelivery = true
 +            pendingDeferredReadError = nil
 +            withClockState { state in
 +                state.videoClock.time = CMTime(seconds: request.time + startTime.seconds, preferredTimescale: 1000)
@@ -6225,8 +6326,8 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +        lifecycleLock.unlock()
 +        if success { codecDidChangeCapacity() }
 +        DispatchQueue.main.async { request.completion(success) }
-     }
- 
++    }
++
      private func reading() -> Int32 {
 +        lifecycleLock.lock()
 +        guard sourceState == .reading, pendingAudioSwitch == nil else { lifecycleLock.unlock(); return 0 }
@@ -6252,7 +6353,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
          if readResult == 0 {
              if let outputFormatCtx, let formatCtx {
                  let index = Int(corePacket.pointee.stream_index)
-@@ -559,8 +940,13 @@
+@@ -559,8 +993,13 @@
              if corePacket.pointee.size <= 0 {
                  return 0
              }
@@ -6267,7 +6368,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
                  // 区间无缝循环触发（与下方 isLoopPlay EOF 触发平行）：
                  // packet PTS 越过 loopRange.upperBound 即把 audio/video track 切到 loopModel，
                  // av_seek_frame 回 lowerBound——后续 packet 进 loopPacketQueue，等当前
-@@ -587,7 +973,17 @@
+@@ -587,7 +1026,17 @@
                      }
                  }
                  packet.assetTrack = first
@@ -6285,7 +6386,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
                      if options.readVideoTime == 0 {
                          options.readVideoTime = CACurrentMediaTime()
                      }
-@@ -603,6 +999,10 @@
+@@ -603,6 +1052,10 @@
              }
          } else {
              if readResult == AVError.eof.code || avio_feof(formatCtx?.pointee.pb) > 0 {
@@ -6296,7 +6397,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
                  if options.isLoopPlay, allPlayerItemTracks.allSatisfy({ !$0.isLoopModel }) {
                      allPlayerItemTracks.forEach { $0.isLoopModel = true }
                      _ = av_seek_frame(formatCtx, -1, startTime.value, AVSEEK_FLAG_BACKWARD)
-@@ -612,19 +1012,35 @@
+@@ -612,23 +1065,40 @@
                  }
              } else {
                  //                        if IS_AVERROR_INVALIDDATA(readResult)
@@ -6318,7 +6419,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
          }
          return readResult
      }
- 
+
      private func pause() {
 -        if state == .reading {
 +        condition.lock()
@@ -6327,26 +6428,32 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
              state = .paused
          }
      }
- 
+
      private func resume() {
 +        condition.lock()
 +        defer { condition.unlock() }
          if state == .paused {
              state = .reading
              condition.signal()
-@@ -647,6 +1063,9 @@
+         }
++        updateCapacityTimerState()
      }
- 
+ }
+
+@@ -647,6 +1117,10 @@
+     }
+
      public func prepareToPlay() {
 +        lifecycleLock.lock()
 +        defer { lifecycleLock.unlock() }
 +        guard !shutdownRequested, openOperation == nil else { return }
++        needsPlayableDelivery = true
          state = .opening
          openOperation = BlockOperation { [weak self] in
              guard let self else { return }
-@@ -662,14 +1081,50 @@
+@@ -662,14 +1136,50 @@
      }
- 
+
      public func shutdown() {
 -        guard state != .closed else { return }
 +        shutdown(completion: {})
@@ -6399,7 +6506,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
              KSLog("清空formatCtx")
              // 自定义的协议才会av_class为空
              if let formatCtx = self.formatCtx, (formatCtx.pointee.flags & AVFMT_FLAG_CUSTOM_IO) != 0, let opaque = formatCtx.pointee.pb.pointee.opaque {
-@@ -679,12 +1134,24 @@
+@@ -679,12 +1189,24 @@
              // 不要自己来释放pb。不然第二次播放同一个url会出问题
  //            self.formatCtx?.pointee.pb = nil
              self.formatCtx?.pointee.interrupt_callback.opaque = nil
@@ -6426,29 +6533,29 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
          }
          closeOperation.queuePriority = .veryHigh
          closeOperation.qualityOfService = .userInteractive
-@@ -695,14 +1162,12 @@
+@@ -695,14 +1217,12 @@
              openOperation.cancel()
              closeOperation.addDependency(openOperation)
          }
-+        self.closeOperation = closeOperation
-         operationQueue.addOperation(closeOperation)
+-        operationQueue.addOperation(closeOperation)
 -        condition.signal()
 -        if options.syncDecodeVideo || options.syncDecodeAudio {
 -            DispatchQueue.global().async { [weak self] in
 -                self?.allPlayerItemTracks.forEach { $0.shutdown() }
 -            }
 -        }
--        self.closeOperation = closeOperation
+         self.closeOperation = closeOperation
++        operationQueue.addOperation(closeOperation)
 +        lifecycleLock.unlock()
 +        condition.lock()
 +        condition.broadcast()
 +        condition.unlock()
      }
- 
+
      func stopRecord() {
-@@ -712,36 +1177,158 @@
+@@ -712,39 +1232,193 @@
      }
- 
+
      public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
 -        if state == .reading || state == .paused {
 -            seekTime = time
@@ -6464,9 +6571,6 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 -        } else if state == .seeking {
 -            seekTime = time
 -            seekingCompletionHandler = completion
--        }
--        isAudioStalled = audioTrack == nil
--    }
 +        seek(time: time, resumeVideoDecoding: false, completion: completion)
 +    }
 +
@@ -6486,9 +6590,12 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +           tracks.allSatisfy({ $0.canSeekInBuffer(to: targetAbs) }) {
 +            if seekInBuffer(to: targetAbs, tracks: tracks) {
 +                pendingDeferredReadError = nil
++                isSeek = true
++                needsPlayableDelivery = true
 +                let shouldResume = !shouldPauseReading()
 +                lifecycleLock.unlock()
-+                if shouldResume { resume() }
++                if shouldResume { resume() } else { updateCapacityTimerState() }
++                scheduleCapacityChange()
 +                DispatchQueue.main.async { completion(true) }
 +                return
 +            }
@@ -6505,6 +6612,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +        audioInputGeneration &+= 1
 +        pendingAudioSwitch = nil
 +        activeVideoSpliceTimestamp = nil
++        needsPlayableDelivery = true
 +        state = .seeking
 +        withClockState { $0.isAudioStalled = true; $0.audioUnderrunFrozen = false; $0.clockGeneration &+= 1 }
 +        let resumedVideoTrack = resumeVideoDecoding ? videoTrack : nil
@@ -6537,7 +6645,8 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +            if track.mediaType == .subtitle {
 +                _ = track.seekInBuffer(to: targetAbs)
 +            }
-+        }
+         }
+-        isAudioStalled = audioTrack == nil
 +        return true
 +    }
 +
@@ -6565,10 +6674,10 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +        condition.lock()
 +        condition.broadcast()
 +        condition.unlock()
-+    }
+     }
 +
  }
- 
+
  extension MEPlayerItem: CodecCapacityDelegate {
 +    func codecDidFail(error: Error) {
 +        lifecycleLock.lock()
@@ -6602,9 +6711,19 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +
      func codecDidChangeCapacity() {
 -        let loadingState = options.playable(capacitys: videoAudioTracks, isFirst: isFirst, isSeek: isSeek)
-+        guard [.reading, .paused, .finished].contains(state) else { return }
-+        let computed = options.playable(capacitys: activeCapacityTracks.map { $0 as CapacityProtocol },
-+                                        isFirst: isFirst, isSeek: isSeek)
++        lifecycleLock.lock()
++        guard !shutdownRequested, [.reading, .paused, .finished].contains(sourceState) else {
++            lifecycleLock.unlock()
++            return
++        }
++        let tracks = activeCapacityTracks
++        let currentIsFirst = isFirst
++        let currentIsSeek = isSeek
++        let seekInputGen = inputGeneration
++        lifecycleLock.unlock()
++
++        let computed = options.playable(capacitys: tracks.map { $0 as CapacityProtocol },
++                                        isFirst: currentIsFirst, isSeek: currentIsSeek)
 +        let loadedTime = max(0, bufferedEndTime - currentPlaybackTime)
 +        let progress = options.preferredForwardBufferDuration == 0
 +            ? 100 : loadedTime * 100.0 / options.preferredForwardBufferDuration
@@ -6614,28 +6733,53 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +                                        isFirst: computed.isFirst, isSeek: computed.isSeek)
          delegate?.sourceDidChange(loadingState: loadingState)
          if loadingState.isPlayable {
-             isFirst = false
-             isSeek = false
+-            isFirst = false
+-            isSeek = false
 -            if loadingState.loadedTime > options.maxBufferDuration {
-+            if shouldPauseReading() {
-                 adaptableVideo(loadingState: loadingState)
-                 pause()
+-                adaptableVideo(loadingState: loadingState)
+-                pause()
 -            } else if loadingState.loadedTime < options.maxBufferDuration / 2 {
-+            } else if shouldResumeReading(loadingState: loadingState) {
-                 resume()
+-                resume()
++            var deliveredPlayable = false
++            lifecycleLock.lock()
++            if !shutdownRequested,
++               [.reading, .paused, .finished].contains(sourceState),
++               pendingSeek == nil, activeSeek == nil,
++               inputGeneration == seekInputGen {
++                isFirst = false
++                isSeek = false
++                needsPlayableDelivery = false
++                deliveredPlayable = true
++            }
++            lifecycleLock.unlock()
++            if deliveredPlayable {
++                if shouldPauseReading() {
++                    adaptableVideo(loadingState: loadingState)
++                    pause()
++                } else if shouldResumeReading(loadingState: loadingState) {
++                    resume()
++                }
++                updateCapacityTimerState()
              }
          } else {
-@@ -752,10 +1339,20 @@
- 
++            lifecycleLock.lock()
++            if !shutdownRequested {
++                needsPlayableDelivery = true
++            }
++            lifecycleLock.unlock()
+             resume()
+             adaptableVideo(loadingState: loadingState)
+         }
+@@ -752,10 +1426,20 @@
+
      func codecDidFinished(track: some CapacityProtocol) {
          if track.mediaType == .audio {
 -            isAudioStalled = true
--        }
--        let allSatisfy = videoAudioTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
 +            lifecycleLock.lock()
 +            withClockState { $0.isAudioStalled = true; $0.audioUnderrunFrozen = false; $0.acceptsAudio = false }
 +            lifecycleLock.unlock()
-+        }
+         }
+-        let allSatisfy = videoAudioTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
 +        let allSatisfy = activeCapacityTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
          if allSatisfy {
 +            codecDidChangeCapacity()
@@ -6649,7 +6793,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
              // 区间循环 swap：当前 iteration 的 packet/frame 全播完，把 loopPacketQueue 切换为活动 queue。
              // 与 isLoopPlay 整文件循环的差异：
              // 1. 不调 delegate?.sourceDidFinished()——避免上层把 playbackState 翻成 .finished
-@@ -767,7 +1364,7 @@
+@@ -767,7 +1451,7 @@
              // tracks 仍处 loopModel——此时若不走本分支，会掉到下方 delegate?.sourceDidFinished()
              // 把 playbackState 置为 .finished，且无法通过 play() 恢复（所有 track 已 EOF 无帧可解）。
              if !options.isLoopPlay && (audioTrack?.isLoopModel == true || videoTrack?.isLoopModel == true) {
@@ -6658,30 +6802,39 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
                  let trimSec: TimeInterval
                  if let loopRange = options.loopRange {
                      // 仍在循环：trim 到 lowerBound（AVSEEK_FLAG_BACKWARD 落到 ≤ lowerBound 的关键帧，
-@@ -787,7 +1384,7 @@
+@@ -785,9 +1469,13 @@
+                 return
+             }
              delegate?.sourceDidFinished()
-             timer.fireDate = Date.distantFuture
+-            timer.fireDate = Date.distantFuture
++            runOnMainThread { [weak self] in
++                guard let self else { return }
++                self.isCapacityTimerRunning = false
++                self.timer.fireDate = Date.distantFuture
++            }
              if options.isLoopPlay {
 -                isAudioStalled = audioTrack == nil
 +                withClockState { $0.isAudioStalled = audioTrack == nil; if audioTrack == nil { $0.audioUnderrunFrozen = false; $0.acceptsAudio = false } }
                  audioTrack?.isLoopModel = false
                  videoTrack?.isLoopModel = false
                  if state == .finished {
-@@ -833,93 +1430,115 @@
+@@ -833,93 +1521,117 @@
  }
- 
+
  extension MEPlayerItem: OutputRenderSourceDelegate {
 +    func setPlaybackRate(_ rate: Double) {
 +        lifecycleLock.lock()
-+        defer { lifecycleLock.unlock() }
++        isPlaybackActive = rate > 0
++        lifecycleLock.unlock()
 +        withClockState { $0.videoClock.setRate(rate); $0.audioClock.setRate(rate) }
++        updateCapacityTimerState()
 +    }
 +
      func mainClock() -> KSClock {
 -        isAudioStalled ? videoClock : audioClock
 +        clockLock.withLock { $0.isAudioStalled ? $0.videoClock : $0.audioClock }
      }
- 
+
      public func setVideo(time: CMTime, position: Int64) {
 -//        print("[video] video interval \(CACurrentMediaTime() - videoClock.lastMediaTime) video diff \(time.seconds - videoClock.time.seconds)")
 -        videoClock.time = time
@@ -6706,9 +6859,12 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
              dynamicInfo.displayFPS = Double(videoDisplayCount) / diff
              videoDisplayCount = 0
 -            lastVideoDisplayTime = videoClock.lastMediaTime
--        }
--    }
--
++            lastVideoDisplayTime = last
+         }
++        lifecycleLock.unlock()
++        if isFirstDisplayedFrame { scheduleCapacityChange() }
+     }
+
 -    public func setAudio(time: CMTime, position: Int64) {
 -//        print("[audio] setAudio: \(time.seconds)")
 -        // 切换到主线程的话，那播放起来会更顺滑
@@ -6716,12 +6872,28 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 -            self.audioClock.time = time
 -            self.audioClock.position = position
 -        }
--    }
--
++    public func markVideoDecoderForBackgroundRebuild() {
++        lifecycleLock.lock()
++        let track = videoTrack
++        lifecycleLock.unlock()
++        track?.markDecoderForReleaseOnFlush()
+     }
+
 -    public func getVideoOutputRender(force: Bool) -> VideoVTBFrame? {
 -        guard let videoTrack else {
 -            return nil
--        }
++    public func setAudio(time: CMTime, hostTime: TimeInterval, position: Int64) {
++        clockLock.withLock { state in
++            guard state.acceptsAudio, state.audioClock.rate > 0 else { return }
++            state.audioClock.synchronize(time: time, hostTime: hostTime, force: false)
++            state.audioClock.position = position
++            if state.videoClock.rate > 0 {
++                state.videoClock.synchronizeAnchor(to: state.audioClock.getTime(at: hostTime), hostTime: hostTime)
++            }
++            state.isAudioStalled = false
++            state.audioUnderrunFrozen = false
++            state.audioClock.isFrozen = false
+         }
 -        var type: ClockProcessType = force ? .next : .remain
 -        let predicate: ((VideoVTBFrame, Int) -> Bool)? = force ? nil : { [weak self] frame, count -> Bool in
 -            guard let self else { return true }
@@ -6765,34 +6937,6 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 -                        dynamicInfo.droppedVideoPacketCount += 1
 -                    }
 -                } while packet != nil
--            }
--        }
--        return frame
-+            lastVideoDisplayTime = last
-+        }
-+        lifecycleLock.unlock()
-+        if isFirstDisplayedFrame { scheduleCapacityChange() }
-+    }
-+
-+    public func markVideoDecoderForBackgroundRebuild() {
-+        lifecycleLock.lock()
-+        let track = videoTrack
-+        lifecycleLock.unlock()
-+        track?.markDecoderForReleaseOnFlush()
-+    }
-+
-+    public func setAudio(time: CMTime, hostTime: TimeInterval, position: Int64) {
-+        clockLock.withLock { state in
-+            guard state.acceptsAudio, state.audioClock.rate > 0 else { return }
-+            state.audioClock.synchronize(time: time, hostTime: hostTime, force: false)
-+            state.audioClock.position = position
-+            if state.videoClock.rate > 0 {
-+                state.videoClock.synchronizeAnchor(to: state.audioClock.getTime(at: hostTime), hostTime: hostTime)
-+            }
-+            state.isAudioStalled = false
-+            state.audioUnderrunFrozen = false
-+            state.audioClock.isFrozen = false
-+        }
 +    }
 +
 +    public func setAudioUnderrun(_ underrun: Bool) {
@@ -6806,17 +6950,23 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +            } else {
 +                state.audioClock.isFrozen = false
 +                state.audioUnderrunFrozen = false
-+            }
-+        }
-+    }
-+
+             }
+         }
+-        return frame
+     }
+
+-    public func getAudioOutputRender() -> AudioFrame? {
+-        if let frame = audioTrack?.getOutputRender(where: nil) {
+-            SubtitleModel.audioRecognizes.first {
+-                $0.isEnabled
+-            }?.append(frame: frame)
 +    public func getVideoOutputRender(force: Bool, targetTimestamp: TimeInterval, displayDuration: TimeInterval) -> VideoVTBFrame? {
 +        guard [.reading, .paused, .finished].contains(state), let videoTrack else { return nil }
 +        if force {
 +            guard let frame = videoTrack.getOutputRender(where: nil) else { return nil }
 +            dynamicInfo.audioVideoSyncDiff = frame.seconds - mainClock().getTime(at: targetTimestamp) + options.videoDelay
 +            dynamicInfo.submittedPictures += 1
-+            return frame
+             return frame
 +        }
 +        let clock = mainClock()
 +        let desired = clock.getTime(at: targetTimestamp) - options.videoDelay
@@ -6824,9 +6974,10 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +        var selected: VideoVTBFrame?
 +        if let next = videoTrack.outputRenderQueue.peekFirst() {
 +            dynamicInfo.audioVideoSyncDiff = next.seconds - desired
-+        } else {
+         } else {
+-            return nil
 +            dynamicInfo.audioVideoSyncDiff = 0
-+        }
+         }
 +        while let next = videoTrack.getOutputRender(where: { frame, _ in frame.seconds <= desired + leadWindow }) {
 +            if selected != nil { dynamicInfo.droppedVideoFrameCount += 1 }
 +            selected = next
@@ -6844,22 +6995,15 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPl
 +        if selected != nil { dynamicInfo.submittedPictures += 1 }
 +        if selected != nil, videoTrack.frameCount == 0 { scheduleCapacityChange() }
 +        return selected
-     }
- 
-     public func getAudioOutputRender() -> AudioFrame? {
--        if let frame = audioTrack?.getOutputRender(where: nil) {
--            SubtitleModel.audioRecognizes.first {
--                $0.isEnabled
--            }?.append(frame: frame)
--            return frame
--        } else {
--            return nil
--        }
++    }
++
++    public func getAudioOutputRender() -> AudioFrame? {
 +        guard [.reading, .paused, .finished].contains(state) else { return nil }
 +        return audioTrack?.getOutputRender(where: nil)
      }
  }
- 
+
+
 diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
 --- a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
 +++ b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
@@ -7574,9 +7718,8 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlayer
                  if mediaType == .video, options.asynchronousDecompression, options.hardwareDecode,
                     let session = DecompressionSession(assetTrack: assetTrack, options: options)
                  {
-diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
---- a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
-+++ b/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
+--- a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift	2027-01-01 19:36:53.363781073 +0000
++++ b/Sources/KSPlayer/MEPlayer/MetalPlayView.swift	2027-01-01 19:36:53.364305476 +0000
 @@ -8,6 +8,10 @@
  import AVFoundation
  import Combine
@@ -7604,16 +7747,16 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +    @MainActor func cancelPendingFrame()
 +    @MainActor func waitForFirstFrame() async throws
 +    @MainActor func waitAndRenderSeekFrame(timeout: Duration) async
- }
- 
++}
++
 +public enum FrameOutputError: Error {
 +    case cancelled
 +    case failed
 +    case finished
 +    case timedOut
 +    case presentationUnavailable
-+}
-+
+ }
+
  public final class MetalPlayView: UIView, VideoOutput {
 +    private var lastAcceptedFrame: CMTime?
 +    private var lastPresentedFrame: CMTime?
@@ -7661,12 +7804,19 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
      public weak var renderSource: OutputRenderSourceDelegate?
      // AVSampleBufferAudioRenderer AVSampleBufferRenderSynchronizer AVSampleBufferDisplayLayer
      var displayView = AVSampleBufferDisplayView() {
-@@ -68,32 +100,97 @@
+@@ -68,27 +100,89 @@
          }
      }
- 
+
 -    private let metalView = MetalView()
 +    private var metalView: MetalView?
++    public var videoRotationDegrees: Int = 0 {
++        didSet {
++            if videoRotationDegrees != oldValue {
++                layoutVideoContentViews()
++            }
++        }
++    }
      public weak var displayLayerDelegate: DisplayLayerDelegate?
      public init(options: KSOptions) {
          self.options = options
@@ -7674,6 +7824,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
          addSubview(displayView)
 -        addSubview(metalView)
 -        metalView.isHidden = true
++        layoutVideoContentViews()
          //        displayLink = CADisplayLink(block: renderFrame)
 -        displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
 +        displayLink = CADisplayLink(target: self, selector: #selector(renderFrame(_:)))
@@ -7683,7 +7834,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +        videoOutputPaused = options.startWithVideoDecodingPaused
          pause()
      }
- 
+
 +    private var videoOutputPaused = false
 +    private var needsMetalClearOnForeground = false
 +    private var backgroundSuspended = false
@@ -7735,7 +7886,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +        if let lastAcceptedFrame { lastTimebaseTime = lastAcceptedFrame }
          displayLink.isPaused = false
      }
- 
+
      public func pause() {
          displayLink.isPaused = true
 +        if let timebase = displayLayer.controlTimebase {
@@ -7745,12 +7896,12 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +        }
 +        lastTimebaseRate = 0
      }
- 
+
      @available(*, unavailable)
-     required init(coder _: NSCoder) {
+@@ -96,20 +190,93 @@
          fatalError("init(coder:) has not been implemented")
-+    }
-+
+     }
+
 +    private func prepareMetalView() -> MetalView? {
 +        if let metalView { return metalView }
 +        guard MTLCreateSystemDefaultDevice() != nil else { return nil }
@@ -7759,15 +7910,90 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +        view.isHidden = true
 +        addSubview(view)
 +        metalView = view
++        layoutVideoContentViews()
 +        return view
-     }
- 
++    }
++
      override public func didAddSubview(_ subview: UIView) {
-@@ -107,9 +204,9 @@
-         ])
+         super.didAddSubview(subview)
+-        subview.translatesAutoresizingMaskIntoConstraints = false
+-        NSLayoutConstraint.activate([
+-            subview.leftAnchor.constraint(equalTo: leftAnchor),
+-            subview.topAnchor.constraint(equalTo: topAnchor),
+-            subview.bottomAnchor.constraint(equalTo: bottomAnchor),
+-            subview.rightAnchor.constraint(equalTo: rightAnchor),
+-        ])
++        subview.translatesAutoresizingMaskIntoConstraints = true
++    }
++
++    #if canImport(UIKit)
++    override public func layoutSubviews() {
++        super.layoutSubviews()
++        layoutVideoContentViews()
++    }
++    #else
++    override public func layout() {
++        super.layout()
++        layoutVideoContentViews()
++    }
++    #endif
++
++    private func layoutVideoContentViews() {
++        applyVideoLayout(to: displayView)
++        if let metalView {
++            applyVideoLayout(to: metalView)
++        }
      }
- 
+
 -    override public var contentMode: UIViewContentMode {
++    private func applyVideoLayout(to contentView: UIView) {
++        let normalized = ((videoRotationDegrees % 360) + 360) % 360
++        let targetBounds = (normalized == 90 || normalized == 270)
++            ? CGRect(x: 0, y: 0, width: bounds.height, height: bounds.width)
++            : CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height)
++        let targetCenter = CGPoint(x: bounds.midX, y: bounds.midY)
++        #if canImport(UIKit)
++        let targetTransform: CGAffineTransform
++        switch normalized {
++        case 90:
++            targetTransform = CGAffineTransform(rotationAngle: .pi / 2)
++        case 180:
++            targetTransform = CGAffineTransform(rotationAngle: .pi)
++        case 270:
++            targetTransform = CGAffineTransform(rotationAngle: -.pi / 2)
++        default:
++            targetTransform = .identity
++        }
++        contentView.bounds = targetBounds
++        contentView.center = targetCenter
++        contentView.transform = targetTransform
++        #else
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        defer { CATransaction.commit() }
++        contentView.wantsLayer = true
++        if let layer = contentView.layer {
++            let targetTransform: CGAffineTransform
++            switch normalized {
++            case 90:
++                targetTransform = CGAffineTransform(rotationAngle: -.pi / 2)
++            case 180:
++                targetTransform = CGAffineTransform(rotationAngle: .pi)
++            case 270:
++                targetTransform = CGAffineTransform(rotationAngle: .pi / 2)
++            default:
++                targetTransform = .identity
++            }
++            layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
++            layer.bounds = targetBounds
++            layer.position = targetCenter
++            layer.setAffineTransform(targetTransform)
++        } else {
++            contentView.frame = bounds
++        }
++        #endif
++    }
++
 +    override public var contentMode: ContentMode {
          didSet {
 -            metalView.contentMode = contentMode
@@ -7775,13 +8001,14 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
              switch contentMode {
              case .scaleToFill:
                  displayView.displayLayer.videoGravity = .resize
-@@ -142,35 +239,210 @@
+@@ -142,35 +309,210 @@
      #endif
- 
+
      public func flush() {
 -        pixelBuffer = nil
 -        if displayView.isHidden {
 -            metalView.clear()
+-        } else {
 +        flush(removingImage: false)
 +    }
 +
@@ -7796,7 +8023,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +            metalView?.isHidden = true
 +        }
 +        if removingImage {
-+            displayView.displayLayer.flushAndRemoveImage()
+             displayView.displayLayer.flushAndRemoveImage()
 +            pixelBuffer = nil
 +            needsForegroundRestore = false
 +            if !backgroundSuspended && !videoOutputPaused {
@@ -7805,18 +8032,17 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +                metalView?.isHidden = true
 +                needsMetalClearOnForeground = true
 +            }
-         } else {
--            displayView.displayLayer.flushAndRemoveImage()
++        } else {
 +            displayView.displayLayer.flush()
          }
      }
- 
+
      public func invalidate() {
 +        invalidated = true
 +        outputGeneration = UUID()
          displayLink.invalidate()
      }
- 
+
 +    public func fail() {
 +        failed = true
 +    }
@@ -7833,8 +8059,8 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
      public func readNextFrame() {
 +        guard !invalidated, !videoOutputPaused else { return }
          draw(force: true)
-+    }
-+
+     }
+
 +    /// Observe actual native picture output, without starting either output.
 +    /// Older device OS versions use the existing KS Metal renderer for the
 +    /// first still image beneath the normal sample-buffer layer.
@@ -7947,10 +8173,10 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +        let timebase = displayLayer.controlTimebase
 +        displayView.removeFromSuperview()
 +        displayView = AVSampleBufferDisplayView()
-+        displayView.frame = bounds
 +        self.contentMode = contentMode
 +        if let timebase { displayLayer.controlTimebase = timebase }
 +        addSubview(displayView)
++        layoutVideoContentViews()
 +    }
 +
 +    private func sameStorage(_ displayed: CVPixelBuffer, _ accepted: CVPixelBuffer) -> Bool {
@@ -7960,8 +8186,8 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +        // Apple's displayed-buffer query can wrap the same IOSurface in a
 +        // different CVPixelBuffer object. Identity is the native frame storage.
 +        return IOSurfaceGetID(displayed.takeUnretainedValue()) == IOSurfaceGetID(accepted.takeUnretainedValue())
-     }
- 
++    }
++
  //    deinit {
  //        print()
  //    }
@@ -7972,13 +8198,10 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +        draw(force: false, targetTimestamp: link.targetTimestamp, displayDuration: displayDuration)
 +    }
  }
- 
+
  extension MetalPlayView {
 -    @objc private func renderFrame() {
 -        draw(force: false)
--    }
--
--    private func draw(force: Bool) {
 +    private func updateDisplayLinkFrameRateRange() {
 +        let effectiveFPS = Float(min(120.0, max(24.0, ceil(Double(max(fps, 24)) * Double(max(playbackRate, 0.5))))))
 +        if #available(iOS 15.0, tvOS 15.0, macOS 14.0, *) {
@@ -7986,8 +8209,9 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +        } else {
 +            displayLink.preferredFramesPerSecond = Int(effectiveFPS)
 +        }
-+    }
-+
+     }
+
+-    private func draw(force: Bool) {
 +    private func draw(force: Bool, targetTimestamp: TimeInterval = CACurrentMediaTime(), displayDuration: TimeInterval = 1.0 / 60.0) {
 +        guard !invalidated, !backgroundSuspended, !videoOutputPaused else { return }
          autoreleasepool {
@@ -7996,7 +8220,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
                  return
              }
              pixelBuffer = frame.corePixelBuffer
-@@ -185,15 +457,19 @@
+@@ -185,15 +527,19 @@
              if let pixelBuffer = pixelBuffer.cvPixelBuffer, options.isUseDisplayLayer() {
                  if displayView.isHidden {
                      displayView.isHidden = false
@@ -8019,12 +8243,11 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
                  if !displayView.isHidden {
                      displayView.isHidden = true
                      metalView.isHidden = false
-@@ -215,28 +491,71 @@
+@@ -215,28 +561,72 @@
                      metalView.metalLayer.edrMetadata = frame.edrMetadata
                  }
                  #endif
 -                metalView.draw(pixelBuffer: pixelBuffer, display: options.display, size: size)
--            }
 +                let generation = outputGeneration
 +                guard metalView.draw(pixelBuffer: pixelBuffer, display: options.display, size: size,
 +                                     onPresented: { [weak self] in
@@ -8033,12 +8256,12 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +                        self.lastPresentedFrame = cmtime
 +                    }
 +                }) else { return }
-+            }
+             }
 +            lastAcceptedFrame = cmtime
              renderSource?.setVideo(time: cmtime, position: frame.position)
          }
      }
- 
+
      private func checkFormatDescription(pixelBuffer: PixelBufferProtocol) {
          if formatDescription == nil || !pixelBuffer.matche(formatDescription: formatDescription!) {
 -            if formatDescription != nil {
@@ -8049,17 +8272,14 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 -            }
              formatDescription = pixelBuffer.formatDescription
          }
--    }
--
--    private func set(pixelBuffer: CVPixelBuffer, time: CMTime) {
--        guard let formatDescription else { return }
--        displayView.enqueue(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time)
--    }
 +        if displayView.displayLayer.status == .failed {
 +            rebuildDisplayView()
 +        }
-+    }
-+
+     }
+
+-    private func set(pixelBuffer: CVPixelBuffer, time: CMTime) {
+-        guard let formatDescription else { return }
+-        displayView.enqueue(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time)
 +    private func set(pixelBuffer: CVPixelBuffer, time: CMTime) -> Bool {
 +        guard let formatDescription else { return false }
 +        if let timebase = displayView.displayLayer.controlTimebase {
@@ -8080,7 +8300,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +
 +    private func replaceDisplayViewSeamlessly(imageBuffer: CVPixelBuffer, formatDescription: CMVideoFormatDescription, time: CMTime) {
 +        let nextView = AVSampleBufferDisplayView()
-+        nextView.frame = bounds
++        applyVideoLayout(to: nextView)
 +        switch contentMode {
 +        case .scaleToFill: nextView.displayLayer.videoGravity = .resize
 +        case .scaleAspectFit, .center: nextView.displayLayer.videoGravity = .resizeAspect
@@ -8099,15 +8319,16 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +        addSubview(nextView)
 +        let oldView = displayView
 +        displayView = nextView
++        layoutVideoContentViews()
 +        oldView.removeFromSuperview()
-+    }
+     }
 +
  }
- 
+
  class MetalView: UIView {
-@@ -266,12 +585,19 @@
+@@ -266,12 +656,19 @@
      }
- 
+
      func clear() {
 +        #if os(iOS)
 +        guard UIApplication.shared.applicationState != .background else { return }
@@ -8116,7 +8337,7 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
              render.clear(drawable: drawable)
          }
      }
- 
+
 -    func draw(pixelBuffer: PixelBufferProtocol, display: DisplayEnum, size: CGSize) {
 +    func draw(pixelBuffer: PixelBufferProtocol, display: DisplayEnum, size: CGSize,
 +              onPresented: (() -> Void)? = nil) -> Bool {
@@ -8126,20 +8347,19 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
          metalLayer.drawableSize = size
          metalLayer.pixelFormat = KSOptions.colorPixelFormat(bitDepth: pixelBuffer.bitDepth)
          let colorspace = pixelBuffer.colorspace
-@@ -295,9 +621,9 @@
+@@ -295,9 +692,9 @@
          }
          guard let drawable = metalLayer.nextDrawable() else {
              KSLog("[video] CAMetalLayer not readyForMoreMediaData")
 -            return
--        }
--        render.draw(pixelBuffer: pixelBuffer, display: display, drawable: drawable)
 +            return false
-+        }
+         }
+-        render.draw(pixelBuffer: pixelBuffer, display: display, drawable: drawable)
 +        return render.draw(pixelBuffer: pixelBuffer, display: display, drawable: drawable, onPresented: onPresented)
      }
  }
- 
-@@ -321,7 +647,7 @@
+
+@@ -321,7 +718,7 @@
          if let controlTimebase {
              displayLayer.controlTimebase = controlTimebase
              CMTimebaseSetTime(controlTimebase, time: .zero)
@@ -8147,11 +8367,11 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +            CMTimebaseSetRate(controlTimebase, rate: 0)
          }
      }
- 
-@@ -330,35 +656,24 @@
+
+@@ -330,35 +727,24 @@
          fatalError("init(coder:) has not been implemented")
      }
- 
+
 -    func enqueue(imageBuffer: CVPixelBuffer, formatDescription: CMVideoFormatDescription, time: CMTime) {
 +    func enqueue(imageBuffer: CVPixelBuffer, formatDescription: CMVideoFormatDescription, time: CMTime) -> Bool {
 +        if displayLayer.status == .failed {
@@ -8198,4 +8418,4 @@ diff -ruN a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEP
 +        return displayLayer.status != .failed
      }
  }
- 
+

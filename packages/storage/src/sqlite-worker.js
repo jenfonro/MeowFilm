@@ -207,10 +207,11 @@ if (isReader) {
         db.exec('COMMIT');
         committedSchema = true;
       } catch (error) { if (db.isTransaction) db.exec('ROLLBACK'); throw error; }
+    } else {
+      if (db.prepare("SELECT count(*) AS count FROM sqlite_schema WHERE type='table' AND name='storage_identity'").get().count !== 1) fail('STORAGE_SCHEMA');
+      const stored = db.prepare('SELECT schema_hash FROM storage_identity WHERE singleton=1').get();
+      if (stored?.schema_hash !== identity.hash) fail('STORAGE_SCHEMA');
     }
-    if (db.prepare("SELECT count(*) AS count FROM sqlite_schema WHERE type='table' AND name='storage_identity'").get().count !== 1) fail('STORAGE_SCHEMA');
-    const stored = db.prepare('SELECT schema_hash FROM storage_identity WHERE singleton=1').get();
-    if (stored?.schema_hash !== identity.hash) fail('STORAGE_SCHEMA');
     parentPort.postMessage({ id: 0, value: true });
   } catch (error) {
     statementCache.clear();

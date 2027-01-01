@@ -24,6 +24,7 @@ final class AetherPlaybackVideoDecoderAdapter: PlaybackVideoDecoding {
     var videoFPS: Double { session.videoFPS }
     var engineVersion: String { "AetherEngine 7.68.0 · FFmpeg 8.1.3" }
     var duration: Double? { session.duration }
+    var fileSizeBytes: Int64? { nil }
     var seekable: Bool { session.seekable }
     var chapters: [PlaybackVideoChapter] {
         session.chapters.map { PlaybackVideoChapter(title: $0.title, start: $0.start, end: $0.end) }

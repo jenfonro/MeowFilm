@@ -39,7 +39,7 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         var envelope = timeout is { } deadline
             ? await runtime.CallAsync("pan." + operation, parameters, deadline, token)
             : await runtime.CallAsync("pan." + operation, parameters, token);
-        return PanSettingsStore.UnwrapPanResult(envelope).Clone();
+        return RuntimeHttpProtocol.UnwrapModuleResult(envelope, "pan.runtime.v1").Clone();
     }
     private Task Track(Task work)
     {
@@ -402,10 +402,9 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
         if (accountsValue.ValueKind != JsonValueKind.Object) return result.AddUnadopted("invalid_accounts");
         var accounts = accountsValue;
         var imports = new Dictionary<string, PanCredentialsInput?>(StringComparer.Ordinal);
-        var knownProviders = PanSettingsStore.Providers.ToDictionary(provider => provider.Provider, StringComparer.Ordinal);
         foreach (var property in accounts.EnumerateObject())
         {
-            if (!knownProviders.TryGetValue(property.Name, out var descriptor))
+            if (PanSettingsStore.FindProvider(property.Name) is null)
             {
                 result.AddUnadopted("unknown_provider");
                 continue;
@@ -413,30 +412,9 @@ public sealed partial class PanAccounts(IRuntimeClient runtime, IStorageDatabase
             var providerValue = property.Value;
             if (providerValue.ValueKind == JsonValueKind.Null) { imports[property.Name] = null; continue; }
             if (providerValue.ValueKind != JsonValueKind.Object) { result.AddUnadopted("invalid_provider"); continue; }
-            var fields = new Dictionary<string, object>();
-            bool invalidField = false;
+            var fields = new Dictionary<string, object>(StringComparer.Ordinal);
             foreach (var field in providerValue.EnumerateObject())
-            {
-                if (!descriptor.CredentialFields.Contains(field.Name, StringComparer.Ordinal)) { invalidField = true; continue; }
-                var raw = field.Value;
-                if (field.Name == "refreshedAt")
-                {
-                    if (raw.ValueKind == JsonValueKind.Number && raw.TryGetInt64(out long refreshedAt) && refreshedAt >= 0 && refreshedAt <= BridgeCodec.MaximumSafeInteger) fields[field.Name] = refreshedAt;
-                    else invalidField = true;
-                    continue;
-                }
-                if (raw.ValueKind != JsonValueKind.String || raw.GetString() is not { } text)
-                {
-                    invalidField = true;
-                    continue;
-                }
-                bool valid = field.Name == "password"
-                    ? text.Length > 0 && !text.Contains('\0')
-                    : !string.IsNullOrWhiteSpace(text) && !text.Any(character => character is '\0' or '\r' or '\n');
-                if (!valid) { invalidField = true; continue; }
-                fields[field.Name] = text;
-            }
-            if (invalidField) { result.AddUnadopted("invalid_credential"); continue; }
+                fields[field.Name] = field.Value;
             try { imports[property.Name] = PanSettingsStore.ParseImport(property.Name, fields); }
             catch (BridgeException) { result.AddUnadopted("invalid_credential"); }
         }

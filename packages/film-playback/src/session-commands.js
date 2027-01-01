@@ -127,7 +127,6 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
           if (neighbors) { session.playback.shortVideoNeighbors = new Map(); await Promise.all([...neighbors.values()].map(entry => entry.release?.())); }
         }
         runtime.publish(session);
-        if (input.enabled && session.playback.stage === 'playing') selection.prefetchNextShortVideo?.(session);
         break;
       case 'stop': await lifecycle.stop(session); break;
       default: throw fail('INVALID_REQUEST');

@@ -132,6 +132,7 @@ final class MeowfilmAssembly: ObservableObject {
     @Published private(set) var novel: NovelFeature?
     private var closeNovel: (@MainActor @Sendable () async -> Void)?
     private(set) var shutdownError: String?
+    private(set) var startupStorageDiagnosis: StorageStartupDiagnosis?
     @Published private(set) var runtimeStartupError: String?
     private(set) var resources: MeowfilmResources?
     var coordinatorErrorHandler: (@MainActor (String) -> Void)?
@@ -299,6 +300,32 @@ final class MeowfilmAssembly: ObservableObject {
         }
     }
 
+    private static func storageCorruptionCode(for error: Error) -> String? {
+        if let storageError = error as? SQLiteStorageError {
+            switch storageError {
+            case .corrupt, .invalidSchema, .invalidValue:
+                return storageError.code
+            default:
+                return nil
+            }
+        }
+        if let filmError = error as? FilmLibraryError, filmError == .corruptedData {
+            return SQLiteStorageError.corrupt.code
+        }
+        return nil
+    }
+
+    private func handleStartupBindError(_ error: Error, event: String, dataRoot: URL) {
+        DebugRuntime.logError(.lifecycle, sub: "assembly", event: event, error: error)
+        if let code = Self.storageCorruptionCode(for: error) {
+            startupStorageDiagnosis = StorageStartupDiagnosis(
+                dataRoot: dataRoot,
+                dataErrorCode: code,
+                dataErrorDetail: String(describing: error)
+            )
+        }
+    }
+
     private func install(_ resources: MeowfilmResources) async {
         guard !closed, !Task.isCancelled else { return }
         initializedFilmHome?.attach(sourceService: resources.filmSourceSettings, connection: { try await resources.scriptSession.connection() })
@@ -306,21 +333,30 @@ final class MeowfilmAssembly: ObservableObject {
         cachePreferencesErrorObservation = cachePreferences.$persistenceError.compactMap { $0 }.sink { [weak self] message in
             self?.coordinatorErrorHandler?("图片缓存设置失败：\(message)")
         }
-        async let runtimeError = Self.settleRuntimeStartup(resources.scriptSession)
         do { try await appearance.bind(database: resources.database, cacheDatabase: resources.cacheDatabase) }
-        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "appearance.bind.failed", error: error) }
-        do { try await cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache, filmVideoDiskCache: resources.filmVideoDiskCache) }
-        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "cachePreferences.bind.failed", error: error) }
+        catch { handleStartupBindError(error, event: "appearance.bind.failed", dataRoot: resources.dataRoot); return }
+        do {
+            try await cachePreferences.bind(
+                database: resources.database,
+                artworkByteCache: resources.artworkByteCache,
+                filmVideoDiskCache: resources.filmVideoDiskCache,
+                initialSettings: resources.initialCacheSettings
+            )
+        } catch {
+            handleStartupBindError(error, event: "cachePreferences.bind.failed", dataRoot: resources.dataRoot)
+            return
+        }
         initializedVideoPlayback?.updateVideoBufferPolicy(cachePreferences.filmVideoBufferPolicy)
         do { try await volumeStore.bind(database: resources.database) }
-        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "volumeStore.bind.failed", error: error) }
+        catch { handleStartupBindError(error, event: "volumeStore.bind.failed", dataRoot: resources.dataRoot); return }
         await playerPreferences.bind(database: resources.database)
         do { try await filmLibrary.bind(database: resources.database) }
-        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmLibrary.bind.failed", error: error) }
+        catch { handleStartupBindError(error, event: "filmLibrary.bind.failed", dataRoot: resources.dataRoot); return }
         volumeStore.onPersistenceError = { [weak self] message in
             self?.coordinatorErrorHandler?("本地音量设置保存失败：\(message)")
         }
         guard !closed, !Task.isCancelled else { return }
+        async let runtimeError = Self.settleRuntimeStartup(resources.scriptSession)
         runtimeAvailability = Task { [weak self] in
             for await _ in await resources.scriptSession.connections() {
                 guard !Task.isCancelled, let self, !self.closed else { return }

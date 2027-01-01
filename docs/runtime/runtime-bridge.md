@@ -43,18 +43,18 @@ App 与 Node 的受信通道交换单行 UTF-8 JSON 配置 `{sessionId,dataRoot,
 
 设置存储与读写所有权见[共享 SQLite 契约](../common/settings-storage.md#共享设置直读与变更通知)。App 装配提供 `POST /v1/settings/changed`，使用 `runtime.http.v1` 信封，成功值为 `{notified:true}`；独立默认入口不装配该路由，不改变业务模块的 describe 方法清单。
 
-请求为扁平 JSON 对象，必填 `block`，其余仅允许下表对应块的可选字段。未知 block、额外键、错误类型或非空标识符约束不满足均返回 `400 INVALID_REQUEST`。字段只描述变化目标，绝不携带设置值或凭据。普通 UI 保存给出具体目标；导入或手动通知省略细分字段时，在该块范围内读取并按实际差异更新。
+请求为扁平 JSON 对象，必填已知 `block`。桥接校验顶层平铺对象、`block` 合法性以及订阅模块实际消费切片字段（`cat.sources` 的 `sections`／`scripts`、`pan.accounts` 的 `providers`、`film.rules` 的去重 `groups`）的契约类型与值域，不满足时返回 `400 INVALID_REQUEST`；其余未消费子字段与额外键一律忽略（遵循[拒绝条件与数据消费边界](../common/validation-boundaries.md)）。字段只描述变化目标，绝不携带设置值或凭据。普通 UI 保存给出具体目标；导入或手动通知省略细分字段时，在该块范围内读取并按实际差异更新。
 
-| `block` | 可选字段 | 绑定行为 |
+| `block` | 消费切片字段（校验） | 绑定行为 |
 | --- | --- | --- |
-| `cat.sources` | `sections?: ('port' \| 'providers' \| 'mappings' \| 'scripts')[]`；`scripts?: string[]`（非空 installationId）；`providers?: ('baidu' \| 'quark' \| 'uc' \| 'tianyi' \| 'yidong')[]` | 读取对应意图表／脚本，更新 `CatStorage.disk`；发布网关和路由屏障后调用 film 的 `settingsChanged(change)` 更新 `catEnabled` 与网盘接管；未变 Worker 不重启 |
-| `pan.accounts` | `providers?: ('baidu' \| 'quark' \| 'uc' \| 'tianyi' \| 'yidong')[]`；`action?: 'replace' \| 'clear'` | 仅读取目标 provider，替换不可变账号快照；真实账号变更排空旧身份并以 `accountChanged` 联动 cat／film |
-| `tmdb` | `fields?: ('apiBase' \| 'imageBase' \| 'apiKey' \| 'accessToken' \| 'language' \| 'region' \| 'includeAdult')[]` | 重读该设置行，发布配置 revision 变更供 film 使用 |
-| `douban` | `fields?: ('apiBase' \| 'searchBase' \| 'imageBase' \| 'apiProxy' \| 'imageProxy' \| 'cookie')[]` | 重读该设置行，发布配置 revision 变更供 film 使用 |
-| `film.rules` | `groups?: ('episodeCleanRegexRules' \| 'episodeRules' \| 'movieRules' \| 'aggregateRegexRules' \| 'seasonRules')[]` | 重读并编译目标规则组，更新会话 |
-| `film.preferences` | `fields?: ('ruleOrder' \| 'panOrder' \| 'keywords' \| 'siteCleanKeywords' \| 'metadataViewProvider')[]` | 重读偏好策略后更新选源逻辑；仅 `iosAutoPrepare` 改变不发通知 |
-| `film.video-sources` | `action?: 'upsert' \| 'remove' \| 'reorder' \| 'sync'`；`keys?: {installationId:string,siteKey:string}[]`（两者均非空） | 重读视频源配置与 owner revision，更新可用源快照；纯 `detection` 测速落盘不发通知 |
-| `novel.sources` | `sections?: string[]`；`sources?: string[]`（各项为非空标识符，sources 表示 installationId） | 直读共享 `novel_sources`，按实际 revision／启用状态差异更新来源目录并退役变化实例；定义在实际执行所选来源时从 `novel_source_definition_nodes` 懒解码，单源坏定义不阻断健康来源 |
+| `cat.sources` | `sections?: ('port' \| 'providers' \| 'mappings' \| 'scripts')[]`；`scripts?: string[]`（非空 installationId） | 读取对应意图表／脚本，更新 `CatStorage.disk`；发布网关和路由屏障后调用 film 的 `settingsChanged(change)` 更新 `catEnabled` 与网盘接管；未变 Worker 不重启 |
+| `pan.accounts` | `providers?: ('baidu' \| 'quark' \| 'uc' \| 'tianyi' \| 'yidong')[]` | 仅读取目标 provider，替换不可变账号快照；真实账号变更排空旧身份并以 `accountChanged` 联动 cat／film |
+| `tmdb` | 无（按块重读） | 重读该设置行，发布配置 revision 变更供 film 使用 |
+| `douban` | 无（按块重读） | 重读该设置行，发布配置 revision 变更供 film 使用 |
+| `film.rules` | `groups?: ('episodeCleanRegexRules' \| 'episodeRules' \| 'movieRules' \| 'aggregateRegexRules' \| 'seasonRules')[]`（无重复项） | 重读并编译目标规则组，更新会话 |
+| `film.preferences` | 无（按块重读） | 重读偏好策略后更新选源逻辑；仅 `iosAutoPrepare` 改变不发通知 |
+| `film.video-sources` | 无（按块重读） | 重读视频源配置与 owner revision，更新可用源快照；纯 `detection` 测速落盘不发通知 |
+| `novel.sources` | 无（按块重读） | 直读共享 `novel_sources`，按实际 revision／启用状态差异更新来源目录并退役变化实例；定义在实际执行所选来源时从 `novel_source_definition_nodes` 懒解码，单源坏定义不阻断健康来源 |
 
 通知执行目标绑定更新，不让运行器全局重载，不取消已在途普通短请求。猫源通知等待配置与路由发布，不等待后续慢下载或实例装载完成，`notified:true` 不能作为脚本 ready 的证明。客户端需要读取新状态时等待同一次通知完成，再请求状态。
 

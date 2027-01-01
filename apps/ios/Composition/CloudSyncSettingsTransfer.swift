@@ -142,7 +142,7 @@ enum CloudSyncSettingsTransfer {
               let endpoint = decoded.string("endpoint"), let basePath = decoded.string("basePath"),
               let webdavUsername = decoded.string("webdavUsername"), let webdavPassword = decoded.string("webdavPassword"),
               let serverUsername = decoded.string("serverUsername"), !serverUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let serverPassword = decoded.string("serverPassword"), decoded.fields("presets") != nil else { throw ValidationError.invalid("package") }
+              let serverPassword = decoded.string("serverPassword") else { throw ValidationError.invalid("package") }
         return WebDAVPackage(endpoint: try normalizeEndpoint(endpoint), basePath: try normalizeRemotePath(basePath), webdavUsername: webdavUsername,
                              webdavPassword: webdavPassword, serverUsername: serverUsername.trimmingCharacters(in: .whitespacesAndNewlines), serverPassword: serverPassword)
     }

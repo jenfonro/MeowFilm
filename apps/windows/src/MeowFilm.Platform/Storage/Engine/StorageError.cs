@@ -16,5 +16,10 @@ public enum StorageError
 public sealed class StorageException : Exception
 {
     public StorageError Error { get; }
-    public StorageException(StorageError error) : base(error.ToString()) => Error = error;
+    public DatabaseRole? Role { get; }
+    public StorageException(StorageError error, DatabaseRole? role = null) : base(error.ToString())
+    {
+        Error = error;
+        Role = role;
+    }
 }

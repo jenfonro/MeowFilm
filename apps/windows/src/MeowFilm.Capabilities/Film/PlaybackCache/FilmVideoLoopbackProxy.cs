@@ -39,12 +39,12 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
         return new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/{id}");
     }
 
-    internal async Task<Uri> OpenPending(FilmVideoIdentity identity, bool completeToTail, UpstreamBinding binding,
+    internal async Task<Uri> OpenPending(FilmVideoIdentity identity, UpstreamBinding binding,
         Func<string, Uri, CancellationToken, Task>? onDownloadTriggered, CancellationToken token = default)
     {
         await StartAsync(token);
         ObjectDisposedException.ThrowIf(closed, this);
-        string id = Guid.NewGuid().ToString("N");
+        string id = identity.EntityId;
         routes[id] = new(identity, null, binding);
         if (onDownloadTriggered is not null) downloadCallbacks[identity.EntityId] = onDownloadTriggered;
         return new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/{id}");
@@ -99,8 +99,10 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
         using (var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
           Task? disconnectWatcher = null;
+          FilmVideoDiskCache.PreparedBlockRead? preparedFirst = null;
           try
           {
+            client.NoDelay = true;
             var stream = client.GetStream();
             CancellationToken requestToken = requestLifetime.Token;
             using var reader = new StreamReader(stream, Encoding.ASCII, false, 4096, leaveOpen: true);
@@ -144,7 +146,7 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
                 try
                 {
                     long firstBlock = start / FilmVideoDiskCache.BlockSize;
-                    await cache.EnsureBlockForReadAsync(route.Identity.EntityId, firstBlock, requestToken);
+                    preparedFirst = await cache.PrepareFirstBlockAsync(route.Identity.EntityId, firstBlock, requestToken);
                 }
                 catch (FilmVideoUpstreamExpiredException)
                 {
@@ -158,7 +160,7 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
                 (partial ? $"Content-Range: bytes {start}-{end}/{route.Identity.TotalBytes}\r\n" : "");
             await WriteHeader(stream, status, length, extras, requestToken);
             if (head) return;
-            try { await cache.StreamRangeAsync(route.Identity.EntityId, start, end, stream, requestToken); }
+            try { await cache.StreamRangeAsync(route.Identity.EntityId, start, end, stream, preparedFirst, requestToken); }
             catch (OperationCanceledException) { }
             catch (IOException) { }
             catch (SocketException) { }
@@ -169,6 +171,7 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
           catch (SocketException) { }
           finally
           {
+              preparedFirst?.Dispose();
               requestLifetime.Cancel();
               if (disconnectWatcher is not null)
                   try { await disconnectWatcher; } catch (OperationCanceledException) { } catch (IOException) { } catch (SocketException) { } catch (ObjectDisposedException) { }

@@ -115,6 +115,11 @@ final class MeowfilmLaunchController: ObservableObject {
                 if await assembly.shutdown() != nil {
                     retainForDrain(assembly)
                     phase = .failed(.shutdown)
+                } else if let diagnosis = assembly.startupStorageDiagnosis {
+                    DebugRuntime.log(.lifecycle, sub: "storage", event: "storage.isolated", data: .object([
+                        "dataError": .optional(diagnosis.dataErrorCode), "cacheError": .optional(diagnosis.cacheErrorCode)
+                    ]))
+                    phase = .isolated(diagnosis)
                 } else {
                     phase = .failed(.files)
                 }

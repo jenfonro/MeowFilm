@@ -1,10 +1,9 @@
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace MeowFilm.Core.Runtime;
 
 /// <summary>The public contracts declared by apps/runtime/contracts.mjs.</summary>
-public static partial class RuntimeHttpProtocol
+public static class RuntimeHttpProtocol
 {
     public const string Name = "runtime.http.v1";
     public sealed record ModuleContract(string Version, string Name, string Prefix);
@@ -23,20 +22,16 @@ public static partial class RuntimeHttpProtocol
         ["sync"] = new("0.1.0", "sync.runtime.v1", "sync."),
     };
 
-    [GeneratedRegex(@"\A/v1/tmdb/images/(?:original|[wh][1-9][0-9]*)/[A-Za-z0-9_-]+\.[A-Za-z0-9]+\z",
-        RegexOptions.CultureInvariant)]
-    private static partial Regex ImagePattern();
-    [GeneratedRegex(@"\A/v1/douban/images/(?!\.{1,2}(?:/|\z))[A-Za-z0-9._~-]+(?:/(?!\.{1,2}(?:/|\z))[A-Za-z0-9._~-]+)*\z",
-        RegexOptions.CultureInvariant)]
-    private static partial Regex DoubanImagePattern();
-    [GeneratedRegex(@"\A/v1/source/images/[A-Za-z0-9-]+\z", RegexOptions.CultureInvariant)]
-    private static partial Regex SourceImagePattern();
-
     public static bool ValidImageReference(string? reference) => ImageProvider(reference) is not null;
 
-    internal static string? ImageProvider(string? reference) => reference is null ? null :
-        ImagePattern().IsMatch(reference) ? "tmdb" : DoubanImagePattern().IsMatch(reference) ? "douban" :
-        SourceImagePattern().IsMatch(reference) ? "source" : null;
+    internal static string? ImageProvider(string? reference)
+    {
+        if (string.IsNullOrEmpty(reference)) return null;
+        if (reference.StartsWith("/v1/tmdb/images/", StringComparison.Ordinal) && reference.Length > "/v1/tmdb/images/".Length) return "tmdb";
+        if (reference.StartsWith("/v1/douban/images/", StringComparison.Ordinal) && reference.Length > "/v1/douban/images/".Length) return "douban";
+        if (reference.StartsWith("/v1/source/images/", StringComparison.Ordinal) && reference.Length > "/v1/source/images/".Length) return "source";
+        return null;
+    }
 
     public static bool ValidMethod(string? method) => !string.IsNullOrEmpty(method);
 
@@ -97,7 +92,7 @@ public static partial class RuntimeHttpProtocol
         catch { throw new BridgeException("INVALID_RESPONSE"); }
     }
 
-    internal static JsonElement UnwrapModuleResult(JsonElement envelope, string contract)
+    public static JsonElement UnwrapModuleResult(JsonElement envelope, string contract)
     {
         try
         {

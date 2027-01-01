@@ -62,6 +62,7 @@ public struct FilmMediaState: Equatable, Sendable {
     }
     public var videoWidth: Int = 0
     public var videoHeight: Int = 0
+    public var fileSizeBytes: Int64?
     public var canSeek = false
     public var paused = true
     public var buffering = false
@@ -92,6 +93,7 @@ public final class FilmPlaybackMedia {
     public var currentModel: FilmPlaybackModel? { current?.model }
     public var models: [FilmPlaybackModel] { [pending, current].compactMap { $0?.model } }
     public var restoreUI: (@MainActor (UUID) async -> Bool)?
+    public var onShortVideoFirstFrameCommitted: (@MainActor () -> Void)?
 
     var videoOutput: (any PlaybackVideoOutput)? { playback.currentOutput }
     var preferredRate: Double { playback.preferredRate }
@@ -211,6 +213,15 @@ public final class FilmPlaybackMedia {
         current.receive(.state(current.state))
         return true
     }
+    func detachDisplayImmediately(for model: FilmPlaybackModel, occurrenceID: String? = nil) {
+        guard let record = current, record.model === model,
+              occurrenceID == nil || record.occurrenceID == occurrenceID else { return }
+        #if os(iOS)
+        if let output = videoOutput { surface.remove(output) }
+        #endif
+        if let attempt = record.nativeAttempt { playback.stop(attempt: attempt) }
+    }
+
     func stop(for model: FilmPlaybackModel, occurrenceID: String? = nil) async throws {
         func matches(_ record: Media) -> Bool {
             record.model === model && (occurrenceID == nil || record.occurrenceID == occurrenceID)
@@ -266,12 +277,16 @@ public final class FilmPlaybackMedia {
             Task { @MainActor [weak self] in self?.refreshDiskCoverage(entityID: entityID) }
         }
         lease.onStageOutput = { [weak self] output in self?.surface.stage(output) }
-        lease.onCommitOutput = { [weak self] output in self?.surface.commit(output) }
+        lease.onCommitOutput = { [weak self] output in
+            guard let self else { return }
+            surface.commit(output)
+            onShortVideoFirstFrameCommitted?()
+        }
         lease.onCommitWarmOutput = { [weak self] output in
             guard let self else { return }
             stagedWarmOutputs.removeValue(forKey: ObjectIdentifier(output))
             surface.commitPromoted(output)
-            pending?.model.onShortVideoTransitionReset?()
+            onShortVideoFirstFrameCommitted?()
         }
         lease.onRemoveWarmOutput = { [weak self] output in
             self?.stagedWarmOutputs.removeValue(forKey: ObjectIdentifier(output))
@@ -363,12 +378,16 @@ public final class FilmPlaybackMedia {
         let record = Media(sessionID: sessionID, occurrenceID: occurrenceID, playIdentity: input.resourceID, model: model, receive: receive)
         record.state.activeURL = cached.url
         record.state.displayURL = prepared.displayURL
+        record.state.position = cached.startPosition
         record.cachedEntityID = Self.loopbackEntityID(from: cached.url)
         let media = try makeLease(for: record, input: cached)
         let slot = try await lease.prewarmSlot(media) { output in
             #if os(iOS)
             self.stageWarmOutput(output, model: model, direction: direction)
             #endif
+        }
+        if let duration = slot.duration, duration.isFinite, duration > 0 {
+            record.state.duration = duration
         }
         warmRecords[ObjectIdentifier(slot)] = record
         return slot
@@ -393,6 +412,10 @@ public final class FilmPlaybackMedia {
                 if previousRecord.drainWaiters.isEmpty, !Task.isCancelled {
                     outputs.removeValue(forKey: ObjectIdentifier(previousRecord))
                     warmRecords[ObjectIdentifier(retained)] = previousRecord
+                    #if os(iOS)
+                    stagedWarmOutputs[ObjectIdentifier(retained.output)] = retained.output
+                    surface.applyGravity(to: retained.output)
+                    #endif
                     retainedInfo = (previousRecord.occurrenceID, retained)
                 } else {
                     try await lease.releaseWarmSlot(retained)
@@ -404,6 +427,18 @@ public final class FilmPlaybackMedia {
             if pending === record { pending = nil }
             throw error
         }
+    }
+
+    func rebindWarmSlot(_ slot: PlaybackVideoLease.WarmSlot, occurrenceID: String) throws {
+        guard let record = warmRecords[ObjectIdentifier(slot)] else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }
+        record.occurrenceID = occurrenceID
+        record.state.occurrenceID = occurrenceID
+    }
+
+    func warmSlotProgress(_ slot: PlaybackVideoLease.WarmSlot) -> (position: Double, duration: Double)? {
+        guard let record = warmRecords[ObjectIdentifier(slot)] else { return nil }
+        let duration = record.state.duration > 0 ? record.state.duration : (slot.duration ?? 0)
+        return (record.state.position, duration.isFinite && duration > 0 ? duration : 0)
     }
 
     func releaseWarmSlot(_ slot: PlaybackVideoLease.WarmSlot) async throws {
@@ -425,14 +460,16 @@ public final class FilmPlaybackMedia {
     }
 
     func registerUpstreamRefresh(entityID: String, resolution: FilmPlayResolution, input: PlaybackVideoInput, model: FilmPlaybackModel) async {
-        guard let payload = try? FilmPlayPayload(value: resolution.play, occurrenceID: resolution.occurrenceID,
+        guard let play = resolution.play,
+              let payload = try? FilmPlayPayload(value: play, occurrenceID: resolution.occurrenceID,
                 title: input.title, position: input.startPosition, paused: true),
               payload.addresses.contains(where: { address in
                   (address.input.resourceID == input.resourceID || payload.addresses.count == 1)
                       && address.input.decryption == nil && address.input.format != .hls && address.input.format != .dash
-                      && !Self.isLocalCENCURL(address.url)
+                      && Self.loopbackEntityID(from: address.url) == nil
               }) || payload.addresses.contains(where: {
-                  $0.input.decryption == nil && $0.input.format != .hls && $0.input.format != .dash && !Self.isLocalCENCURL($0.url)
+                  $0.input.decryption == nil && $0.input.format != .hls && $0.input.format != .dash
+                      && Self.loopbackEntityID(from: $0.url) == nil
               }) else {
             await videoCache.removeUpstreamRefreshHandler(entityID: entityID)
             return
@@ -459,10 +496,12 @@ public final class FilmPlaybackMedia {
                     title: input.title, position: input.startPosition, paused: true)
                 guard let address = refreshedPayload.addresses.first(where: {
                     $0.input.decryption == nil && $0.input.format != .hls && $0.input.format != .dash
-                        && !Self.isLocalCENCURL($0.url) && Self.loopbackEntityID(from: $0.url) == nil
+                        && Self.loopbackEntityID(from: $0.url) == nil
                 }) else { return .expired }
-                await MainActor.run { [weak self] in self?.updateDisplayURL(forEntityID: entityID, url: address.upstreamURL) }
-                try? await cache.updateEpisodeDisplayURL(entityID: entityID, url: address.upstreamURL)
+                if !Self.isLocalCENCURL(address.upstreamURL) && Self.loopbackEntityID(from: address.upstreamURL) == nil {
+                    await MainActor.run { [weak self] in self?.updateDisplayURL(forEntityID: entityID, url: address.upstreamURL) }
+                    try? await cache.updateEpisodeDisplayURL(entityID: entityID, url: address.upstreamURL)
+                }
                 return .refreshed(address.url, address.input.requestContext.headers)
             } catch {
                 let code = FilmPlaybackError.from(error, defaultCode: "MEDIA_REFRESH_FAILED").code
@@ -578,6 +617,7 @@ public final class FilmPlaybackMedia {
         record.state.engine = event.engine; record.state.chapters = event.chapters; record.state.tracks = event.tracks
         record.state.diagnostics = event.diagnostics
         record.state.videoFPS = event.videoFPS
+        record.state.fileSizeBytes = event.fileSizeBytes
         record.state.engineVersion = event.engineVersion
         record.state.rate = playback.effectiveRate; record.state.volume = playback.volume
         record.state.pictureInPictureState = event.pictureInPicture.rawValue

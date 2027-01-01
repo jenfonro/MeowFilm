@@ -263,7 +263,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
     public func settingsChanged(_ change: RuntimeSettingsChange) async throws {
         let body = try RuntimeJSON.encode(change.runtimeValue)
         let value = try await request(method: "POST", path: "/v1/settings/changed", body: body)
-        guard value == .object(["notified": .bool(true)]) else { throw RuntimeHTTPError.invalidResponse }
+        guard value["notified"] == .bool(true) else { throw RuntimeHTTPError.invalidResponse }
     }
 
     /// Observes snapshots without owning the business session or the App runtime.
