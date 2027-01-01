@@ -101,11 +101,19 @@ public final class MetalPlayView: UIView, VideoOutput {
     }
 
     private var metalView: MetalView?
+    public var videoRotationDegrees: Int = 0 {
+        didSet {
+            if videoRotationDegrees != oldValue {
+                layoutVideoContentViews()
+            }
+        }
+    }
     public weak var displayLayerDelegate: DisplayLayerDelegate?
     public init(options: KSOptions) {
         self.options = options
         super.init(frame: .zero)
         addSubview(displayView)
+        layoutVideoContentViews()
         //        displayLink = CADisplayLink(block: renderFrame)
         displayLink = CADisplayLink(target: self, selector: #selector(renderFrame(_:)))
         // 一定要用common。不然在视频上面操作view的话，那就会卡顿了。
@@ -190,18 +198,80 @@ public final class MetalPlayView: UIView, VideoOutput {
         view.isHidden = true
         addSubview(view)
         metalView = view
+        layoutVideoContentViews()
         return view
     }
 
     override public func didAddSubview(_ subview: UIView) {
         super.didAddSubview(subview)
-        subview.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            subview.leftAnchor.constraint(equalTo: leftAnchor),
-            subview.topAnchor.constraint(equalTo: topAnchor),
-            subview.bottomAnchor.constraint(equalTo: bottomAnchor),
-            subview.rightAnchor.constraint(equalTo: rightAnchor),
-        ])
+        subview.translatesAutoresizingMaskIntoConstraints = true
+    }
+
+    #if canImport(UIKit)
+    override public func layoutSubviews() {
+        super.layoutSubviews()
+        layoutVideoContentViews()
+    }
+    #else
+    override public func layout() {
+        super.layout()
+        layoutVideoContentViews()
+    }
+    #endif
+
+    private func layoutVideoContentViews() {
+        applyVideoLayout(to: displayView)
+        if let metalView {
+            applyVideoLayout(to: metalView)
+        }
+    }
+
+    private func applyVideoLayout(to contentView: UIView) {
+        let normalized = ((videoRotationDegrees % 360) + 360) % 360
+        let targetBounds = (normalized == 90 || normalized == 270)
+            ? CGRect(x: 0, y: 0, width: bounds.height, height: bounds.width)
+            : CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height)
+        let targetCenter = CGPoint(x: bounds.midX, y: bounds.midY)
+        #if canImport(UIKit)
+        let targetTransform: CGAffineTransform
+        switch normalized {
+        case 90:
+            targetTransform = CGAffineTransform(rotationAngle: .pi / 2)
+        case 180:
+            targetTransform = CGAffineTransform(rotationAngle: .pi)
+        case 270:
+            targetTransform = CGAffineTransform(rotationAngle: -.pi / 2)
+        default:
+            targetTransform = .identity
+        }
+        contentView.bounds = targetBounds
+        contentView.center = targetCenter
+        contentView.transform = targetTransform
+        #else
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        contentView.wantsLayer = true
+        if let layer = contentView.layer {
+            let targetTransform: CGAffineTransform
+            switch normalized {
+            case 90:
+                targetTransform = CGAffineTransform(rotationAngle: -.pi / 2)
+            case 180:
+                targetTransform = CGAffineTransform(rotationAngle: .pi)
+            case 270:
+                targetTransform = CGAffineTransform(rotationAngle: .pi / 2)
+            default:
+                targetTransform = .identity
+            }
+            layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            layer.bounds = targetBounds
+            layer.position = targetCenter
+            layer.setAffineTransform(targetTransform)
+        } else {
+            contentView.frame = bounds
+        }
+        #endif
     }
 
     override public var contentMode: ContentMode {
@@ -403,10 +473,10 @@ public final class MetalPlayView: UIView, VideoOutput {
         let timebase = displayLayer.controlTimebase
         displayView.removeFromSuperview()
         displayView = AVSampleBufferDisplayView()
-        displayView.frame = bounds
         self.contentMode = contentMode
         if let timebase { displayLayer.controlTimebase = timebase }
         addSubview(displayView)
+        layoutVideoContentViews()
     }
 
     private func sameStorage(_ displayed: CVPixelBuffer, _ accepted: CVPixelBuffer) -> Bool {
@@ -534,7 +604,7 @@ extension MetalPlayView {
 
     private func replaceDisplayViewSeamlessly(imageBuffer: CVPixelBuffer, formatDescription: CMVideoFormatDescription, time: CMTime) {
         let nextView = AVSampleBufferDisplayView()
-        nextView.frame = bounds
+        applyVideoLayout(to: nextView)
         switch contentMode {
         case .scaleToFill: nextView.displayLayer.videoGravity = .resize
         case .scaleAspectFit, .center: nextView.displayLayer.videoGravity = .resizeAspect
@@ -553,6 +623,7 @@ extension MetalPlayView {
         addSubview(nextView)
         let oldView = displayView
         displayView = nextView
+        layoutVideoContentViews()
         oldView.removeFromSuperview()
     }
 

@@ -899,7 +899,12 @@ extension MeowfilmDebugHost {
             panOptions: activePlayer?.debugPanOptionTitles ?? [], qualityOptions: activePlayer?.debugQualityOptionTitles ?? [],
             seekPreview: activePlayer?.debugSeekPreview ?? .null,
             infoPanel: activePlayer?.debugInfoPanelState ?? .object(["visible": .bool(false)]),
-            header: activePlayer?.debugHeaderState ?? .null
+            header: activePlayer?.debugHeaderState ?? .null,
+            settingsDrawerFrame: activePlayer.map { player in
+                let frame = player.debugSettingsDrawerFrame
+                return frame.isEmpty ? .null : .object(["x": .number(frame.origin.x), "y": .number(frame.origin.y), "width": .number(frame.width), "height": .number(frame.height)])
+            } ?? .null,
+            shortVideoPager: activePlayer?.debugShortVideoPagerState ?? .null
         ) ?? .null
         let activeOwner: String? = (assembly?.videoPlayback.snapshot.owner == "film" && assembly?.videoPlayback.snapshot.phase != .idle)
             ? "film"
@@ -923,6 +928,40 @@ extension MeowfilmDebugHost {
             let updated = try await music.playback.debugPerformPlaybackCommand(command, params: params)
             return .object(["domain": .string("music"), "command": .string(command), "state": updated])
         case "film":
+            if command == "tap_point" {
+                guard let x = params["x"]?.doubleValue, let y = params["y"]?.doubleValue,
+                      let player = coordinator?.filmPlayer, player.viewIfLoaded?.window != nil else {
+                    throw DebugAPIError.invalidArgument("tap_point requires x and y on a presented film player")
+                }
+                player.debugTapPoint(x: x, y: y)
+                return .object(["domain": .string("film"), "command": .string(command), "state": playbackSnapshot()["film"] ?? .null])
+            }
+            if command == "short_video_swipe" {
+                guard let player = coordinator?.filmPlayer, player.viewIfLoaded?.window != nil else {
+                    throw DebugAPIError.invalidState("FilmPlayerViewController is not presented")
+                }
+                let phase = (params["phase"]?.stringValue ?? "full").lowercased()
+                guard ["full", "begin", "move", "end", "cancel"].contains(phase) else {
+                    throw DebugAPIError.invalidArgument("short_video_swipe phase must be full, begin, move, end, or cancel")
+                }
+                let direction = params["direction"]?.intValue
+                let delta = params["deltaRatio"]?.doubleValue
+                let velocity = params["velocityY"]?.doubleValue ?? 0
+                if phase == "full" {
+                    guard let direction, direction == -1 || direction == 1, delta != nil else {
+                        throw DebugAPIError.invalidArgument("short_video_swipe requires direction (-1 or 1) and deltaRatio for full phase")
+                    }
+                } else if let direction, direction != -1 && direction != 1 {
+                    throw DebugAPIError.invalidArgument("short_video_swipe direction must be -1 or 1")
+                }
+                let swipe = player.debugShortVideoSwipe(direction: direction, deltaRatio: delta, velocityY: velocity, phase: phase)
+                return .object([
+                    "domain": .string("film"),
+                    "command": .string(command),
+                    "swipe": swipe,
+                    "state": playbackSnapshot()["film"] ?? .null
+                ])
+            }
             if command == "panel" {
                 guard let panel = params["panel"]?.stringValue, ["settings", "danmaku", "info", "pan", "quality", "rate", "none"].contains(panel) else { throw DebugAPIError.invalidArgument("Invalid film player panel") }
                 guard let player = coordinator?.filmPlayer, player.viewIfLoaded?.window != nil else { throw DebugAPIError.invalidState("FilmPlayerViewController is not presented") }
