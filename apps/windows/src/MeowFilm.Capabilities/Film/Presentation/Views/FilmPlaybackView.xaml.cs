@@ -1279,7 +1279,7 @@ public partial class FilmPlaybackView : UserControl
         else { PositionPlayerMenus(); ShowPlayerControls(); }
     }
 
-    private readonly DispatcherTimer controlsTimer = new() { Interval = TimeSpan.FromMilliseconds(2200) };
+    private readonly DispatcherTimer controlsTimer = new() { Interval = TimeSpan.FromMilliseconds(3000) };
     private Button? extraMenuAnchor;
     private readonly Dictionary<Button, (INotifyPropertyChanged Model, PropertyChangedEventHandler Handler)> optionSubscriptions = [];
     private Storyboard? volumeAnimation;
