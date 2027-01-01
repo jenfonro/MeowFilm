@@ -246,10 +246,52 @@ function deduplicateCandidates(candidates) {
  * Samples up to three videos and the first episode of every declared line;
  * a resolved URL is probe evidence only, never actual media playback proof.
  */
-export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal, debug } = {}) {
+const CONFIG_STRONG_SLUGS = new Set([
+  'baseset', 'base_set', 'base-set', 'wexconfig', 'wex_config', 'wex-config',
+  'configcenter', 'config_center', 'config-center', 'siteconfig', 'site_config', 'site-config',
+]);
+const CONFIG_GENERIC_SLUGS = new Set(['config', 'setting', 'settings', 'website']);
+
+function configSlugPath(raw) {
+  const value = String(raw ?? '').trim();
+  const end = value.search(/[?#]/);
+  const path = end < 0 ? value : value.slice(0, end);
+  let pathname = path;
+  if (/^https?:\/\//i.test(path)) {
+    try { pathname = new URL(path).pathname; } catch { pathname = ''; }
+  }
+  const segments = pathname.split('/').filter(Boolean).map(segment => segment.toLowerCase());
+  if (segments.length >= 2 && (segments[0] === 'spider' || segments[0] === 'api')) return segments[1];
+  if (segments.length === 1 || (segments.length === 2 && /^[0-9]+$/.test(segments[1]))) return segments[0];
+  return '';
+}
+
+function configSiteKeySlug(siteKey) {
+  let key = String(siteKey ?? '').trim().toLowerCase();
+  for (const prefix of ['nodejs', 'node', 'cat', 'catvod', 'csp', 'js', 'py', 'spider']) {
+    if (key.startsWith(`${prefix}_`) || key.startsWith(`${prefix}-`)) {
+      key = key.slice(prefix.length).replace(/^[_-]+/, '');
+      break;
+    }
+  }
+  return key;
+}
+
+function isConfigSite(siteKey, siteApi, actions) {
+  const apiSlug = configSlugPath(siteApi);
+  const keySlug = configSiteKeySlug(siteKey);
+  if (CONFIG_STRONG_SLUGS.has(apiSlug) || CONFIG_STRONG_SLUGS.has(keySlug)) return true;
+  return (CONFIG_GENERIC_SLUGS.has(apiSlug) || CONFIG_GENERIC_SLUGS.has(keySlug)) &&
+    !actions.includes('play') && !actions.includes('search');
+}
+
+export async function runCatSourceProbe({ invoke, actions, siteApi = '', siteId = '', panPort = null, panProviders, signal, debug } = {}) {
   const startedAt = debug ? performance.now() : 0;
   const actionSet = new Set(actions);
   const steps = [];
+  if (isConfigSite(siteId, siteApi, [...actionSet])) {
+    return { result: 'skipped', checkedAt: Date.now(), playbackResolved: false, steps: [] };
+  }
 
   function checkAborted() {
     if (signal?.aborted) throw new ScriptHostError('CANCELLED');
@@ -395,6 +437,8 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
       for (const item of list) {
         const itemCandidates = playCandidates(item);
         if (itemCandidates.length > 0) candidates.push(...itemCandidates);
+        const shareUrl = textOf(prop(item, 'vod_navigation'), 'share_url');
+        if (shareUrl && parseShare(shareUrl)) candidates.push({ flag: '', id: shareUrl });
         const nav = navigationOf(item, page.currentId);
         if (nav !== null) navEntries.push({ item, nav, priority: probeGroupPriority(item) });
       }
@@ -471,6 +515,38 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
     return deduplicateCandidates(candidates);
   }
 
+  async function probePanShare(share) {
+    if (!(panPort !== null && panProviders?.[share.provider] === true)) {
+      addStep('play', 'unsupported', 'PAN_RESOLVER_UNAVAILABLE');
+      return false;
+    }
+    const listReply = await panPort.list({ provider: share.provider,
+      share: { url: share.url, password: share.password ?? '' } }, { signal });
+    if (listReply?.ok === false) {
+      if (FATAL_CODES.has(listReply.code)) throw new ScriptHostError(listReply.code);
+      addStep('play', 'failed', listReply.code);
+      return false;
+    }
+    const files = Array.isArray(listReply?.value?.files) ? listReply.value.files : [];
+    if (listReply?.ok !== true || files.length === 0) {
+      addStep('play', 'empty', 'EMPTY_LIST');
+      return false;
+    }
+    const file = files.find(item => typeof item?.playId === 'string' && item.playId.length > 0);
+    if (!file) { addStep('play', 'empty', 'EMPTY_LIST'); return false; }
+    const playReply = await panPort.play({ provider: share.provider, id: file.playId,
+      flag: typeof listReply.value?.flag === 'string' ? listReply.value.flag : '' }, { signal });
+    if (playReply?.ok === false) {
+      if (FATAL_CODES.has(playReply.code)) throw new ScriptHostError(playReply.code);
+      addStep('play', 'failed', playReply.code);
+      return false;
+    }
+    if (playReply?.ok !== true) { addStep('play', 'empty', 'MISSING_PLAY_URL'); return false; }
+    if (playUrl(playReply.value)) return true;
+    addStep('play', 'empty', 'MISSING_PLAY_URL');
+    return false;
+  }
+
   async function tryPlay(items) {
     let missing = false;
     const videos = items.filter(isObject).slice(0, 3);
@@ -493,14 +569,16 @@ export async function runCatSourceProbe({ invoke, actions, siteApi = '', signal,
         }
       }
       for (const candidate of candidates) {
+        const directShare = parseShare(candidate.id);
+        if (directShare) {
+          if (await probePanShare(directShare)) return { ok: true, missing };
+          continue;
+        }
         const reply = await call('play', { flag: candidate.flag, id: candidate.id, siteApi });
         if (reply === null) continue;
         const url = playUrl(reply);
-        if (parseShare(url)) {
-          // A host-owned pan resource is a resolver input, not a resolved media address.
-          addStep('play', 'unsupported', 'PAN_RESOLVER_UNAVAILABLE');
-          continue;
-        }
+        const share = parseShare(url);
+        if (share) { if (await probePanShare(share)) return { ok: true, missing }; continue; }
         if (url.length > 0) return { ok: true, missing };
         addStep('play', 'empty', 'MISSING_PLAY_URL');
       }

@@ -12,12 +12,4 @@
   <Setter Property="TextTrimming" Value="CharacterEllipsis" />
   <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
  </Style>
- <Style x:Key="FilmSettings.AggregateBadge" TargetType="Border">
-  <Setter Property="BorderBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" />
-  <Setter Property="Background" Value="{ThemeResource MeowFilm.Brush.AccentSoft}" />
- </Style>
- <Style x:Key="FilmSettings.AggregateText" TargetType="TextBlock" BasedOn="{StaticResource FilmSettings.CellText}">
-  <Setter Property="FontSize" Value="13" />
-  <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Brush.AccentText}" />
- </Style>
 </ResourceDictionary>

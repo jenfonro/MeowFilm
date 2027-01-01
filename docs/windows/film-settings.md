@@ -44,11 +44,13 @@ Node 管理已完成、客户端同步文档保存失败时，也先撤销旧目
 
 这些 typed 关系保存视频条目及不可当缓存清空的选项、排序、检测和删除事实；没有任意根或嵌套 JSON 扩展槽。运行器状态同步不会重置选项／排序／删除意图。管理投影隔离不可消费或歧义的用户选项身份，不把它们猜成新默认；健康兄弟仍可编辑。稳定身份和真实 CAS 保护实际提交，存储关系损坏与不支持的当前版本仍明确失败。
 
-四个选项——启用、首页显示、搜索启用、聚合图片——可编辑、保存并重启恢复；聚合图片全表单选。搜索已消费启用、搜索启用和聚合图片快照，首页尚未接入此来源清单；检测不会改写这些开关。列表排序、检测结果和删除意图也持久保存。
+四个选项是启用整源、首页显示、搜索启用和聚合图片。聚合图片只允许指定一个已启用搜索的普通视频源；手动取消、关闭整源或搜索、检测关闭或移除来源后，不代选他源。首次派生的配置站点关闭首页、搜索和聚合图片；配置站点和内置豆瓣均不可启用搜索或聚合图片。手动恢复整源不自动打开内部能力开关。检测状态后紧跟同样式的绿色「聚合图片」徽标，仅已指定的来源显示。
+
+普通视频源的检测与开关同事务保存：`valid` 启用整源、首页与搜索；`search_error` 启用整源、首页，关闭搜索与聚合图片；`category_error` 启用整源、搜索，关闭首页；`invalid` 关闭四个开关；`skipped` 不调整开关。通过的能力会在重测后恢复，聚合图片从不自动开启。配置站点与内置源不套用普通源状态矩阵。单源或批量手动检测包含总开关已关闭的普通视频源，仍要求猫源可检测。
 
 用户删除视频源后记录 tombstone。状态同步、普通更新、类型切换、重启和应用重新启动不恢复该条目；重新添加匹配到同一猫源时才清除其删除记录并恢复条目，其他父源的相同 siteKey 不受影响。失败或 starting 不作为成功空清单。云同步应用远端 `film_cat_sources` 后触发 `FilmSourceService.SynchronizeStateAsync` 站点对账自动派生新增视频源（遵守 `film_source_deletions`），`film_video_sources` 始终仅在本端派生、不作为云同步实体上传。
 
-视频源行内操作只有检测、删除。检测经真实 `cat.script.invoke`，按声明能力调用 home、category、必要 detail／play 和条件 search；按阶段记录 success／unsupported／empty／failed，并形成 valid／search_error／category_error／invalid 汇总。播放地址解析成功只记 `PlaybackResolved`，`MediaPlaybackVerified` 始终 false，不声称媒体可播放。停用、删除、父源更新／generation 变化后迟到检测不发布。
+视频源行内操作包括检测、删除，更多菜单可切换聚合图片或编辑排序；点击检测状态查看分步结果并可重新检测。检测经 `cat.script.probe`，按声明能力调用 home、category、必要 detail／play 和条件 search；按阶段记录 success／unsupported／empty／failed，并形成 valid／search_error／category_error／invalid／skipped 汇总。播放地址解析成功只记 `PlaybackResolved`，`MediaPlaybackVerified` 始终 false，不声称媒体可播放。停用、删除、父源更新／generation 变化后迟到检测不发布。
 
 初次详情读取按来源调用与响应分别结算：HTTP 失败或调用异常短路，HTTP 成功响应中的脚本错误仍保留 body，空详情继续按缺播放信息进入 search 回退；原 detail 错误保留为 failed 阶段，搜索解析成功可形成 valid。导航根文档的 `ok:false` 仍拒绝遍历，其列表不触发子请求或成为播放候选，但保留缺播放信息的 search 回退。导航子请求仍拒绝显式错误，即使其 action 也叫 `detail`，不能把失败分支的元数据用作成功播放候选。
 

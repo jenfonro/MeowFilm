@@ -41,6 +41,7 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
         DialogChrome.Title = source is null ? "新建书源" : "编辑书源";
 
         Editor.Load(protocol, definition);
+        UpdateDetectionMenu();
         selectingProtocol = true;
         ProtocolBox.ItemsSource = NovelSourceEditor.Protocols.Select(p => new NovelProtocolChoice(p, NovelSourceDraft.Title(p))).ToArray();
         ProtocolBox.SelectedValue = protocol;
@@ -109,6 +110,7 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
                 : await module.Sources.SaveAsync(source, text, token);
             source = NovelJson.Decode<NovelSource>(result.GetProperty("source"));
             Editor.Draft.MarkSaved(text);
+            UpdateDetectionMenu();
             module.Notify("书源已保存");
             return true;
         }
@@ -177,10 +179,83 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
     private async void ProtocolBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (selectingProtocol || ProtocolBox.SelectedValue is not string next || next == Editor.Draft.Protocol) return;
-        await Track(ContinueWithUnsavedPromptAsync(() => { Editor.ChangeProtocol(next); source = null; }));
+        await Track(ContinueWithUnsavedPromptAsync(() => { Editor.ChangeProtocol(next); source = null; UpdateDetectionMenu(); }));
         selectingProtocol = true;
         ProtocolBox.SelectedValue = Editor.Draft.Protocol;
         selectingProtocol = false;
+    }
+
+    internal static string DetectionLabel(string? result) => result switch
+    {
+        "valid" => "通过", "explore_error" => "发现异常", "search_error" => "搜索异常", "invalid" => "失效", _ => "未检测"
+    };
+
+    internal static Task<DesktopDialogResult> ShowDetectionAsync(FrameworkElement owner, string name,
+        NovelSourceDetection detection, CancellationToken token, bool stack = false)
+    {
+        var lines = detection.Steps.Select(step =>
+        {
+            string operation = step.Operation switch
+            {
+                "exploreKinds" => "发现分类", "explore" => "发现", "search" => "搜索", "bookInfo" => "详情",
+                "toc" => "目录", "content" => "正文", _ => step.Operation
+            };
+            string state = step.State switch
+            {
+                "success" => "通过", "failed" => "失败", "empty" => "无结果", "unsupported" => "不支持", _ => step.State
+            };
+            return $"{operation}：{state}" + (step.Error is null ? "" : $"（{step.Error}）");
+        });
+        string message = string.Join("\n", new[] { DetectionLabel(detection.Result),
+            DateTimeOffset.FromUnixTimeMilliseconds(detection.CheckedAt).ToLocalTime().ToString("g") }.Concat(lines));
+        return DesktopModalHost.ShowDialogAsync(owner, new DesktopDialogRequest
+        {
+            Title = name + "：检测详情", Message = message, PrimaryButtonText = "重新检测", CloseButtonText = "关闭"
+        }, token, stack);
+    }
+
+    private void UpdateDetectionMenu()
+    {
+        DetectionMenuItem.IsEnabled = source is not null;
+        DetectionMenuItem.Text = source?.Detection is { } detection ? $"检测详情：{DetectionLabel(detection.Result)}" : "检测";
+    }
+
+    private async void Detection_Click(object sender, RoutedEventArgs e) => await Track(DetectAsync());
+
+    private async Task DetectAsync()
+    {
+        if (busy || continuing || source is null) return;
+        continuing = true;
+        SetControlsEnabled(false);
+        try
+        {
+            if (source.Detection is { } detection &&
+                await ShowDetectionAsync(this, source.Name, detection, token, stack: true) != DesktopDialogResult.Primary) return;
+            if (Editor.Draft.HasInput)
+            {
+                var choice = await DesktopModalHost.ShowDialogAsync(this, new DesktopDialogRequest
+                {
+                    Title = "保存并检测", Message = "当前更改未保存，是否保存后检测？",
+                    PrimaryButtonText = "保存", CloseButtonText = "取消"
+                }, token, stack: true);
+                if (choice != DesktopDialogResult.Primary || !await SaveCoreAsync()) return;
+                SetControlsEnabled(false);
+            }
+            await module.Sources.ProbeAsync(source!, token);
+            var latest = module.Sources.Sources.Single(item => item.InstallationId == source!.InstallationId);
+            var result = await module.Sources.GetAsync(latest, token);
+            source = latest;
+            Editor.Load(latest.Protocol, NovelJson.Text(result, "definition"));
+            UpdateDetectionMenu();
+            module.Notify($"{latest.Name}：{DetectionLabel(latest.Detection?.Result)}");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            DebugLog.Warn(DebugCategories.Novel, "source.editor", "probe_failed", error: error);
+            module.Notify("书源检测失败");
+        }
+        finally { continuing = false; SetControlsEnabled(true); }
     }
 
     private void CopySource_Click(object sender, RoutedEventArgs e)

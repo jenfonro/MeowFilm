@@ -983,11 +983,11 @@ enum SyncNativeStoreBridge {
     private static func projectNovelSource(_ db: SQLiteConnection, installationID: String) throws -> RuntimeValue? {
         guard let row = try db.queryOne(
             """
-            SELECT installation_id,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol
+            SELECT installation_id,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,enabled_search,protocol
             FROM novel_sources WHERE installation_id = ?
             """,
             [.text(installationID)],
-            map: { (id: try $0.text(0), rev: try $0.integer(1), name: try $0.text(2), url: try $0.text(3), group: try $0.text(4), order: try $0.double(5), enabled: try $0.bool(6), explore: try $0.bool(7), proto: try $0.text(8)) }
+            map: { (id: try $0.text(0), rev: try $0.integer(1), name: try $0.text(2), url: try $0.text(3), group: try $0.text(4), order: try $0.double(5), enabled: try $0.bool(6), explore: try $0.bool(7), search: try $0.bool(8), proto: try $0.text(9)) }
         ) else { return nil }
         let nodes = try db.query(
             "SELECT \(SQLiteValueTree.selectColumns) FROM novel_source_definition_nodes WHERE installation_id = ? ORDER BY node_id",
@@ -1010,6 +1010,7 @@ enum SyncNativeStoreBridge {
             "order": .number(row.order),
             "enabled": .bool(row.enabled),
             "enabledExplore": .bool(row.explore),
+            "enabledSearch": .bool(row.search),
             "protocolName": .string(row.proto),
             "definition": .string(definitionText),
         ])
@@ -2360,6 +2361,7 @@ enum SyncNativeStoreBridge {
                 order: p["order"].doubleValue ?? Double(upserts.count),
                 enabled: p["enabled"].boolValue ?? true,
                 enabledExplore: p["enabledExplore"].boolValue ?? true,
+                enabledSearch: p["enabledSearch"].boolValue,
                 protocolName: p["protocolName"].stringValue ?? "",
                 definition: def
             ))

@@ -262,7 +262,7 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
                 : null,
             homeVideos = capability.Sources.Videos.Where(v => v.Options.Enabled && v.Options.HomeVisible).OrderBy(v => v.Order)
                 .Select(v => new { installationId = v.Key.InstallationId, siteKey = v.Key.SiteKey, name = v.Name,
-                    isConfigSite = v.IsConfigSite,
+                    isConfigSite = v.IsConfigSite, detectionResult = v.Detection?.Result,
                     canConfigure = capability.Sources.Cats.FirstOrDefault(cat => cat.InstallationId == v.Key.InstallationId)?.CanConfigure ?? false,
                     selected = v.Key == capability.Catalog.SelectedSourceKey }).ToArray()
         });
@@ -693,10 +693,26 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             var playbackResult = await fsv.TryDebugPlaybackSettingsActionAsync(cmd, parameters, cancellationToken);
             if (playbackResult is not null) return new { executed = true, domain = "film", command = cmd, result = playbackResult };
         }
+        if (cmd == "video.detect")
+        {
+            var installationId = DebugParams.GetString(parameters, "installationId")
+                ?? throw DebugApiException.InvalidArgument("video.detect requires 'installationId'.");
+            var siteKey = DebugParams.GetString(parameters, "siteKey")
+                ?? throw DebugApiException.InvalidArgument("video.detect requires 'siteKey'.");
+            var key = new FilmSourceKey(installationId, siteKey);
+            await sources.DetectAsync(key);
+            fsv.SyncDebugSources();
+            var video = sources.Videos.FirstOrDefault(item => item.Key == key)
+                ?? throw DebugApiException.NotFound("Film video source not found.");
+            return new { executed = true, domain = "film", command = cmd, installationId, siteKey,
+                enabled = video.Options.Enabled, homeVisible = video.Options.HomeVisible,
+                searchEnabled = video.Options.SearchEnabled, aggregateImages = video.Options.AggregateImages,
+                detectionResult = video.Detection?.Result, steps = video.Detection?.Steps.Count ?? 0 };
+        }
         if (cmd == "video.list") {
             var installationId = DebugParams.GetString(parameters, "installationId");
             await sources.InitializeAsync(cancellationToken);
-            var videos = sources.Videos.Where(v => installationId is null || v.Key.InstallationId == installationId).Select(v => new { installationId = v.Key.InstallationId, siteKey = v.Key.SiteKey, name = v.Name, enabled = v.Options.Enabled, searchEnabled = v.Options.SearchEnabled, homeVisible = v.Options.HomeVisible, aggregateImages = v.Options.AggregateImages, isConfigSite = v.IsConfigSite }).ToArray();
+            var videos = sources.Videos.Where(v => installationId is null || v.Key.InstallationId == installationId).Select(v => new { installationId = v.Key.InstallationId, siteKey = v.Key.SiteKey, name = v.Name, enabled = v.Options.Enabled, searchEnabled = v.Options.SearchEnabled, homeVisible = v.Options.HomeVisible, aggregateImages = v.Options.AggregateImages, isConfigSite = v.IsConfigSite, detectionResult = v.Detection?.Result }).ToArray();
             return new { videosCount = videos.Length, videos };
         }
         if (cmd == "cat.list")
@@ -781,11 +797,14 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             await sources.InitializeAsync(cancellationToken);
             var video = sources.Videos.FirstOrDefault(item => item.Key.InstallationId == installationId &&
                 item.Key.SiteKey == siteKey) ?? throw DebugApiException.NotFound("Film video source not found.");
+            bool enabled = DebugParams.GetBool(parameters, "enabled") ?? true;
+            if (enabled && !video.AllowsAggregateImages)
+                throw DebugApiException.InvalidArgument("Aggregate images requires an enabled searchable video source.");
             await sources.SaveVideoOptionsAsync(video.Key,
-                video.Options with { AggregateImages = true }, cancellationToken: cancellationToken);
+                video.Options with { AggregateImages = enabled }, cancellationToken: cancellationToken);
             fsv.SyncDebugSources();
             return new { executed = true, domain = "film", command = cmd, installationId, siteKey,
-                aggregateImages = true };
+                aggregateImages = sources.Videos.Single(item => item.Key == video.Key).Options.AggregateImages };
         }
         if (cmd == "refresh_sources")
         {

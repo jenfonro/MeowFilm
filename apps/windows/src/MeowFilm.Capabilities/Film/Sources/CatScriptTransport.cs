@@ -76,6 +76,7 @@ internal sealed class FilmSourceProbe(CatScriptTransport transport, FilmCatSourc
                 generation = cat.Generation,
                 siteId = site.Key.SiteKey,
                 siteApi = site.Api,
+                siteName = site.Name,
                 actions = site.Actions
             }, token).ConfigureAwait(false);
         }
@@ -91,7 +92,7 @@ internal sealed class FilmSourceProbe(CatScriptTransport transport, FilmCatSourc
 
         token.ThrowIfCancellationRequested();
         string result = CatScriptTransport.Text(value, "result");
-        CatScriptTransport.Require(result is "valid" or "search_error" or "category_error" or "invalid");
+        CatScriptTransport.Require(result is "valid" or "search_error" or "category_error" or "invalid" or "skipped");
         long checkedAt = CatScriptTransport.Integer(value, "checkedAt");
         CatScriptTransport.Require(value.TryGetProperty("playbackResolved", out var resolved) &&
             resolved.ValueKind is JsonValueKind.True or JsonValueKind.False);

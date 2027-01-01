@@ -224,7 +224,13 @@ public struct FilmSourceError: Error, Equatable, Sendable, LocalizedError, Cance
             "INVALID_RESPONSE": "返回数据格式错误", "INVALID_SOURCE": "数据源无效", "INVALID_DOCUMENT": "配置文件格式无效",
             "RECOVERING": "运行器正在恢复",
             "STORAGE_ERROR": "本地存储读写失败，请重试", "STORAGE_CONFLICT": "本地存储读写失败，请重试",
-            "NETWORK_ERROR": "网络连接失败，请重试", "AUTH_FAILED": "认证失败，请检查凭据",
+            "AUTH_FAILED": "网盘账号认证失败或已失效",
+            "SHARE_EXPIRED": "分享已取消或已过期", "SHARE_NOT_FOUND": "分享不存在或文件已删除", "SHARE_PASSWORD_REQUIRED": "该分享需要提取码",
+            "SHARE_PASSWORD_INVALID": "提取码错误", "PERMISSION_DENIED": "没有访问该分享的权限", "CHALLENGE_REQUIRED": "网盘需要完成安全验证",
+            "AUTH_REQUIRED": "请先登录对应网盘账号", "RATE_LIMITED": "网盘请求过于频繁",
+            "NOT_CONFIGURED": "网盘账号尚未配置", "UNSUPPORTED_OPERATION": "网盘暂不支持该操作", "UPSTREAM_HTTP": "网盘服务请求失败",
+            "UPSTREAM_FORMAT": "网盘服务返回格式错误", "UPSTREAM_ERROR": "网盘服务暂不可用",
+            "STALE_ACCOUNT": "网盘账号状态已变化，请重试", "LOGIN_EXPIRED": "网盘登录已过期", "PAN_FAILURE": "网盘操作失败",
         ]
         return messages[code] ?? FilmPlaybackError.knownMessage(for: code) ?? "操作失败"
     }

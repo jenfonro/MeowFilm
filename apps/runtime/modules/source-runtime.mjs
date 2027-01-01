@@ -196,6 +196,7 @@ export function createSourceRuntimeModule({
     'library.exportCookies': [],
     'library.replaceCookies': ['items'],
     'library.invoke': ['installationId', 'revision', 'action', 'payload', 'callId'],
+    'library.probe': ['installationId', 'revision', 'actions', 'callId'],
     'library.image': ['installationId', 'revision', 'url', 'bookUrl', 'kind'],
     'library.releaseImage': ['reference'],
   };
@@ -207,6 +208,7 @@ export function createSourceRuntimeModule({
         requireValue(Array.isArray(params.items));
       }
       if (name === 'library.invoke') { identifier(params.action); requireValue(object(params.payload)); if (params.callId !== undefined) identifier(params.callId); }
+      if (name === 'library.probe') { requireValue(Array.isArray(params.actions) && params.actions.every(action => typeof action === 'string' && action.length > 0)); if (params.callId !== undefined) identifier(params.callId); }
       if (name === 'library.image') {
         requireValue(typeof params.url === 'string' && typeof params.bookUrl === 'string' &&
           ['cover', 'content'].includes(params.kind));
