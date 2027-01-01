@@ -60,7 +60,8 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         desktopLyrics = new(Preferences, Playback, Lyrics, dispatcher);
         Presentation = new(this);
         Settings = new(Preferences, Exclusions, Application.Queue, Application.Songs, Application.Scripts,
-            Playback.RevokeSourceAsync, () => ClearAllMusicCachesAsync(), official.CheckAsync, dispatcher, runtime as IRuntimeRecovery);
+            Playback.RevokeSourceAsync, () => ClearAllMusicCachesAsync(), official.CheckAsync, dispatcher, runtime as IRuntimeRecovery,
+            Application.PlatformCatalog, Application.Accounts, Application.Collections, Application.History);
         Accounts = new(Application.Accounts, Preferences, Application.LibrarySync,
             dispatcher.Queue, () => Presentation.Settings);
         Library = new(Application.Collections, Application.Songs, Application.History, Preferences, this, dispatcher);

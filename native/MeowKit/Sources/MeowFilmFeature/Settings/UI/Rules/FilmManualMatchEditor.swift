@@ -1,6 +1,7 @@
 #if os(iOS)
 import UIKit
 import MeowRuntime
+import MeowDebug
 import MeowUI
 
 @MainActor
@@ -8,8 +9,11 @@ final class FilmManualMatchEditor: SettingsFormViewController {
     override var usesFormCardSurface: Bool { false }
     private let owner: FilmPlaybackSettingsModel
     private let original: FilmManualMatch?
+    private let images: ArtworkImages?
     private let id: String
     private var kind: String
+    private var selectedTargetTitle: String
+    private var selectedTarget: FilmTargetMeta?
     private var target: SettingsTextField!, name: SettingsTextField!, sourceKey: SettingsTextField!, detailID: SettingsTextField!, share: SettingsTextField!, password: SettingsTextField!, season: SettingsTextField!
     private var kindButton: UIButton!, targetMenuButton: UIButton!, sourceMenuButton: UIButton!, detailTypeButton: UIButton!, providerButton: UIButton!
     private var saveButton: SettingsActionButton!
@@ -20,9 +24,11 @@ final class FilmManualMatchEditor: SettingsFormViewController {
     private var autoDisable: Bool
     private var task: Task<Void, Never>?
 
-    init(owner: FilmPlaybackSettingsModel, item: FilmManualMatch?, themeProvider: any PageThemeProviding) {
-        self.owner = owner; original = item
+    init(owner: FilmPlaybackSettingsModel, item: FilmManualMatch?, prefilledTarget: FilmTargetMeta? = nil, images: ArtworkImages? = nil, themeProvider: any PageThemeProviding) {
+        self.owner = owner; original = item; self.images = images
         id = item?.id ?? UUID().uuidString.lowercased(); kind = item?.kind ?? "site"
+        selectedTarget = prefilledTarget
+        selectedTargetTitle = prefilledTarget?.title ?? item?.value["title"]?.filmText ?? ""
         enabled = item?.enabled ?? true; autoDisable = item?.autoDisable ?? true
         numericDetailID = item?.value["detailId"]?.filmNumber != nil
         provider = item?.value["provider"]?.filmText.flatMap(FilmPanProvider.init(rawValue:))
@@ -32,23 +38,16 @@ final class FilmManualMatchEditor: SettingsFormViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "film.manual.editor"
-        targetMenuButton = addCapsuleMenuField(label: "从历史记录选择", value: "选择影片") {}
+        targetMenuButton = addCapsuleMenuField(label: "影片目标", value: selectedTargetTitle.isEmpty ? "选择影片" : selectedTargetTitle) {}
         targetMenuButton.accessibilityIdentifier = "film.manual.chooseTarget"
         targetMenuButton.setPageMenu { [weak self] in
             guard let self else { return nil }
-            let choices = self.targetChoices()
-            guard !choices.isEmpty else { return nil }
-            return PageMenu(title: "影片", items: choices.map { choice in
-                PageMenuItem(title: choice.title, isSelected: self.target.text == choice.targetID) { [weak self] in
-                    guard let self else { return }
-                    self.target.text = choice.targetID
-                    self.name.text = choice.title
-                    self.setMenuTitle(self.targetMenuButton, choice.title)
-                }
-            })
+            return PageMenu(title: "影片", items: [PageMenuItem(title: self.selectedTargetTitle.isEmpty ? "选择影片" : self.selectedTargetTitle) { [weak self] in self?.openTargetSearch() }])
         }
-        target = addCapsuleTextField(label: "影片身份", text: original?.targetID ?? "") { _ in }
-        name = addCapsuleTextField(label: "名称", text: original?.name ?? "") { _ in }
+        target = addCapsuleTextField(label: "影片目标", text: selectedTarget?.targetID ?? original?.targetID ?? "") { _ in }
+        target.isUserInteractionEnabled = false
+        target.superview?.isHidden = true
+        name = addCapsuleTextField(label: "名称", text: original?.name ?? selectedTargetTitle) { _ in }
         kindButton = addCapsuleMenuField(label: "类型", value: kindTitle) {}
         kindButton.accessibilityIdentifier = "film.manual.kind"
         kindButton.setPageMenu { [weak self] in
@@ -70,28 +69,18 @@ final class FilmManualMatchEditor: SettingsFormViewController {
         sourceMenuButton.accessibilityIdentifier = "film.manual.chooseSource"
         sourceMenuButton.setPageMenu { [weak self] in
             guard let self else { return nil }
-            do {
-                let choices = try self.siteChoices()
-                guard !choices.isEmpty else { return nil }
-                return PageMenu(title: "站点详情", items: choices.map { choice in
-                    PageMenuItem(
-                        title: choice.title,
-                        isSelected: self.sourceKey.text == choice.sourceKey && self.detailID.text == choice.detailID
-                    ) { [weak self] in
-                        guard let self else { return }
-                        self.sourceKey.text = choice.sourceKey
-                        self.detailID.text = choice.detailID
-                        self.numericDetailID = choice.isNumeric
-                        self.setMenuTitle(self.sourceMenuButton, choice.title)
-                        self.render()
-                    }
-                })
-            } catch {
-                self.enqueueError(error.localizedDescription)
-                return nil
-            }
+            return PageMenu(title: "站点", items: self.owner.libraryMeta.availableSources.map { source in
+                PageMenuItem(title: source.name, isSelected: self.sourceKey.text == source.sourceKey) { [weak self] in
+                    guard let self else { return }
+                    self.sourceKey.text = source.sourceKey
+                    self.setMenuTitle(self.sourceMenuButton, source.name)
+                    self.openSiteSearch(source)
+                }
+            })
         }
         sourceKey = addCapsuleTextField(label: "来源身份", text: original?.value["sourceKey"]?.filmText ?? "") { _ in }
+        if let key = original?.value["sourceKey"]?.filmText { setMenuTitle(sourceMenuButton, owner.displaySourceName(for: key)) }
+        sourceKey.superview?.isHidden = true
         detailID = addCapsuleTextField(label: "站点详情 ID", text: original?.value["detailId"]?.filmScalar ?? "") { _ in }
         detailTypeButton = addCapsuleMenuField(label: "详情 ID 类型", value: detailTypeTitle) {}
         detailTypeButton.accessibilityIdentifier = "film.manual.detailType"
@@ -122,7 +111,13 @@ final class FilmManualMatchEditor: SettingsFormViewController {
                 }
             })
         }
-        share = addCapsuleTextField(label: "分享地址", text: original?.value["share"]?.filmObject?["url"]?.filmText ?? "") { _ in }
+        share = addCapsuleTextField(label: "分享地址", text: original?.value["share"]?.filmObject?["url"]?.filmText ?? "") { [weak self] value in
+            guard let self, let parsed = FilmShareLinkParser.parse(value) else { return }
+            self.provider = parsed.provider
+            self.share.text = parsed.canonicalURL
+            self.password.text = parsed.password
+            self.render()
+        }
         password = addCapsuleTextField(label: "提取码", text: original?.value["share"]?.filmObject?["password"]?.filmText ?? "") { _ in }
         season = addCapsuleTextField(label: "季线索", text: original?.value["seasonHint"]?.filmScalar ?? "") { _ in }
         share.keyboardType = .URL; season.keyboardType = .numberPad
@@ -141,19 +136,30 @@ final class FilmManualMatchEditor: SettingsFormViewController {
         }
         render()
     }
+
+    override func pageDidBecomeVisible() {
+        super.pageDidBecomeVisible()
+        runPageTask(key: "film.manual.sources") { [weak self, owner] in
+            try await owner.loadLibrary(area: .manual, force: true)
+            self?.render()
+        }
+    }
+
     private var kindTitle: String { kind == "site" ? "站点" : "分享" }
     private var detailTypeTitle: String { numericDetailID ? "数字" : "文本" }
     private func render() {
         guard isViewLoaded else { return }
         let isShare = kind == "share"
         sourceMenuButton.superview?.isHidden = isShare
-        sourceKey.superview?.isHidden = isShare
+        sourceKey.superview?.isHidden = true
         detailID.superview?.isHidden = isShare
         detailTypeButton.superview?.isHidden = isShare
         providerButton.superview?.isHidden = !isShare
         share.superview?.isHidden = !isShare
         password.superview?.isHidden = !isShare
         setMenuTitle(kindButton, kindTitle)
+        let currentSourceKey = sourceKey.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let sourceKey = currentSourceKey, !sourceKey.isEmpty { setMenuTitle(sourceMenuButton, owner.displaySourceName(for: sourceKey)) }
         setMenuTitle(detailTypeButton, detailTypeTitle)
         setMenuTitle(providerButton, provider?.title ?? "未选择")
     }
@@ -167,32 +173,30 @@ final class FilmManualMatchEditor: SettingsFormViewController {
         }
         button.configuration = config
     }
-    private func targetChoices() -> [(title: String, targetID: String)] {
-        var choices: [(title: String, targetID: String)] = []
-        var identities = Set<Data>()
-        if let snapshot = owner.playbackSnapshot?() {
-            identities.insert(Data(snapshot.targetID.utf8))
-            choices.append((snapshot.work.title, snapshot.targetID))
-        }
-        for item in owner.library?.historyTargets ?? [] where identities.insert(Data(item.targetID.utf8)).inserted {
-            choices.append((item.title, item.targetID))
-        }
-        return choices
+    private func openTargetSearch() {
+        navigationController?.pushViewController(FilmTargetSearchSheet(owner: owner, images: images, onSelect: { [weak self] target in
+            guard let self else { return }
+            selectedTarget = target
+            selectedTargetTitle = target.title
+            self.target.text = target.targetID
+            name.text = target.title
+            setMenuTitle(targetMenuButton, target.title)
+        }, themeProvider: themeProvider), animated: true)
     }
-    private func siteChoices() throws -> [(title: String, sourceKey: String, detailID: String, isNumeric: Bool)] {
-        guard let snapshot = owner.playbackSnapshot?() else { return [] }
-        return try snapshot.sourceMenu.options.filter { $0.kind == "site" }.map { row in
-            guard let sourceKey = row.sourceKey, !sourceKey.isEmpty, let detailID = row.detailID else {
-                throw FilmPlaybackError.invalidResponse
-            }
-            let isNumeric: Bool
-            if case .number = detailID { isNumeric = true } else { isNumeric = false }
-            return (row.displayTitle, sourceKey, detailID.display, isNumeric)
-        }
+
+    private func openSiteSearch(_ source: FilmAvailableSourceItem, query: String? = nil) {
+        navigationController?.pushViewController(FilmSiteSearchSheet(owner: owner, source: source, query: query ?? selectedTargetTitle, images: images, onSelect: { [weak self] result in
+            guard let self else { return }
+            sourceKey.text = result.sourceKey
+            detailID.text = result.detailID.display
+            numericDetailID = { if case .number = result.detailID { true } else { false } }()
+            name.text = result.title
+            render()
+        }, themeProvider: themeProvider), animated: true)
     }
 
     private func item() throws -> FilmManualMatch {
-        try FilmManualMatchDraft(
+        var built = try FilmManualMatchDraft(
             id: id,
             kind: kind,
             targetID: target.text ?? "",
@@ -207,6 +211,44 @@ final class FilmManualMatchEditor: SettingsFormViewController {
             enabled: enabled,
             autoDisable: autoDisable
         ).build(from: original)
+        built.value["title"] = .string(selectedTargetTitle.isEmpty ? name.text ?? "" : selectedTargetTitle)
+        return built
+    }
+
+
+    var debugKind: String { kind }
+    var debugTargetTitle: String { selectedTargetTitle }
+    var debugSourceName: String { owner.displaySourceName(for: sourceKey.text ?? "") }
+    var debugHasTarget: Bool { !(target.text ?? "").isEmpty }
+    func debugSave() { save() }
+    func debugChooseTarget(_ id: String, title: String? = nil) {
+        let meta = owner.libraryMeta.targets[id] ?? FilmTargetMeta(targetID: id, title: title ?? id.replacingOccurrences(of: "work:", with: ""), poster: "", kind: nil, year: nil, tmdbKind: nil, tmdbID: nil)
+        selectedTarget = meta; selectedTargetTitle = meta.title; target.text = meta.targetID; name.text = meta.title
+        setMenuTitle(targetMenuButton, meta.title)
+    }
+    func debugSearchTMDB(_ query: String) async throws -> [DebugJSONValue] {
+        try await owner.searchTMDBTargets(query: query).map { .object(["targetId": .string($0.targetID), "title": .string($0.title), "kind": .string($0.kind), "tmdbId": .int($0.tmdbID)]) }
+    }
+    func debugSearchSite(sourceKey: String, query: String) async throws -> [DebugJSONValue] {
+        try await owner.searchSiteDetails(sourceKey: sourceKey, query: query).items.map {
+            .object(["detailId": .string($0.detailID.display), "title": .string($0.title), "remark": .string($0.remark), "poster": .string($0.poster)])
+        }
+    }
+    func debugSet(_ field: String, _ value: String) {
+        switch field {
+        case "kind": kind = value
+        case "name": name.text = value
+        case "detailId": detailID.text = value
+        case "shareUrl":
+            share.text = value
+            if let parsed = FilmShareLinkParser.parse(value) { provider = parsed.provider; share.text = parsed.canonicalURL; password.text = parsed.password }
+        case "sourceKey": sourceKey.text = value
+        case "provider": provider = FilmPanProvider(rawValue: value)
+        case "sharePassword": password.text = value
+        case "season": season.text = value
+        default: return
+        }
+        render()
     }
 
     private func save() {

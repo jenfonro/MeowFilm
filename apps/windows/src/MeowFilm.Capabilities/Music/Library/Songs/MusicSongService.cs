@@ -19,6 +19,16 @@ public sealed class MusicSongService(IStorageDatabase database)
             return song is { } value ? Project(db, value) : null;
         }, token);
 
+    public Task<IReadOnlyList<MusicSongRecord>> SearchLocalSongsAsync(string keyword, int limit = 100, CancellationToken token = default) =>
+        database.ReadSnapshotAsync<IReadOnlyList<MusicSongRecord>>(db =>
+        {
+            string query = $"%{keyword.Trim()}%";
+            var ids = db.Query("SELECT song_id FROM music_songs WHERE title LIKE $query OR artist LIKE $query OR album LIKE $query ORDER BY title,artist,song_id LIMIT $limit",
+                row => row.GetString(0), ("$query", query), ("$limit", limit));
+            var songs = MusicSongStore.LoadSongsBatch(db, ids);
+            return ProjectBatch(db, songs).Values.OrderBy(song => song.Title, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        }, token);
+
     public Task<IReadOnlyDictionary<string, MusicSongRecord>> ReadSongsAsync(IReadOnlyList<string> songIds,
         CancellationToken token = default) => database.ReadSnapshotAsync<IReadOnlyDictionary<string, MusicSongRecord>>(
             db =>
@@ -55,6 +65,7 @@ public sealed class MusicSongService(IStorageDatabase database)
               AND NOT EXISTS (SELECT 1 FROM music_history_day_songs WHERE song_id=music_songs.song_id)
               AND NOT EXISTS (SELECT 1 FROM windows_music_local_lyrics WHERE song_id=music_songs.song_id)
               AND NOT EXISTS (SELECT 1 FROM windows_music_recommendation_checkpoint_entries WHERE song_id=music_songs.song_id)
+              AND NOT EXISTS (SELECT 1 FROM music_source_exclusions WHERE song_id=music_songs.song_id)
             """);
     }
 
@@ -115,6 +126,26 @@ public sealed class MusicSongService(IStorageDatabase database)
         var song = MusicSongStore.ReadRecord(db, songId);
         if (song is not null) return song;
         lock (tempGate) return temporary.GetValueOrDefault(songId);
+    }
+
+    internal Action? PersistTemporaryInTransaction(DatabaseSession db, string songId)
+    {
+        lock (tempGate)
+        {
+            var song = MusicSongStore.ReadRecord(db, songId) is null ? temporary.GetValueOrDefault(songId) : null;
+            if (song is null) return null;
+            MusicSongStore.SaveIncremental(db, song, null, NativeMusicSong.Fingerprint(song),
+                NativeMusicSong.NormalText((song.Title + " " + song.Artist).Trim()));
+            return () =>
+            {
+                lock (tempGate)
+                {
+                    temporary.Remove(songId);
+                    foreach (var key in tempSourceOwners.Where(pair => pair.Value == songId).Select(pair => pair.Key).ToArray())
+                        tempSourceOwners.Remove(key);
+                }
+            };
+        }
     }
 
     internal (MusicSongRecord[] Songs, HashSet<string> Changed, Action Rollback) AdoptInTransaction(

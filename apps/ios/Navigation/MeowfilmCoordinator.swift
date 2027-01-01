@@ -273,6 +273,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     func makeFilmSettingsViewController(model: FilmSettingsModel) -> FilmSettingsViewController {
         FilmSettingsViewController(
             model: model,
+            images: assembly.filmImages,
             themeProvider: assembly.pageAppearance,
             isServerStandardUser: assembly.sync?.isServerStandardUser ?? false
         )

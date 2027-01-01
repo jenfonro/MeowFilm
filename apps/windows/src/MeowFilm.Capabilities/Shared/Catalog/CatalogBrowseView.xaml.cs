@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using MeowFilm.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -11,6 +12,7 @@ public sealed partial class CatalogBrowseView : UserControl
 {
     private readonly ICatalogBrowseController controller;
     private CatalogDataSection? renderedDataSection;
+    private TextBlock? filterLabelMeasure;
 
     public ICatalogBrowseController Controller => controller;
     internal ScrollViewer HomeScrollHost => HomeScroll;
@@ -22,11 +24,13 @@ public sealed partial class CatalogBrowseView : UserControl
         InitializeComponent();
         DataItems.BeforeMeasureWidth = ApplyDataCardMetrics;
         renderedDataSection = controller.BrowseActiveData;
+        ActualThemeChanged += (_, _) => UpdateFilterLabelColumnWidth();
         Loaded += (_, _) =>
         {
             controller.PropertyChanged -= OnControllerPropertyChanged;
             controller.PropertyChanged += OnControllerPropertyChanged;
             SyncDataScrollReset();
+            UpdateFilterLabelColumnWidth();
         };
         Unloaded += (_, _) =>
         {
@@ -55,8 +59,27 @@ public sealed partial class CatalogBrowseView : UserControl
     private void OnControllerPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(ICatalogBrowseController.BrowseActiveData))
+        {
             SyncDataScrollReset();
+            UpdateFilterLabelColumnWidth();
+        }
         ApplyDataCardMetrics(DataItems.ActualWidth);
+    }
+
+    private void UpdateFilterLabelColumnWidth()
+    {
+        var rows = controller.BrowseActiveData.FilterRows;
+        if (rows.Count == 0) return;
+        filterLabelMeasure ??= new TextBlock { Style = (Style)DesktopVisual.Resource(this, "MeowFilm.FilterLabel") };
+        double maxWidth = 0;
+        foreach (var row in rows)
+        {
+            filterLabelMeasure.Text = row.Label;
+            filterLabelMeasure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            maxWidth = Math.Max(maxWidth, filterLabelMeasure.DesiredSize.Width);
+        }
+        double columnWidth = Math.Clamp(Math.Ceiling(maxWidth) + 16d, 52d, 160d);
+        foreach (var row in rows) row.SetLabelColumnWidth(columnWidth);
     }
 
     private void CatalogShelf_Loaded(object sender, RoutedEventArgs e)

@@ -7,187 +7,150 @@ import Combine
 import MeowUI
 
 @MainActor
-final class MusicSourceExclusionsViewController: SettingsListViewController {
-    let exclusions: MusicExclusionService
-    let queue: MusicQueueController
-    let scriptService: NativeMusicScriptService
-    var rows: [MusicSourceExclusion] = []
-    var scripts: [MusicScriptSourceItem] = []
-    var songs: [MusicSong] = []
-    var song = ""
-    var provider = "official:"
-    var platform = MusicPlatformID.netease
-    var busy = false
-    private var loaded = false
-    private var dirty = false
+final class MusicSourceExclusionsViewController: PageViewController, UITableViewDelegate {
+    private struct Group: Hashable {
+        let songID: String
+        let title: String
+        let artist: String
+        let count: Int
+    }
+    let model: MusicFeature
+    let appearance: MusicAppearancePreferencesStore
+    private let search = SettingsTextField()
+    private let table = SettingsTableView()
+    private var dataSource: UITableViewDiffableDataSource<Int, String>!
+    private var rows: [MusicSourceExclusion] = []
+    private var groups: [String: Group] = [:]
+    private var songsByID: [String: MusicSong] = [:]
+    private var loading = false
+    private var observationStarted = false
+    var debugGroups: [(id: String, title: String, artist: String, count: Int)] { groups.values.map { ($0.songID, $0.title, $0.artist, $0.count) } }
+    var debugFilter: String { search.text ?? "" }
 
-    init(exclusions: MusicExclusionService, queue: MusicQueueController, scripts: NativeMusicScriptService,
-         appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
-        self.exclusions = exclusions
-        self.queue = queue
-        scriptService = scripts
+    init(model: MusicFeature, appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding) {
+        self.model = model; self.appearance = appearance
         super.init(themeProvider: themeProvider)
         pageTitle = "错源管理"
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        if let cached = exclusions.cachedSourceExclusions { applyLocal(cached) }
+        search.inputAppearance = .capsule
+        search.placeholder = "搜索歌曲或歌手"
+        search.addTarget(self, action: #selector(filterChanged), for: .editingChanged)
+        search.translatesAutoresizingMaskIntoConstraints = false
+        table.translatesAutoresizingMaskIntoConstraints = false
+        table.delegate = self
+        table.register(MusicExclusionSongCell.self, forCellReuseIdentifier: MusicExclusionSongCell.reuseIdentifier)
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "MusicExclusionEmptyCell")
+        dataSource = UITableViewDiffableDataSource<Int, String>(tableView: table) { [weak self] table, index, id in
+            guard let self else { return UITableViewCell() }
+            guard let group = groups[id] else {
+                let cell = table.dequeueReusableCell(withIdentifier: "MusicExclusionEmptyCell", for: index)
+                let query = (search.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                cell.textLabel?.text = query.isEmpty ? "暂无错源" : "无匹配结果"
+                cell.textLabel?.font = .systemFont(ofSize: 15, weight: .regular)
+                cell.textLabel?.textColor = UIColor(theme.ink)
+                cell.backgroundColor = .clear; cell.contentView.backgroundColor = .clear
+                cell.accessoryType = .none; cell.selectionStyle = .none
+                return cell
+            }
+            guard let cell = table.dequeueReusableCell(withIdentifier: MusicExclusionSongCell.reuseIdentifier, for: index) as? MusicExclusionSongCell else { return UITableViewCell() }
+            cell.configure(song: songsByID[group.songID], title: group.title, artist: group.artist, count: group.count, images: model.artworkImages)
+            cell.accessoryType = .disclosureIndicator; cell.selectionStyle = .default
+            cell.applyTheme(theme)
+            return cell
+        }
+        dataSource.defaultRowAnimation = .none
+        view.addSubview(search); view.addSubview(table)
+        NSLayoutConstraint.activate([
+            search.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            search.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            search.topAnchor.constraint(equalTo: contentTopAnchor, constant: 8), search.heightAnchor.constraint(equalToConstant: 42),
+            table.leadingAnchor.constraint(equalTo: view.leadingAnchor), table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            table.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8), table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        pageHeader.setTrailing([PageHeaderButton(image: PageIcon.image(.plus, size: PageIconMetrics.Size.pageHeader), accessibilityLabel: "添加错源", action: { [weak self] in self?.add() })])
     }
 
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()
-        loadScriptsInBackground()
-        if !loaded || dirty {
-            dirty = false
-            perform { try await self.reloadLocal() }
+        if !observationStarted {
+            observationStarted = true
+            runObservationTask(key: "music.exclusions.changes") { [weak self] in
+                guard let self else { return }
+                for await _ in model.services.exclusions.changes() where isPageVisible { await reload() }
+            }
         }
+        reload()
+        for cell in table.visibleCells.compactMap({ $0 as? MusicExclusionSongCell }) { cell.setListVisible(true) }
     }
+    override func pageDidBecomeInactive() { super.pageDidBecomeInactive(); for cell in table.visibleCells.compactMap({ $0 as? MusicExclusionSongCell }) { cell.setListVisible(false) } }
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) { (cell as? MusicExclusionSongCell)?.setListVisible(isPageVisible) }
+    func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) { (cell as? MusicExclusionSongCell)?.setListVisible(false) }
+    override func applyTheme() { super.applyTheme(); search.applyTheme(theme); table.backgroundColor = .clear }
 
-    override func pageDidBecomeActive() {
-        super.pageDidBecomeActive()
-        runObservationTask(key: "music.exclusions.changes") { [weak self] in
+    @objc private func filterChanged() { render() }
+
+    private func reload() {
+        guard isPageActive, !loading else { return }
+        loading = true
+        runPageTask(key: "music.exclusions.reload", onFinally: { [weak self] in self?.loading = false }) { [weak self] in
             guard let self else { return }
-            for await _ in exclusions.changes() {
-                if isPageVisible {
-                    if busy { dirty = true }
-                    else { perform { try await self.reloadLocal() } }
-                }
-                else { dirty = true }
+            rows = try await model.services.exclusions.sourceExclusions()
+            let songIDs = Set(rows.map(\.songID))
+            let songs = try await model.services.songs.readSongs(songIDs)
+            songsByID = songs
+            let previousGroups = groups
+            var nextGroups: [String: Group] = [:]
+            var ordered: [Group] = []
+            for row in rows {
+                guard nextGroups[row.songID] == nil else { continue }
+                let song = songs[row.songID]
+                let count = rows.filter { $0.songID == row.songID }.count
+                let group = Group(songID: row.songID, title: song?.title ?? row.title,
+                    artist: song?.artistText ?? row.artist, count: count)
+                nextGroups[row.songID] = group
+                ordered.append(group)
             }
+            groups = nextGroups
+            render(groups: ordered, changedIDs: Set(ordered.compactMap { previousGroups[$0.songID] == $0 ? nil : $0.songID }))
         }
     }
 
-    private func loadScriptsInBackground() {
-        perform {
-            self.scripts = try await self.scriptService.scriptSources()
-            self.render()
+    private func render(groups values: [Group]? = nil, changedIDs: Set<String> = []) {
+        guard isViewLoaded, dataSource != nil else { return }
+        let query = (search.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let all = values ?? groups.values.sorted { lhs, rhs in
+            let left = rows.firstIndex(where: { $0.songID == lhs.songID }) ?? .max
+            let right = rows.firstIndex(where: { $0.songID == rhs.songID }) ?? .max
+            return left < right
         }
+        let filtered = all.filter { query.isEmpty || $0.title.lowercased().contains(query) || $0.artist.lowercased().contains(query) }
+        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(filtered.map(\.songID).isEmpty ? ["empty"] : filtered.map(\.songID))
+        let stableChanged = changedIDs.filter { snapshot.itemIdentifiers.contains($0) }
+        if !stableChanged.isEmpty { snapshot.reconfigureItems(Array(stableChanged)) }
+        dataSource.apply(snapshot, animatingDifferences: false)
     }
 
-    private func reloadLocal() async throws {
-        applyLocal(try await exclusions.sourceExclusions())
+
+    func debugSetFilter(_ query: String) { search.text = query; render() }
+    func debugReload() { reload() }
+    func debugOpenAdd() { add() }
+    func debugOpenGroup(_ id: String) {
+        navigationController?.pushViewController(MusicSongExclusionDetailViewController(model: model, songID: id, themeProvider: themeProvider), animated: false)
     }
 
-    private func applyLocal(_ exclusions: [MusicSourceExclusion]) {
-        rows = exclusions
-        songs = queue.entries.map { queue.song(for: $0) }
-        loaded = true
-        dirty = false
-        if !queue.entries.contains(where: { $0.songID == song }) { song = queue.current?.songID ?? queue.entries.first?.songID ?? "" }
-        render()
+    private func add() {
+        navigationController?.pushViewController(MusicExclusionAddViewController(model: model, themeProvider: themeProvider), animated: true)
     }
 
-    func perform(_ work: @escaping @MainActor () async throws -> Void) {
-        guard !busy else { return }
-        busy = true
-        render()
-        runPageTask(onFinally: { [weak self] in
-            guard let self else { return }
-            self.busy = false
-            if self.dirty, self.isPageVisible {
-                self.dirty = false
-                self.perform { try await self.reloadLocal() }
-            }
-            self.render()
-        }) { try await work() }
-    }
-
-    func add() {
-        let id = song, provider = provider, platform = platform.rawValue
-        perform {
-            try await self.exclusions.excludeSource(songID: id, provider: provider, platform: platform)
-        }
-    }
-
-    func restore(_ id: String) {
-        perform {
-            try await self.exclusions.restoreSourceExclusion(id: id)
-        }
-    }
-
-    private func render() {
-        guard isViewLoaded else { return }
-        let interactive = !busy
-
-        let selectedSongTitle = songs.first { $0.songID == song }.map(songTitle) ?? "无"
-        let songMenu = PageMenu(items: songs.map { entry in
-            PageMenuItem(
-                title: songTitle(entry),
-                id: entry.songID,
-                isSelected: song == entry.songID
-            ) { [weak self] in
-                self?.song = entry.songID
-                self?.render()
-            }
-        })
-
-        let selectedProviderTitle = provider == "official:"
-            ? "官方音源"
-            : scripts.first { $0.id == provider }?.name ?? ""
-        var providerItems: [PageMenuItem] = [
-            PageMenuItem(title: "官方音源", id: "official:", isSelected: provider == "official:") { [weak self] in
-                self?.provider = "official:"
-                self?.render()
-            }
-        ]
-        providerItems += scripts.map { item in
-            PageMenuItem(title: item.name, id: item.id, isSelected: provider == item.id) { [weak self] in
-                self?.provider = item.id
-                self?.render()
-            }
-        }
-        let providerMenu = PageMenu(items: providerItems)
-
-        let selectedPlatformTitle = platform.title
-        let platformMenu = PageMenu(items: MusicPlatformID.allCases.map { p in
-            PageMenuItem(title: p.title, id: p.rawValue, isSelected: platform == p) { [weak self] in
-                self?.platform = p
-                self?.render()
-            }
-        })
-
-        let addRows = [
-            SettingsListRow(id: "music.exclusions.song", title: "歌曲",
-                accessory: .menu(title: selectedSongTitle, menu: songMenu, enabled: interactive && !songs.isEmpty)),
-            SettingsListRow(id: "music.exclusions.provider", title: "音源",
-                accessory: .menu(title: selectedProviderTitle, menu: providerMenu, enabled: interactive)),
-            SettingsListRow(id: "music.exclusions.platform", title: "平台",
-                accessory: .menu(title: selectedPlatformTitle, menu: platformMenu, enabled: interactive)),
-            SettingsListRow(id: "music.exclusions.add", title: "添加", enabled: interactive && !song.isEmpty,
-                action: { [weak self] in self?.add() })
-        ]
-
-        let exclusionRows = rows.isEmpty ? [SettingsListRow(id: "music.exclusions.empty", title: "暂无错源", enabled: false)]
-            : rows.map { row in
-                SettingsListRow(id: "music.exclusions.row.\(row.id)", title: row.title + " — " + row.artist,
-                    detail: exclusionLabel(row), accessory: .action(title: "恢复", enabled: interactive) { [weak self] in
-                        self?.restore(row.id)
-                    }, enabled: interactive)
-            }
-
-        applySections([
-            SettingsListSection(id: "add", title: "添加错源", rows: addRows),
-            SettingsListSection(id: "existing", title: "已排除", rows: exclusionRows),
-        ])
-    }
-
-    private func songTitle(_ song: MusicSong) -> String {
-        song.title + " — " + song.artistText
-    }
-
-    private func exclusionLabel(_ row: MusicSourceExclusion) -> String {
-        let platform = MusicPlatformID(rawValue: row.platform)?.title ?? row.platform
-        switch row.sourceKey {
-        case nil: return providerName(row) + " · " + platform + " · 全部录音"
-        case .some:
-            let name = row.provider.isEmpty ? platform : providerName(row) + " · " + platform
-            return name + " · 单录音"
-        }
-    }
-
-    private func providerName(_ row: MusicSourceExclusion) -> String {
-        row.provider.hasPrefix("official:") ? "官方音源" : scripts.first { $0.id == row.provider }?.name ?? row.provider
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard let songID = dataSource.itemIdentifier(for: indexPath), groups[songID] != nil else { return }
+        navigationController?.pushViewController(MusicSongExclusionDetailViewController(model: model, songID: songID, themeProvider: themeProvider), animated: true)
     }
 }
 #endif

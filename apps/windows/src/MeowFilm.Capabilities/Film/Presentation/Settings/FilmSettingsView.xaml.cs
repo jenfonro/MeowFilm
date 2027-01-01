@@ -1,5 +1,6 @@
 using Windows.System;
 using System.ComponentModel;
+using System.Text.Json;
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -21,6 +22,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     private readonly PanAccounts panAccounts;
     private readonly FilmPlaybackSettings? businessSettings;
     private readonly FilmPlaybackSettingsView? playbackSettings;
+    internal FilmPlaybackSettingsView? DebugPlaybackSettings => playbackSettings;
     private string section = "rules";
     internal string CurrentDebugSection => section;
     private bool initialized;
@@ -353,8 +355,15 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
             uc = PanRoutes.Single(route => route.Id == "uc").Enabled,
             tianyi = PanRoutes.Single(route => route.Id == "tianyi").Enabled,
             yidong = PanRoutes.Single(route => route.Id == "yidong").Enabled
-        }
+        },
+        playbackSettings = section == "preferences" ? playbackSettings?.BuildDebugSnapshot() : null
     };
+
+    internal async Task<object?> TryDebugPlaybackSettingsActionAsync(string command, JsonElement? parameters, CancellationToken token)
+    {
+        if (section != "preferences") await SelectDebugSectionAsync("preferences");
+        return playbackSettings is null ? null : await playbackSettings.TryDebugPlaybackSettingsActionAsync(command, parameters, token);
+    }
 
     private void Section_KeyDown(object sender, KeyRoutedEventArgs e)
     {

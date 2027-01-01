@@ -128,7 +128,21 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
         if (!current.ContentEquals(next)) { await SavePreferencesAsync(next); result.Applied++; } else if (result.Unadopted == 0) result.Unchanged++;
         return result;
     }
-    internal Task<JsonElement> ReadLibraryAsync(CancellationToken token) => client.CallAsync("library.get", new { }, token);
+    internal Task<JsonElement> ReadLibraryAsync(CancellationToken token) => client.CallAsync("library.get", new { historyTargetLimit = 200, includeFavorites = true }, token);
+    internal async Task<JsonElement> RemoveBlocksByTargetAsync(string targetId)
+    {
+        var result = await client.CallAsync("library.remove", new { kind = "blocks", targetId });
+        NotifyLibraryChanged(); return result;
+    }
+    internal async Task<JsonElement> RemoveManualsByTargetAsync(string targetId)
+    {
+        var result = await client.CallAsync("manual.update", new { action = "removeTarget", targetId });
+        NotifyLibraryChanged(); return result;
+    }
+    internal Task<JsonElement> SearchTmdbTargetsAsync(string query, CancellationToken token) =>
+        client.CallAsync("data.metadata.entry", new { provider = "tmdb", path = "/3/search/multi", query = new { query, page = 1 }, imageSize = "w500" }, token);
+    internal Task<JsonElement> SearchSiteDetailsAsync(string sourceKey, string query, int page, CancellationToken token) =>
+        client.CallAsync("source.search", new { sourceKey, query, page }, token);
     internal async Task<JsonElement> SaveManualAsync(JsonElement item)
     {
         var result = await client.CallAsync("manual.update", new { action = "save", item });

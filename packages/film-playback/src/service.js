@@ -5,6 +5,7 @@ import { isSmartSiteAllowed, readPreferences } from './policy.js';
 import { createFilmCatalog } from './catalog.js';
 import { createSnapshotStream } from '@meowfilm/runtime-bridge/sse';
 import { codeOf, fail, fields, isIdentifier, object, requireValue, text } from './identity.js';
+import { normalizeSafePoster } from './library.js';
 import { cancelled, manualIdentity } from './session-helpers.js';
 import { createSessionMetadata } from './session-metadata.js';
 import { createSessionSnapshot } from './session-snapshot.js';
@@ -200,12 +201,23 @@ export function createPlaybackService({
       await refreshPreferences();
     },
     library(input) { return library.read(input); },
+    async searchSite({ sourceKey, query, page = 1 }, { signal } = {}) {
+      requireValue(text(sourceKey) && text(query) && Number.isSafeInteger(page) && page > 0);
+      const source = (await sourceRegistry.liveSources({ signal })).find(value => value.key === sourceKey);
+      requireValue(source, 'NOT_FOUND');
+      requireValue(source.enabled !== false, 'SOURCE_DISABLED');
+      const result = await data.search(source, query, page, { signal, timeoutMs: 15_000 });
+      return { sourceKey, sourceName: source.name, page, hasMore: result.hasMore === true,
+        items: result.items.map(item => ({ detailId: item.vod_id ?? item.id ?? item.detailId,
+          title: item.vod_name ?? item.title ?? item.name ?? '', remark: item.vod_remarks ?? item.remark ?? '',
+          poster: normalizeSafePoster(item.vod_pic ?? (typeof item.pic === 'string' ? item.pic : (item.pic?.large ?? item.pic?.normal)) ?? item.cover_url ?? item.poster) })) };
+    },
     history(input) { return library.listHistory(input); },
     async removeLibrary(input) {
       requireValue(object(input) && ['history', 'blocks'].includes(input.kind));
       if (input.kind === 'history') {
         requireValue(input.id == null || text(input.id));
-        const removed = await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
+        const removed = await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null, targetId: input.targetId ?? null });
         for (const session of sessions.values()) {
           if (input.id != null && session.identity.targetId !== input.id) continue;
           session.entry.initialHistory = null;
@@ -220,16 +232,23 @@ export function createPlaybackService({
         }
         return removed;
       }
-      requireValue((input.id == null || text(input.id)) && (input.block == null || object(input.block)));
-      await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null });
+      requireValue((input.id == null || text(input.id)) && (input.block == null || object(input.block)) && (input.targetId == null || text(input.targetId)));
+      await library.removeLibraryEntries({ kind: input.kind, id: input.id ?? null, block: input.block ?? null, targetId: input.targetId ?? null });
       return library.read();
     },
     danmaku(input) { return tracked(danmaku.read(input)); },
     prefetchPlay(input, options) { return selection.prefetchPlay(input, options); },
     async updateManual(input) {
-      requireValue(object(input) && ['save', 'remove'].includes(input.action));
+      requireValue(object(input) && ['save', 'remove', 'removeTarget'].includes(input.action));
       let previous, updated;
-      if (input.action === 'remove') {
+      if (input.action === 'removeTarget') {
+        requireValue(text(input.targetId));
+        const normalizedTargetId = library.normalizeTargetId(input.targetId);
+        previous = library.read().manual.filter(row => row.targetId === normalizedTargetId);
+        await library.removeManualByTarget(normalizedTargetId);
+        if ([...sessions.values()].some(session => !session.playback.released && session.identity.targetId === normalizedTargetId)) await lifecycle.refreshSources();
+        return library.read().manual;
+      } else if (input.action === 'remove') {
         requireValue(text(input.id));
         previous = library.read().manual.find(row => row?.id === input.id);
         await library.removeManual(input.id);
