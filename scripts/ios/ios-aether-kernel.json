@@ -47,19 +47,19 @@
   "patches": [
     {
       "path": "native/AetherKernel/patches/runtime-host.patch",
-      "sha256": "aeb151b5b83491c000800ea400224988392a33ba4cad2ec19e2ff505b3180fff",
+      "sha256": "6b5939e5a88666e6ad249f307ced332e093816c12287b08674b242d3f777308c",
       "files": {
         "AetherEngine/AetherEngine.swift": {
           "upstream": "726d34bf0062abd7b42f524888aac3e56584eb62fb49b888ec47c72dbd2a44cd",
-          "patched": "04852caca8d9fa8da7a5437d3465e8e0ff518ccbb99862a0f07eb821bf2b5929"
+          "patched": "40ae911f76ee5810faa593630f0e7ab1762b251dbab3fe470977348141f5b7ea"
         },
         "AetherEngine/Video/HLSVideoEngine.swift": {
           "upstream": "9aab7f695f3f36aef81268df4e0503b1169406e635d31b0eb154a9997378dd77",
-          "patched": "f7868a853daf75e3660c0423c7c784c7d674014e57b384e441f0cf6639535c30"
+          "patched": "c677ef5cb36cda540f979c074f152113e146045b681f76ca98061c2b67aa9089"
         },
         "AetherEngine/AetherEngine+Loading.swift": {
           "upstream": "acbe6109952bd741092c3633fc46c94666b41d761c38486b1175bf99e320b804",
-          "patched": "1d5ee0e7797ef9b44428aa06373d624cd1f8b511c8bf0f9e26fa82b7a97df0f0"
+          "patched": "7c18cbbebf0e95703db55aa7003aa4d3f30c16adfa788127b265704f62436163"
         },
         "AetherEngine/Native/SoftwarePacketReadAhead.swift": {
           "upstream": "853b0f55326f08bfb30527086e171ac7832fdf2344f97f642ab132f39b197b11",
@@ -136,6 +136,18 @@
         "AetherEngine/Decoder/HardwareVideoDecoder.swift": {
           "upstream": "1d58399d3012846b8c398fd3ca0eeae2ee1c698c82a047f8e44d28c65747ee1c",
           "patched": "d3397b44e163ce9d4f3a3dccc011535672aa955ba589c580b54f0f809b8c21ad"
+        },
+        "AetherEngine/PlayerState.swift": {
+          "upstream": "96a6f82f934c4d7d58cc31b52b7ae028183ae1cc262f67963810dec32eac9807",
+          "patched": "a192449295f94e543202ddd86453e748300f213e6d762c1d8c5c279c134db627"
+        },
+        "AetherEngine/Demuxer/Demuxer.swift": {
+          "upstream": "9445cfba3b4b51ebfb70cd653167cd72b81f52cbbcb242c58f09cd38f3622c78",
+          "patched": "5d627da8f7cc4a8b1220e591527c90c7f8eda83a07aa761ed5e9777245312aec"
+        },
+        "AetherEngine/Diagnostics/LogRedaction.swift": {
+          "upstream": "43f0facd887ff5fba0bd9d4b5b92a1fc85669a72a9505845200e0b4c3353f6cf",
+          "patched": "bc89e673f1065a0798b1eaac0db05088bffa7800f6b6765075afd84d4c796565"
         }
       }
     }

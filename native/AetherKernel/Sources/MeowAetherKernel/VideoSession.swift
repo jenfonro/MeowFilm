@@ -92,7 +92,7 @@ private final class AetherLogSinkBox: @unchecked Sendable {
         catch { fatalError("Invalid URL redaction expression: \(error)") }
     }()
     private static let credRegex: NSRegularExpression = {
-        do { return try NSRegularExpression(pattern: #"(?i)\b(authorization|proxy-authorization|set-cookie|cookie|x-auth-token|access_token|token|sig|signature|key)\s*[:=]\s*[^\s,;\r\n]+"#) }
+        do { return try NSRegularExpression(pattern: #"(?i)\b(authorization|proxy-authorization|set-cookie|cookie|x-auth-token|access_token|token|sig|signature|key|cenc_decryption_keys|decryption_keys|decryption_key)\s*[:=]\s*[^\s,;\r\n]+"#) }
         catch { fatalError("Invalid credential redaction expression: \(error)") }
     }()
 }
@@ -101,6 +101,8 @@ private final class AetherSessionCleanupBox: @unchecked Sendable {
     private let lock = NSLock()
     private var engine: AetherEngine?
     private var cancelled = false
+    private var registeredSecrets: [String] = []
+    private var displayLayerReadyObserver: NSObjectProtocol?
 
     init(engine: AetherEngine) {
         self.engine = engine
@@ -112,17 +114,52 @@ private final class AetherSessionCleanupBox: @unchecked Sendable {
         lock.unlock()
     }
 
+    func registerSecrets(_ secrets: [String]) {
+        let unique = Array(Set(secrets.filter { !$0.isEmpty }))
+        lock.lock()
+        defer { lock.unlock() }
+        for secret in unique where !registeredSecrets.contains(secret) {
+            EngineLog.registerSecret(secret)
+            registeredSecrets.append(secret)
+        }
+    }
+
+    func unregisterAllSecrets() {
+        lock.lock()
+        let secrets = registeredSecrets
+        registeredSecrets.removeAll()
+        lock.unlock()
+        for secret in secrets { EngineLog.unregisterSecret(secret) }
+    }
+
+    func setDisplayLayerReadyObserver(_ observer: NSObjectProtocol?) {
+        lock.lock()
+        displayLayerReadyObserver = observer
+        lock.unlock()
+    }
+
+    func takeDisplayLayerReadyObserver() -> NSObjectProtocol? {
+        lock.lock()
+        defer { lock.unlock() }
+        let observer = displayLayerReadyObserver
+        displayLayerReadyObserver = nil
+        return observer
+    }
+
     func clear() {
         lock.lock()
         cancelled = true
         engine = nil
+        let observer = displayLayerReadyObserver
+        displayLayerReadyObserver = nil
         lock.unlock()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
-    func takeForDeinit() -> AetherEngine? {
+    func takeUndrainedEngineForDeinit() -> AetherEngine? {
         lock.lock()
         defer { lock.unlock() }
-        guard !cancelled, let engine else { return nil }
+        guard let engine else { return nil }
         cancelled = true
         self.engine = nil
         return engine
@@ -148,6 +185,7 @@ public final class AetherVideoSession {
     private let view = AetherPlayerView(frame: .zero)
     private var subscriptions = Set<AnyCancellable>()
     private var preparation: Task<Void, Error>?
+    private var trackRefreshTask: Task<Void, Never>?
     private var backgroundSuspended = false
     private var backgroundAudioOnly = false
     private var backgroundAudioReady = false
@@ -158,9 +196,11 @@ public final class AetherVideoSession {
     #if os(iOS)
     nonisolated(unsafe) private var displayLink: CADisplayLink?
     nonisolated(unsafe) private var backgroundProgressTimer: Timer?
+    nonisolated(unsafe) private var displayLayerReadyObserver: NSObjectProtocol?
     private var displayLinkProxy: DisplayLinkProxy?
     #else
     nonisolated(unsafe) private var progressTimer: Timer?
+    nonisolated(unsafe) private var displayLayerReadyObserver: NSObjectProtocol?
     #endif
     private var lastProgressEmitUptime: TimeInterval = 0
     private var confirmedPosition: Double = 0
@@ -197,8 +237,18 @@ public final class AetherVideoSession {
         #else
         progressTimer?.invalidate()
         #endif
-        if let engine = cleanupBox.takeForDeinit() {
-            Task { @MainActor in await engine.stopAndDrain() }
+        if let observer = cleanupBox.takeDisplayLayerReadyObserver() {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        displayLayerReadyObserver = nil
+        if let engine = cleanupBox.takeUndrainedEngineForDeinit() {
+            let box = cleanupBox
+            Task { @MainActor in
+                await engine.stopAndDrain()
+                box.unregisterAllSecrets()
+            }
+        } else {
+            cleanupBox.unregisterAllSecrets()
         }
     }
 
@@ -319,9 +369,22 @@ public final class AetherVideoSession {
                 self.wakeFirstFrameWaiters()
             }
         }.store(in: &subscriptions)
-        engine.$audioTracks.sink { [weak self] _ in
+        engine.$activeAudioTrackIndex.dropFirst().sink { [weak self] _ in
+            guard let self, !self.cancelled else { return }
+            self.scheduleTrackSnapshotEmit()
+        }.store(in: &subscriptions)
+        engine.$activeSubtitleTrackIndex.dropFirst().sink { [weak self] _ in
+            guard let self, !self.cancelled else { return }
+            self.scheduleTrackSnapshotEmit()
+        }.store(in: &subscriptions)
+        engine.$subtitleTracks.dropFirst().sink { [weak self] _ in
+            guard let self, !self.cancelled else { return }
+            self.scheduleTrackSnapshotEmit()
+        }.store(in: &subscriptions)
+        engine.$audioTracks.dropFirst().sink { [weak self] _ in
             guard let self, !self.cancelled else { return }
             self.wakeFirstFrameWaiters()
+            self.scheduleTrackSnapshotEmit()
         }.store(in: &subscriptions)
         engine.$isBuffering.sink { [weak self] _ in
             guard let self, !self.cancelled else { return }
@@ -359,9 +422,16 @@ public final class AetherVideoSession {
     public func prepare(url: URL, format: String?, clearKeys: [String: Data],
                         position: Double, headers: [String: String]) async throws {
         try check()
-        guard clearKeys.isEmpty else { throw AetherVideoFailure.unsupportedFormat }
         confirmedPosition = max(0, position)
         var options = LoadOptions()
+        if !clearKeys.isEmpty {
+            let keysString = clearKeys.sorted { $0.key < $1.key }.map { kid, key in
+                kid + "=" + key.map { String(format: "%02x", $0) }.joined()
+            }.joined(separator: ":")
+            let keySecrets = clearKeys.values.map { $0.map { String(format: "%02x", $0) }.joined() }
+            cleanupBox.registerSecrets(keySecrets + [keysString])
+            options.decryptionKeys = keysString
+        }
         options.autoplay = false
         options.httpHeaders = headers
         options.displayCriteriaOwner = .host
@@ -455,12 +525,13 @@ public final class AetherVideoSession {
     }
 
     private func tryCompletePresentedFrame(requireNewSurface: Bool) -> Bool {
+        guard engine.isSessionReady else { return false }
         if let image = displayedPixelBuffer(),
            CVPixelBufferGetWidth(image) > 0, CVPixelBufferGetHeight(image) > 0,
            engine.hasFirstFrameReadyForDisplay {
             let currentID = Self.surfaceID(of: image)
             let surfaceChanged: Bool
-            if !requireNewSurface || displayLayer != nil {
+            if !requireNewSurface {
                 surfaceChanged = true
             } else if activeSeekState == .landed {
                 surfaceChanged = true
@@ -476,7 +547,16 @@ public final class AetherVideoSession {
                 return true
             }
         } else if let layer = playerLayer, displayLayer == nil,
-                  layer.isReadyForDisplay, engine.isSessionReady,
+                  layer.isReadyForDisplay,
+                  (!requireNewSurface || (activeSeekState == .landed && !engine.isSeeking)) {
+            presented = true
+            engine.videoGravity = desiredGravity
+            notifyLayer()
+            return true
+        } else if let layer = displayLayer,
+                  layer.status != .failed,
+                  layer.isReadyForDisplay,
+                  engine.hasFirstFrameReadyForDisplay,
                   (!requireNewSurface || (activeSeekState == .landed && !engine.isSeeking)) {
             presented = true
             engine.videoGravity = desiredGravity
@@ -804,6 +884,25 @@ public final class AetherVideoSession {
                 guard layer.isReadyForDisplay else { return }
                 Task { @MainActor [weak self] in self?.wakeFirstFrameWaiters() }
             }
+            if let observer = displayLayerReadyObserver {
+                NotificationCenter.default.removeObserver(observer)
+                displayLayerReadyObserver = nil
+                cleanupBox.setDisplayLayerReadyObserver(nil)
+            }
+            if let displayLayer {
+                let observer = NotificationCenter.default.addObserver(
+                    forName: .AVSampleBufferDisplayLayerReadyForDisplayDidChange,
+                    object: displayLayer,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, !self.cancelled, self.displayLayer?.isReadyForDisplay == true else { return }
+                        self.wakeFirstFrameWaiters()
+                    }
+                }
+                displayLayerReadyObserver = observer
+                cleanupBox.setDisplayLayerReadyObserver(observer)
+            }
             engine.videoGravity = desiredGravity
             onDisplayLayerChanged?()
             wakeFirstFrameWaiters()
@@ -814,12 +913,19 @@ public final class AetherVideoSession {
         guard !cancelled else { return }
         cancelled = true
         committed = false
+        trackRefreshTask?.cancel()
+        trackRefreshTask = nil
         cleanupBox.markCancelled()
         preparation?.cancel()
         seekOperation?.cancel()
         stopProgressLoop()
         layerReadyObservation?.invalidate()
         layerReadyObservation = nil
+        if let observer = displayLayerReadyObserver {
+            NotificationCenter.default.removeObserver(observer)
+            displayLayerReadyObserver = nil
+            cleanupBox.setDisplayLayerReadyObserver(nil)
+        }
         renderings.values.forEach { $0.cancel() }
         wakeFirstFrameWaiters()
         precedingDisplayedSurfaceID = nil
@@ -838,6 +944,8 @@ public final class AetherVideoSession {
             for rendering in renderings { _ = await rendering.result }
             await engine.stopAndDrain()
             cleanupBox.clear()
+            displayLayerReadyObserver = nil
+            cleanupBox.unregisterAllSecrets()
             engine.unbind(view: view)
             view.removeFromSuperview()
             subscriptions.removeAll()
@@ -850,6 +958,16 @@ public final class AetherVideoSession {
         }
         closing = task
         await task.value
+    }
+
+    private func scheduleTrackSnapshotEmit() {
+        guard committed, !cancelled, trackRefreshTask == nil else { return }
+        trackRefreshTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.trackRefreshTask = nil
+            guard self.committed, !self.cancelled else { return }
+            self.onProgress?(self.position)
+        }
     }
 
     private func check() throws {

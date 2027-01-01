@@ -38,12 +38,17 @@ private struct VideoDecodeMetrics: Sendable {
 }
 
 class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomStringConvertible {
-    var seekTime = 0.0
+    private var _seekTime = 0.0
+    var seekTime: TimeInterval {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _seekTime }
+        set { stateLock.lock(); _seekTime = newValue; stateLock.unlock() }
+    }
     fileprivate let options: KSOptions
     fileprivate var decoderMap = [Int32: DecodeProtocol]()
     private var lastPacketMap = [Int32: Packet]()
     private let stateLock = NSLock()
     private var decodeGeneration: UInt64 = 0
+    private var admittedTrackID: Int32?
     private var decodingPaused = false
     private var releaseDecoderOnFlush = false
     private let videoDecodeMetrics = OSAllocatedUnfairLock(initialState: VideoDecodeMetrics())
@@ -59,7 +64,9 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
     fileprivate func admits(_ packet: Packet) -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return !decodingPaused && packet.decodeGeneration == decodeGeneration && codecState != .closed && codecState != .failed
+        return !decodingPaused && packet.decodeGeneration == decodeGeneration &&
+            (admittedTrackID == nil || packet.assetTrack?.trackID == admittedTrackID) &&
+            codecState != .closed && codecState != .failed
     }
 
     func setDecodingPaused(_ paused: Bool) {
@@ -191,16 +198,43 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
             return
         }
         decodeGeneration = generation
+        admittedTrackID = nil
         codecState = .flush
-        if options.isAccurateSeek {
-            seekTime = time
-        } else {
-            seekTime = 0
-        }
+        _seekTime = options.isAccurateSeek ? time : 0
         isEndOfFile = false
         stateLock.unlock()
         outputRenderQueue.flush()
         isLoopModel = false
+    }
+
+    func prepareForTrackSwitch(generation: UInt64, targetTrackID: Int32) {
+        stateLock.lock()
+        decodeGeneration = generation
+        admittedTrackID = targetTrackID
+        codecState = .flush
+        _seekTime = 0
+        isEndOfFile = false
+        isLoopModel = false
+        stateLock.unlock()
+        outputRenderQueue.flush()
+    }
+
+    func updateSeekTimeForTrackSwitch(_ targetTime: TimeInterval, expectedGeneration: UInt64) {
+        stateLock.lock()
+        if decodeGeneration == expectedGeneration && codecState != .closed && codecState != .failed {
+            _seekTime = targetTime
+            isEndOfFile = false
+            isLoopModel = false
+        }
+        stateLock.unlock()
+    }
+
+    func releaseInactiveDecoders(keepingTrackID: Int32) {
+        for trackID in decoderMap.keys where trackID != keepingTrackID {
+            decoderMap.removeValue(forKey: trackID)?.shutdown()
+            lastPacketMap.removeValue(forKey: trackID)
+        }
+        refreshVideoDecodeMetrics()
     }
 
     func canSeekInBuffer(to targetSeconds: TimeInterval) -> Bool {
@@ -228,7 +262,7 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
             stateLock.unlock()
             return false
         }
-        seekTime = targetSeconds
+        _seekTime = targetSeconds
         codecState = .flush
         stateLock.unlock()
         outputRenderQueue.flush()
@@ -311,6 +345,7 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
             }
         }
         lastPacketBytes += packet.size
+        releaseInactiveDecoders(keepingTrackID: packet.assetTrack.trackID)
         let decoder: DecodeProtocol
         do {
             if let existing = decoderMap[packet.assetTrack.trackID] {
@@ -359,20 +394,23 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
                 frame.duration = max(1, Int64((Double(frame.timebase.den) /
                     (Double(frame.timebase.num) * Double(packet.assetTrack.nominalFrameRate))).rounded()))
             }
-            if self.seekTime > 0 {
+            stateLock.lock()
+            let seekTime = _seekTime
+            var clearSeekTime = false
+            if seekTime > 0 {
                 let timestamp = frame.timestamp + frame.duration
-//                    KSLog("seektime \(self.seekTime), frame \(frame.seconds), mediaType \(packet.assetTrack.mediaType)")
-                if timestamp <= 0 || frame.timebase.cmtime(for: timestamp).seconds <= self.seekTime {
+                if timestamp <= 0 || frame.timebase.cmtime(for: timestamp).seconds <= seekTime {
+                    stateLock.unlock()
                     return
-                } else {
-                    if frame is VideoVTBFrame, frame.seconds < self.seekTime {
-                        frame.timestamp = Int64((self.seekTime * Double(frame.timebase.den) /
-                            Double(frame.timebase.num)).rounded())
-                        frame.duration = max(0, timestamp - frame.timestamp)
-                    }
-                    self.seekTime = 0.0
                 }
+                if frame is VideoVTBFrame, frame.seconds < seekTime {
+                    frame.timestamp = Int64((seekTime * Double(frame.timebase.den) / Double(frame.timebase.num)).rounded())
+                    frame.duration = max(0, timestamp - frame.timestamp)
+                }
+                clearSeekTime = true
             }
+            if clearSeekTime { _seekTime = 0 }
+            stateLock.unlock()
             if let frame = frame as? Frame {
                 frame.decodeGeneration = packet.decodeGeneration
                 self.outputRenderQueue.push(frame)
@@ -451,6 +489,20 @@ final class AsyncPlayerItemTrack<Frame: MEFrame>: SyncPlayerItemTrack<Frame> {
         } else {
             packetQueue.push(packet)
         }
+    }
+
+    func prepareAudioSwitchVideoSplice(minTime: TimeInterval, currentTime: TimeInterval) -> (timestamp: Int64, seconds: TimeInterval)? where Frame == VideoVTBFrame {
+        let first = packetQueue.truncateTail(fromFirstWhere: { $0.isKeyFrame && $0.timestamp != Int64.min && $0.seconds >= minTime })
+        let packet = first ?? packetQueue.truncateTail(fromLastWhere: { $0.isKeyFrame && $0.timestamp != Int64.min && $0.seconds > currentTime })
+        guard let packet else { return nil }
+        return (packet.timestamp, packet.seconds)
+    }
+
+    func prepareForAudioTrackSwitch() {
+        packetQueue.flush()
+        loopPacketQueue = nil
+        packetQueue.wake()
+        if decodeOperation?.isFinished == true { decode() }
     }
 
     override func setDecodingPaused(_ paused: Bool) {

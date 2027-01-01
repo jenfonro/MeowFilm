@@ -247,7 +247,7 @@ public final class MetalPlayView: UIView, VideoOutput {
         lastAcceptedFrame = nil
         lastPresentedFrame = nil
         lastTimebaseTime = nil
-        pixelBuffer = nil
+        if removingImage { pixelBuffer = nil }
         if legacyPreview {
             legacyPreview = false
             metalView?.isHidden = true
@@ -516,7 +516,7 @@ extension MetalPlayView {
 
     private func set(pixelBuffer: CVPixelBuffer, time: CMTime) -> Bool {
         guard let formatDescription else { return false }
-        if let timebase = displayLayer.controlTimebase {
+        if let timebase = displayView.displayLayer.controlTimebase {
             let rate = displayLink.isPaused ? 0 : Double(playbackRate)
             let needsAnchor = lastTimebaseTime == nil || lastTimebaseRate != rate
                 || abs(CMTimeGetSeconds(CMTimeSubtract(CMTimebaseGetTime(timebase), time))) > 0.25
@@ -527,8 +527,35 @@ extension MetalPlayView {
                 lastTimebaseRate = rate
             }
         }
-        return displayView.enqueue(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time)
+        if displayView.enqueue(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time) { return true }
+        replaceDisplayViewSeamlessly(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time)
+        return true
     }
+
+    private func replaceDisplayViewSeamlessly(imageBuffer: CVPixelBuffer, formatDescription: CMVideoFormatDescription, time: CMTime) {
+        let nextView = AVSampleBufferDisplayView()
+        nextView.frame = bounds
+        switch contentMode {
+        case .scaleToFill: nextView.displayLayer.videoGravity = .resize
+        case .scaleAspectFit, .center: nextView.displayLayer.videoGravity = .resizeAspect
+        case .scaleAspectFill: nextView.displayLayer.videoGravity = .resizeAspectFill
+        default: break
+        }
+        let rate = displayLink.isPaused ? 0 : Double(playbackRate)
+        if let timebase = displayView.displayLayer.controlTimebase ?? nextView.displayLayer.controlTimebase {
+            nextView.displayLayer.controlTimebase = timebase
+            CMTimebaseSetTime(timebase, time: time)
+            CMTimebaseSetRate(timebase, rate: rate)
+        }
+        lastTimebaseTime = time
+        lastTimebaseRate = rate
+        _ = nextView.enqueue(imageBuffer: imageBuffer, formatDescription: formatDescription, time: time)
+        addSubview(nextView)
+        let oldView = displayView
+        displayView = nextView
+        oldView.removeFromSuperview()
+    }
+
 }
 
 class MetalView: UIView {

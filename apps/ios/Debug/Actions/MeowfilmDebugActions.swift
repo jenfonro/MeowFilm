@@ -334,7 +334,10 @@ extension MeowfilmDebugHost {
                 }
             case "film":
                 let saved: Bool
-                if key == "danmakuPersonMask", let enabled = val.boolValue {
+                if key == "engine", let raw = val.stringValue,
+                   let engine = PlaybackVideoEngine(rawValue: raw), engine == .ksplayer || engine == .aether {
+                    saved = await assembly.playerPreferences.set(\.engine, engine)
+                } else if key == "danmakuPersonMask", let enabled = val.boolValue {
                     saved = await assembly.playerPreferences.set(\.danmakuPersonMask, enabled)
                 } else if key == "defaultRate", let rate = val.doubleValue {
                     saved = await assembly.playerPreferences.set(\.defaultRate, rate)

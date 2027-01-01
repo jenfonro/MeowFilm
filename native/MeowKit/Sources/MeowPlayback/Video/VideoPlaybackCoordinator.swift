@@ -213,10 +213,19 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         }
         try transport.validateForCommit()
 
-        let requestedRate = transport.initialRate ?? controlsRate
+        temporaryVideoRate = nil
         let maxRate = transport.kernel.engine.maximumRate
-        guard requestedRate.isFinite, (0.5...maxRate).contains(requestedRate) else {
-            throw PlaybackVideoError.invalidInput
+        let requestedRate: Double
+        if let initialRate = transport.initialRate {
+            requestedRate = initialRate
+            guard (0.5...maxRate).contains(requestedRate) else {
+                throw PlaybackVideoError.invalidInput
+            }
+        } else {
+            guard controlsRate.isFinite, controlsRate >= 0.5 else {
+                throw PlaybackVideoError.invalidInput
+            }
+            requestedRate = min(controlsRate, maxRate)
         }
 
         await flushVolumePersistence()

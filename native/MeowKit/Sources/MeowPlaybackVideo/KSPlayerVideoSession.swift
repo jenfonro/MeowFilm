@@ -467,6 +467,11 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     }
 
     public func align(to position: Double) async throws {
+        try check()
+        if !seekable {
+            try await renderFirstVideoFrame()
+            return
+        }
         _ = try await seek(to: position)
     }
 

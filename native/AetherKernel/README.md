@@ -81,6 +81,12 @@ two-level dylib、install name 和完整动态依赖闭包。Dovi 为静态 arch
 - `mediaCapabilityUnsupported(_:)` 分类有限的 typed DASH／HLS／视频能力错误，
   不将网络、超时或任意错误一律变成格式回退；业务回退仍属于上层候选。
 - `NativeAVPlayerHost.assetCreationOptions` 显式写入空 `AVURLAssetHTTPCookiesKey` 隔离共享 Cookie，且全部 Aether `URLSessionConfiguration`（含 `AVIOReader.probeSession`、`AVIOReader.makeSessionConfig`、HLS/DASH/字幕/中继会话）统一使用 `.ephemeral` 并设置 `httpShouldSetCookies = false`、`httpCookieAcceptPolicy = .never`、`httpCookieStorage = nil`；`AetherVideoSession` 优先走可控管线（若 Aether 内部将标准 HLS 重路由到 `NativeAVPlayerHost`，同样受空 `AVURLAssetHTTPCookiesKey` 隔离），并启用 15 秒 `prepare` 超时、串行可取消 `seek`（含 `seekEvents` 观察与 `IOSurfaceID` 帧切换确认）、事件驱动首帧等待与轨道/诊断暴露。
+- `LoadOptions.decryptionKeys` 将 ClearKey `<kid>=<hexKey>` 项透传到所有
+  `avformat_open_input` demuxer 入口，包括 probe、software/audio reopen、HLS
+  reopen 与 I-frame side demuxer；`LogRedaction` 与 wrapper 日志 sink 均脱敏
+  `cenc_decryption_keys`、`decryption_keys` 和 `decryption_key`。公开 `stop()` 清空
+  已加载选项，demuxer `close()` 清空打开 profile；wrapper 仅在 `stopAndDrain()`
+  完成后解除注册的密钥脱敏值。
 - `EngineLog.diagnosticsEnabled=false` 关闭上游原始 OSLog（含 `.verbose`）投递，同时允许在 `--debug` 模式下通过非隔离脱敏 `structuredHandler` 转发日志；对 App 仅暴露有限
   `AetherVideoFailure`，不输出 URL、headers、Cookie 或原始外部异常。
 
