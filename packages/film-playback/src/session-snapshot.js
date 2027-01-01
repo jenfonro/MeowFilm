@@ -1,6 +1,6 @@
 import { providerFamily, qualityKey } from './rules.js';
 import { clone, text } from './identity.js';
-import { formatQualityBadge, panDisplayLabel } from './session-helpers.js';
+import { formatQualityBadge, formatEpisodeLabel, panDisplayLabel, resolveIntentDirectTarget, resolveIntentCoordinates, matchesPlayIntentHistory, samePlayIntent } from './session-helpers.js';
 
 import { SERVER_QUALITY_ORDER } from '@meowfilm/film-rules/quality';
 const PAN_ORDER = ['yidong', 'tianyi', 'quark', 'uc', 'baidu'];
@@ -8,14 +8,7 @@ const CIRCLED_DIGITS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', 
   '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳'];
 const formatCircledIndex = index => CIRCLED_DIGITS[index] ?? `(${index + 1})`;
 
-function formatEpisodeLabel(intent, candidate) {
-  const season = candidate?.season ?? intent?.season;
-  const episode = candidate?.episode ?? intent?.episode;
-  if (episode > 0) {
-    return season > 1 ? `第${season}季 第${String(episode).padStart(2, '0')}集` : `第${String(episode).padStart(2, '0')}集`;
-  }
-  return text(candidate?.fileName ?? candidate?.name);
-}
+
 
 function formatSourceLabel(candidate) {
   if (!candidate) return '';
@@ -223,6 +216,19 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
     const rawFileName = text(activeCand?.rawName) || text(activeCand?.fileName) || text(activeCand?.name);
     const fileNameParts = rawFileName.split(/[\\/]+/).filter(Boolean);
     const fileName = fileNameParts.at(-1) || '';
+    const hasTmdb = Boolean(session.metadata.tmdbSlot || session.metadata.sources.some(row => row.provider === 'tmdb'));
+    const intentDirectTarget = resolveIntentDirectTarget(session, session.playback.playIntent);
+    const { season: activeSeason, episode: activeEpisode } = resolveIntentCoordinates(session.playback.playIntent, intentDirectTarget);
+    const activeEpisodeLabel = formatEpisodeLabel(session.playback.playIntent, { hasTmdb, directTarget: intentDirectTarget });
+    const historyMatches = matchesPlayIntentHistory(session.playback.playIntent, session.entry.initialHistory, hasTmdb);
+    const lastFailedMatches = session.playback.lastFailed && samePlayIntent(session.playback.lastFailed.intent, session.playback.playIntent);
+    const targetResumePos = samePlayIntent(session.playback.activePlayIntent, session.playback.playIntent) && session.playback.position > 0
+      ? session.playback.position
+      : session.playback.resumePosition > 0 ? session.playback.resumePosition
+        : lastFailedMatches && session.playback.lastFailed.position > 0 ? session.playback.lastFailed.position : 0;
+    const resumePreview = historyMatches && targetResumePos > 0
+      ? { position: Math.min(targetResumePos, session.entry.initialHistory.duration), duration: session.entry.initialHistory.duration }
+      : null;
 
     const history = session.entry.initialHistory;
     return {
@@ -245,7 +251,10 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       canSwitchSource: hasActiveMedia && !session.candidates.noSources,
       canBlockSource: hasActiveMedia && !session.candidates.noSources,
       activeSourceLabel: formatSourceLabel(activeCand),
-      activeEpisodeLabel: formatEpisodeLabel(session.playback.playIntent, activeCand),
+      activeEpisodeLabel,
+      activeSeason: activeSeason ?? null,
+      activeEpisode: activeEpisode ?? null,
+      resumePreview,
       activeQuality,
       activePan,
       constraint: clone(session.playback.constraint),
@@ -265,10 +274,10 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
         duration: session.playback.duration,
         paused: session.playback.paused,
         title: work.title,
-        season: active.intent?.season ?? active.candidate.season ?? null,
-        episode: active.intent?.episode ?? active.candidate.episode ?? null,
+        season: resolveIntentCoordinates(active.intent, active.intent?.mode === 'direct' ? active.candidate : null).season ?? null,
+        episode: resolveIntentCoordinates(active.intent, active.intent?.mode === 'direct' ? active.candidate : null).episode ?? null,
         globalEpisode: active.intent?.globalEpisode ?? active.candidate.globalEpisode ?? null,
-        episodeLabel: formatEpisodeLabel(active.intent, active.candidate),
+        episodeLabel: formatEpisodeLabel(active.intent, { hasTmdb, directTarget: active.intent?.mode === 'direct' ? active.candidate : null }),
         sourceLabel: formatSourceLabel(active.candidate),
         quality: formatQualityBadge(active.candidate.quality),
         provider: providerFamily(active.candidate.panProvider) ?? null,

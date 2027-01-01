@@ -56,7 +56,7 @@
                    Style="{StaticResource Film.PlayerFramelessButton}" AutomationProperties.Name="退出全屏">
             <desktop:DesktopIcon x:Name="ExitFullscreenIcon" Kind="ChevronLeft" Size="22" />
            </Button>
-           <TextBlock x:Name="TopTitleText" Grid.Column="1" Text="{x:Bind Page.ShortVideoTitle, Mode=OneWay}"
+           <TextBlock x:Name="TopTitleText" Grid.Column="1" Text="{x:Bind Page.PlayerTopTitle, Mode=OneWay}"
                       Foreground="#F2FFFFFF" FontSize="16" FontWeight="Normal" IsHitTestVisible="False"
                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Visibility="Collapsed" />
           </Grid>
@@ -227,8 +227,11 @@
           <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center"><TextBlock x:Name="SwitchFeedbackLabel" FontSize="13" FontWeight="Normal" Foreground="#F5FFFFFF" VerticalAlignment="Center"/><Button x:Name="SwitchFeedbackCancelButton" Content="取消" Click="SwitchFeedbackCancel_Click" FontSize="13" FontWeight="Normal" Foreground="#FF60A5FA" Background="Transparent" BorderThickness="0" Padding="0" UseSystemFocusVisuals="False"/></StackPanel>
          </Border>
          <Border x:Name="MediaInfoPanel" Visibility="Collapsed" Background="#E0121212" BorderBrush="#26FFFFFF" BorderThickness="1" CornerRadius="8" Padding="14,12" MaxWidth="760" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12" Tapped="PlayerOverlay_Tapped" DoubleTapped="Controls_DoubleTapped" PointerPressed="Controls_MouseDown">
-          <Grid ColumnSpacing="18">
-           <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+          <Grid ColumnSpacing="12">
+           <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+           <ScrollViewer x:Name="MediaInfoScroll" Grid.Column="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <Grid ColumnSpacing="18">
+             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
            <StackPanel Grid.Column="1" x:Name="MediaInfoRows" Spacing="6">
             <Grid x:Name="MediaInfoTitleRow" ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions><TextBlock Text="名称" FontWeight="Normal" IsTextSelectionEnabled="True" Foreground="#B3FFFFFF" /><TextBlock x:Name="MediaInfoTitle" Grid.Column="1" FontWeight="Normal" IsTextSelectionEnabled="True" TextWrapping="Wrap" Foreground="White" /></Grid>
             <Grid x:Name="MediaInfoSiteRow" ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions><TextBlock Text="站源" FontWeight="Normal" IsTextSelectionEnabled="True" Foreground="#B3FFFFFF" /><TextBlock x:Name="MediaInfoSite" Grid.Column="1" FontWeight="Normal" IsTextSelectionEnabled="True" TextWrapping="Wrap" Foreground="White" /></Grid>
@@ -237,14 +240,16 @@
             <Grid x:Name="MediaInfoFileRow" ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions><TextBlock Text="文件" FontWeight="Normal" IsTextSelectionEnabled="True" Foreground="#B3FFFFFF" /><TextBlock x:Name="MediaInfoFile" Grid.Column="1" FontWeight="Normal" IsTextSelectionEnabled="True" TextWrapping="Wrap" Foreground="White" /></Grid>
            </StackPanel>
            <StackPanel Grid.Column="0" x:Name="MediaInfoTechnicalRows" Spacing="6">
-            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Text="播放器版本" Foreground="#B3FFFFFF"/><TextBlock x:Name="MediaInfoVersion" Grid.Column="1" Foreground="White" IsTextSelectionEnabled="True" TextTrimming="CharacterEllipsis"/></Grid>
-            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Text="视频地址" Foreground="#B3FFFFFF"/><TextBlock x:Name="MediaInfoUrl" Grid.Column="1" Foreground="White" IsTextSelectionEnabled="True" TextTrimming="CharacterEllipsis"/></Grid>
-            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Text="视频音量" Foreground="#B3FFFFFF"/><TextBlock x:Name="MediaInfoVolume" Grid.Column="1" Foreground="White" IsTextSelectionEnabled="True"/></Grid>
-            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Text="视频时间" Foreground="#B3FFFFFF"/><TextBlock x:Name="MediaInfoTime" Grid.Column="1" Foreground="White" IsTextSelectionEnabled="True"/></Grid>
-            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Text="视频时长" Foreground="#B3FFFFFF"/><TextBlock x:Name="MediaInfoDuration" Grid.Column="1" Foreground="White" IsTextSelectionEnabled="True"/></Grid>
-            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Text="视频分辨率" Foreground="#B3FFFFFF"/><TextBlock x:Name="MediaInfoResolution" Grid.Column="1" Foreground="White" IsTextSelectionEnabled="True"/></Grid>
+            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock FontWeight="Normal" Text="播放器版本" Foreground="#B3FFFFFF"/><TextBlock FontWeight="Normal" x:Name="MediaInfoVersion" Grid.Column="1" Foreground="White" IsTextSelectionEnabled="True" TextTrimming="CharacterEllipsis"/></Grid>
+            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock FontWeight="Normal" Text="视频地址" Foreground="#B3FFFFFF"/><StackPanel Grid.Column="1" Spacing="2"><TextBlock x:Name="MediaInfoUrl" Foreground="White" FontWeight="Normal" IsTextSelectionEnabled="True" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxLines="2" SizeChanged="MediaInfoUrl_SizeChanged"/><Button x:Name="MediaInfoUrlToggle" Content="更多" FontSize="12" FontWeight="Normal" Foreground="#FF60A5FA" Background="Transparent" BorderThickness="0" Padding="2,0" HorizontalAlignment="Left" Visibility="Collapsed" Click="MediaInfoUrlToggle_Click"/></StackPanel></Grid>
+            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock FontWeight="Normal" Text="视频音量" Foreground="#B3FFFFFF"/><TextBlock FontWeight="Normal" x:Name="MediaInfoVolume" Grid.Column="1" Foreground="White" IsTextSelectionEnabled="True"/></Grid>
+            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock FontWeight="Normal" Text="视频时间" Foreground="#B3FFFFFF"/><TextBlock FontWeight="Normal" x:Name="MediaInfoTime" Grid.Column="1" Foreground="White" IsTextSelectionEnabled="True"/></Grid>
+            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock FontWeight="Normal" Text="视频时长" Foreground="#B3FFFFFF"/><TextBlock FontWeight="Normal" x:Name="MediaInfoDuration" Grid.Column="1" Foreground="White" IsTextSelectionEnabled="True"/></Grid>
+            <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock FontWeight="Normal" Text="视频分辨率" Foreground="#B3FFFFFF"/><TextBlock FontWeight="Normal" x:Name="MediaInfoResolution" Grid.Column="1" Foreground="White" IsTextSelectionEnabled="True"/></Grid>
            </StackPanel>
-           <Button Grid.Column="2" HorizontalAlignment="Right" Click="MediaInfo_Close" Style="{StaticResource Film.PlayerButton}" VerticalAlignment="Top" AutomationProperties.Name="关闭详细信息"><desktop:DesktopIcon Kind="Close" Size="12" /></Button>
+             </Grid>
+           </ScrollViewer>
+           <Button Grid.Column="1" HorizontalAlignment="Right" Click="MediaInfo_Close" Style="{StaticResource Film.PlayerButton}" VerticalAlignment="Top" AutomationProperties.Name="关闭详细信息"><desktop:DesktopIcon Kind="Close" Size="12" /></Button>
           </Grid>
          </Border>
        </Grid>

@@ -8,6 +8,7 @@ public class SettingsSwitch: UIView, PageThemeable {
     public var changed: ((Bool) -> Void)?
     public var isOn: Bool { get { control.isOn } set { control.isOn = newValue } }
     public var isEnabled: Bool { get { control.isEnabled } set { control.isEnabled = newValue } }
+    public var onTintColor: UIColor? { get { control.onTintColor } set { control.onTintColor = newValue } }
 
     public override convenience init(frame: CGRect) {
         self.init(frame: frame, switchScale: 0.78)

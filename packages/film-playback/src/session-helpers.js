@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
-import { fields, identity } from './identity.js';
+import { fields, identity, text } from './identity.js';
 import { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey } from './rules.js';
 
 export { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey };
@@ -48,6 +48,36 @@ export function parseMetadataSourceId(sourceId) {
   const match = /^meta:(tmdb|douban):(movie|tv):(.+)$/.exec(sourceId);
   if (!match) return null;
   return { provider: match[1], kind: match[2], metadataId: match[3] };
+}
+
+export function resolveIntentDirectTarget(session, intent) {
+  if (intent?.mode !== 'direct') return null;
+  return session?.candidates?.items?.get(intent.candidateId) ?? intent.direct ?? (intent.fileName ? { fileName: intent.fileName } : null);
+}
+
+export function resolveIntentCoordinates(intent, directTarget = null) {
+  return {
+    season: intent?.season ?? (intent?.mode === 'direct' ? directTarget?.season : undefined),
+    episode: intent?.episode ?? (intent?.mode === 'direct' ? directTarget?.episode : undefined),
+  };
+}
+
+export function formatEpisodeLabel(intent, { hasTmdb = false, directTarget = null } = {}) {
+  const { season, episode } = resolveIntentCoordinates(intent, directTarget);
+  if (episode > 0) return season > 1 ? `第${season}季 第${String(episode).padStart(2, '0')}集` : `第${String(episode).padStart(2, '0')}集`;
+  if (intent?.mode === 'direct' && !(hasTmdb && intent.kind === 'movie')) return text(intent.fileName ?? directTarget?.fileName ?? directTarget?.name);
+  return '';
+}
+
+export function matchesPlayIntentHistory(intent, history, hasTmdb = false) {
+  if (!history || history.ended || !(history.position > 0) || !(history.duration > 0)) return false;
+  if (intent?.kind === 'movie') return hasTmdb || intent.mode === 'direct'
+    ? (intent.mode !== 'direct' || history.candidateId === intent.candidateId) : true;
+  const saved = history.episode;
+  if (!saved) return false;
+  if (intent?.mode === 'direct' && intent.candidateId && history.candidateId === intent.candidateId) return true;
+  if (intent?.globalEpisode !== undefined && saved.globalEpisode !== undefined) return intent.globalEpisode === saved.globalEpisode;
+  return intent?.season === saved.season && intent?.episode === saved.episode;
 }
 
 export function samePlayIntent(a, b) {

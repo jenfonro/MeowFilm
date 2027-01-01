@@ -184,8 +184,7 @@ public partial class FilmPlaybackView : UserControl
         DefaultRatePicker.Visibility = DefaultRatePicker.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
     private void Info_Click(object sender, RoutedEventArgs args)
     {
-        MediaInfoPanel.Visibility = ShowInfo.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        if (ShowInfo.IsChecked == true) UpdateMediaInfo();
+        SetMediaInfoVisible(ShowInfo.IsChecked == true);
     }
 
     public FilmPlaybackView()
@@ -202,7 +201,7 @@ public partial class FilmPlaybackView : UserControl
             LogoImage.Width = 1; LogoImage.Height = 1; LogoImage.Opacity = 0; LogoImage.Address = "";
             LogoImage.DisplayIdentity = nextPage is { } identityPage ? $"{identityPage.TargetId}:logo" : "";
             RememberPagePosition();
-            MediaInfoPanel.Visibility = Visibility.Collapsed;
+            SetMediaInfoVisible(false);
             CancelPlayerInput();
             if (boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.Session.PropertyChanged -= SessionChanged; boundPage.NoticeRequested -= PlaybackNotice; }
             directory?.Hide(); directory = null;
@@ -250,7 +249,7 @@ public partial class FilmPlaybackView : UserControl
         {
             if (IsLoaded) return;
             DetachMainInput();
-            MediaInfoPanel.Visibility = Visibility.Collapsed;
+            SetMediaInfoVisible(false);
             RememberPagePosition();
             if (!pip)
             {
@@ -264,7 +263,7 @@ public partial class FilmPlaybackView : UserControl
         };
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
         {
-            if (Visibility != Visibility.Visible) { RememberPagePosition(); MediaInfoPanel.Visibility = Visibility.Collapsed; }
+            if (Visibility != Visibility.Visible) { RememberPagePosition(); SetMediaInfoVisible(false); }
             else { RestorePagePosition(); UpdateMedia(); }
         });
         PageScroll.SizeChanged += (_, _) => UpdateDirectoryHeight();
@@ -591,6 +590,14 @@ public partial class FilmPlaybackView : UserControl
         if (!ReferenceEquals(sender, boundPage?.Session)) return;
         switch (e.PropertyName)
         {
+            case nameof(FilmPlaybackSession.CurrentUrl):
+                string nextUrl = boundPage?.Session.CurrentUrl ?? "";
+                if (!string.Equals(nextUrl, mediaInfoLastUrl, StringComparison.Ordinal))
+                { mediaInfoLastUrl = nextUrl; urlLayoutKey = ""; mediaInfoExpanded = false; }
+                UpdateMediaInfo(); UpdateMediaInfoUrlLayout(); break;
+            case nameof(FilmPlaybackSession.DisplayPosition):
+            case nameof(FilmPlaybackSession.DisplayDuration):
+            case nameof(FilmPlaybackSession.ProgressConfirmed):
             case nameof(FilmPlaybackSession.Position):
             case nameof(FilmPlaybackSession.Duration):
             case nameof(FilmPlaybackSession.BufferedFraction):
@@ -1248,7 +1255,7 @@ public partial class FilmPlaybackView : UserControl
         page.DirectoryView?.ScrollToEpisodeRange(range);
     }
 
-    internal string DebugActivePlayerPanel => playerPopoverKind switch
+    internal string DebugActivePlayerPanel => MediaInfoPanel.Visibility == Visibility.Visible ? "info" : playerPopoverKind switch
     {
         PlayerPopoverKind.Settings => "settings", PlayerPopoverKind.Danmaku => "danmaku",
         PlayerPopoverKind.Extra when ReferenceEquals(extraMenuAnchor, PanButton) => "pan",
@@ -1259,7 +1266,8 @@ public partial class FilmPlaybackView : UserControl
     {
         if (boundPage is null) throw new InvalidOperationException("NO_ACTIVE_FILM_PAGE");
         bool wantOpen = panel != "none" && (open ?? (DebugActivePlayerPanel != panel));
-        if (!wantOpen) { ClosePlayerMenus(animateSettings: false); ShowPlayerControls(); return; }
+        if (panel == "info") { SetMediaInfoVisible(wantOpen); ShowPlayerControls(); return; }
+        if (!wantOpen) { SetMediaInfoVisible(false); ClosePlayerMenus(animateSettings: false); ShowPlayerControls(); return; }
         if (panel is "settings" or "danmaku")
         {
             ClosePlayerMenus();
@@ -1519,8 +1527,7 @@ public partial class FilmPlaybackView : UserControl
         };
         details.Click += (_, _) =>
         {
-            MediaInfoPanel.Visibility = details.IsChecked ? Visibility.Visible : Visibility.Collapsed;
-            if (details.IsChecked) UpdateMediaInfo(boundPage);
+            SetMediaInfoVisible(details.IsChecked);
         };
         var menu = new MenuFlyout { MenuFlyoutPresenterStyle = (Style)DesktopVisual.Resource(PlayerOverlay, "Film.PlayerContextMenu") };
         menu.Items.Add(details);
@@ -1533,7 +1540,74 @@ public partial class FilmPlaybackView : UserControl
         menu.Closed += (_, _) => ShowPlayerControls();
         menu.ShowAt(PlayerOverlay, e.GetPosition(PlayerOverlay));
     }
-    private void MediaInfo_Close(object sender, RoutedEventArgs e) => MediaInfoPanel.Visibility = Visibility.Collapsed;
+    private void MediaInfo_Close(object sender, RoutedEventArgs e) => SetMediaInfoVisible(false);
+    private bool mediaInfoExpanded;
+    private string urlLayoutKey = "";
+    private string mediaInfoLastUrl = "";
+    private int urlTotalLines;
+    private void SetMediaInfoVisible(bool visible)
+    {
+        MediaInfoPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        ShowInfo.IsChecked = visible;
+        if (!visible) { mediaInfoExpanded = false; mediaInfoLastUrl = ""; MediaInfoUrlToggle.Visibility = Visibility.Collapsed; }
+        else { mediaInfoLastUrl = boundPage?.Session.CurrentUrl ?? ""; UpdateMediaInfo(); UpdateMediaInfoUrlLayout(); }
+    }
+    private void MediaInfoUrlToggle_Click(object sender, RoutedEventArgs e)
+    { mediaInfoExpanded = !mediaInfoExpanded; UpdateMediaInfoUrlLayout(); }
+    private void MediaInfoUrl_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateMediaInfoUrlLayout();
+    private void UpdateMediaInfoUrlLayout()
+    {
+        if (!IsLoaded || MediaInfoPanel.Visibility != Visibility.Visible || MediaInfoUrl.ActualWidth <= 0) return;
+        string key = MediaInfoUrl.Text + "|" + Math.Round(MediaInfoUrl.ActualWidth) + "|" + mediaInfoExpanded;
+        if (key == urlLayoutKey) return;
+        var twoLine = new TextBlock { Text = MediaInfoUrl.Text, FontSize = MediaInfoUrl.FontSize, FontFamily = MediaInfoUrl.FontFamily, TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.Normal, MaxLines = 2 };
+        var unlimited = new TextBlock { Text = MediaInfoUrl.Text, FontSize = MediaInfoUrl.FontSize, FontFamily = MediaInfoUrl.FontFamily, TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.Normal, MaxLines = 0 };
+        var oneLine = new TextBlock { Text = MediaInfoUrl.Text, FontSize = MediaInfoUrl.FontSize, FontFamily = MediaInfoUrl.FontFamily, TextWrapping = TextWrapping.NoWrap, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
+        var available = new Size(MediaInfoUrl.ActualWidth, double.PositiveInfinity);
+        twoLine.Measure(available);
+        unlimited.Measure(available);
+        oneLine.Measure(available);
+        bool canExpand = unlimited.DesiredSize.Height > twoLine.DesiredSize.Height + 0.5;
+        if (!canExpand) mediaInfoExpanded = false;
+        key = MediaInfoUrl.Text + "|" + Math.Round(MediaInfoUrl.ActualWidth) + "|" + mediaInfoExpanded;
+        urlLayoutKey = key;
+        double lineHeight = oneLine.DesiredSize.Height > 0 ? oneLine.DesiredSize.Height : MediaInfoUrl.FontSize;
+        urlTotalLines = MediaInfoUrl.Text.Length == 0 ? 0 : Math.Max(1, (int)Math.Round(unlimited.DesiredSize.Height / lineHeight));
+        MediaInfoUrl.MaxLines = mediaInfoExpanded ? 0 : 2;
+        MediaInfoUrlToggle.Content = mediaInfoExpanded ? "收起" : "更多";
+        MediaInfoUrlToggle.Visibility = canExpand ? Visibility.Visible : Visibility.Collapsed;
+    }
+    internal object DebugBuildInfoPanelState()
+    {
+        string url = boundPage?.Session.CurrentUrl ?? "";
+        Uri? parsed = Uri.TryCreate(url, UriKind.Absolute, out var address) ? address : null;
+        int rendered = url.Length == 0 ? 0 : mediaInfoExpanded ? urlTotalLines : Math.Min(2, urlTotalLines);
+        bool truncated = urlTotalLines > rendered;
+        return new
+        {
+            visible = MediaInfoPanel.Visibility == Visibility.Visible,
+            urlPresent = url.Length > 0,
+            urlIsLoopback = parsed?.IsLoopback == true,
+            transportIsLoopback = boundPage?.Session.IsTransportLoopback == true,
+            urlScheme = parsed?.Scheme,
+            urlHost = parsed?.Host,
+            urlLength = url.Length,
+            urlTruncated = truncated,
+            urlExpanded = mediaInfoExpanded,
+            urlToggleVisible = MediaInfoUrlToggle.Visibility == Visibility.Visible,
+            urlToggleLabel = MediaInfoUrlToggle.Visibility == Visibility.Visible ? MediaInfoUrlToggle.Content?.ToString() : null,
+            urlRenderedLines = rendered,
+            urlTotalLines,
+            urlSelectionEnabled = true
+        };
+    }
+    internal void DebugToggleMediaInfoUrl(bool? expanded)
+    {
+        if (MediaInfoPanel.Visibility != Visibility.Visible || MediaInfoUrlToggle.Visibility != Visibility.Visible)
+            throw new InvalidOperationException("INFO_URL_TOGGLE_UNAVAILABLE");
+        mediaInfoExpanded = expanded ?? !mediaInfoExpanded;
+        UpdateMediaInfoUrlLayout();
+    }
     private void UpdateMediaInfo(FilmPlaybackPage? page = null)
     {
         page ??= boundPage;
@@ -1546,7 +1620,14 @@ public partial class FilmPlaybackView : UserControl
         if (page is { } active)
         {
             MediaInfoVersion.Text = active.Session.EngineVersion;
-            MediaInfoUrl.Text = active.Session.CurrentUrl;
+            string currentUrl = active.Session.CurrentUrl;
+            if (!string.Equals(MediaInfoUrl.Text, currentUrl, StringComparison.Ordinal))
+            {
+                MediaInfoUrl.Text = currentUrl;
+                urlLayoutKey = "";
+                mediaInfoExpanded = false;
+            }
+            UpdateMediaInfoUrlLayout();
             MediaInfoVolume.Text = $"{active.Session.Volume}%";
             MediaInfoTime.Text = FormatTime(active.Session.Position);
             MediaInfoDuration.Text = FormatTime(active.Session.Duration);
@@ -1720,8 +1801,8 @@ public partial class FilmPlaybackView : UserControl
         if (seekingPage is not null) return;
         int previousLength = PlayerTime.Text.Length;
         PlayerTime.Text = ShortVideoTime.Text = page.Session.ProgressLabel;
-        SeekSlider.Maximum = ShortVideoSeek.Maximum = double.IsFinite(page.Session.Duration) ? Math.Max(0, page.Session.Duration) : 0;
-        SeekSlider.Value = ShortVideoSeek.Value = page.Session.Position;
+        SeekSlider.Maximum = ShortVideoSeek.Maximum = Math.Max(0, page.Session.DisplayDuration);
+        SeekSlider.Value = ShortVideoSeek.Value = page.Session.DisplayPosition;
         if (PlayerTime.Text.Length != previousLength) UpdateControlLayout();
     }
 
@@ -1767,7 +1848,7 @@ public partial class FilmPlaybackView : UserControl
         if (seekingPage is null)
         {
             PlayerTime.Text = ShortVideoTime.Text = page.Session.ProgressLabel;
-            SeekSlider.Maximum = ShortVideoSeek.Maximum = double.IsFinite(page.Session.Duration) ? Math.Max(0, page.Session.Duration) : 0; SeekSlider.Value = ShortVideoSeek.Value = page.Session.Position;
+            SeekSlider.Maximum = ShortVideoSeek.Maximum = Math.Max(0, page.Session.DisplayDuration); SeekSlider.Value = ShortVideoSeek.Value = page.Session.DisplayPosition;
         }
         UpdateMetadataPresentation();
         AutomationProperties.SetName(FavoriteButton, (page.IsFavorite ? "取消收藏 " : "收藏 ") + page.Title);
@@ -1863,6 +1944,8 @@ public partial class FilmPlaybackView : UserControl
     private void PositionPlayerMenus()
     {
         if (PlayerOverlay.ActualHeight <= 0) return;
+        MediaInfoPanel.MaxWidth = Math.Max(320, PlayerOverlay.ActualWidth - 24);
+        MediaInfoPanel.MaxHeight = Math.Max(180, PlayerOverlay.ActualHeight - 24);
         double bottom = shortVideoMode ? (ShortVideoBottom.ActualHeight > 0 ? ShortVideoBottom.ActualHeight : 86) + 10 : (ControlBar.ActualHeight > 0 ? ControlBar.ActualHeight + 10 : 90);
         PositionAnchoredPopover(SettingsPopover, SettingsPopoverOffset, SettingsButton, bottom);
         PositionAnchoredPopover(DanmakuPopover, DanmakuPopoverOffset, DanmakuSettingsButton, bottom);

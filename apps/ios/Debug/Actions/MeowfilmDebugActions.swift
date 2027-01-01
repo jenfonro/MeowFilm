@@ -894,7 +894,9 @@ extension MeowfilmDebugHost {
         let filmJSON = filmModel?.debugPlaybackState(
             activePanel: activePlayer?.debugActivePanel ?? "none", controlsVisible: activePlayer?.debugControlsVisible ?? false,
             panOptions: activePlayer?.debugPanOptionTitles ?? [], qualityOptions: activePlayer?.debugQualityOptionTitles ?? [],
-            seekPreview: activePlayer?.debugSeekPreview ?? .null
+            seekPreview: activePlayer?.debugSeekPreview ?? .null,
+            infoPanel: activePlayer?.debugInfoPanelState ?? .object(["visible": .bool(false)]),
+            header: activePlayer?.debugHeaderState ?? .null
         ) ?? .null
         let activeOwner: String? = (assembly?.videoPlayback.snapshot.owner == "film" && assembly?.videoPlayback.snapshot.phase != .idle)
             ? "film"
@@ -924,10 +926,27 @@ extension MeowfilmDebugHost {
                 if !player.debugSetPanel(panel, open: params["open"]?.boolValue) { throw DebugAPIError.invalidState("Film player panel is unavailable") }
                 return .object(["domain": .string("film"), "command": .string("panel"), "state": playbackSnapshot()["film"] ?? .null])
             }
+            if command == "info_url_toggle" || command == "info_url_copy" {
+                guard let player = coordinator?.filmPlayer, player.viewIfLoaded?.window != nil else { throw DebugAPIError.invalidState("FilmPlayerViewController is not presented") }
+                if command == "info_url_toggle" {
+                    try player.debugToggleInfoURL(params["expanded"]?.boolValue)
+                    return .object(["domain": .string("film"), "command": .string(command), "state": playbackSnapshot()["film"] ?? .null])
+                }
+                let copy = player.debugCopyInfoURL()
+                return .object([
+                    "domain": .string("film"), "command": .string(command), "state": playbackSnapshot()["film"] ?? .null,
+                    "copied": copy["copied"] ?? .bool(false),
+                    "clipboardMatchesDisplayedUrl": copy["clipboardMatchesDisplayedUrl"] ?? .bool(false),
+                    "clipboardIsLoopback": copy["clipboardIsLoopback"] ?? .bool(false),
+                ])
+            }
             guard let film = assembly?.filmMediaPlayback else {
                 throw DebugAPIError.invalidState("No active film playback model")
             }
             let updated = try await film.debugPerformPlaybackCommand(command, params: params)
+            if command == "volume", params["showHud"]?.boolValue == true, let value = (params["volume"] ?? params["value"])?.doubleValue {
+                coordinator?.filmPlayer?.debugShowVolumeHUD(value)
+            }
             return .object(["domain": .string("film"), "command": .string(command), "state": updated])
         default:
             throw DebugAPIError.invalidArgument("Unsupported playback domain: \(domain)")

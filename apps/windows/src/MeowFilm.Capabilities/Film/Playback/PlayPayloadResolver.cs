@@ -14,10 +14,10 @@ internal static class PlayPayloadResolver
         var topHeader = FilmJson.Member(play, "header");
         var topHeaders = FilmJson.Member(play, "headers");
         var headers = ReadHeaders(topHeader, topHeaders);
-        var candidates = new List<(string Label, string Url, IReadOnlyDictionary<string, string> Headers)>();
+        var candidates = new List<(string Label, string Url, IReadOnlyDictionary<string, string> Headers, string? Upstream)>();
         if (rawUrl.ValueKind == JsonValueKind.String)
         {
-            candidates.Add(("", rawUrl.GetString()!, headers));
+            candidates.Add(("", rawUrl.GetString()!, headers, null));
         }
         else if (rawUrl.ValueKind == JsonValueKind.Array)
         {
@@ -33,17 +33,17 @@ internal static class PlayPayloadResolver
             if (alternating)
             {
                 for (int index = 0; index < rows.Length; index += 2)
-                    candidates.Add((FilmJson.String(rows[index]), FilmJson.String(rows[index + 1]), headers));
+                    candidates.Add((FilmJson.String(rows[index]), FilmJson.String(rows[index + 1]), headers, null));
             }
             else
             {
                 foreach (var row in rows)
                 {
-                    if (row.ValueKind == JsonValueKind.String) candidates.Add(("", FilmJson.String(row), headers));
+                    if (row.ValueKind == JsonValueKind.String) candidates.Add(("", FilmJson.String(row), headers, null));
                     else if (row.ValueKind == JsonValueKind.Object &&
                         FilmJson.Text(row, "url") is { Length: > 0 } objectUrl)
                         candidates.Add((FilmJson.Text(row, "name") is { Length: > 0 } name ? name : FilmJson.Text(row, "label"), objectUrl,
-                            ReadHeaders(topHeader, topHeaders, FilmJson.Member(row, "header"), FilmJson.Member(row, "headers"))));
+                            ReadHeaders(topHeader, topHeaders, FilmJson.Member(row, "header"), FilmJson.Member(row, "headers")), OptionalText(row, "upstreamUrl")));
                     else throw new FilmPlaybackException("INVALID_RESPONSE");
                 }
             }
@@ -54,7 +54,7 @@ internal static class PlayPayloadResolver
             {
                 string label = FilmJson.Text(rawUrl, "name");
                 if (label.Length == 0) label = FilmJson.Text(rawUrl, "label");
-                candidates.Add((label, objectUrl.GetString()!, ReadHeaders(topHeader, topHeaders, FilmJson.Member(rawUrl, "header"), FilmJson.Member(rawUrl, "headers"))));
+                candidates.Add((label, objectUrl.GetString()!, ReadHeaders(topHeader, topHeaders, FilmJson.Member(rawUrl, "header"), FilmJson.Member(rawUrl, "headers")), OptionalText(rawUrl, "upstreamUrl")));
             }
             else
             {
@@ -62,19 +62,23 @@ internal static class PlayPayloadResolver
                 {
                     if (property.Value.ValueKind != JsonValueKind.String)
                         throw new FilmPlaybackException("INVALID_RESPONSE");
-                    candidates.Add((property.Name, property.Value.GetString()!, headers));
+                    candidates.Add((property.Name, property.Value.GetString()!, headers, null));
                 }
             }
         }
         else throw new FilmPlaybackException("INVALID_RESPONSE");
 
-        var addresses = new List<(string Label, Uri Address, IReadOnlyDictionary<string, string> Headers)>(candidates.Count);
-        foreach (var (label, value, candidateHeaders) in candidates)
+        var addresses = new List<(string Label, Uri Address, IReadOnlyDictionary<string, string> Headers, Uri? DisplayAddress)>(candidates.Count);
+        foreach (var (label, value, candidateHeaders, upstream) in candidates)
         {
             if (!Uri.TryCreate(value, UriKind.Absolute, out var address) ||
                 address.Scheme is not ("http" or "https"))
                 throw new FilmPlaybackException("INVALID_RESPONSE");
-            addresses.Add((label, address, candidateHeaders));
+            Uri? displayAddress = null;
+            if (upstream is not null && (!Uri.TryCreate(upstream, UriKind.Absolute, out displayAddress) || displayAddress.Scheme is not ("http" or "https")))
+                throw new FilmPlaybackException("INVALID_RESPONSE");
+            if (displayAddress is null && !address.IsLoopback) displayAddress = address;
+            addresses.Add((label, address, candidateHeaders, displayAddress));
         }
         if (addresses.Count == 0) throw new FilmPlaybackException("MEDIA_UNAVAILABLE");
 
@@ -87,7 +91,15 @@ internal static class PlayPayloadResolver
             if (clearKey && addresses.Any(row => IsCleanCencAddress(row.Address)))
                 addresses.RemoveAll(row => row.Label == "raw" && !IsCleanCencAddress(row.Address));
         }
-        return addresses.Select((row, index) => new FilmPlaybackCandidate($"address:{index}", row.Address, row.Headers)).ToArray();
+        return addresses.Select((row, index) => new FilmPlaybackCandidate($"address:{index}", row.Address, row.Headers, row.DisplayAddress)).ToArray();
+    }
+
+    private static string? OptionalText(JsonElement value, string name)
+    {
+        var member = FilmJson.Member(value, name);
+        if (member.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return null;
+        if (member.ValueKind != JsonValueKind.String) throw new FilmPlaybackException("INVALID_RESPONSE");
+        return member.GetString();
     }
 
     private static bool IsDrmValue(JsonElement drm, string name, string expected) =>

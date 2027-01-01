@@ -668,6 +668,11 @@ public struct FilmPlayerCurrent: Equatable, Sendable {
     }
 }
 
+public struct FilmResumePreview: Equatable, Sendable {
+    public let position: Double
+    public let duration: Double
+}
+
 public struct FilmPlaybackSnapshot: Equatable, Sendable {
     public let sessionID: UUID
     public let sequence: Int64
@@ -723,6 +728,9 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         public var canBlockSource: Bool
         public var activeSourceLabel: String
         public var activeEpisodeLabel: String
+        public var activeSeason: Int?
+        public var activeEpisode: Int?
+        public var resumePreview: FilmResumePreview?
         public var activeQuality: String
         public var activePan: String
         public var availableQualities: [FilmPlayerOption]
@@ -789,10 +797,18 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
             shortVideo: pl["shortVideo"] == .bool(true), canPrevious: pl["canPrevious"] == .bool(true),
             canNext: pl["canNext"] == .bool(true), canSwitchSource: pl["canSwitchSource"] == .bool(true),
             canBlockSource: pl["canBlockSource"] == .bool(true), activeSourceLabel: pl["activeSourceLabel"]?.filmText ?? "",
-            activeEpisodeLabel: pl["activeEpisodeLabel"]?.filmText ?? "", activeQuality: pl["activeQuality"]?.filmText ?? "",
+            activeEpisodeLabel: pl["activeEpisodeLabel"]?.filmText ?? "",
+            activeSeason: pl["activeSeason"]?.filmInteger, activeEpisode: pl["activeEpisode"]?.filmInteger,
+            resumePreview: try Self.resumePreview(pl["resumePreview"]), activeQuality: pl["activeQuality"]?.filmText ?? "",
             activePan: pl["activePan"]?.filmText ?? "", availableQualities: try playerOptions("availableQualities", key: "key"),
             availablePans: try playerOptions("availablePans", key: "provider"), mode: pl["mode"]?.filmText ?? "smart",
             canAutoSwitch: try pl.filmBool("canAutoSwitch"), canRetry: pl["canRetry"] == .bool(true))
+    }
+
+    private static func resumePreview(_ value: RuntimeValue?) throws -> FilmResumePreview? {
+        guard let value, value != .null else { return nil }
+        let fields = try value.filmRequiredObject()
+        return FilmResumePreview(position: try fields.filmNumber("position"), duration: try fields.filmNumber("duration"))
     }
 
     func retainingLoadedPresentation(_ previous: Self?) -> Self {

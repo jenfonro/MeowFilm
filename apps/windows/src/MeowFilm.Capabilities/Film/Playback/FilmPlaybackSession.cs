@@ -24,7 +24,7 @@ internal sealed record PendingSwitchCancel(string PreviousOccurrenceId, string P
 
 public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.ComponentModel.INotifyPropertyChanged
 {
-    private sealed record CommittedRecoverySnapshot(string CandidateId, double Position, bool Paused, FilmSourceInfo SourceInfo, string? EntityId, string? RouteKey, IReadOnlyList<FilmPlaybackCandidate> MediaCandidates);
+    private sealed record CommittedRecoverySnapshot(string CandidateId, double Position, bool Paused, FilmSourceInfo SourceInfo, string? EntityId, string? RouteKey, IReadOnlyList<FilmPlaybackCandidate> MediaCandidates, bool ProgressConfirmed);
     private sealed class Input(string occurrenceId, string candidateId, FilmSourceInfo sourceInfo)
     {
         internal readonly string OccurrenceId = occurrenceId;
@@ -39,7 +39,9 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         internal IReadOnlyList<FilmPlaybackCandidate> MediaCandidates = [];
         internal IReadOnlyList<FilmMediaChapter> Chapters = [];
         internal double LastConfirmedPosition;
-        internal bool Started, TerminalReported;
+        internal bool Started, TerminalReported, ProgressConfirmed;
+        internal double TargetResumePosition;
+        internal Uri? DisplayAddressOverride;
     }
 
     private const long ProgressIntervalMs = 2000;
@@ -180,6 +182,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         media.Failed += MediaFailed;
         media.Ended += MediaEnded;
         videoCache.CoverageChanged += OnCoverageChanged;
+        videoCache.UpstreamSwapped += OnUpstreamSwapped;
         if (DebugLog.IsEnabled)
         {
             leaseRegistration = DebugLeaseRegistry.Register("film.playback_session", () =>
@@ -237,7 +240,17 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     internal int VideoWidth => HasOutput ? media.VideoWidth : 0;
     internal int VideoHeight => HasOutput ? media.VideoHeight : 0;
     internal double VideoFps => HasOutput ? media.VideoFps : 0;
-    internal string CurrentUrl => HasOutput ? media.CurrentAddress?.AbsoluteUri ?? "" : "";
+    internal string CurrentUrl => HasOutput ? (current?.DisplayAddressOverride ?? media.CurrentDisplayAddress ?? media.CurrentAddress)?.AbsoluteUri ?? "" : "";
+    internal bool IsTransportLoopback => HasOutput && media.CurrentAddress?.Host == "127.0.0.1";
+    internal double DisplayPosition => HasOutput && (current?.ProgressConfirmed == true || ActiveResumePreview is null) ? Position : ActiveResumePreview?.Position ?? Position;
+    internal double DisplayDuration => HasOutput && (current?.ProgressConfirmed == true || ActiveResumePreview is null) ? Duration : ActiveResumePreview?.Duration ?? Duration;
+    internal bool ProgressConfirmed => current?.ProgressConfirmed == true;
+    private (double Position, double Duration)? ActiveResumePreview => (snapshot ?? page?.Snapshot)?.Player.ResumePreview;
+    private void OnUpstreamSwapped(string entityId, Uri address) => _ = dispatcher.EnqueueAsync(() =>
+    {
+        if (!address.IsLoopback && current is { IsLocalCenc: false } input && input.EntityId == entityId)
+        { input.DisplayAddressOverride = address; Changed(nameof(CurrentUrl)); }
+    });
     internal string EngineVersion => media.EngineVersion;
     public bool CanSeek => HasOutput && media.CanSeek;
     public bool IsMuted => media.IsMuted;
@@ -256,7 +269,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     {
         SyncTracks(Tracks);
         SyncChapters(MediaChapters, Position);
-        Changed(nameof(Position)); Changed(nameof(Duration)); Changed(nameof(BufferedFraction));
+        Changed(nameof(Position)); Changed(nameof(Duration)); Changed(nameof(DisplayPosition)); Changed(nameof(DisplayDuration)); Changed(nameof(ProgressConfirmed)); Changed(nameof(BufferedFraction));
         Changed(nameof(ProgressLabel)); Changed(nameof(SkipIntroVisible)); Changed(nameof(SkipOutroVisible));
         UpdateDebugSnapshot();
         if (stateChanged)
@@ -601,6 +614,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             StopCurrentNativeOutput();
         }
         page?.Apply(next);
+        Changed(nameof(DisplayPosition)); Changed(nameof(DisplayDuration)); Changed(nameof(ProgressLabel)); Changed(nameof(ProgressConfirmed));
         page?.SetConnectionError("");
         if (recoveredFromNoSources) notifiedResolveError = "";
         if (resumePlaybackAfterRuntime && page is { CanPlay: true } restorePage && !HasOutput)
@@ -872,6 +886,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         finally
         {
             videoCache.CoverageChanged -= OnCoverageChanged;
+            videoCache.UpstreamSwapped -= OnUpstreamSwapped;
         if (current?.EntityId is { } entityId) videoCache.SetUpstreamRefreshHandler(entityId, null);
         media.StateChanged -= MediaStateChangedHandler;
             media.ProgressChanged -= MediaProgressChangedHandler;
@@ -1050,6 +1065,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         return Track(ControlMediaAsync(async input =>
         {
             await media.SeekAsync(input.OccurrenceId, position);
+            input.ProgressConfirmed = true;
             await FlushProgressLockedAsync();
             NotifyMedia();
         }));
@@ -1465,7 +1481,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                 RequireResolution(resolution, initialSnapshot.SessionId);
                 if (resolution.SourceInfo.Pan is { Length: > 0 } provider && provider != pan)
                     VerifyPan?.Invoke(provider);
-                var input = new Input(resolution.OccurrenceId, resolution.CandidateId, resolution.SourceInfo);
+                var input = new Input(resolution.OccurrenceId, resolution.CandidateId, resolution.SourceInfo)
+                { TargetResumePosition = resolution.ResumePosition };
                 input.RouteKey = resolution.RouteKey;
                 input.RuntimeIndependent = direct && (resolution.Candidates.Count == 0 || !IsLocalProgressiveCenc(resolution.Candidates[0].Address));
                 IReadOnlyList<FilmPlaybackCandidate> mediaCandidates = resolution.Candidates;
@@ -1577,6 +1594,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     page?.NotifySessionState();
                     input.LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition);
                     input.Started = true;
+                    if (!MediaPaused && !IsBuffering) TryConfirmProgress(input, input.LastConfirmedPosition);
                     outputReady = true;
                     UpdateVideoWindow(input);
                     Apply(resolution.Snapshot);
@@ -1620,7 +1638,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     input.RuntimeOccurrenceId, chapters, capturedConnection.Revoked);
                 if (!IsActive() || !ReferenceEquals(current, input)) return;
                 ApplyChapterSegments(segments);
-                await client.ReportProgressAsync(initialSnapshot.SessionId, input.RuntimeOccurrenceId,
+                if (input.ProgressConfirmed) await client.ReportProgressAsync(initialSnapshot.SessionId, input.RuntimeOccurrenceId,
                     Position, Duration, MediaPaused, capturedConnection.Revoked);
                 if (IsActive()) QueueProgress(immediate: true);
                 return;
@@ -1741,24 +1759,38 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         if (current is { } input && HasOutput)
         {
             double confirmed = media.LastConfirmedPosition;
+            bool wasConfirmed = input.ProgressConfirmed;
             if (double.IsFinite(confirmed) && confirmed >= 0)
-                input.LastConfirmedPosition = confirmed;
-            if (MediaPaused != lastProgressPaused)
+            { input.LastConfirmedPosition = confirmed; if (!MediaPaused && !media.IsBuffering) TryConfirmProgress(input, confirmed); }
+            if (!wasConfirmed && input.ProgressConfirmed) QueueProgress(immediate: true);
+            else if (MediaPaused != lastProgressPaused)
                 QueueProgress(immediate: true);
         }
         NotifyMedia();
     }
 
+    private static bool IsResumePositionSettled(double target, double position)
+    {
+        if (target <= 0) return true;
+        double minSettled = target >= 2.0 ? Math.Max(1.0, target - Math.Min(15.0, target * 0.5)) : target * 0.5;
+        return position > 0 && position >= minSettled;
+    }
+    private static void TryConfirmProgress(Input input, double position)
+    {
+        if (input.ProgressConfirmed) return;
+        if (IsResumePositionSettled(input.TargetResumePosition, position)) input.ProgressConfirmed = true;
+    }
     private void OnMediaProgressChanged()
     {
         if (closed) return;
         if (current is { } input && HasOutput)
         {
             double confirmed = media.LastConfirmedPosition;
+            bool wasConfirmed = input.ProgressConfirmed;
             if (double.IsFinite(confirmed) && confirmed >= 0)
-                input.LastConfirmedPosition = confirmed;
+            { input.LastConfirmedPosition = confirmed; if (!MediaPaused && !media.IsBuffering) TryConfirmProgress(input, confirmed); }
             if (Duration > 0) UpdateVideoWindow(input);
-            QueueProgress(immediate: false);
+            QueueProgress(immediate: !wasConfirmed && input.ProgressConfirmed);
         }
         NotifyMedia(stateChanged: false);
     }
@@ -1786,7 +1818,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     }
 
     private static CommittedRecoverySnapshot Snapshot(Input input, bool paused) =>
-        new(input.CandidateId, input.LastConfirmedPosition, paused, input.SourceInfo, input.EntityId, input.RouteKey, input.MediaCandidates);
+        new(input.CandidateId, input.LastConfirmedPosition, paused, input.SourceInfo, input.EntityId, input.RouteKey, input.MediaCandidates, input.ProgressConfirmed);
 
     private async Task RecoverCommittedFailureAsync(FilmPlaybackPage targetPage, CommittedRecoverySnapshot recovery,
         bool isRuntimeRebind, string? failureCode)
@@ -1823,9 +1855,12 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     if (!IsActive()) return;
                     var restarted = new Input(occurrence, recovery.CandidateId, recovery.SourceInfo)
                     { RuntimeOccurrenceId = current?.RuntimeOccurrenceId ?? occurrence, EntityId = recovery.EntityId,
-                        RouteKey = recovery.RouteKey, MediaCandidates = recovery.MediaCandidates, Started = true,
-                        LastConfirmedPosition = recovery.Position };
-                    SetCurrentInput(restarted); UpdateVideoWindow(restarted); NotifyMedia();
+                        RouteKey = recovery.RouteKey, MediaCandidates = recovery.MediaCandidates, Started = true, TargetResumePosition = recovery.Position,
+                        LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition) };
+                    restarted.ProgressConfirmed = recovery.ProgressConfirmed && IsResumePositionSettled(recovery.Position, restarted.LastConfirmedPosition);
+                    SetCurrentInput(restarted); UpdateVideoWindow(restarted);
+                    if (restarted.ProgressConfirmed) QueueProgress(immediate: true);
+                    NotifyMedia();
                     return;
                 }
                 catch (OperationCanceledException) { throw; }
@@ -1843,7 +1878,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             var resolution = refreshed.Resolution;
             RequireResolution(resolution, state.SessionId);
             var next = new Input(resolution.OccurrenceId, resolution.CandidateId, resolution.SourceInfo)
-            { RouteKey = resolution.RouteKey, RuntimeIndependent = refreshed.Direct, MediaCandidates = resolution.Candidates };
+            { TargetResumePosition = recovery.Position, RouteKey = resolution.RouteKey, RuntimeIndependent = refreshed.Direct, MediaCandidates = resolution.Candidates };
             if (CanCache(refreshed.Direct, resolution.ProbeMeta) && recovery.EntityId is { Length: > 0 } entityId &&
                 resolution.RouteKey is { Length: > 0 } routeKey && resolution.Candidates.Count > 0)
             {
@@ -1871,6 +1906,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                 if (!IsActive()) return;
                 SetCurrentInput(next); next.Started = true;
                 next.LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition);
+                next.ProgressConfirmed = recovery.ProgressConfirmed && IsResumePositionSettled(recovery.Position, next.LastConfirmedPosition);
                 UpdateVideoWindow(next); Apply(resolution.Snapshot);
                 _ = Track(ReadCommentsAsync(next, state.SessionId, client, activeConnection), notifyError: false);
                 var chapters = await media.ReadChaptersAsync(next.OccurrenceId);
@@ -1880,7 +1916,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     var segments = await client.RecognizeChaptersAsync(state.SessionId, next.RuntimeOccurrenceId, chapters, activeConnection.Revoked);
                     if (IsActive() && ReferenceEquals(current, next)) ApplyChapterSegments(segments);
                 }
-                QueueProgress(immediate: true); NotifyMedia();
+                if (next.ProgressConfirmed) QueueProgress(immediate: true); NotifyMedia();
             }
             finally { completionNative.TrySetResult(); }
         }
@@ -1906,7 +1942,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         if (failed && FilmPlaybackError.IsCancelled(code)) return;
         if (current is not { Started: true } input || snapshot is not { } state || rpc is not { } client ||
             connection is not { Revoked.IsCancellationRequested: false } activeConnection ||
-            media.Identity != input.OccurrenceId || input.TerminalReported) return;
+            media.Identity != input.OccurrenceId || input.TerminalReported || (!failed && !input.ProgressConfirmed && media.PositionSeconds <= 0)) return;
         double position = duringUserSeek ? input.LastConfirmedPosition : media.PositionSeconds;
         double duration = media.DurationSeconds;
         bool paused = media.IsPaused;
@@ -1923,7 +1959,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                 throw new FilmPlaybackException(PlaybackError.UrlExpired);
             try
             {
-                await client.ReportProgressAsync(state.SessionId, input.RuntimeOccurrenceId,
+                if (input.ProgressConfirmed) await client.ReportProgressAsync(state.SessionId, input.RuntimeOccurrenceId,
                     position, duration, paused, activeConnection.Revoked, ended: !failed);
             }
             catch (OperationCanceledException) when (activeConnection.Revoked.IsCancellationRequested) { return; }
@@ -1976,7 +2012,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
 
     private void QueueProgress(bool immediate = false)
     {
-        if (!HasOutput || current is not { Started: true } input || rpc is null || snapshot is not { } state ||
+        if (!HasOutput || current is not { Started: true, ProgressConfirmed: true } input || rpc is null || snapshot is not { } state ||
             state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId || connection is null) return;
         long now = Environment.TickCount64;
         if (!immediate && MediaPaused == lastProgressPaused && now - lastProgressSentTick < ProgressIntervalMs)
@@ -1989,7 +2025,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     {
         progressDirty = false;
         if (current is not { Started: true } input || snapshot is not { } state || rpc is not { } client ||
-            state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId ||
+            state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId || !input.ProgressConfirmed ||
             connection is not { Revoked.IsCancellationRequested: false } activeConnection || !HasOutput) return;
         lastProgressSentTick = Environment.TickCount64;
         lastProgressPaused = MediaPaused;
@@ -2010,7 +2046,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             await control.WaitAsync(activeConnection.Revoked);
             try
             {
-                if (!progressDirty || current is not { Started: true } input || snapshot is not { } state ||
+                if (!progressDirty || current is not { Started: true, ProgressConfirmed: true } input || snapshot is not { } state ||
                     state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId ||
                     rpc is not { } client || !ReferenceEquals(connection, activeConnection) || !HasOutput)
                 {
@@ -2068,6 +2104,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         Playback = selected;
         ReleaseUnreachablePages();
         Changed(nameof(Playback)); Changed(nameof(HasPlayback));
+        Changed(nameof(DisplayPosition)); Changed(nameof(DisplayDuration)); Changed(nameof(ProgressLabel)); Changed(nameof(ProgressConfirmed));
     }
 
     private void ReleaseUnreachablePages()
@@ -2252,7 +2289,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     public double BufferedFraction => Duration > 0 ? Math.Clamp(BufferedUntil / Duration, 0, 1) : 0;
     public double PlaybackRate => Rate;
     public string? PlaybackAspect => Aspect;
-    public string ProgressLabel => $"{FilmJson.Time(Position)} / {FilmJson.Time(Duration)}";
+    public string ProgressLabel => $"{FilmJson.Time(DisplayPosition)} / {FilmJson.Time(DisplayDuration)}";
     internal string? CurrentOccurrenceId => snapshot?.Player.Current?.OccurrenceId;
     internal string? CurrentCandidateId => snapshot?.Player.Current?.CandidateId;
     internal string? BlockOccurrenceId => CurrentOccurrenceId;

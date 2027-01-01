@@ -6,6 +6,12 @@ public struct FilmPlayAddress: Sendable {
     let label: String
     let url: URL
     let input: PlaybackVideoInput
+    let upstreamURL: URL
+}
+
+struct FilmPreparedVideoInput: Sendable {
+    let input: PlaybackVideoInput
+    let displayURL: URL
 }
 
 public struct FilmPlayPayload: Sendable {
@@ -31,18 +37,18 @@ public struct FilmPlayPayload: Sendable {
                     decryption: cleanFormat == nil ? decryption : nil,
                     requestContext: context)
             } catch { throw FilmPlaybackError(code: "INVALID_RESPONSE") }
-            return FilmPlayAddress(label: value.label, url: value.url, input: input)
+            return FilmPlayAddress(label: value.label, url: value.url, input: input, upstreamURL: value.upstreamURL)
         }
         watchReport = fields["watchReport"] == .bool(true)
         _ = paused
     }
 
-    public var inputs: [PlaybackVideoInput] { addresses.map(\.input) }
+    var preparedInputs: [FilmPreparedVideoInput] { addresses.map { FilmPreparedVideoInput(input: $0.input, displayURL: $0.upstreamURL) } }
 
-    private static func addresses(_ value: RuntimeValue?, topHeader: RuntimeValue?, topHeaders: RuntimeValue?) throws -> [(label: String, url: URL, headers: [String: String])] {
+    private static func addresses(_ value: RuntimeValue?, topHeader: RuntimeValue?, topHeaders: RuntimeValue?) throws -> [(label: String, url: URL, upstreamURL: URL, headers: [String: String])] {
         guard let value else { throw FilmPlaybackError.invalidResponse }
-        var rows: [(String, URL, [String: String])] = []
-        func add(_ label: String, _ raw: String, _ header: RuntimeValue? = nil, _ headers: RuntimeValue? = nil) throws {
+        var rows: [(String, URL, URL, [String: String])] = []
+        func add(_ label: String, _ raw: String, _ header: RuntimeValue? = nil, _ headers: RuntimeValue? = nil, _ upstream: RuntimeValue? = nil) throws {
             guard let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
                   url.host?.isEmpty == false else { throw FilmPlaybackError.invalidResponse }
             let itemHeaders = try Self.headers(header, headers)
@@ -52,7 +58,13 @@ public struct FilmPlayPayload: Sendable {
             } else {
                 candidateHeaders = try Self.headers(topHeader, topHeaders, header, headers)
             }
-            rows.append((label, url, candidateHeaders))
+            let upstreamURL: URL
+            if let upstream {
+                guard let raw = upstream.filmText, let parsed = URL(string: raw),
+                      ["http", "https"].contains(parsed.scheme?.lowercased() ?? ""), parsed.host?.isEmpty == false else { throw FilmPlaybackError.invalidResponse }
+                upstreamURL = parsed
+            } else { upstreamURL = url }
+            rows.append((label, url, upstreamURL, candidateHeaders))
         }
         switch value {
         case .string(let raw): try add("", raw)
@@ -73,7 +85,7 @@ public struct FilmPlayPayload: Sendable {
                     if let raw = item.filmText { try add("", raw) }
                     else if let object = item.filmObject,
                             let raw = object["url"]?.filmText ?? object["playUrl"]?.filmText {
-                        try add(object["name"]?.filmText ?? object["label"]?.filmText ?? "", raw, object["header"], object["headers"])
+                        try add(object["name"]?.filmText ?? object["label"]?.filmText ?? "", raw, object["header"], object["headers"], object["upstreamUrl"])
                     } else { throw FilmPlaybackError.invalidResponse }
                 }
             }
@@ -82,7 +94,7 @@ public struct FilmPlayPayload: Sendable {
                 guard let raw = object["url"]?.filmText ?? object["playUrl"]?.filmText else {
                     throw FilmPlaybackError.invalidResponse
                 }
-                try add(object["name"]?.filmText ?? object["label"]?.filmText ?? "", raw, object["header"], object["headers"])
+                try add(object["name"]?.filmText ?? object["label"]?.filmText ?? "", raw, object["header"], object["headers"], object["upstreamUrl"])
             } else {
                 for name in object.keys.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) {
                     guard let raw = object[name]?.filmText else { throw FilmPlaybackError.invalidResponse }

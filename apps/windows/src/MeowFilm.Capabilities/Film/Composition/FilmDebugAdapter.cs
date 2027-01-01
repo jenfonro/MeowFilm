@@ -394,6 +394,14 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         return new
         {
             shortVideo = page?.ShortVideo ?? false,
+            episodeLabel = page?.PlayerEpisodeLabel ?? "",
+            topTitle = page?.PlayerTopTitle ?? "",
+            shortVideoTitle = page?.ShortVideoTitle ?? "",
+            displayPositionSec = Math.Round(filmPlayback.DisplayPosition, 3),
+            displayDurationSec = Math.Round(filmPlayback.DisplayDuration, 3),
+            progressLabel = filmPlayback.ProgressLabel,
+            progressConfirmed = filmPlayback.ProgressConfirmed,
+            infoPanel = playerView.DebugBuildInfoPanelState(),
             defaultRate = filmPlayback.PlayerSettings.DefaultRate, danmaku = filmPlayback.PlayerSettings.Current,
             danmakuCount = filmPlayback.Comments.Length, canLoadMoreEpisodes = page?.CanLoadMoreEpisodes,
             activePanel = playerView.DebugActivePlayerPanel,
@@ -510,9 +518,13 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
                 catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
                 return new { swipe, player = BuildFilmPlayerSnapshot() };
             }
+            case "info_url_toggle":
+                try { view.DebugToggleMediaInfoUrl(DebugParams.GetBool(parameters, "expanded")); }
+                catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
+                break;
             case "panel":
                 string panel = Text("panel");
-                if (panel is not ("settings" or "danmaku" or "pan" or "quality" or "rate" or "none")) throw DebugApiException.InvalidArgument($"Unknown player panel '{panel}'.");
+                if (panel is not ("settings" or "danmaku" or "info" or "pan" or "quality" or "rate" or "none")) throw DebugApiException.InvalidArgument($"Unknown player panel '{panel}'.");
                 try { view.DebugSetPlayerPanel(panel, DebugParams.GetBool(parameters, "open")); }
                 catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
                 break;

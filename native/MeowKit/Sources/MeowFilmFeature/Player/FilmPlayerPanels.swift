@@ -20,7 +20,7 @@ extension FilmPlayerViewController {
             let button = UIButton(type: .system)
             button.tintColor = .white
             button.setTitle(title, for: .normal)
-            button.titleLabel?.font = .systemFont(ofSize: 15)
+            button.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
             button.heightAnchor.constraint(equalToConstant: 40).isActive = true
             button.addAction(UIAction { _ in action() }, for: .touchUpInside)
             return button
@@ -40,17 +40,27 @@ extension FilmPlayerViewController {
         settingsDrawerGradient.endPoint = CGPoint(x: 1, y: 0.5)
         settingsDrawerContainer.layer.addSublayer(settingsDrawerGradient)
         view.addSubview(settingsDrawerContainer)
-        configure(block, title: "片源错误，换源", id: "block") { [weak self] in self?.confirmBlock() }
-        scaleGrid.distribution = .fillEqually; scaleGrid.spacing = 1
-        scaleGrid.backgroundColor = UIColor.white.withAlphaComponent(0.18)
-        scaleGrid.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        block.setTitle("片源错误，换源", for: .normal)
+        block.setTitleColor(.white, for: .normal)
+        block.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
+        block.accessibilityIdentifier = "film.player.block"
+        block.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        block.addAction(UIAction { [weak self] _ in self?.confirmBlock() }, for: .touchUpInside)
+        scaleGrid.axis = .vertical; scaleGrid.alignment = .fill; scaleGrid.spacing = 6
+        scaleGrid.backgroundColor = .clear
+        for row in [scaleRowTop, scaleRowBottom] {
+            row.axis = .horizontal; row.distribution = .fillEqually; row.spacing = 6
+            row.heightAnchor.constraint(equalToConstant: 34).isActive = true
+            scaleGrid.addArrangedSubview(row)
+        }
         let accent = UIColor(red: 0x4A/255, green: 0x4A/255, blue: 0x4A/255, alpha: 1)
         infoSwitch.onTintColor = accent
-        infoSwitch.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            dispatch(.setInfo(infoSwitch.isOn))
-        }, for: .valueChanged)
-        defaultRateButton.tintColor = UIColor(PageTheme.neutralBlackDark.ink)
+        infoSwitch.changed = { [weak self] isOn in
+            self?.dispatch(.setInfo(isOn))
+        }
+        defaultRateButton.tintColor = .white
+        defaultRateButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
+        defaultRateButton.setTitleColor(.white, for: .normal)
         defaultRateButton.setPageMenu(options: {
             PagePopupMenu.PresentationOptions(themeOverride: PageTheme.neutralBlackDark)
         }) { [weak self] in
@@ -75,31 +85,53 @@ extension FilmPlayerViewController {
         }
         let settings = button("弹幕设置  ›") { [weak self] in self?.showDanmakuPage(true) }
         let back = button("‹  弹幕设置") { [weak self] in self?.showDanmakuPage(false) }
+        back.accessibilityIdentifier = "film.player.danmaku-back"
+        back.contentHorizontalAlignment = .left
+        danmakuHeader.translatesAutoresizingMaskIntoConstraints = false
+        danmakuHeader.addSubview(back)
+        back.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([back.leadingAnchor.constraint(equalTo: danmakuHeader.leadingAnchor), back.trailingAnchor.constraint(equalTo: danmakuHeader.trailingAnchor), back.topAnchor.constraint(equalTo: danmakuHeader.topAnchor), back.bottomAnchor.constraint(equalTo: danmakuHeader.bottomAnchor)])
+        let headerHeight = danmakuHeader.heightAnchor.constraint(equalToConstant: 44)
+        headerHeight.priority = UILayoutPriority(999)
+        headerHeight.isActive = true
         for row in [block, scaleGrid, settingRow("信息面板", infoSwitch), settings, settingRow("默认倍速", defaultRateButton)] as [UIView] {
             drawerMain.addArrangedSubview(card(row))
         }
-        drawerDanmaku.addArrangedSubview(back)
         func choiceRow(title: String, values: [Int], selected: @escaping () -> Int,
                        change: @escaping (Int) -> Void) -> UIView {
             let label = UILabel(); label.text = title; label.textColor = .white
             label.font = .systemFont(ofSize: 14, weight: .regular)
-            let current = UILabel(); current.textColor = UIColor(PageTheme.neutralBlackDark.muted)
+            let current = UILabel(); current.textColor = .white
             current.font = .systemFont(ofSize: 13, weight: .regular); current.textAlignment = .right
             let heading = UIStackView(arrangedSubviews: [label, current]); heading.axis = .horizontal
             heading.alignment = .center; heading.distribution = .equalSpacing
             let choices = UIStackView(); choices.axis = .horizontal; choices.distribution = .fillEqually; choices.spacing = 6
             for value in values {
-                let item = UIButton(type: .system); item.setTitle("\(value)%", for: .normal)
-                item.setTitleColor(UIColor(PageTheme.neutralBlackDark.ink), for: .normal)
-                item.tintColor = UIColor(PageTheme.neutralBlackDark.ink)
-                item.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
-                item.layer.cornerRadius = 10
+                let item = UIButton(type: .system)
+                var config = UIButton.Configuration.plain()
+                config.title = "\(value)%"
+                config.cornerStyle = .capsule
+                config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
+                config.titleLineBreakMode = .byClipping
+                config.background.strokeWidth = 0
+                config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                    var next = attributes
+                    next.font = .systemFont(ofSize: title == "显示区域" ? 13 : 12, weight: .regular)
+                    return next
+                }
+                item.configuration = config
+                item.titleLabel?.numberOfLines = 1
+                item.heightAnchor.constraint(equalToConstant: 32).isActive = true
+                item.configurationUpdateHandler = { item in
+                    guard var config = item.configuration else { return }
+                    config.baseForegroundColor = .white
+                    config.background.backgroundColor = selected() == value
+                        ? UIColor(PageColor(rgb: 0x2E2E2E)) : UIColor(PageColor(rgb: 0x1A1A1A))
+                    item.configuration = config
+                }
                 item.addAction(UIAction { _ in change(value) }, for: .touchUpInside)
                 updateDrawerValues.append {
-                    let active = selected() == value
-                    item.backgroundColor = UIColor(active ? PageTheme.neutralBlackDark.chip : PageTheme.neutralBlackDark.surface)
-                    item.layer.borderColor = UIColor(PageTheme.neutralBlackDark.border).cgColor
-                    item.layer.borderWidth = 1
+                    item.setNeedsUpdateConfiguration()
                     current.text = "\(selected())%"
                 }
                 choices.addArrangedSubview(item)
@@ -107,15 +139,15 @@ extension FilmPlayerViewController {
             let stack = UIStackView(arrangedSubviews: [heading, choices]); stack.axis = .vertical; stack.spacing = 8
             return stack
         }
-        let enabled = UISwitch(); enabled.onTintColor = accent
-        enabled.addAction(UIAction { [weak enabled] _ in if let enabled { owner.change { $0.enabled = enabled.isOn } } }, for: .valueChanged)
+        let enabled = CompactSettingsSwitch(); enabled.onTintColor = accent
+        enabled.changed = { value in owner.change { $0.enabled = value } }
         updateDrawerValues.append { enabled.isOn = owner.preferences.enabled }
         drawerDanmaku.addArrangedSubview(card(settingRow("开启弹幕", enabled)))
         drawerDanmaku.addArrangedSubview(card(choiceRow(title: "显示区域", values: [25, 50, 75, 100],
             selected: { owner.preferences.displayArea }, change: { value in owner.change { $0.displayArea = value } })))
         let opacityRow = UIStackView(); opacityRow.axis = .vertical; opacityRow.spacing = 6
         let opacityLabel = UILabel(); opacityLabel.textColor = .white; opacityLabel.font = .systemFont(ofSize: 14, weight: .regular)
-        let opacity = UISlider(); opacity.minimumValue = 10; opacity.maximumValue = 100; opacity.minimumTrackTintColor = UIColor(PageTheme.neutralBlackDark.ink)
+        let opacity = UISlider(); opacity.minimumValue = 10; opacity.maximumValue = 100; opacity.minimumTrackTintColor = .white
         var opacityPending = owner.preferences.opacity
         var opacitySaved = owner.preferences.opacity
         func commitOpacity() {
@@ -151,7 +183,7 @@ extension FilmPlayerViewController {
             ("计数", "number", \.blockRepeatCount),
         ]
         for (title, symbol, path) in types {
-            let button = UIButton(type: .system); button.tintColor = UIColor(PageColor(rgb: 0xA0A0A0))
+            let button = UIButton(type: .system); button.tintColor = .white
             button.layer.cornerRadius = 10
             let image = UIImageView(image: UIImage(systemName: symbol)); image.tintColor = button.tintColor; image.contentMode = .scaleAspectFit
             let slash = UIView(); slash.backgroundColor = .white; slash.isUserInteractionEnabled = false
@@ -160,7 +192,7 @@ extension FilmPlayerViewController {
             NSLayoutConstraint.activate([slash.centerXAnchor.constraint(equalTo: image.centerXAnchor), slash.centerYAnchor.constraint(equalTo: image.centerYAnchor), slash.widthAnchor.constraint(equalTo: image.widthAnchor, multiplier: 0.9), slash.heightAnchor.constraint(equalToConstant: 1.5)])
             button.addSubview(image); image.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([image.centerXAnchor.constraint(equalTo: button.centerXAnchor), image.topAnchor.constraint(equalTo: button.topAnchor, constant: 8), image.widthAnchor.constraint(equalToConstant: 20), image.heightAnchor.constraint(equalToConstant: 20)])
-            let text = UILabel(); text.text = title; text.textColor = UIColor(PageColor(rgb: 0xA0A0A0)); text.font = .systemFont(ofSize: 11, weight: .regular); text.textAlignment = .center
+            let text = UILabel(); text.text = title; text.textColor = .white; text.font = .systemFont(ofSize: 11, weight: .regular); text.textAlignment = .center
             button.addSubview(text); text.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([text.leadingAnchor.constraint(equalTo: button.leadingAnchor), text.trailingAnchor.constraint(equalTo: button.trailingAnchor), text.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -5)])
             button.heightAnchor.constraint(equalToConstant: 54).isActive = true
@@ -179,15 +211,15 @@ extension FilmPlayerViewController {
             blocked.addArrangedSubview(button)
         }
         let blockTitle = UILabel(); blockTitle.text = "按弹幕类型屏蔽"
-        blockTitle.textColor = UIColor(PageTheme.neutralBlackDark.ink)
+        blockTitle.textColor = .white
         blockTitle.font = .systemFont(ofSize: 14, weight: .regular)
         let blockedSection = UIStackView(arrangedSubviews: [blockTitle, blocked])
         blockedSection.axis = .vertical; blockedSection.spacing = 8
-        drawerDanmaku.addArrangedSubview(card(blockedSection))
-        let mask = UISwitch(); mask.onTintColor = accent
-        mask.addAction(UIAction { [weak mask] _ in if let mask { owner.setPersonMask(mask.isOn) } }, for: .valueChanged)
+        let mask = CompactSettingsSwitch(); mask.onTintColor = accent
+        mask.changed = { value in owner.setPersonMask(value) }
         updateDrawerValues.append { mask.isOn = owner.personMask }
         drawerDanmaku.addArrangedSubview(card(settingRow("人物防挡", mask)))
+        drawerDanmaku.addArrangedSubview(card(blockedSection))
         let content = UIStackView(arrangedSubviews: [drawerMain, drawerDanmaku])
         for stack in [drawerMain, drawerDanmaku, content] { stack.axis = .vertical; stack.spacing = 8 }
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -196,7 +228,11 @@ extension FilmPlayerViewController {
         settingsPanel.accessibilityIdentifier = "film.player.settings-panel"
         settingsPanel.translatesAutoresizingMaskIntoConstraints = false
         settingsPanel.addSubview(content)
-        settingsDrawerContainer.addSubview(settingsPanel)
+        drawerContentStack.axis = .vertical; drawerContentStack.spacing = 0; drawerContentStack.alignment = .fill
+        drawerContentStack.translatesAutoresizingMaskIntoConstraints = false
+        drawerContentStack.addArrangedSubview(danmakuHeader)
+        drawerContentStack.addArrangedSubview(settingsPanel)
+        settingsDrawerContainer.addSubview(drawerContentStack)
         showDanmakuPage(false)
         NSLayoutConstraint.activate([
             settingsDrawerContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -204,9 +240,9 @@ extension FilmPlayerViewController {
             settingsDrawerContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             settingsDrawerContainer.leadingAnchor.constraint(equalTo: settingsPanel.leadingAnchor, constant: -44),
 
-            settingsPanel.trailingAnchor.constraint(equalTo: settingsDrawerContainer.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            drawerContentStack.trailingAnchor.constraint(equalTo: settingsDrawerContainer.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            drawerContentStack.leadingAnchor.constraint(equalTo: settingsPanel.leadingAnchor),
             settingsPanel.widthAnchor.constraint(equalToConstant: 280),
-            settingsPanel.bottomAnchor.constraint(equalTo: settingsDrawerContainer.safeAreaLayoutGuide.bottomAnchor, constant: -8),
             content.leadingAnchor.constraint(equalTo: settingsPanel.contentLayoutGuide.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: settingsPanel.contentLayoutGuide.trailingAnchor),
             content.topAnchor.constraint(equalTo: settingsPanel.contentLayoutGuide.topAnchor),
@@ -263,6 +299,8 @@ extension FilmPlayerViewController {
 
     func showDanmakuPage(_ secondary: Bool) {
         drawerMain.isHidden = secondary; drawerDanmaku.isHidden = !secondary
+        danmakuHeader.isHidden = !secondary
+        settingsPanel.contentInsetAdjustmentBehavior = .never
         settingsPanel.setContentOffset(.zero, animated: false)
     }
 
@@ -301,7 +339,7 @@ extension FilmPlayerViewController {
         }
         for (index, entry) in model.statsRows.enumerated() {
             let value = UILabel()
-            value.font = .systemFont(ofSize: 15)
+            value.font = .systemFont(ofSize: 14, weight: .regular)
             value.textColor = .white
             value.numberOfLines = 0
             statValues.append(value)
@@ -327,25 +365,28 @@ extension FilmPlayerViewController {
         ])
         let safe = view.safeAreaLayoutGuide
         standalonePanels = [
-            settingsPanel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+            drawerContentStack.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+            drawerContentStack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
             infoPanel.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 8),
             infoPanel.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -4),
             infoPanel.leadingAnchor.constraint(equalTo: bottom.leadingAnchor, constant: 52),
             infoPanel.trailingAnchor.constraint(equalTo: bottom.trailingAnchor, constant: -52)
         ]
         horizontalPanels = [
-            settingsPanel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
-            infoPanel.topAnchor.constraint(equalTo: settingsPanel.topAnchor),
-            infoPanel.bottomAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+            drawerContentStack.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+            drawerContentStack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
+            infoPanel.topAnchor.constraint(equalTo: drawerContentStack.topAnchor),
+            infoPanel.bottomAnchor.constraint(equalTo: drawerContentStack.bottomAnchor),
             infoPanel.leadingAnchor.constraint(equalTo: bottom.leadingAnchor, constant: 52),
             infoPanel.trailingAnchor.constraint(equalTo: settingsDrawerContainer.leadingAnchor, constant: -12)
         ]
         verticalPanels = [
-            settingsPanel.topAnchor.constraint(equalTo: safe.centerYAnchor, constant: 6),
+            drawerContentStack.topAnchor.constraint(equalTo: safe.centerYAnchor, constant: 6),
+            drawerContentStack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
             infoPanel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
-            infoPanel.bottomAnchor.constraint(equalTo: settingsPanel.topAnchor, constant: -12),
-            infoPanel.leadingAnchor.constraint(equalTo: settingsPanel.leadingAnchor),
-            infoPanel.trailingAnchor.constraint(equalTo: settingsPanel.trailingAnchor)
+            infoPanel.bottomAnchor.constraint(equalTo: drawerContentStack.topAnchor, constant: -12),
+            infoPanel.leadingAnchor.constraint(equalTo: drawerContentStack.leadingAnchor),
+            infoPanel.trailingAnchor.constraint(equalTo: drawerContentStack.trailingAnchor)
         ]
         NSLayoutConstraint.activate(standalonePanels)
     }
@@ -358,7 +399,7 @@ extension FilmPlayerViewController {
         for (label, entry) in zip(statValues, model.statsRows) where label.text != entry.value {
             label.text = entry.value
         }
-        videoAddress.address = model.mediaState.activeURL?.absoluteString ?? "-"
+        videoAddress.address = model.mediaState.displayURL?.absoluteString ?? "-"
     }
 }
 #endif

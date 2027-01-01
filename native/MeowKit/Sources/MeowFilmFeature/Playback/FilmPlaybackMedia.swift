@@ -9,9 +9,25 @@ import UIKit
 #endif
 
 public enum FilmVideoScale: String, CaseIterable, Codable, Sendable {
-    case fit, fill, stretch
+    case fit, fill, stretch, aspect16x9 = "16:9", aspect4x3 = "4:3"
     public var title: String {
-        switch self { case .fit: "原始比例"; case .fill: "填满"; case .stretch: "拉伸" }
+        switch self { case .fit: "原始比例"; case .fill: "填满"; case .stretch: "拉伸"; case .aspect16x9: "16:9"; case .aspect4x3: "4:3" }
+    }
+    public func displayRect(in container: CGRect, videoSize: CGSize) -> CGRect {
+        guard videoSize.width > 0, videoSize.height > 0 else { return container }
+        let ratio: CGFloat
+        switch self {
+        case .stretch: return container
+        case .aspect16x9: ratio = 16.0 / 9.0
+        case .aspect4x3: ratio = 4.0 / 3.0
+        case .fit, .fill:
+            let sx = container.width / videoSize.width, sy = container.height / videoSize.height
+            let factor = self == .fit ? min(sx, sy) : max(sx, sy)
+            let size = CGSize(width: videoSize.width * factor, height: videoSize.height * factor)
+            return CGRect(x: container.midX - size.width / 2, y: container.midY - size.height / 2, width: size.width, height: size.height)
+        }
+        let size = CGSize(width: min(container.width, container.height * ratio), height: min(container.height, container.width / ratio))
+        return CGRect(x: container.midX - size.width / 2, y: container.midY - size.height / 2, width: size.width, height: size.height)
     }
 }
 
@@ -25,6 +41,7 @@ public struct FilmMediaState: Equatable, Sendable {
     public var duration: Double = 0
     public var bufferedPosition: Double = 0
     public var activeURL: URL? = nil
+    public var displayURL: URL? = nil
     public var videoFPS: Double = 0
     public var engineVersion: String = ""
     public var decodedQuality: FilmResourceQuality? {
@@ -161,17 +178,19 @@ public final class FilmPlaybackMedia {
     }
 
     func isCurrent(sessionID: UUID, occurrenceID: String) -> Bool { current?.sessionID == sessionID && current?.occurrenceID == occurrenceID }
-    func adoptSameEntityPlayback(sessionID: UUID, occurrenceID: String, input: PlaybackVideoInput,
+    func adoptSameEntityPlayback(sessionID: UUID, occurrenceID: String, input: FilmPreparedVideoInput,
                                  model: FilmPlaybackModel,
                                  receive: @escaping @MainActor (FilmMediaEvent) -> Void) -> Bool {
         guard let current, current.model === model,
-              current.state.activeURL == input.url,
-              Self.loopbackEntityID(from: input.url) != nil else { return false }
+              current.state.activeURL == input.input.url,
+              Self.loopbackEntityID(from: input.input.url) != nil else { return false }
         current.sessionID = sessionID
         current.occurrenceID = occurrenceID
         current.receive = receive
         current.state.sessionID = sessionID
         current.state.occurrenceID = occurrenceID
+        current.state.displayURL = input.displayURL
+        current.receive(.state(current.state))
         return true
     }
     func stop(for model: FilmPlaybackModel, occurrenceID: String? = nil) async throws {
@@ -275,14 +294,15 @@ public final class FilmPlaybackMedia {
         return record.model.navigateFromSystem(forward: forward)
     }
 
-    func play(_ resolution: FilmPlayResolution, inputs: [PlaybackVideoInput], paused: Bool, model: FilmPlaybackModel,
+    func play(_ resolution: FilmPlayResolution, inputs: [FilmPreparedVideoInput], paused: Bool, model: FilmPlaybackModel,
                       preservePosition: Bool, receive: @escaping @MainActor (FilmMediaEvent) -> Void) async throws {
         guard !inputs.isEmpty else {
             throw FilmPlaybackError.invalidResponse
         }
         let sessionID = resolution.sessionID
         var lastError: Error = FilmPlaybackError(code: "MEDIA_UNAVAILABLE")
-        for (index, input) in inputs.enumerated() {
+        for (index, prepared) in inputs.enumerated() {
+            let input = prepared.input
             let identity = "\(resolution.occurrenceID):\(index)"
             let cachedInput: PlaybackVideoInput
             do { cachedInput = try await self.cachedInput(input, resolution: resolution, model: model) }
@@ -291,6 +311,7 @@ public final class FilmPlaybackMedia {
             let record = Media(sessionID: sessionID, occurrenceID: resolution.occurrenceID,
                                playIdentity: identity, model: model, receive: receive)
             record.state.activeURL = cachedInput.url
+            record.state.displayURL = prepared.displayURL
             record.cachedEntityID = Self.loopbackEntityID(from: cachedInput.url)
             if let entityID = record.cachedEntityID {
                 await registerUpstreamRefresh(entityID: entityID, resolution: resolution, input: input, model: model)
@@ -318,11 +339,14 @@ public final class FilmPlaybackMedia {
         throw FilmPlaybackError.from(lastError, defaultCode: "MEDIA_INPUT_INVALID")
     }
 
-    func prewarmSlot(input: PlaybackVideoInput, sessionID: UUID, occurrenceID: String, direction: Int,
+    func prewarmSlot(input prepared: FilmPreparedVideoInput, sessionID: UUID, occurrenceID: String, direction: Int,
                      model: FilmPlaybackModel, receive: @escaping @MainActor (FilmMediaEvent) -> Void) async throws -> PlaybackVideoLease.WarmSlot {
+        let input = prepared.input
         let cached = try await prewarmedCachedInput(input)
         let record = Media(sessionID: sessionID, occurrenceID: occurrenceID, playIdentity: input.resourceID, model: model, receive: receive)
         record.state.activeURL = cached.url
+        record.state.displayURL = prepared.displayURL
+        record.cachedEntityID = Self.loopbackEntityID(from: cached.url)
         let media = try makeLease(for: record, input: cached)
         let slot = try await lease.prewarmSlot(media) { output in
             #if os(iOS)
@@ -396,7 +420,7 @@ public final class FilmPlaybackMedia {
             await videoCache.removeUpstreamRefreshHandler(entityID: entityID)
             return
         }
-        await videoCache.setUpstreamRefreshHandler(forEntityID: entityID) { [weak model] in
+        await videoCache.setUpstreamRefreshHandler(forEntityID: entityID) { [weak self, weak model] in
             guard let model else { return nil }
             let task = Task { @MainActor [weak model] () -> (URL, [String: String])? in
                 guard let model, model.hasActivePlaybackSession, model.sessionID == resolution.sessionID else { return nil }
@@ -414,10 +438,25 @@ public final class FilmPlaybackMedia {
                         $0.input.decryption == nil && $0.input.format != .hls && $0.input.format != .dash
                             && !Self.isLocalCENCURL($0.url) && Self.loopbackEntityID(from: $0.url) == nil
                     }) else { return nil }
+                    self?.updateDisplayURL(forEntityID: entityID, url: address.upstreamURL)
                     return (address.url, address.input.requestContext.headers)
                 } catch { return nil }
             }
             return await task.value
+        }
+    }
+
+    @MainActor
+    private func updateDisplayURL(forEntityID entityID: String, url: URL) {
+        func update(_ record: Media?) {
+            guard let record, record.cachedEntityID == entityID,
+                  !Self.isLocalCENCURL(url), Self.loopbackEntityID(from: url) == nil else { return }
+            record.state.displayURL = url
+            record.receive(.state(record.state))
+        }
+        update(current); update(pending)
+        for record in warmRecords.values where record.cachedEntityID == entityID {
+            record.state.displayURL = url
         }
     }
 
@@ -678,7 +717,7 @@ public final class FilmPlaybackMedia {
     }
 
     private func applyEffectiveVideoScale() {
-        switch effectiveVideoScale { case .fit: surface.aspect = .fit; case .fill: surface.aspect = .fill; case .stretch: surface.aspect = .stretch }
+        switch effectiveVideoScale { case .fit: surface.aspect = .fit; case .fill: surface.aspect = .fill; case .stretch: surface.aspect = .stretch; case .aspect16x9: surface.aspect = .aspect16x9; case .aspect4x3: surface.aspect = .aspect4x3 }
         for output in stagedWarmOutputs.values { surface.applyGravity(to: output) }
     }
     #endif

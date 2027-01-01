@@ -196,14 +196,8 @@ final class FilmDanmakuOverlayView: UIView {
         guard model.preferencesStore.danmaku.personMask, !state.paused, !state.buffering,
               let output = model.media.videoOutput, output.rate > 0,
               state.videoWidth > 0, state.videoHeight > 0 else { maskEngine.stop(); return }
-        var rect = bounds
         let scale = model.media.effectiveVideoScale
-        if scale != .stretch {
-            let sx = bounds.width / CGFloat(state.videoWidth), sy = bounds.height / CGFloat(state.videoHeight)
-            let factor = scale == .fit ? min(sx, sy) : max(sx, sy)
-            let width = CGFloat(state.videoWidth) * factor, height = CGFloat(state.videoHeight) * factor
-            rect = CGRect(x: bounds.midX - width/2, y: bounds.midY - height/2, width: width, height: height)
-        }
+        let rect = scale.displayRect(in: bounds, videoSize: CGSize(width: state.videoWidth, height: state.videoHeight))
         maskEngine.sample(output: output, target: layer, rect: rect, time: clock.timestamp)
     }
 

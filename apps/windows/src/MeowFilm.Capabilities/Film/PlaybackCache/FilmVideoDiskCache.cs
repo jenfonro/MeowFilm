@@ -89,6 +89,8 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
     internal Task<Uri> OpenAsync(FilmVideoIdentity identity, FilmVideoSource source, CancellationToken token) =>
         proxy.OpenAsync(identity, source, token);
 
+    internal event Action<string, Uri>? UpstreamSwapped;
+
     internal async Task HotSwapUpstreamAsync(FilmVideoIdentity identity, FilmVideoSource source, CancellationToken token)
     {
         bool associate;
@@ -101,6 +103,7 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
             lock (expiredEntities) expiredEntities.Remove(identity.EntityId);
         }
         await proxy.HotSwapUpstreamAsync(identity.EntityId, source, token);
+        UpstreamSwapped?.Invoke(identity.EntityId, source.Url);
     }
 
     internal void SetUpstreamRefreshHandler(string entityId, Func<FilmVideoIdentity, FilmVideoSource, int?, CancellationToken, Task<FilmVideoSource?>>? handler)
