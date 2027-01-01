@@ -154,6 +154,8 @@ public sealed partial class MusicCollectionService(IStorageDatabase database, Mu
         }
     }
 
+    internal void NotifyCollectionsChanged() => LocalCollectionsChanged?.Invoke();
+
     public async Task<MusicCollectionSyncSnapshot> CommitLibrarySyncAsync(MusicCollectionSyncSnapshot expected,
         MusicLibraryAreaRecord nextLibrary, MusicLibrarySyncStateRecord nextState, CancellationToken token = default)
     {

@@ -145,6 +145,36 @@ final class MeowfilmAssembly: ObservableObject {
     private var cachePreferencesErrorObservation: AnyCancellable?
     var foreground = UIApplication.shared.applicationState == .active
     private var wasActuallyBackgrounded = false
+    private nonisolated(unsafe) var backgroundContinuation: AppBackgroundContinuationController?
+    private var backgroundController: AppBackgroundContinuationController { backgroundContinuation! }
+
+    private func makeBackgroundContinuation() -> AppBackgroundContinuationController {
+        AppBackgroundContinuationController(
+            filmModels: { [weak self] in self?.filmModels ?? [] },
+            hasNovelPendingFlush: { [weak self] in self?.novel?.hasPendingFlush == true },
+            flushNovel: { [weak self] in await self?.novel?.flush() },
+            hasActiveContinuationWork: { [weak self] in
+                guard let self else { return false }
+                return self.filmSearch?.hasActiveBackgroundWork == true || self.music?.hasActiveBackgroundWork == true || self.novel?.hasActiveBackgroundWork == true
+            },
+            waitForContinuationSettlement: { [weak self] in
+                guard let self else { return }
+                await withTaskGroup(of: Void.self) { group in
+                    if let service = self.filmSearch, service.hasActiveBackgroundWork { group.addTask { await service.waitForBackgroundWorkSettlement() } }
+                    if let music = self.music, music.hasActiveBackgroundWork { group.addTask { await music.waitForBackgroundWorkSettlement() } }
+                    if let novel = self.novel, novel.hasActiveBackgroundWork { group.addTask { await novel.waitForBackgroundWorkSettlement() } }
+                }
+            },
+            onBackgroundExpiration: { [weak self] in
+                self?.filmSearch?.pauseForBackgroundExpiration()
+                self?.music?.pauseForBackgroundExpiration()
+                self?.novel?.pauseForBackgroundExpiration()
+            },
+            onForegroundResume: { [weak self] in
+                self?.music?.resumeFromBackgroundExpiration()
+                self?.novel?.resumeFromBackgroundExpiration()
+            })
+    }
     var filmMediaPlayback: FilmPlaybackModel? { filmSessionOwner.currentModel }
     func filmPlaybackModel(forSessionID sessionID: UUID) -> FilmPlaybackModel? {
         filmSessionOwner.model(forSessionID: sessionID)
@@ -156,23 +186,12 @@ final class MeowfilmAssembly: ObservableObject {
         didSet { filmSessionOwner.restoreUI = restoreFilmPlaybackUI }
     }
 
-    private func endFilmBackgroundTask(matching expected: UIBackgroundTaskIdentifier? = nil) {
-        if filmSessionOwner.backgroundTaskID != .invalid && (expected == nil || filmSessionOwner.backgroundTaskID == expected) {
-            UIApplication.shared.endBackgroundTask(filmSessionOwner.backgroundTaskID)
-            filmSessionOwner.backgroundTaskID = .invalid
-        }
-    }
-
-    private func cancelFilmBackgroundTask() {
-        filmSessionOwner.backgroundTask?.cancel()
-        filmSessionOwner.backgroundTask = nil
-        endFilmBackgroundTask()
-    }
 
     init(resources: MeowfilmResources) {
         self.filmSessionOwner = FilmPlaybackSessionOwner()
         self.musicSystemBinding = MusicSystemBindingCoordinator()
         self.resources = resources
+        backgroundContinuation = makeBackgroundContinuation()
         pageAppearance.applySnapshot(
             palette: appearance.effectivePalette,
             colorMode: pageAppearance.colorMode,
@@ -200,8 +219,8 @@ final class MeowfilmAssembly: ObservableObject {
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.novel?.suspend()
-                self?.saveNovelInBackground()
+                self?.novel?.pauseAutomaticReading()
+                if self?.novel?.hasPendingFlush == true { Task { await self?.novel?.flush() } }
                 self?.foreground = false
                 self?.refreshAutomaticSync()
             }
@@ -211,31 +230,45 @@ final class MeowfilmAssembly: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.cancelFilmBackgroundTask()
-                Task { try? await resources.filmVideoLoopbackProxy.rebindIfNeeded() }
+                self.backgroundController.enterForeground()
+                Task { try? await self.resources?.filmVideoLoopbackProxy.rebindIfNeeded() }
                 let models = self.filmModels
                 let wasBackgrounded = self.wasActuallyBackgrounded
                 self.wasActuallyBackgrounded = false
-                guard let resources = self.resources else {
+                let preservesSystemPlayback = models.contains { $0.preservesSystemPlaybackAcrossForeground }
+                let resources = self.resources
+                guard let resources else {
                     for model in models { model.applicationWillEnterForeground() }
+                    self.filmSearch?.applicationWillEnterForeground()
                     return
                 }
-                let preservesSystemPlayback = models.contains { $0.preservesSystemPlaybackAcrossForeground }
-                let check = Task {
-                    await resources.scriptSession.ensureHealthyOnForeground()
-                }
+                let check = Task { await resources.scriptSession.ensureHealthyOnForeground() }
                 for model in models { model.applicationWillEnterForeground(healthCheck: check) }
-                Task {
-                    if await check.value {
-                        do { try await resources.filmSourceSettings.start() }
-                        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmSources.foreground.error", error: error) }
-                    } else if wasBackgrounded && preservesSystemPlayback {
+                Task { [weak self] in
+                    let result = await check.value
+                    switch result {
+                    case .healthy:
+                        if wasBackgrounded && preservesSystemPlayback {
+                            let cats = await resources.filmSourceSettings.snapshot.cats
+                            for cat in cats where cat.enabled && cat.state == "failed" {
+                                do { _ = try await resources.filmSourceSettings.restartCat(cat.installationId) }
+                                catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmSources.cat.restart.error", error: error) }
+                            }
+                        }
+                    case .rebound:
                         let cats = await resources.filmSourceSettings.snapshot.cats
                         for cat in cats where cat.enabled && cat.state == "failed" {
                             do { _ = try await resources.filmSourceSettings.restartCat(cat.installationId) }
                             catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmSources.cat.restart.error", error: error) }
                         }
+                    case .restarted:
+                        do { try await resources.filmSourceSettings.start() }
+                        catch { DebugRuntime.logError(.lifecycle, sub: "assembly", event: "filmSources.foreground.error", error: error) }
+                    case .unavailable:
+                        break
                     }
+                    self?.backgroundController.resumeAfterForegroundHealthCheck()
+                    self?.filmSearch?.applicationWillEnterForeground()
                 }
             }
         })
@@ -243,7 +276,6 @@ final class MeowfilmAssembly: ObservableObject {
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.cancelFilmBackgroundTask()
                 self?.foreground = true
                 self?.refreshAutomaticSync()
             }
@@ -254,24 +286,7 @@ final class MeowfilmAssembly: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.wasActuallyBackgrounded = true
-                let models = self.filmModels
-                guard !models.isEmpty else { return }
-                let previous = self.filmSessionOwner.backgroundTask
-                self.endFilmBackgroundTask()
-                let taskID = UIApplication.shared.beginBackgroundTask(withName: "film-background") { [weak self] in
-                    Task { @MainActor [weak self] in
-                        self?.cancelFilmBackgroundTask()
-                    }
-                }
-                self.filmSessionOwner.backgroundTaskID = taskID
-                self.filmSessionOwner.backgroundTask = Task { [weak self] in
-                    defer { self?.endFilmBackgroundTask(matching: taskID) }
-                    await previous?.value
-                    for model in models {
-                        guard !Task.isCancelled else { break }
-                        await model.applicationDidEnterBackground()
-                    }
-                }
+                self.backgroundController.enterBackground()
             }
         })
     }
@@ -443,14 +458,14 @@ final class MeowfilmAssembly: ObservableObject {
             // Film's async stop delivers the captured native facts before closing
             // its Node session. Stopping only music here must not bypass that drain.
             self.initializedMusicPlayback?.stop()
-            self.endFilmBackgroundTask()
+            await self.backgroundController.close()
             let closeMusic = self.musicSystemBinding.closeMusic
             let resources = self.resources, pendingScripts = self.scriptStartup, lease = self.musicSystemBinding.lease
             let pendingStartup = self.startup
             let ownership = self.initializedOwnership
             let musicPlayback = self.initializedMusicPlayback
             let videoPlayback = self.initializedVideoPlayback
-            let filmSearch = self.filmSearch, films = self.filmModels, filmMedia = self.filmSessionOwner.media, filmBackground = self.filmSessionOwner.backgroundTask
+            let filmSearch = self.filmSearch, films = self.filmModels, filmMedia = self.filmSessionOwner.media
             self.filmSessionOwner.clearCurrentModel()
             let novel = self.novel
             let filmImages = self.initializedFilmImages
@@ -466,7 +481,6 @@ final class MeowfilmAssembly: ObservableObject {
                 pendingStartup: pendingStartup,
                 closeNovel: { await novel?.close() },
                 filmSearch: filmSearch,
-                filmBackground: filmBackground,
                 films: films,
                 filmMedia: filmMedia,
                 ownership: ownership,
@@ -486,17 +500,6 @@ final class MeowfilmAssembly: ObservableObject {
         return shutdownError
     }
 
-    private func saveNovelInBackground() {
-        guard let novel else { return }
-        var identifier = UIBackgroundTaskIdentifier.invalid
-        identifier = UIApplication.shared.beginBackgroundTask(withName: "novel-position") {
-            if identifier != .invalid { UIApplication.shared.endBackgroundTask(identifier); identifier = .invalid }
-        }
-        Task {
-            await novel.flush()
-            if identifier != .invalid { UIApplication.shared.endBackgroundTask(identifier); identifier = .invalid }
-        }
-    }
 
     private static func closeStores(_ appearance: MusicAppearancePreferencesStore, _ cache: AppCachePreferencesStore,
                                     _ player: FilmPlayerPreferencesStore, _ volume: PlaybackVolumeStore,
@@ -512,7 +515,6 @@ final class MeowfilmAssembly: ObservableObject {
         let pendingStartup: Task<Void, Never>?
         let closeNovel: (@MainActor @Sendable () async -> Void)?
         let filmSearch: FilmSearchService?
-        let filmBackground: Task<Void, Never>?
         let films: [FilmPlaybackModel]
         let filmMedia: FilmPlaybackMedia?
         let ownership: PlaybackOwnershipCoordinator?
@@ -536,7 +538,6 @@ final class MeowfilmAssembly: ObservableObject {
             await pendingStartup?.value
             await closeNovel?()
             await filmSearch?.close()
-            await filmBackground?.value
             for film in films {
                 await film.close()
                 if !film.canLeave {
@@ -567,7 +568,7 @@ final class MeowfilmAssembly: ObservableObject {
         startup?.cancel(); scriptStartup?.cancel(); loading?.cancel(); musicSystemBinding.commandRefresh?.cancel()
         let closeMusic = musicSystemBinding.closeMusic, resources = resources, lease = musicSystemBinding.lease
         let pendingScripts = scriptStartup, stopping = stopping, filmSearch = filmSearch
-        let film = filmSessionOwner.currentModel, filmMedia = filmSessionOwner.media, filmBackground = filmSessionOwner.backgroundTask
+        let film = filmSessionOwner.currentModel, filmMedia = filmSessionOwner.media, backgroundContinuation = backgroundContinuation
         let closeNovel = closeNovel
         let musicImages = musicImages, filmImages = initializedFilmImages
         let ownership = initializedOwnership
@@ -576,6 +577,7 @@ final class MeowfilmAssembly: ObservableObject {
         let appearance = appearance, cachePreferences = cachePreferences, playerPreferences = playerPreferences
         let volumeStore = volumeStore, filmLibrary = filmLibrary
         Task { @MainActor in
+            await backgroundContinuation?.close()
             if let stopping { await stopping.value; return }
             var identities = Set<ObjectIdentifier>()
             let films = ([film].compactMap { $0 } + (filmMedia?.models ?? [])).filter {
@@ -587,7 +589,6 @@ final class MeowfilmAssembly: ObservableObject {
                 pendingStartup: nil,
                 closeNovel: closeNovel,
                 filmSearch: filmSearch,
-                filmBackground: filmBackground,
                 films: films,
                 filmMedia: filmMedia,
                 ownership: ownership,
@@ -735,7 +736,7 @@ extension MeowfilmAssembly {
     }
 
     func activateFilm(_ model: FilmPlaybackModel) async throws {
-        await filmSessionOwner.backgroundTask?.value
+        await backgroundController.waitForFilmBackgroundDrain()
         guard !closed else { throw FilmPlaybackError(code: "CLOSED") }
         try await filmSessionOwner.activate(model, isClosed: { self.closed }) { [weak self] message in
             self?.coordinatorErrorHandler?("影视播放切换失败：\(message)")

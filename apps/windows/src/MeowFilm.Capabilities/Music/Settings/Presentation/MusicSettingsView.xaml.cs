@@ -27,6 +27,8 @@ public sealed partial class MusicSettingsView : UserControl
         InitializeComponent();
         anchors = SettingsNavigation.Children.OfType<RadioButton>().ToArray();
         AccountsPanel.Bind(accounts);
+        ExclusionsPanel.Bind(settings);
+        ExclusionsPanel.AddRequested += AddExclusionRequested;
         Unloaded += (_, _) => { if (!IsLoaded) CloseTransientModals(); };
     }
 
@@ -211,29 +213,28 @@ public sealed partial class MusicSettingsView : UserControl
     private void DetachModalChrome(FrameworkElement surface) => ModalStash.Children.Remove(surface);
     private void SearchAdvancedCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
     private void SearchAdvancedChrome_CloseRequested(object? sender, EventArgs e) => DesktopModalHost.CloseFor(this, SearchAdvancedSurface);
-    private void ExclusionCancel_Click(object sender, RoutedEventArgs e) => DesktopModalHost.CloseFor(this, ExclusionPopupSurface);
-    private void ExclusionChrome_CloseRequested(object? sender, EventArgs e) => DesktopModalHost.CloseFor(this, ExclusionPopupSurface);
-    private async void AddExclusion_Click(object sender, RoutedEventArgs e)
+    private async void AddExclusionRequested(object? sender, MusicExcludedSongGroup? group)
     {
-        EnsureModalMaterialized(); DetachModalChrome(ExclusionPopupSurface);
-        ExclusionSong.SelectedItem = ExclusionProvider.SelectedItem = ExclusionPlatform.SelectedItem = null;
-        await SaveAsync("music.exclusions.form", async () =>
+        if (!active || !Settings.CanEdit) return;
+        var content = new MusicExclusionAddDialog();
+        await content.PrepareAsync(Settings, group);
+        var request = new DesktopDialogRequest
         {
-            await Settings.RefreshExclusionOptionsAsync();
-            if (active && DesktopVisual.IsVisible(ExclusionAddButton))
-                await DesktopModalHost.ShowSurfaceAsync(this, ExclusionPopupSurface, onOpened: () => ExclusionSong.Focus(FocusState.Programmatic));
-        });
+            Title = "添加错源",
+            Content = content,
+            PrimaryButtonText = "添加禁用",
+            CloseButtonText = "取消",
+            DefaultButton = DesktopDialogDefaultButton.Primary,
+            MinWidth = 560,
+            MaxWidth = 680,
+            OnPrimaryAsync = async () =>
+            {
+                if (!active) return false;
+                bool saved = await content.ApplyAsync();
+                if (!saved) NoticeOutlet.Post(content, "请选择歌曲和音源");
+                return saved;
+            }
+        };
+        await DesktopModalHost.ShowDialogAsync(this, request);
     }
-    private async void AddExclusionConfirm_Click(object sender, RoutedEventArgs e)
-    {
-        if (ExclusionSong.SelectedItem is not MusicExclusionOption song || ExclusionProvider.SelectedItem is not MusicExclusionOption provider || ExclusionPlatform.SelectedItem is not MusicExclusionOption platform)
-        {
-            NoticeOutlet.Post(ExclusionPopupSurface, "请选择歌曲、音源和平台");
-            return;
-        }
-        DesktopModalHost.CloseFor(this, ExclusionPopupSurface);
-        await SaveAsync("music.exclusions", () => Settings.AddExclusionAsync(song, provider, platform));
-    }
-    private async void RestoreExclusion_Click(object sender, RoutedEventArgs e)
-    { if (sender is Button { Tag: MusicSourceExclusionRow row }) await SaveAsync("music.exclusions", () => Settings.RestoreExclusionAsync(row)); }
 }

@@ -28,6 +28,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     private readonly PlaybackCache.MusicAudioFileCache audioFiles;
     private readonly PlaybackCache.MusicChorusCache chorus;
     private readonly MusicHomeSnapshotStore homeSnapshots;
+    private readonly MusicPersonalDataTransfer personalDataTransfer;
     private readonly MusicRecommendationCoordinator recommendations;
     private readonly MusicPlayIntent play;
     private readonly MusicOfficialAudioClient officialAudio;
@@ -43,6 +44,7 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
     {
         this.dispatcher = dispatcher;
         Application = new(dataStore, cacheStore, runtime);
+        personalDataTransfer = new(dataStore, Application.Songs);
         ArtworkLoader = artwork; PlaybackDevice = audio;
         localFiles = new(dataStore, [".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"]);
         audioFiles = new(playbackCacheRoot, cacheStore); chorus = new(cacheStore); homeSnapshots = new(cacheStore);
@@ -60,7 +62,8 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         desktopLyrics = new(Preferences, Playback, Lyrics, dispatcher);
         Presentation = new(this);
         Settings = new(Preferences, Exclusions, Application.Queue, Application.Songs, Application.Scripts,
-            Playback.RevokeSourceAsync, () => ClearAllMusicCachesAsync(), official.CheckAsync, dispatcher, runtime as IRuntimeRecovery);
+            Playback.RevokeSourceAsync, () => ClearAllMusicCachesAsync(), official.CheckAsync, dispatcher, runtime as IRuntimeRecovery,
+            Application.PlatformCatalog, Application.Accounts, Application.Collections, Application.History);
         Accounts = new(Application.Accounts, Preferences, Application.LibrarySync,
             dispatcher.Queue, () => Presentation.Settings);
         Library = new(Application.Collections, Application.Songs, Application.History, Preferences, this, dispatcher);
@@ -221,6 +224,18 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         music["scripts"] = await Application.Scripts.ExportNetworkTransferJsonAsync(ct);
         return (Preferences.ExportAppearanceTransferJson(snapshot.Appearance), snapshot.CatalogSource.Platform,
             Preferences.ExportPlaybackVolumeTransfer(snapshot.DeviceSettings), Preferences.ExportDesktopLyricsTransferJson(snapshot.DesktopLyrics), music);
+    }
+    public Task<JsonObject> ExportPersonalDataTransferJsonAsync(CancellationToken ct = default) =>
+        personalDataTransfer.ExportAsync(ct);
+    public Task<SettingsTransferReceipt> ImportPersonalDataTransferJsonAsync(JsonElement block, CancellationToken ct = default) =>
+        personalDataTransfer.ImportAsync(block, ct);
+    public async Task RefreshPersonalDataAfterImportAsync(CancellationToken ct = default)
+    {
+        await Application.Queue.ReloadFromDatabaseAsync(ct);
+        var queue = await Application.Queue.ReadQueueAsync(ct);
+        await Playback.RefreshQueueAsync(queue);
+        await Application.History.ReloadFromDatabaseAsync(ct);
+        Application.Collections.NotifyCollectionsChanged();
     }
     public Task<SettingsTransferGroupResult> ImportGeneralTransferJsonAsync(JsonElement generalBlock, CancellationToken ct = default) =>
         Preferences.ImportGeneralTransferJsonAsync(generalBlock, ct);

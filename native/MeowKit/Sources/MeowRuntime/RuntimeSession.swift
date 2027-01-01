@@ -4,13 +4,15 @@ import MeowDebug
 
 /// App-owned, single-launch runtime shared by independent business modules.
 public actor RuntimeSession {
+    public enum ForegroundHealthResult: Sendable, Equatable { case healthy, rebound, restarted, unavailable }
     private let launcher: RuntimeEmbeddedLauncher
     private var launch: Task<Void, Never>?
     private var outcome: Result<RuntimeHTTPClient, Error>?
     private var launchFailure: Error?
     private var waiters: [UUID: CheckedContinuation<RuntimeHTTPClient, Error>] = [:]
     private var stopping: Task<Void, Error>?
-    private var healthCheck: Task<Bool, Never>?
+    private var healthCheck: Task<ForegroundHealthResult, Never>?
+    private var currentConnectKind: RuntimeConnectKind = .restarted
     private var hasStartedOnce = false
     private var closed = false
     private var connectionLifetime: Task<Void, Never>?
@@ -83,49 +85,67 @@ public actor RuntimeSession {
         }
     }
 
-    /// Probes the loopback HTTP listener after returning from background suspension
-    /// and rebinds (or restarts the session) in place before foreground UI reads run.
-    @discardableResult
-    public func ensureHealthyOnForeground() async -> Bool {
-        guard !closed, hasStartedOnce || launch != nil else { return false }
-        if let existing = healthCheck {
-            let reconnected = await existing.value
-            if healthCheck == existing { healthCheck = nil }
-            return reconnected
-        }
-        let task = Task { () -> Bool in
-            if let activeLaunch = launch {
-                await activeLaunch.value
-            }
-            guard !closed else { return false }
+    /// Probes the current loopback connection and coalesces concurrent health checks.
+    public func ensureHealthyOnForeground() async -> ForegroundHealthResult {
+        guard !closed, hasStartedOnce || launch != nil else { return .unavailable }
+        if let existing = healthCheck { return await existing.value }
+        let task = Task { () -> ForegroundHealthResult in
+            if let activeLaunch = launch { await activeLaunch.value }
+            guard !closed else { return .unavailable }
             if case .success(let client)? = outcome {
-                if !client.isClosed {
-                    do {
-                        _ = try await client.describe(timeout: 2)
-                        if !client.isClosed { return false }
-                    } catch {
-                        DebugRuntime.logError(.runtimeBridge, sub: "session", event: "foreground.probe_failed", error: error)
-                        guard (error as? RuntimeHTTPError)?.disconnected == true else { return false }
-                    }
-                }
-                guard !closed else { return false }
-                if case .success(let current)? = outcome, current === client {
-                    client.retire()
-                    guard client.admissionError?.disconnected == true else { return false }
-                    detachConnection()
-                } else if case .success(_)? = outcome {
-                    // connectionEnded already published the replacement during describe().
-                    return true
-                }
+                return await performConnectionHealthCheck(for: client, causedByConnectionLoss: false)
             }
             await reconnect(forceRebind: true)
-            guard !closed, case .success(let client)? = outcome else { return false }
-            return !client.isClosed
+            return resultForCurrentConnection()
         }
         healthCheck = task
-        let result = await task.value
-        if healthCheck == task { healthCheck = nil }
-        return result
+        defer { if healthCheck == task { healthCheck = nil } }
+        return await task.value
+    }
+
+    public func verifyConnectionHealth(for client: RuntimeHTTPClient,
+                                       causedByConnectionLoss: Bool = false) async -> ForegroundHealthResult {
+        guard !closed else { return .unavailable }
+        if case .success(let current)? = outcome, current !== client { return resultForCurrentConnection() }
+        if let existing = healthCheck { return await existing.value }
+        let task = Task {
+            await performConnectionHealthCheck(for: client, causedByConnectionLoss: causedByConnectionLoss)
+        }
+        healthCheck = task
+        defer { if healthCheck == task { healthCheck = nil } }
+        return await task.value
+    }
+
+    private func performConnectionHealthCheck(for client: RuntimeHTTPClient,
+                                              causedByConnectionLoss: Bool) async -> ForegroundHealthResult {
+        guard !closed else { return .unavailable }
+        if case .success(let current)? = outcome, current !== client { return resultForCurrentConnection() }
+        do {
+            _ = try await client.describe(timeout: 2, isHealthProbe: true)
+            guard !closed else { return .unavailable }
+            if case .success(let current)? = outcome, current !== client { return resultForCurrentConnection() }
+            guard !client.isClosed else { return .unavailable }
+            if causedByConnectionLoss {
+                DebugRuntime.log(.runtimeBridge, sub: "session", event: "probe.survived_connection_lost")
+            }
+            return .healthy
+        } catch {
+            DebugRuntime.logError(.runtimeBridge, sub: "session", event: "foreground.probe_failed", error: error)
+            guard (error as? RuntimeHTTPError)?.disconnected == true else {
+                return client.isClosed ? .unavailable : .healthy
+            }
+            guard !closed else { return .unavailable }
+            if case .success(let current)? = outcome, current !== client { return resultForCurrentConnection() }
+            client.retire()
+            detachConnection()
+            await reconnect(forceRebind: true)
+            return resultForCurrentConnection()
+        }
+    }
+
+    private func resultForCurrentConnection() -> ForegroundHealthResult {
+        guard !closed, case .success(let client)? = outcome, !client.isClosed else { return .unavailable }
+        return currentConnectKind == .rebound ? .rebound : .restarted
     }
 
     /// Emits only a published, live connection. Subscribers do not own startup
@@ -150,9 +170,13 @@ public actor RuntimeSession {
         launchFailure = nil
         launch = Task {
             let result: Result<RuntimeHTTPClient, Error>
-            do { result = .success(try await launcher.connect(forceRebind: forceRebind)) }
+            do {
+                let connected = try await launcher.connect(forceRebind: forceRebind)
+                await finish(.success(connected.client), kind: connected.kind)
+                return
+            }
             catch { result = .failure(error) }
-            await finish(result)
+            if case .failure = result { await finish(result) }
         }
     }
 
@@ -295,7 +319,7 @@ public actor RuntimeSession {
         waiters.removeValue(forKey: id)?.resume(throwing: RuntimeHTTPError.cancelled)
     }
 
-    private func finish(_ result: Result<RuntimeHTTPClient, Error>) async {
+    private func finish(_ result: Result<RuntimeHTTPClient, Error>, kind: RuntimeConnectKind = .restarted) async {
         outcome = result
         if closed {
             DebugRuntime.current?.session.updateRuntimeEndpoint(nil)
@@ -303,6 +327,14 @@ public actor RuntimeSession {
             return
         }
         if case .success(let client) = result {
+            currentConnectKind = kind
+            client.setConnectionHealthHandlers(onSuspectedLost: { [weak self, weak client] in
+                guard let self, let client else { return }
+                Task { _ = await self.verifyConnectionHealth(for: client, causedByConnectionLoss: true) }
+            }, verifier: { [weak self, weak client] in
+                guard let self, let client else { return .unavailable }
+                return await self.verifyConnectionHealth(for: client, causedByConnectionLoss: true)
+            })
             if !client.isClosed {
                 DebugRuntime.current?.session.updateRuntimeEndpoint(client.endpointURL)
                 DebugRuntime.log(.runtimeBridge, sub: "session", event: "connected", data: .object([

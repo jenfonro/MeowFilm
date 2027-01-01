@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using MeowFilm.Desktop;
@@ -24,6 +25,8 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     private bool readBusy, libraryBusy, libraryLoaded, mutating, stopping;
     private readonly ObservableCollection<FilmOrderOption> ruleItems = [], panItems = [];
     private IReadOnlyList<FilmSettingRow> rows = [];
+    private FilmLibraryMetadata metadata = new(new Dictionary<string, string>(), [], new Dictionary<string, FilmTargetMeta>());
+    private readonly ObservableCollection<FilmSettingGroup> filteredManualGroups = [], filteredBlockGroups = [];
 
     internal FilmPlaybackSettingsView(FilmPlaybackSettings service, Func<string?> targetId, OwnerDispatcher dispatcher, string section = "preferences")
     {
@@ -44,20 +47,63 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
     public IReadOnlyList<FilmSettingRow> Rows => rows;
     public IReadOnlyList<FilmSettingGroup> ManualGroups { get; private set; } = [];
     public IReadOnlyList<FilmSettingGroup> BlockGroups { get; private set; } = [];
+    public ObservableCollection<FilmSettingGroup> FilteredManualGroups => filteredManualGroups;
+    public ObservableCollection<FilmSettingGroup> FilteredBlockGroups => filteredBlockGroups;
     public IReadOnlyList<FilmSettingRow> SelectedManualRows => (ManualTargets.SelectedItem as FilmSettingGroup)?.Rows ?? [];
     public IReadOnlyList<FilmSettingRow> SelectedBlockRows => (BlockTargets.SelectedItem as FilmSettingGroup)?.Rows ?? [];
+    public string CurrentManualTargetId => (ManualTargets.SelectedItem as FilmSettingGroup)?.Id ?? "";
+    public string CurrentBlockTargetId => (BlockTargets.SelectedItem as FilmSettingGroup)?.Id ?? "";
+    public string CurrentManualTitle => (ManualTargets.SelectedItem as FilmSettingGroup)?.Title ?? "";
+    public string CurrentBlockTitle => (BlockTargets.SelectedItem as FilmSettingGroup)?.Title ?? "";
+    public bool CanRemoveManualTarget => CanEditLibrary && !string.IsNullOrWhiteSpace(CurrentManualTargetId);
+    public bool CanRemoveBlockTarget => CanEditLibrary && !string.IsNullOrWhiteSpace(CurrentBlockTargetId);
     public bool HasNoManualRows => SelectedManualRows.Count == 0;
     public bool HasNoBlockRows => SelectedBlockRows.Count == 0;
     public event PropertyChangedEventHandler? PropertyChanged;
+    internal object BuildDebugSnapshot() => new
+    {
+        manualGroups = ManualGroups.Select(group => new { targetId = group.Id, title = group.Title, poster = group.Poster, count = group.Rows.Count,
+            items = group.Rows.Select(row => new { id = FilmJson.Text(row.Value, "id"), row.SourceDisplay, row.LineOrPanDisplay,
+                detailId = row.DetailOrShareDisplay, row.Enabled, row.FailureCount }).ToArray() }).ToArray(),
+        blockGroups = BlockGroups.Select(group => new { targetId = group.Id, title = group.Title, poster = group.Poster, count = group.Rows.Count,
+            items = group.Rows.Select(row => new { id = FilmJson.Text(row.Value, "id"), row.SourceDisplay, row.LineOrPanDisplay,
+                detailId = row.DetailOrShareDisplay, row.Enabled, row.FailureCount }).ToArray() }).ToArray()
+    };
+
+    internal async Task<object?> TryDebugPlaybackSettingsActionAsync(string command, JsonElement? parameters, CancellationToken token)
+    {
+        switch (command)
+        {
+            case "manual.search": return await service.SearchTmdbTargetsAsync(DebugParams.GetString(parameters, "query") ?? "", token);
+            case "manual.sitesearch": return await service.SearchSiteDetailsAsync(DebugParams.GetString(parameters, "sourceKey") ?? "",
+                DebugParams.GetString(parameters, "query") ?? "", DebugParams.GetInt(parameters, "page") ?? 1, token);
+            case "manual.save":
+                if (parameters is not { ValueKind: JsonValueKind.Object } input || !input.TryGetProperty("item", out var item))
+                    throw DebugApiException.InvalidArgument("manual.save requires item.");
+                await service.SaveManualAsync(item); await LoadAsync(); return new { saved = true };
+            case "manual.remove": await service.RemoveManualAsync(DebugParams.GetString(parameters, "id") ?? ""); await LoadAsync(); return new { removed = true };
+            case "manual.removetarget": await service.RemoveManualsByTargetAsync(DebugParams.GetString(parameters, "targetId") ?? ""); await LoadAsync(); return new { removed = true };
+            case "block.removetarget": await service.RemoveBlocksByTargetAsync(DebugParams.GetString(parameters, "targetId") ?? ""); await LoadAsync(); return new { removed = true };
+            case "block.clear": await service.RemoveBlockAsync(null); await LoadAsync(); return new { cleared = true };
+            case "block.remove":
+                if (parameters is not { ValueKind: JsonValueKind.Object } blockArgs || !blockArgs.TryGetProperty("block", out var block))
+                    throw DebugApiException.InvalidArgument("block.remove requires block.");
+                await service.RemoveBlockAsync(block); await LoadAsync(); return new { removed = true };
+            default: return null;
+        }
+    }
+
     private void Changed(string name = "") => PropertyChanged?.Invoke(this, new(name));
     private void ManualTargets_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         Changed(nameof(SelectedManualRows));
+        Changed(nameof(CurrentManualTargetId)); Changed(nameof(CurrentManualTitle)); Changed(nameof(CanRemoveManualTarget));
         Changed(nameof(HasNoManualRows));
     }
     private void BlockTargets_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         Changed(nameof(SelectedBlockRows));
+        Changed(nameof(CurrentBlockTargetId)); Changed(nameof(CurrentBlockTitle)); Changed(nameof(CanRemoveBlockTarget));
         Changed(nameof(HasNoBlockRows));
     }
     private void Notify(string value) => NoticeOutlet.Post(this, value);
@@ -176,15 +222,18 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
                 try
                 {
                     var value = await service.ReadLibraryAsync(token);
-                    var manual = FilmSettingsLogic.ReadLibraryRows(value, "manual");
-                    var blocks = FilmSettingsLogic.ReadLibraryRows(value, "blocks");
+                    metadata = FilmSettingsLogic.ParseLibraryMetadata(value);
+                    var manual = FilmSettingsLogic.ReadLibraryRows(value, "manual", metadata);
+                    var blocks = FilmSettingsLogic.ReadLibraryRows(value, "blocks", metadata);
                     libraryLoaded = true;
                     rows = manual.Concat(blocks).ToArray();
-                    ManualGroups = FilmSettingsLogic.GroupLibraryRows(manual);
-                    BlockGroups = FilmSettingsLogic.GroupLibraryRows(blocks);
+                    ManualGroups = FilmSettingsLogic.GroupLibraryRows(manual, metadata, true);
+                    BlockGroups = FilmSettingsLogic.GroupLibraryRows(blocks, metadata, false);
+                    FilterGroups(ManualFilter, null!);
+                    FilterGroups(BlockFilter, null!);
                     Changed();
-                    ManualTargets.SelectedItem = ManualGroups.FirstOrDefault(group => group.Id == selectedManual) ?? ManualGroups.FirstOrDefault();
-                    BlockTargets.SelectedItem = BlockGroups.FirstOrDefault(group => group.Id == selectedBlock) ?? BlockGroups.FirstOrDefault();
+                    ManualTargets.SelectedItem = filteredManualGroups.FirstOrDefault(group => group.Id == selectedManual) ?? filteredManualGroups.FirstOrDefault();
+                    BlockTargets.SelectedItem = filteredBlockGroups.FirstOrDefault(group => group.Id == selectedBlock) ?? filteredBlockGroups.FirstOrDefault();
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { }
                 catch (Exception error)
@@ -215,6 +264,18 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
             readBusy = libraryBusy = false; Changed();
         }
     }
+    private static void ReconcileGroups(ObservableCollection<FilmSettingGroup> current, IReadOnlyList<FilmSettingGroup> next)
+    {
+        for (int i = 0; i < next.Count; i++)
+        {
+            int old = -1;
+            for (int j = i; j < current.Count; j++) if (current[j].Id == next[i].Id) { old = j; break; }
+            if (old < 0) current.Insert(i, next[i]);
+            else { if (old != i) current.Move(old, i); current[i].ApplyFrom(next[i]); }
+        }
+        while (current.Count > next.Count) current.RemoveAt(current.Count - 1);
+    }
+
     private void PopulatePreferences(FilmPreferences value)
     {
         if (section == "clean") CleanKeywords.Text = string.Join(",", value.SiteCleanKeywords);
@@ -306,6 +367,15 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
             finally { mutating = false; Changed(); }
         }
     }
+    private async void ManualEnabled_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { Tag: FilmSettingRow row } toggle || !row.Manual || !CanEditLibrary) return;
+        var item = JsonNode.Parse(row.Value.GetRawText())!.AsObject();
+        item["enabled"] = toggle.IsChecked == true;
+        await MutateAsync(() => service.SaveManualAsync(JsonSerializer.SerializeToElement(item)), null, "人工匹配已更新");
+        if (active && !stopping) await LoadAsync();
+    }
+
     private async void Remove_Click(object sender, RoutedEventArgs e)
     {
         if (!CanEditLibrary || sender is not Button { Tag: FilmSettingRow row } || !Rows.Contains(row)) return;
@@ -326,6 +396,30 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
         await MutateAsync(() => service.RemoveBlockAsync(null), null, "匹配禁用记录已清空");
         if (active && !stopping) await LoadAsync();
     }
+    private async void RemoveManualTarget_Click(object sender, RoutedEventArgs e) => await SafeRemoveTargetAsync(sender, true);
+    private async void RemoveBlockTarget_Click(object sender, RoutedEventArgs e) => await SafeRemoveTargetAsync(sender, false);
+    private async Task SafeRemoveTargetAsync(object sender, bool manual)
+    {
+        try { await RemoveTargetAsync(sender, manual); }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { NoticeOutlet.Post(this, error.Message, level: "error"); }
+    }
+    private async Task RemoveTargetAsync(object sender, bool manual)
+    {
+        if (sender is not Button { Tag: string target } || string.IsNullOrWhiteSpace(target) || !CanEditLibrary) return;
+        if (!await ConfirmAsync("删除整片记录", "确定删除该影片的全部记录？") || !active || stopping) return;
+        await MutateAsync(() => manual ? service.RemoveManualsByTargetAsync(target) : service.RemoveBlocksByTargetAsync(target), null, "记录已删除");
+        if (active && !stopping) await LoadAsync();
+    }
+    private void FilterGroups(object sender, TextChangedEventArgs e)
+    {
+        string query = ((TextBox)sender).Text.Trim();
+        var source = ReferenceEquals(sender, ManualFilter) ? ManualGroups : BlockGroups;
+        var destination = ReferenceEquals(sender, ManualFilter) ? filteredManualGroups : filteredBlockGroups;
+        var filtered = source.Where(group => query.Length == 0 || (group.Title + " " + group.Rows.Select(row => row.SourceDisplay + " " + row.LineOrPanDisplay).Aggregate("", (a,b) => a + " " + b)).Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToArray();
+        ReconcileGroups(destination, filtered);
+    }
+
     private async Task<bool> ConfirmAsync(string title, string content)
     {
         if (confirmLifetime is not null) return false;
@@ -352,8 +446,12 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
 
     private async void OpenEditor(JsonElement? stored)
     {
+        try
+        {
         if (!CanEditLibrary || section != "preferences" || editorLifetime is not null) return;
-        var editor = new FilmManualMatchDialogView(stored, targetId() ?? "");
+        string selectedTarget = (ManualTargets.SelectedItem as FilmSettingGroup)?.Id ?? targetId() ?? "";
+        var editor = new FilmManualMatchDialogView(stored, selectedTarget, service);
+        await editor.PrepareAsync();
         var cts = new CancellationTokenSource();
         editorLifetime = cts;
         bool savedOk = false;
@@ -364,8 +462,8 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = DesktopDialogDefaultButton.Primary,
-            MinWidth = 380,
-            MaxWidth = 520,
+            MinWidth = 560,
+            MaxWidth = 680,
             OnPrimaryAsync = async () =>
             {
                 if (!active || stopping || !ReferenceEquals(editorLifetime, cts) || !Idle) return false;
@@ -392,5 +490,11 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
             cts.Dispose();
         }
         if (savedOk && active && !stopping) await LoadAsync();
-    }
+
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { NoticeOutlet.Post(this, error.Message, level: "error"); }
+
 }
+
+    }

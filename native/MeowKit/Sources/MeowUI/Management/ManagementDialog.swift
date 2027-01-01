@@ -15,6 +15,7 @@ open class ManagementDialog: FloatingCardDialogController {
     private let buttonSpacer = UIView()
     private var didResolve = false
     private var isSubmitting = false
+    private var checkOptions: [ManagementCheckOptionRow] = []
 
     open override var dismissesOnBackdropTap: Bool { false }
     open override var showsCloseButton: Bool { true }
@@ -132,6 +133,12 @@ open class ManagementDialog: FloatingCardDialogController {
         return input
     }
 
+    public func addCheckOption(_ option: ManagementCheckOptionRow) {
+        checkOptions.append(option)
+        registerThemeable(option)
+        addBodyView(option)
+    }
+
     public func addInput(_ input: UITextField, title: String) {
         if input.accessibilityLabel?.isEmpty != false {
             input.accessibilityLabel = title
@@ -204,14 +211,24 @@ open class ManagementDialog: FloatingCardDialogController {
     // MARK: - DebugDialogControllable
 
     open override func debugDialogActions() -> [DebugDialogActionDescriptor] {
-        [
-            DebugDialogActionDescriptor(index: 0, label: "取消", kind: "cancel", enabled: cancelButton.isEnabled),
-            DebugDialogActionDescriptor(index: 1, label: actionTitle, kind: "default", enabled: acceptButton.isEnabled),
+        if checkOptions.isEmpty {
+            return [
+                DebugDialogActionDescriptor(index: 0, label: "取消", kind: "cancel", enabled: cancelButton.isEnabled),
+                DebugDialogActionDescriptor(index: 1, label: actionTitle, kind: "default", enabled: acceptButton.isEnabled),
+            ]
+        }
+        return checkOptions.enumerated().map { index, row in
+            DebugDialogActionDescriptor(index: index, label: "\(row.accessibilityLabel ?? "选项")：\(row.isChecked ? "已选中" : "未选中")", kind: "toggle", enabled: true)
+        } + [
+            DebugDialogActionDescriptor(index: checkOptions.count, label: "取消", kind: "cancel", enabled: cancelButton.isEnabled),
+            DebugDialogActionDescriptor(index: checkOptions.count + 1, label: actionTitle, kind: "default", enabled: acceptButton.isEnabled),
         ]
     }
 
     open override func performDebugDialogAction(_ action: DebugDialogActionDescriptor) throws {
-        if action.index == 0 { requestDismiss() }
+        if !checkOptions.isEmpty, checkOptions.indices.contains(action.index) {
+            checkOptions[action.index].toggle()
+        } else if action.kind == "cancel" { requestDismiss() }
         else { commit() }
     }
 }

@@ -71,6 +71,12 @@ function parseBoolFlag(value, name) {
   throw new CliError(`Invalid boolean for ${name}: ${value}`);
 }
 
+function parseStrictBoolFlag(value, name) {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new CliError(`Invalid boolean for ${name}: ${value}`);
+}
+
 function parseIntFlag(value, name, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
   const n = Number(value);
   if (!Number.isSafeInteger(n) || n < min || n > max) {
@@ -141,7 +147,7 @@ function parseArgs(argv) {
   };
 
   const valueFlags = new Set([
-    'endpoint', 'token', 'target', 'debug-dir', 'udid', 'device', 'bundle-id', 'out', 'attachment',
+    'endpoint', 'token', 'target', 'debug-dir', 'udid', 'device', 'bundle-id', 'out', 'attachment', 'include-personal-data', 'include-music-accounts',
     'section', 'param', 'timeout', 'max-items', 'max-depth', 'visible-only',
     'domain', 'tab', 'limit', 'since-seq', 'level', 'sub', 'event', 'op',
     'trace', 'q', 'interval', 'session', 'out', 'input', 'db', 'params', 'max-rows',
@@ -577,7 +583,7 @@ Commands:
   launch --target <windows|ios-sim> [--seed-from <dir|default>] [--data-mode <isolated|default>]
   registry --target <windows|ios-sim>
   batch <steps.json|@file|->
-  settings-export --out <settings.json> | settings-import <settings.json|@->
+  settings-export [--out <settings.json>] [--include-personal-data <true|false>] [--include-music-accounts <true|false>] | settings-import <settings.json|@->
   cat-import (--url <url>|--file <path>) | cat-wait | film-sites --list|--only <csv>|--enable <csv>|--disable <csv>
   wait-search [--session-id <sessionId>] [--min-cards <n>]
   wait-search --release --session-id <sessionId> --attachment <attachmentId> [--min-cards <n>]
@@ -653,7 +659,9 @@ export async function runCli(argv = process.argv.slice(2)) {
     await runBatch(config, { out: getOpt('out'), evidenceDir: getOpt('evidence-dir'), pullOnExit, pullOnFail, quitOnExit, cleanTemp: Boolean(getOpt('clean-temp')), redactUrls: Boolean(getOpt('redact-urls')), launchJson, global }); return 0;
   }
   if (command === 'settings-export' || command === 'settings-import') {
-    const endpoint = discoverEndpoint(global); const result = command === 'settings-export' ? await exportSettings({ endpoint, out: getOpt('out'), token: global.token }) : await importSettings({ endpoint, source: args[0], token: global.token });
+    const includePersonalData = getOpt('include-personal-data') === undefined ? undefined : parseStrictBoolFlag(getOpt('include-personal-data'), '--include-personal-data');
+    const includeMusicAccounts = getOpt('include-music-accounts') === undefined ? undefined : parseStrictBoolFlag(getOpt('include-music-accounts'), '--include-music-accounts');
+    const endpoint = discoverEndpoint(global); const result = command === 'settings-export' ? await exportSettings({ endpoint, out: getOpt('out'), token: global.token, includePersonalData, includeMusicAccounts }) : await importSettings({ endpoint, source: args[0], token: global.token });
     printResult(result, { jsonOutput: global.jsonOutput, outputOptions: { ...outputOptions, out: undefined } }); return 0;
   }
   if (['cat-import', 'cat-wait', 'film-sites', 'wait-search', 'wait-playback'].includes(command)) {

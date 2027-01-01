@@ -283,6 +283,12 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
                     shell.ConfirmUserDataReset();
                     outcome = new { dialogOpened = true };
                 }
+                else if (string.Equals(cmd, "open_export_dialog", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (shell.Modules.GeneralSettingsHost.Content is not GeneralSettingsView gv || !gv.OpenExportOptionsDialog())
+                        throw DebugApiException.InvalidState("Export options dialog is unavailable.");
+                    outcome = new { dialogOpened = true };
+                }
                 else if (string.Equals(cmd, "clear_artwork_cache", StringComparison.OrdinalIgnoreCase))
                 {
                     var cachePrefs = shell.CachePreferences
@@ -311,9 +317,10 @@ internal sealed partial class ShellDebugAdapter(ShellWindow shell) : IDebugShell
                     {
                         if (string.IsNullOrWhiteSpace(path))
                             throw DebugApiException.InvalidArgument("'export_settings' requires non-empty 'path'.");
-                        bool includeMusicAccounts = DebugParams.GetBool(parameters, "includeMusicAccounts") ?? true;
-                        await dm.ExportToFileAsync(path, includeMusicAccounts, cancellationToken);
-                        outcome = new { executed = true, command = cmd, path, url, includeMusicAccounts };
+                        bool includePersonalData = DebugParams.GetBool(parameters, "includePersonalData") ?? true;
+                        bool includeMusicAccounts = DebugParams.GetBool(parameters, "includeMusicAccounts") ?? false;
+                        await dm.ExportToFileAsync(path, new SettingsExportOptions(includePersonalData, includeMusicAccounts), cancellationToken);
+                        outcome = new { executed = true, command = cmd, path, url, includePersonalData, includeMusicAccounts };
                     }
                     else
                     {

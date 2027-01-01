@@ -45,7 +45,6 @@ public final class NovelWebBroker {
     #if os(iOS)
     private var silentRunner: NovelSilentWebRunner?
     #endif
-    private let legacyOwner = UUID()
     public init(runtime: NovelRuntime) { self.runtime = runtime }
     #if os(iOS)
     public func installSilentRunner(window: UIWindow?, rules: NovelRuleProcessor) {
@@ -259,8 +258,6 @@ public final class NovelWebBroker {
         if owners.isEmpty { stopObservation() }
         else if observation == nil { activate() }
     }
-    public func suspend() { setActive(false, owner: legacyOwner) }
-    public func resume() { setActive(true, owner: legacyOwner) }
     private func stopObservation() {
         observation?.cancel(); interaction?.cancel(); latestRequests.removeAll()
     }

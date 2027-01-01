@@ -180,7 +180,7 @@ public final class MusicSettingsViewController: SettingsListViewController {
         case .sources:
             controller = MusicSourceManagementViewController(services: model.services, queue: model.queue, accounts: model.accounts, appearance: appearance, themeProvider: themeProvider)
         case .exclusions:
-            controller = MusicSourceExclusionsViewController(exclusions: model.services.exclusions, queue: model.queue, scripts: model.services.scripts, appearance: appearance, themeProvider: themeProvider)
+            controller = MusicSourceExclusionsViewController(model: model, appearance: appearance, themeProvider: themeProvider)
         case .search:
             controller = MusicSearchSettingsViewController(themeProvider: themeProvider, store: model.searchPreferences)
         case .playback:

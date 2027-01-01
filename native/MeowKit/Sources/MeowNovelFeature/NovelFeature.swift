@@ -22,6 +22,7 @@ public final class NovelFeature: ObservableObject {
     private var searchSessions: [String: NovelSearchSession] = [:]
     private var searchSessionLRU: [String] = []
     private var progressSave: Task<Void, Never>?
+    private var progressSaveToken: UUID?
     private var closing: Task<Void, Never>?
     let searchStore: NovelSearchStore
     public init(library: NovelLibrary, sources: NovelSourceConfiguration, rules: NovelRuleProcessor, runtime: NovelRuntime, cacheDatabase: SQLiteDatabase) {
@@ -158,6 +159,19 @@ public final class NovelFeature: ObservableObject {
         }
     }
 
+    public var hasPendingFlush: Bool { progressSave != nil || sessions.values.contains { $0.hasPendingFlush } }
+    public var hasActiveBackgroundWork: Bool { searchSessions.values.contains { $0.isActivelyLoading } || sessions.values.contains { $0.hasActiveWork } || discovery.isActivelyLoading }
+    public func waitForBackgroundWorkSettlement() async {
+        await withTaskGroup(of: Void.self) { group in
+            for session in searchSessions.values where session.isActivelyLoading { group.addTask { await session.waitForBackgroundWorkSettlement() } }
+            for session in sessions.values where session.hasActiveWork { group.addTask { await session.waitForBackgroundWorkSettlement() } }
+            let discovery = discovery
+            if discovery.isActivelyLoading { group.addTask { await discovery.waitForBackgroundWorkSettlement() } }
+        }
+    }
+    public func pauseForBackgroundExpiration() { for session in searchSessions.values where session.isActivelyLoading { session.pauseForBackgroundExpiration() } }
+    public func resumeFromBackgroundExpiration() { for session in searchSessions.values { session.resumeFromBackgroundExpiration() } }
+    public func pauseAutomaticReading() { for session in sessions.values { session.pauseAutomatic() } }
     func enqueueProgressSave(_ book: NovelBook, identity: String, anchor: NovelAnchor) -> Task<String, Error> {
         let previous = progressSave
         let write = Task { [library] in
@@ -171,7 +185,14 @@ public final class NovelFeature: ObservableObject {
                 throw error
             }
         }
-        progressSave = Task { _ = await write.result }
+        let token = UUID()
+        let save = Task { _ = await write.result }
+        progressSave = save; progressSaveToken = token
+        Task { [weak self] in
+            await save.value
+            guard self?.progressSaveToken == token else { return }
+            self?.progressSave = nil; self?.progressSaveToken = nil
+        }
         return write
     }
 
@@ -184,7 +205,6 @@ public final class NovelFeature: ObservableObject {
         for session in sessions.values { await session.flush() }
         await progressSave?.value
     }
-    public func suspend() { web.suspend(); for session in sessions.values { session.suspend() } }
     public func close() async {
         if let closing { await closing.value; return }
         closed = true; startup?.cancel()

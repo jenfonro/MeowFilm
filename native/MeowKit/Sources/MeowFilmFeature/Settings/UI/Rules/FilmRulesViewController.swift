@@ -211,6 +211,7 @@ final class FilmRulePageViewController: PageViewController {
         }
     }
     override func pageDidBecomeVisible() { render(); startPendingTest() }
+    override func pageApplicationDidBecomeActive() { startPendingTest() }
     override func pageDidFinishAppearing() { super.pageDidFinishAppearing(); startPendingTest() }
     override func applyTheme() {
         super.applyTheme()

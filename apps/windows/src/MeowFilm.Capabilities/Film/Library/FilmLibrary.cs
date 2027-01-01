@@ -15,6 +15,11 @@ public sealed class FilmLibrary(IStorageDatabase database, MeowFilm.Core.Runtime
     private volatile bool closed;
     public event EventHandler? Changed;
     internal event EventHandler? FavoritesChanged;
+    public void NotifyFavoritesReloaded()
+    {
+        Changed?.Invoke(this, EventArgs.Empty);
+        FavoritesChanged?.Invoke(this, EventArgs.Empty);
+    }
 
     public async Task<IReadOnlyList<FilmCardItem>> ReadAsync(CancellationToken token = default)
     {

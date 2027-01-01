@@ -160,22 +160,19 @@ final class MeowfilmDataManagementViewController: SettingsListViewController {
             return
         }
         guard canPresentPageAlert, !isTransferBusy, !requestingReset else { return }
-        presentPageAlert(
-            title: "导出全部数据",
-            message: "是否包含音乐平台账号？",
-            actions: [
-                PageAlertAction(title: "包含") { [weak self] in
-                    self?.performExport(includeMusicAccounts: true)
-                },
-                PageAlertAction(title: "不包含") { [weak self] in
-                    self?.performExport(includeMusicAccounts: false)
-                },
-                PageAlertAction(title: "取消", style: .cancel),
-            ]
-        )
+        let dialog = ManagementDialog(title: "导出全部数据", action: "导出", themeProvider: themeProvider)
+        let personal = ManagementCheckOptionRow(title: "个人数据", subtitle: "播放列表、播放历史、歌单、收藏、书架、阅读进度与云同步设置", isChecked: true)
+        let accounts = ManagementCheckOptionRow(title: "音乐平台账号", subtitle: "", isChecked: false)
+        dialog.addCheckOption(personal)
+        dialog.addCheckOption(accounts)
+        dialog.accepted = { [weak self, weak personal, weak accounts] in
+            self?.performExport(options: SettingsExportOptions(includePersonalData: personal?.isChecked ?? true,
+                                                                includeMusicAccounts: accounts?.isChecked ?? false))
+        }
+        _ = presentPageModal(dialog)
     }
 
-    private func performExport(includeMusicAccounts: Bool) {
+    private func performExport(options: SettingsExportOptions) {
         guard let transfer else {
             enqueueError("数据服务暂不可用")
             return
@@ -187,7 +184,7 @@ final class MeowfilmDataManagementViewController: SettingsListViewController {
             self?.activity = nil
             self?.renderSections()
         }) { [weak self] in
-            let bytes = try await transfer.exportData(includeMusicAccounts: includeMusicAccounts)
+            let bytes = try await transfer.exportData(options: options)
             guard let self, self.isPageActive, let root = self.tempDirectory?.rootURL else { return }
             self.clearActivePicker()
             self.activity = .exporting
@@ -315,13 +312,14 @@ extension MeowfilmDataManagementViewController: DebugSettingsListConfigurable {
                     tempDirectory?.rootURL.appendingPathComponent("meowfilm-settings.json").path else {
                     throw MeowfilmSettingsTransferError.unavailable
                 }
-                let includeMusicAccounts = request.params["includeMusicAccounts"]?.boolValue ?? true
-                let saved = try await transfer.exportToFile(path: path, includeMusicAccounts: includeMusicAccounts)
+                let includeMusicAccounts = request.params["includeMusicAccounts"]?.boolValue ?? false
+                let saved = try await transfer.exportToFile(path: path, options: SettingsExportOptions(includePersonalData: request.params["includePersonalData"]?.boolValue ?? true, includeMusicAccounts: includeMusicAccounts))
                 renderSections()
                 return .object([
                     "executed": .bool(true),
                     "command": .string(cmd),
                     "path": .string(saved.path),
+                    "includePersonalData": .bool(request.params["includePersonalData"]?.boolValue ?? true),
                     "includeMusicAccounts": .bool(includeMusicAccounts),
                 ])
             case "import_settings":

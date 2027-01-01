@@ -16,6 +16,8 @@
 
 SSE 断流保留成功显示并报告错误，显式重试读取同 session snapshot 并重订阅。运行器就绪时，可见内容通过 `runtimeDidBecomeAvailable` 排空旧订阅后恢复；仅仍持有查询的可见消费者在会话丢失、来源或刮削配置失效时重开。更换会话身份前先解除旧订阅；旧停止和释放回执不重开。`retainingDisplay/retainingLoadingDisplay` 在加载中与 `sourcesPending` 期间保留已有展示，新执行不改变未变卡片身份；执行恢复见[读取恢复](../runtime/film-playback.md#读取恢复)。
 
+应用失活或进入后台不会因页面生命周期而取消搜索。后台配额到期时暂停本地 SSE 并结束结算等待；回前台后可见会话复用原 `allocatedID` 读取最新快照并重订阅，连接身份变化时同步替换附着连接，避免释放请求落在已退休连接上。
+
 ## UIKit 投影与资源
 
 `FilmSearchResultsContent` 以卡片 id 的精确 UTF-8 作为 UICollectionViewDiffableDataSource 身份。字段未变不提交 diff，身份顺序未变只 reconfigure 变化项，选择引用仍更新到最新完整卡片；状态快照不重映射内容。原始／聚合模式各自保留滚动位置。

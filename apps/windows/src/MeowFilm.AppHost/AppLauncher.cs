@@ -29,7 +29,7 @@ public static class AppLauncher
         Func<IReadOnlyList<IDesktopModule>, IReadOnlyList<IDesktopPage>>? createPages = null,
         Func<Task>? stopPlayback = null,
         DebugLaunchOptions? debugOptions = null,
-        Func<AppAppearance, AppClosePreferences, AppMediaControlSettings, AppCachePreferences, IReadOnlyList<IDesktopModule>, IDesktopDataManagement>? createDataManagement = null,
+        Func<AppAppearance, AppClosePreferences, AppMediaControlSettings, AppCachePreferences, IStorageDatabase, AppSearchHistory, IDesktopSyncService?, IReadOnlyList<IDesktopModule>, IDesktopDataManagement>? createDataManagement = null,
         Func<IRuntimeClient, IStorageDatabase, IStorageDatabase, IReadOnlyList<IDesktopModule>, IReadOnlyList<IDesktopPage>, IDesktopSyncService>? createSyncService = null)
     {
         var paths = AppDataPaths.Resolve(debugOptions);
@@ -336,12 +336,11 @@ public static class AppLauncher
                 createModules(runtime, dataStore, cacheStore, artworkDiskStore, artwork, cachePreferences, modules, dispatcher);
                 ValidateModuleComposition(modules);
                 var prepareTask = PrepareModulesIsolatedAsync(modules, cancellationToken);
-                dataManagement = createDataManagement?.Invoke(appearance, closePreferences, mediaControls, cachePreferences, modules);
                 cachePreferences.AttachStores(artworkDiskStore, artwork);
                 // The shared runtime starts with the App; starting it executes no script.
                 var runtimeStartTask = runtime.StartAsync(cancellationToken);
                 await Task.WhenAll(prepareTask, runtimeStartTask);
-                var lifecycle = Lifecycle();
+                AppShutdown lifecycle = null!;
                 Task? resetTask = null;
                 bool resetRequested = false, resetReleased = false, resetCleared = false;
                 bool resetStarted = false, lifecycleClosing = false;
@@ -393,6 +392,8 @@ public static class AppLauncher
                 }
                 var pages = createPages?.Invoke(modules) ?? [];
                 syncService = createSyncService?.Invoke(runtime, dataStore, cacheStore, modules, pages);
+                dataManagement = createDataManagement?.Invoke(appearance, closePreferences, mediaControls, cachePreferences, dataStore, searchHistory, syncService, modules);
+                lifecycle = Lifecycle();
                 shell = new ShellWindow(modules, pages,
                     () =>
                     {

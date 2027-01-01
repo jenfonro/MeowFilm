@@ -47,8 +47,20 @@ public sealed class CatalogFilterOption : INotifyPropertyChanged
     }
 }
 
-public sealed class CatalogFilterRow
+public sealed class CatalogFilterRow : INotifyPropertyChanged
 {
+    private GridLength labelColumnWidth = new(52);
+
+    public GridLength LabelColumnWidth => labelColumnWidth;
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void SetLabelColumnWidth(double width)
+    {
+        if (Math.Abs(labelColumnWidth.Value - width) < 0.5) return;
+        labelColumnWidth = new GridLength(width);
+        PropertyChanged?.Invoke(this, new(nameof(LabelColumnWidth)));
+    }
+
     internal CatalogFilterRow(CatalogFilterRowDefinition definition)
     {
         Key = definition.Key;

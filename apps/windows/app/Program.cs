@@ -217,7 +217,7 @@ internal static class Program
                     filmPlayback?.StopForProcessExitAsync() ?? Task.CompletedTask);
             },
             debugOptions: debugOptions.Enabled ? debugOptions : null,
-            createDataManagement: (appearance, closePreferences, mediaControls, cachePreferences, capabilities) =>
+            createDataManagement: (appearance, closePreferences, mediaControls, cachePreferences, dataStorage, searchHistory, syncService, capabilities) =>
             {
                 var music = capabilities.OfType<MusicCapability>().Single();
                 var film = capabilities.OfType<FilmCapability>().Single();
@@ -230,7 +230,10 @@ internal static class Program
                     music,
                     film,
                     panAccounts!,
-                    novel);
+                    novel,
+                    dataStorage,
+                    searchHistory,
+                    syncService as SyncCoordinator);
             },
             createSyncService: (runtime, dataStorage, _, capabilities, _) =>
             {

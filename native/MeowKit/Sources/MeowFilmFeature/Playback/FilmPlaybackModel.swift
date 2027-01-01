@@ -266,6 +266,7 @@ public final class FilmPlaybackModel: ObservableObject {
     var allocatedSessionID: UUID?
     var openingTask: Task<Void, Never>?
     var observationTask: Task<Void, Never>?
+    private var singleStreamReconnectPending = false
     var runtimeClosureTask: Task<Void, Never>?
     var runtimeAvailabilityTask: Task<Void, Never>?
     var runtimeClosed = false
@@ -779,9 +780,47 @@ public final class FilmPlaybackModel: ObservableObject {
                     try await self?.receive(value)
                 }
             } catch {
-                if let self, !self.closed || self.retained, !Task.isCancelled, !FilmPlaybackError.isCancelled(error) {
+                if let self, (!self.closed || self.retained), !Task.isCancelled, !FilmPlaybackError.isCancelled(error) {
                     if self.restoreMissingSession(error, id: current.sessionID) { return }
-                    if !self.runtimeClosed && !self.isSilentRuntimeRecoveryError(error) {
+                    if FilmPlaybackError.from(error).code == "RUNTIME_CONNECTION_FAILED" {
+                        if self.suspended || self.isApplicationInBackground { self.observationTask = nil; return }
+                        let failedClient = await transport.borrowedProducer()
+                        let health = await failedClient?.verifyHealthAfterConnectionLost() ?? .unavailable
+                        guard !Task.isCancelled, !self.runtimeClosed else { self.observationTask = nil; return }
+                        switch health {
+                        case .healthy:
+                            guard !self.singleStreamReconnectPending else {
+                                self.observationTask = nil
+                                self.observationError = FilmPlaybackError.from(error)
+                                return
+                            }
+                            self.singleStreamReconnectPending = true
+                            do {
+                                let value = try FilmPlaybackSnapshot(value: await transport.call("session.snapshot", parameters: .object([
+                                    "sessionId": .string(current.sessionID.uuidString.lowercased())
+                                ])))
+                                try Task.checkCancellation()
+                                self.accept(value)
+                                self.observationTask = nil
+                                self.observe()
+                                return
+                            } catch {
+                                guard !Task.isCancelled, !FilmPlaybackError.isCancelled(error) else {
+                                    self.observationTask = nil
+                                    return
+                                }
+                                if !self.restoreMissingSession(error, id: current.sessionID) {
+                                    self.observationTask = nil
+                                    self.observationError = FilmPlaybackError.from(error)
+                                }
+                            }
+                        case .rebound, .restarted:
+                            self.observationTask = nil
+                            return
+                        case .unavailable:
+                            self.observationError = FilmPlaybackError.from(error)
+                        }
+                    } else if !self.runtimeClosed && !self.isSilentRuntimeRecoveryError(error) {
                         self.observationError = FilmPlaybackError.from(error)
                     }
                     DebugRuntime.logError(.filmPlayback, sub: "session", event: "observe.error", error: error)
@@ -809,6 +848,7 @@ public final class FilmPlaybackModel: ObservableObject {
             for provider in Set(value.lineMenu.options.compactMap(\.provider)) { panAccounts?.verifyIfNeeded(provider) }
         }
         snapshot = value
+        singleStreamReconnectPending = false
         if let target = prewarmedResolution?.target ?? prewarmTask?.target,
            PrewarmTarget.from(value) != target {
             clearPurePrewarm(resetSessionLatch: false)
@@ -2512,7 +2552,7 @@ extension FilmPlaybackModel {
         await drainWarmSlots(after: prewarm)
     }
 
-    public func applicationWillEnterForeground(healthCheck: Task<Bool, Never>? = nil) {
+    public func applicationWillEnterForeground(healthCheck: Task<RuntimeSession.ForegroundHealthResult, Never>? = nil) {
         endBackgroundTransitionTask()
         if isBackgroundAudioOnlyActive {
             isBackgroundAudioOnlyActive = false
@@ -2530,6 +2570,21 @@ extension FilmPlaybackModel {
             _ = await healthCheck?.value
             guard let self, !Task.isCancelled else { return }
             await self.synchronizeRuntimeConnection()
+            guard !Task.isCancelled else { return }
+            if !self.runtimeClosed, !self.suspended, !self.presentationOwners.isEmpty,
+               self.observationTask == nil, self.snapshot != nil, !self.closed || self.retained,
+               let id = self.allocatedSessionID {
+                do {
+                    self.accept(try FilmPlaybackSnapshot(value: await self.transport.call("session.snapshot", parameters: .object([
+                        "sessionId": .string(id.uuidString.lowercased())
+                    ]))))
+                    self.observe()
+                } catch {
+                    if !FilmPlaybackError.isCancelled(error), !self.restoreMissingSession(error, id: id) {
+                        self.observationError = FilmPlaybackError.from(error)
+                    }
+                }
+            }
             if !Task.isCancelled { self.foregroundCheck = nil }
         }
     }

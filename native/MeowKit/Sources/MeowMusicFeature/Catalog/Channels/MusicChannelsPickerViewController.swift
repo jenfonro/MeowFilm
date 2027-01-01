@@ -271,7 +271,7 @@ private final class MusicChannelPickerCell: UICollectionViewCell, PageThemeable 
     }
 
     func applyTheme(_ theme: PageTheme) {
-        label.textColor = UIColor(isChannelSelected ? theme.accent : theme.ink)
+        label.textColor = UIColor(isChannelSelected ? theme.buttonSelectedText : theme.ink)
         contentView.backgroundColor = UIColor(isChannelSelected ? theme.buttonSelected : theme.buttonSurface)
         contentView.layer.borderColor = UIColor(isChannelSelected ? theme.accent : theme.border).cgColor
     }
