@@ -7,6 +7,7 @@
 import AVFoundation
 import CoreMedia
 import Libavformat
+import os
 
 protocol PlayerItemTrackProtocol: CapacityProtocol, AnyObject {
     init(mediaType: AVFoundation.AVMediaType, frameCapacity: UInt8, options: KSOptions)
@@ -15,6 +16,9 @@ protocol PlayerItemTrackProtocol: CapacityProtocol, AnyObject {
     var isEndOfFile: Bool { get set }
     var delegate: CodecCapacityDelegate? { get set }
     var bufferedEndTime: TimeInterval? { get }
+    var isHardwareDecoding: Bool { get }
+    var hwDecodeFallback: Bool { get }
+    var videoPixelFormat: String { get }
     func decode()
     func seek(time: TimeInterval, generation: UInt64)
     func canSeekInBuffer(to targetSeconds: TimeInterval) -> Bool
@@ -26,6 +30,12 @@ protocol PlayerItemTrackProtocol: CapacityProtocol, AnyObject {
     func shutdownAndWait()
 }
 
+private struct VideoDecodeMetrics: Sendable {
+    var isHardwareDecoding = false
+    var hwDecodeFallback = false
+    var videoPixelFormat = ""
+}
+
 class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomStringConvertible {
     var seekTime = 0.0
     fileprivate let options: KSOptions
@@ -35,6 +45,9 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
     private var decodeGeneration: UInt64 = 0
     private var decodingPaused = false
     private var releaseDecoderOnFlush = false
+    private let videoDecodeMetrics = OSAllocatedUnfairLock(initialState: VideoDecodeMetrics())
+    private let activeDecoderLock = NSLock()
+    private var activeDecoder: DecodeProtocol?
 
     fileprivate var isDecodingPaused: Bool {
         stateLock.lock()
@@ -110,6 +123,20 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
         didSet { if isEndOfFile { endOfInput() } }
     }
     var packetCount: Int { 0 }
+    var isHardwareDecoding: Bool { videoDecodeMetrics.withLock { $0.isHardwareDecoding } }
+    var hwDecodeFallback: Bool { videoDecodeMetrics.withLock { $0.hwDecodeFallback } }
+    var videoPixelFormat: String { videoDecodeMetrics.withLock { $0.videoPixelFormat } }
+
+    private func refreshVideoDecodeMetrics() {
+        guard mediaType == .video else { return }
+        let decoders = Array(decoderMap.values)
+        let metrics = VideoDecodeMetrics(
+            isHardwareDecoding: decoders.contains { $0.isHardwareDecoding },
+            hwDecodeFallback: decoders.contains { $0.hwDecodeFallback },
+            videoPixelFormat: decoders.first { !$0.videoPixelFormat.isEmpty }?.videoPixelFormat ?? ""
+        )
+        videoDecodeMetrics.withLock { $0 = metrics }
+    }
     var packetBytes: Int64 { 0 }
     let description: String
     weak var delegate: CodecCapacityDelegate?
@@ -223,6 +250,9 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
 
     func shutdown() {
         state = .closed
+        activeDecoderLock.lock()
+        activeDecoder?.wake()
+        activeDecoderLock.unlock()
         outputRenderQueue.shutdown()
     }
 
@@ -289,9 +319,15 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
         }
 //        var startTime = CACurrentMediaTime()
         lastPacketMap[packet.assetTrack.trackID] = packet
+        activeDecoderLock.lock()
+        activeDecoder = decoder
+        activeDecoderLock.unlock()
         decoder.decodeFrame(from: packet) { [weak self] result in
             self?.receive(result, from: packet, decoder: decoder)
         }
+        activeDecoderLock.lock()
+        activeDecoder = nil
+        activeDecoderLock.unlock()
         if options.decodeAudioTime == 0, mediaType == .audio {
             options.decodeAudioTime = CACurrentMediaTime()
         }
@@ -335,8 +371,10 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
                 self.outputRenderQueue.push(frame)
                 self.outputRenderQueue.fps = packet.assetTrack.nominalFrameRate
             }
+            refreshVideoDecodeMetrics()
         } catch {
             KSLog("Decoder did Failed : \(error)")
+            refreshVideoDecodeMetrics()
             if decoder is VideoToolboxDecode, !packet.assetTrack.requiresDolbyVision {
                 decoder.shutdown()
                 self.decoderMap[packet.assetTrack.trackID] = FFmpegDecode(assetTrack: packet.assetTrack, options: self.options)
@@ -543,6 +581,10 @@ public extension Dictionary {
 }
 
 protocol DecodeProtocol {
+    func wake()
+    var isHardwareDecoding: Bool { get }
+    var hwDecodeFallback: Bool { get }
+    var videoPixelFormat: String { get }
     func decode()
     func decodeFrame(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void)
     func finish(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void)
@@ -551,6 +593,10 @@ protocol DecodeProtocol {
 }
 
 extension DecodeProtocol {
+    func wake() {}
+    var isHardwareDecoding: Bool { false }
+    var hwDecodeFallback: Bool { false }
+    var videoPixelFormat: String { "" }
     func finish(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void) {}
 }
 

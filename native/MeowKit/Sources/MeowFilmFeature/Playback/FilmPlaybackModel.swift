@@ -13,19 +13,30 @@ import UIKit
 /// ticks never wake browsing or detail pages.
 @MainActor
 public final class FilmMediaStateStore: ObservableObject {
-    public let didChange = PassthroughSubject<Void, Never>()
+    enum Change { case presentation, playbackProgress }
+    let didChange = PassthroughSubject<Change, Never>()
     @Published public internal(set) var mediaState = FilmMediaState() {
-        didSet { didChange.send() }
+        didSet {
+            guard oldValue != mediaState else { return }
+            var presentation = oldValue
+            presentation.position = mediaState.position
+            presentation.bufferedPosition = mediaState.bufferedPosition
+            // Live diagnostic counters are consumed by the info panel, not the controls.
+            presentation.diagnostics = mediaState.diagnostics
+            let progressOnly = presentation == mediaState && oldValue.decodedQuality == mediaState.decodedQuality &&
+                oldValue.diagnostics?.lastErrorCode == mediaState.diagnostics?.lastErrorCode
+            didChange.send(progressOnly ? .playbackProgress : .presentation)
+        }
     }
     @Published public internal(set) var nativeStatus: FilmPlaybackStatus? {
-        didSet { didChange.send() }
+        didSet { didChange.send(.presentation) }
     }
 
     public init() {}
 
     func notifyChange() {
         objectWillChange.send()
-        didChange.send()
+        didChange.send(.presentation)
     }
 }
 
@@ -204,7 +215,6 @@ public final class FilmPlaybackModel: ObservableObject {
     }
 
     private func clearActiveVideoCacheEntity() {
-        lastPlaybackBlock = nil
         guard let previous = activeVideoCacheEntityID else { return }
         activeVideoCacheEntityID = nil
         Task { [videoCache] in try? await videoCache.endPlayback(entityID: previous) }
@@ -261,7 +271,6 @@ public final class FilmPlaybackModel: ObservableObject {
     let videoCache: FilmVideoDiskCache
     let videoProxy: FilmVideoLoopbackProxy
     private var activeVideoCacheEntityID: String?
-    private var lastPlaybackBlock: (routeKey: String, index: Int64)?
     let searchContext: FilmSearchContext?
     var restorePresentation: FilmPlaybackSnapshot?
     let media: FilmPlaybackMedia
@@ -1845,7 +1854,6 @@ extension FilmPlaybackModel {
                 let receive: @MainActor (FilmMediaEvent) -> Void = { [weak self] event in
                     self?.receiveMedia(event, resolution: resolution)
                 }
-                lastPlaybackBlock = nil
                 committingResolution = resolution
                 defer { if committingResolution?.sessionID == resolution.sessionID, committingResolution?.occurrenceID == resolution.occurrenceID { committingResolution = nil } }
                 var didPromoteWarmSlot = false
@@ -2041,22 +2049,9 @@ extension FilmPlaybackModel {
         case .state(let state):
             guard state.sessionID == resolution.sessionID, state.occurrenceID == resolution.occurrenceID else { return }
             mediaState = state
-            if let routeKey = resolution.routeKey, state.duration > 0, state.duration.isFinite,
-               state.position.isFinite, let probeMeta = resolution.probeMeta,
-               let total = probeMeta["totalBytes"]?.filmInteger, total > 0 {
-                let bytePosition = min(Int64(total - 1), max(0, Int64(Double(total) * min(1, max(0, state.position / state.duration)))))
-                let block = bytePosition / Int64(FilmVideoDiskCache.blockSize)
-                if lastPlaybackBlock?.routeKey != routeKey || lastPlaybackBlock?.index != block {
-                    lastPlaybackBlock = (routeKey, block)
-                    if activeVideoCacheEntityID == nil, matches(liveResolution),
-                       media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID),
-                       let entityID = media.activeVideoCacheEntityID(for: self) {
-                        activeVideoCacheEntityID = entityID
-                    }
-                    Task { [videoProxy] in
-                        try? await videoProxy.updatePlayback(routeKey: routeKey, positionBytes: bytePosition)
-                    }
-                }
+            if activeVideoCacheEntityID == nil, matches(liveResolution),
+               media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID) {
+                activeVideoCacheEntityID = media.activeVideoCacheEntityID(for: self)
             }
             nativeStatus = state.buffering ? .buffering : state.paused ? .paused : .playing
             if matches(liveResolution), reportsUserProgress { queueProgress(state) }

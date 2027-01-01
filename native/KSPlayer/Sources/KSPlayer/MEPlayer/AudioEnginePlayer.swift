@@ -7,6 +7,7 @@
 
 import AVFoundation
 import CoreAudio
+import os
 
 public protocol AudioOutput: FrameOutput {
     var onFailure: ((NSError) -> Void)? { get set }
@@ -120,6 +121,9 @@ public class AudioEnginePlayer: AudioOutput {
     private var sampleSize = UInt32(MemoryLayout<Float>.size)
     private var currentRenderReadOffset = UInt32(0)
     private var outputLatency = TimeInterval(0)
+    private var cachedTotalLatency = TimeInterval(0)
+    private var renderLock = os_unfair_lock_s()
+    private var flushGeneration: UInt64 = 0
     public weak var renderSource: OutputRenderSourceDelegate?
     private var currentRender: AudioFrame? {
         didSet {
@@ -167,7 +171,7 @@ public class AudioEnginePlayer: AudioOutput {
             addRenderNotify(audioUnit: audioUnit)
         }
         #if !os(macOS)
-        outputLatency = AVAudioSession.sharedInstance().outputLatency
+        outputLatency = engine.outputNode.presentationLatency > 0 ? engine.outputNode.presentationLatency : AVAudioSession.sharedInstance().outputLatency
         #endif
         configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             guard let self, let format = self.sourceNodeAudioFormat, !self.renderActivity.isClosed else { return }
@@ -176,7 +180,16 @@ public class AudioEnginePlayer: AudioOutput {
             self.prepare(audioFormat: format)
             if shouldResume { self.play() }
         }
+        updateCachedTotalLatency()
         applyOutputVolume()
+    }
+
+    private func updateCachedTotalLatency() {
+        let hardwareLatency = engine.outputNode.presentationLatency > 0 ? engine.outputNode.presentationLatency : outputLatency
+        let total = hardwareLatency + Double(timePitch.latency)
+        os_unfair_lock_lock(&renderLock)
+        cachedTotalLatency = total
+        os_unfair_lock_unlock(&renderLock)
     }
 
     deinit {
@@ -232,6 +245,7 @@ public class AudioEnginePlayer: AudioOutput {
         timePitch.rate = playbackRate
         configureMaximumFramesPerSlice(nodes: [engine.outputNode, engine.mainMixerNode] + nodes, outputFrames: 4096, upstreamFrames: 16384)
         engine.prepare()
+        updateCachedTotalLatency()
         applyOutputVolume()
         if isRunning {
             play()
@@ -288,11 +302,25 @@ public class AudioEnginePlayer: AudioOutput {
     }
 
     public func flush() {
+        let updateLatency = { () -> (Double, Double) in
+            let presentationLatency = self.engine.outputNode.presentationLatency
+            let hardwareLatency = presentationLatency > 0 ? presentationLatency : self.outputLatency
+            #if os(macOS)
+            return (hardwareLatency, hardwareLatency + Double(self.timePitch.latency))
+            #else
+            let output = presentationLatency > 0 ? presentationLatency : AVAudioSession.sharedInstance().outputLatency
+            return (output, hardwareLatency + Double(self.timePitch.latency))
+            #endif
+        }
+        let latency = Thread.isMainThread ? updateLatency() : DispatchQueue.main.sync(execute: updateLatency)
+        os_unfair_lock_lock(&renderLock)
+        flushGeneration &+= 1
         currentRender = nil
         #if !os(macOS)
-        // 这个要在主线程执行，如果在音频的线程，那就会有中断杂音
-        outputLatency = AVAudioSession.sharedInstance().outputLatency
+        outputLatency = latency.0
         #endif
+        cachedTotalLatency = latency.1
+        os_unfair_lock_unlock(&renderLock)
     }
 
     public func shutdown(completion: @escaping () -> Void) {
@@ -313,7 +341,10 @@ public class AudioEnginePlayer: AudioOutput {
         }
         renderSource = nil
         renderActivity.whenDrained { [self] in
+            os_unfair_lock_lock(&renderLock)
+            flushGeneration &+= 1
             currentRender = nil
+            os_unfair_lock_unlock(&renderLock)
             completion()
         }
     }
@@ -355,6 +386,9 @@ public class AudioEnginePlayer: AudioOutput {
 //    }
 
     private func audioPlayerShouldInputData(ioData: UnsafeMutableAudioBufferListPointer, numberOfFrames: UInt32) {
+        os_unfair_lock_lock(&renderLock)
+        defer { os_unfair_lock_unlock(&renderLock) }
+        let renderGeneration = flushGeneration
         var ioDataWriteOffset = 0
         var numberOfSamples = numberOfFrames
         while numberOfSamples > 0 {
@@ -391,7 +425,9 @@ public class AudioEnginePlayer: AudioOutput {
             ioDataWriteOffset += bytesToCopy
             currentRenderReadOffset += framesToCopy
         }
+        if renderGeneration != flushGeneration { numberOfSamples = numberOfFrames }
         let sizeCopied = (numberOfFrames - numberOfSamples) * sampleSize
+        renderSource?.setAudioUnderrun(numberOfSamples == numberOfFrames)
         for i in 0 ..< ioData.count {
             let sizeLeft = Int(ioData[i].mDataByteSize) - Int(sizeCopied)
             if sizeLeft > 0 {
@@ -400,17 +436,16 @@ public class AudioEnginePlayer: AudioOutput {
         }
     }
 
-    private func audioPlayerDidRenderSample(sampleTimestamp _: AudioTimeStamp) {
+    private func audioPlayerDidRenderSample(sampleTimestamp: AudioTimeStamp) {
+        os_unfair_lock_lock(&renderLock)
+        defer { os_unfair_lock_unlock(&renderLock) }
         if let currentRender {
             let currentPreparePosition = currentRender.timestamp + currentRender.duration * Int64(currentRenderReadOffset) / Int64(currentRender.numberOfSamples)
             if currentPreparePosition > 0 {
                 var time = currentRender.timebase.cmtime(for: currentPreparePosition)
-                if outputLatency != 0 {
-                    /// AVSampleBufferAudioRenderer不需要处理outputLatency。其他音频输出的都要处理。
-                    /// 没有蓝牙的话，outputLatency为0.015，有蓝牙耳机的话为0.176
-                    time = time - CMTime(seconds: outputLatency, preferredTimescale: time.timescale)
-                }
-                renderSource?.setAudio(time: time, position: currentRender.position)
+                let hostTime = sampleTimestamp.mFlags.contains(.hostTimeValid) && sampleTimestamp.mHostTime > 0
+                    ? AVAudioTime.seconds(forHostTime: sampleTimestamp.mHostTime) : CACurrentMediaTime()
+                renderSource?.setAudio(time: time, hostTime: hostTime + cachedTotalLatency, position: currentRender.position)
             }
         }
     }

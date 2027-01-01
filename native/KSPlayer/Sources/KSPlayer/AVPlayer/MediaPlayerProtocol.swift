@@ -51,11 +51,36 @@ public class DynamicInfo: ObservableObject {
     public var audioVideoSyncDiff = 0.0
     public var droppedVideoFrameCount = UInt32(0)
     public var droppedVideoPacketCount = UInt32(0)
-    init(metadata: @escaping () -> [String: String], bytesRead: @escaping () -> Int64, audioBitrate: @escaping () -> Int, videoBitrate: @escaping () -> Int) {
+    public var submittedPictures: UInt64 = 0
+    private let hardwareDecodingBlock: () -> Bool
+    private let hardwareDecodeFallbackBlock: () -> Bool
+    private let videoPixelFormatBlock: () -> String
+    private let videoQueuePacketsBlock: () -> Int
+    private let audioQueuePacketsBlock: () -> Int
+    private let videoFrameQueueBlock: () -> Int
+    private let audioUnderrunsBlock: () -> UInt64
+    public var isHardwareDecoding: Bool { hardwareDecodingBlock() }
+    public var hwDecodeFallback: Bool { hardwareDecodeFallbackBlock() }
+    public var videoPixelFormat: String { videoPixelFormatBlock() }
+    public var videoQueuePackets: Int { videoQueuePacketsBlock() }
+    public var audioQueuePackets: Int { audioQueuePacketsBlock() }
+    public var videoFrameQueue: Int { videoFrameQueueBlock() }
+    public var audioUnderruns: UInt64 { audioUnderrunsBlock() }
+    init(metadata: @escaping () -> [String: String], bytesRead: @escaping () -> Int64, audioBitrate: @escaping () -> Int, videoBitrate: @escaping () -> Int,
+         isHardwareDecoding: @escaping () -> Bool = { false }, hwDecodeFallback: @escaping () -> Bool = { false },
+         videoPixelFormat: @escaping () -> String = { "" }, videoQueuePackets: @escaping () -> Int = { 0 },
+         audioQueuePackets: @escaping () -> Int = { 0 }, videoFrameQueue: @escaping () -> Int = { 0 }, audioUnderruns: @escaping () -> UInt64 = { 0 }) {
         metadataBlock = metadata
         bytesReadBlock = bytesRead
         audioBitrateBlock = audioBitrate
         videoBitrateBlock = videoBitrate
+        hardwareDecodingBlock = isHardwareDecoding
+        hardwareDecodeFallbackBlock = hwDecodeFallback
+        videoPixelFormatBlock = videoPixelFormat
+        videoQueuePacketsBlock = videoQueuePackets
+        audioQueuePacketsBlock = audioQueuePackets
+        videoFrameQueueBlock = videoFrameQueue
+        audioUnderrunsBlock = audioUnderruns
     }
 }
 

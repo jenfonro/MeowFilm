@@ -332,6 +332,8 @@ Windows 会话文件顶层包含 `sessionToken`；Control API 请求必须发送
 
 ### 6.2 会话与能力发现
 
+影视 `diagnostics` 为可用的原生诊断快照：iOS 提供 `droppedFrames`、`avSyncDiffSec`、队列深度、`hardwareDecoding`（无法从上游确认时为 `null`）、`hwDecodeFallback`、`displayFps`、`videoPixelFormat`、`pipeline`、`bufferedSec` 与提交图片／音频欠载计数；Windows 提供 `droppedFrames`、`renderFps`、`hardwareDecoding`、`hwdecCurrent`、`videoPixelFormat`、`avSyncSec`、缓存与解码计数。字段只反映内核实际公开的值，缺失数据不推测补齐。
+
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /debug/v1/health` | 返回存活态、`platform`、`pid`、`appVersion`、`sessionId`、`sessionDir`、`uptimeMs`、`runtimeConnected`、`runtimeBaseUrl`、`windowReady`、`dataRoot` |

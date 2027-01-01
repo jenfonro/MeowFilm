@@ -18,17 +18,17 @@
 
 ## D3D11 与画面输出
 
-`MeowFilm.Capabilities.FilmVideoSurface` 实现 `IFilmVideoTarget`，是承载 `SwapChainPanel` 与控制 Overlay 的 WinUI Grid，通过宿主 `DesktopWindow.NativeMessage` 接收 `WM_DISPLAYCHANGE`/`WM_DPICHANGED`/`WM_SETTINGCHANGE`。SwapChain 绑定、解绑与尺寸计算在 UI 队列执行并缓存最新 `FilmSurfaceDescription`；D3D11 render／present 在专用后台线程由事件唤醒执行，不与 UI 缩放共抢 GPU 锁。渲染线程在每帧渲染前原子追平目标尺寸变化（`ResizeBuffers`）与显示器 HDR 状态变化。
+`MeowFilm.Capabilities.FilmVideoSurface` 实现 `IFilmVideoTarget`，是承载 `SwapChainPanel` 与控制 Overlay 的 WinUI Grid，通过宿主 `DesktopWindow.NativeMessage` 接收 `WM_DISPLAYCHANGE`/`WM_DPICHANGED`/`WM_SETTINGCHANGE`。SwapChain 绑定、解绑与尺寸计算在 UI 队列执行并缓存最新 `FilmSurfaceDescription`；D3D11 render／present 在专用后台线程由事件唤醒执行，不与 UI 缩放共抢 GPU 锁。渲染线程在每帧渲染前原子追平目标尺寸变化（`ResizeBuffers`）与显示器 HDR 状态变化。SwapChain 使用三缓冲 `DXGI_SWAP_EFFECT_FLIP_DISCARD`，D3D11 仅持有 `GetBuffer(0)` 返回的逻辑后缓冲；每帧以 `Present(0, 0)` 提交，由 DWM 按显示器原生刷新率合成。
 
 显示器高级颜色状态通过 Win32 `MonitorFromWindow` 与 DXGI `IDXGIOutput6::GetDesc1()`（`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`）实时查询：启用 HDR 的显示器使用 FP16 scRGB SwapChain；SDR 显示器使用 BGRA8，并由 `libmpv`／`libplacebo` 输出映射。`ResizeBuffers` 与重建 SwapChain 前先经 `ID3D11DeviceContext::ClearState`／`Flush` 清空延迟上下文，避免残留引用阻塞缓冲区调整。跨屏或系统 HDR 开关切换时，渲染线程重建 SwapChain 并同步更新 `mpv` 的 `target-colorspace-hint` 与 `target-trc`。实现不请求开启 Windows HDR。
 
 `FilmSurfaceDescription` 同时携带 DIP 尺寸与像素缓冲尺寸（`Math.Ceiling(dip * compositionScale)`）。渲染线程以 `IDXGISwapChain2::SetMatrixTransform`（`swapChain3` 第 34 槽）把缓冲像素映射回 DIP，在创建 SwapChain、`ResizeBuffers` 以及 DIP 尺寸或合成缩放变化时重设；任一尺寸为零（尚未可见的初始建链）时不调用矩阵变换，避免 `E_INVALIDARG`。因此任意窗口尺寸与 DPI 缩放下画面严格贴合播放器容器边界，不出现黑边。`SeekAsync` 完成后立即补读一次 `demuxer-cache-time` 同步缓冲进度，拖动后缓冲条即时刷新。
 
-SwapChain 绑定经 `swapChainGate` 串行并保持 COM 引用计数：首次提交和重建后的延迟绑定由持有引用的任务在绑定完成后释放，解绑只发生在已提交的句柄上；渲染失败经 `ClassifyRenderFailure` 将 `DXGI_ERROR_DEVICE_REMOVED`／`DXGI_ERROR_DEVICE_RESET` 归为设备丢失，其余归为渲染失败并记录调试日志。
+SwapChain 绑定经 `swapChainGate` 串行并保持 COM 引用计数：首次提交和重建后的延迟绑定由持有引用的任务在绑定完成后释放，解绑只发生在已提交的句柄上；渲染失败经 `ClassifyRenderFailure` 将 `DXGI_ERROR_DEVICE_REMOVED`／`DXGI_ERROR_DEVICE_RESET` 归为设备丢失，其余归为渲染失败并记录调试日志。libmpv 渲染参数将 `BLOCK_FOR_TARGET_TIME` 设为 `0`，并配置 `video-timing-offset=0.005`，目标时刻等待由 libmpv 的 `vo_thread` 承担；渲染线程以 MMCSS `Playback` 任务优先级运行，并通过引用计数租约启用 1ms 高精度定时器、退出时对称归还。D3D11 输出使用 `bt.2390` 色调映射。
 
 ## 控制与诊断
 
-媒体 owner 提供暂停、seek、倍速、画面比例、音量、视频／音频／字幕轨选择、章节读取、缓冲位置、输出观察和 mpv 诊断。`FilmPlaybackSession` 将低频业务 snapshot 与高频原生进度分开；页面按稳定 occurrence 和候选回执增量更新 controls。统一 `--debug` 播放诊断报告 renderer frame/drop 计数、demux cache、HDR 路径及有限错误码，不将上游 URL、headers 或 DRM key 添加到应用日志之外的业务快照。
+媒体 owner 提供暂停、seek、倍速、画面比例、音量、视频／音频／字幕轨选择、章节读取、缓冲位置、输出观察和 mpv 诊断。`FilmPlaybackSession` 将低频业务 snapshot 与高频原生进度分开；页面按稳定 occurrence 和候选回执增量更新 controls。统一 `--debug` 播放诊断报告 renderer 提交帧与显示 FPS、丢帧、当前硬解路径、视频像素格式与硬件像素格式（`videoHwPixelFormat`，如 `p010`／`nv12`）、A/V 同步偏差、demux cache、HDR 路径及有限错误码；帧事件只唤醒渲染线程，只有实际新帧或目标重建请求才提交重绘，不因窗口尺寸唤醒空转重绘。不将上游 URL、headers 或 DRM key 添加到应用日志之外的业务快照。
 
 ## 原生控制
 

@@ -8,6 +8,7 @@
 import AudioToolbox
 import AVFAudio
 import CoreAudio
+import QuartzCore
 
 public final class AudioGraphPlayer: AudioOutput, AudioDynamicsProcessor {
     public var onFailure: ((NSError) -> Void)?
@@ -309,6 +310,7 @@ extension AudioGraphPlayer {
             currentRenderReadOffset += framesToCopy
         }
         let sizeCopied = (numberOfFrames - numberOfSamples) * sampleSize
+        renderSource?.setAudioUnderrun(numberOfSamples == numberOfFrames)
         for i in 0 ..< ioData.count {
             let sizeLeft = Int(ioData[i].mDataByteSize - sizeCopied)
             if sizeLeft > 0 {
@@ -317,15 +319,14 @@ extension AudioGraphPlayer {
         }
     }
 
-    private func audioPlayerDidRenderSample(sampleTimestamp _: AudioTimeStamp) {
+    private func audioPlayerDidRenderSample(sampleTimestamp: AudioTimeStamp) {
         if let currentRender {
             let currentPreparePosition = currentRender.timestamp + currentRender.duration * Int64(currentRenderReadOffset) / Int64(currentRender.numberOfSamples)
             if currentPreparePosition > 0 {
                 var time = currentRender.timebase.cmtime(for: currentPreparePosition)
-                if outputLatency != 0 {
-                    time = time - CMTime(seconds: outputLatency, preferredTimescale: time.timescale)
-                }
-                renderSource?.setAudio(time: time, position: currentRender.position)
+                let hostTime = sampleTimestamp.mFlags.contains(.hostTimeValid) && sampleTimestamp.mHostTime > 0
+                    ? AVAudioTime.seconds(forHostTime: sampleTimestamp.mHostTime) : CACurrentMediaTime()
+                renderSource?.setAudio(time: time, hostTime: hostTime + outputLatency, position: currentRender.position)
             }
         }
     }

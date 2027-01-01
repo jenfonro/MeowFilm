@@ -47,12 +47,17 @@ final class AetherPlaybackVideoDecoderAdapter: PlaybackVideoDecoding {
         let isPQ = normalized.contains("HDR") || normalized.contains("PQ") || normalized.contains("SMPTE2084")
         let isHDR = isDV || isHLG || isPQ
         return PlaybackVideoDiagnostics(
+            droppedFrames: d.droppedFrames,
+            avSyncDiffSeconds: d.avSyncDiffSeconds,
             hardwareDecoding: d.hardwareDecoding,
             isHDR: isHDR,
             dolbyVision: isDV,
             dolbyVisionProfile: d.dolbyVisionProfile,
             videoFormat: d.videoFormat,
-            bufferedSeconds: d.bufferedSeconds
+            bufferedSeconds: d.bufferedSeconds,
+            displayFPS: d.displayFPS,
+            videoPixelFormat: d.videoPixelFormat,
+            pipeline: d.pipeline
         )
     }
     var onFailure: (@MainActor (Error) -> Void)?

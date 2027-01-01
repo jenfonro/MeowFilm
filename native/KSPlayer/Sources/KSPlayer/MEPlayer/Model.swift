@@ -31,9 +31,10 @@ enum MESourceState {
 // MARK: delegate
 
 public protocol OutputRenderSourceDelegate: AnyObject {
-    func getVideoOutputRender(force: Bool) -> VideoVTBFrame?
+    func getVideoOutputRender(force: Bool, targetTimestamp: TimeInterval, displayDuration: TimeInterval) -> VideoVTBFrame?
     func getAudioOutputRender() -> AudioFrame?
-    func setAudio(time: CMTime, position: Int64)
+    func setAudio(time: CMTime, hostTime: TimeInterval, position: Int64)
+    func setAudioUnderrun(_ underrun: Bool)
     func setVideo(time: CMTime, position: Int64)
 }
 

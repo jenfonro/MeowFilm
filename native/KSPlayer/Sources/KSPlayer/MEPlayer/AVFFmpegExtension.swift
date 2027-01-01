@@ -26,8 +26,10 @@ extension UnsafeMutablePointer where Pointee == AVCodecContext {
             var i = 0
             while fmt[i] != AV_PIX_FMT_NONE {
                 if fmt[i] == AV_PIX_FMT_VIDEOTOOLBOX {
-                    let deviceCtx = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_VIDEOTOOLBOX)
-                    if deviceCtx == nil {
+                    if ctx.pointee.hw_device_ctx != nil { av_buffer_unref(&ctx.pointee.hw_device_ctx) }
+                    var deviceCtx = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_VIDEOTOOLBOX)
+                    guard let deviceCtx, av_hwdevice_ctx_init(deviceCtx) == 0 else {
+                        av_buffer_unref(&deviceCtx)
                         break
                     }
                     // 只要有hw_device_ctx就可以了。不需要hw_frames_ctx

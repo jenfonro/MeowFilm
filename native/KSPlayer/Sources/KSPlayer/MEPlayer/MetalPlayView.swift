@@ -69,14 +69,7 @@ public final class MetalPlayView: UIView, VideoOutput {
     private var fps = Float(60) {
         didSet {
             if fps != oldValue {
-                if KSOptions.preferredFrame {
-                    let preferredFramesPerSecond = ceil(fps)
-                    if #available(iOS 15.0, tvOS 15.0, macOS 14.0, *) {
-                        displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: preferredFramesPerSecond, maximum: 2 * preferredFramesPerSecond, __preferred: preferredFramesPerSecond)
-                    } else {
-                        displayLink.preferredFramesPerSecond = Int(preferredFramesPerSecond) << 1
-                    }
-                }
+                updateDisplayLinkFrameRateRange()
                 options.updateVideo(refreshRate: fps, isDovi: isDovi, formatDescription: formatDescription)
             }
         }
@@ -87,10 +80,13 @@ public final class MetalPlayView: UIView, VideoOutput {
     /// 用DispatchSourceTimer的话，在播放4k视频的时候repeat的时间会变长,
     /// 用MTKView的draw(in:)也是不行，会卡顿
     private var displayLink: CADisplayLink!
+    private var lastTimebaseTime: CMTime?
+    private var lastTimebaseRate: Double?
 //    private let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
     public var options: KSOptions
     public var playbackRate: Float = 1 {
         didSet {
+            updateDisplayLinkFrameRateRange()
             if let timebase = displayLayer.controlTimebase, !displayLink.isPaused {
                 CMTimebaseSetRate(timebase, rate: Double(playbackRate))
             }
@@ -111,9 +107,10 @@ public final class MetalPlayView: UIView, VideoOutput {
         super.init(frame: .zero)
         addSubview(displayView)
         //        displayLink = CADisplayLink(block: renderFrame)
-        displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
+        displayLink = CADisplayLink(target: self, selector: #selector(renderFrame(_:)))
         // 一定要用common。不然在视频上面操作view的话，那就会卡顿了。
         displayLink.add(to: .main, forMode: .common)
+        updateDisplayLinkFrameRateRange()
         videoOutputPaused = options.startWithVideoDecodingPaused
         pause()
     }
@@ -237,6 +234,7 @@ public final class MetalPlayView: UIView, VideoOutput {
         outputGeneration = UUID()
         lastAcceptedFrame = nil
         lastPresentedFrame = nil
+        lastTimebaseTime = nil
         pixelBuffer = nil
         if legacyPreview {
             legacyPreview = false
@@ -387,6 +385,8 @@ public final class MetalPlayView: UIView, VideoOutput {
     }
 
     private func rebuildDisplayView() {
+        lastTimebaseTime = nil
+        lastTimebaseRate = nil
         let contentMode = self.contentMode
         let timebase = displayLayer.controlTimebase
         displayView.removeFromSuperview()
@@ -409,17 +409,28 @@ public final class MetalPlayView: UIView, VideoOutput {
 //    deinit {
 //        print()
 //    }
+    @objc private func renderFrame(_ displayLink: AnyObject) {
+        guard let link = displayLink as? CADisplayLink else { return }
+        let measuredDuration = link.targetTimestamp > link.timestamp ? link.targetTimestamp - link.timestamp : link.duration
+        let displayDuration = min(1.0 / 24.0, max(1.0 / 120.0, measuredDuration))
+        draw(force: false, targetTimestamp: link.targetTimestamp, displayDuration: displayDuration)
+    }
 }
 
 extension MetalPlayView {
-    @objc private func renderFrame() {
-        draw(force: false)
+    private func updateDisplayLinkFrameRateRange() {
+        let effectiveFPS = Float(min(120.0, max(24.0, ceil(Double(max(fps, 24)) * Double(max(playbackRate, 0.5))))))
+        if #available(iOS 15.0, tvOS 15.0, macOS 14.0, *) {
+            displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: min(effectiveFPS, 24), maximum: 120, preferred: effectiveFPS)
+        } else {
+            displayLink.preferredFramesPerSecond = Int(effectiveFPS)
+        }
     }
 
-    private func draw(force: Bool) {
+    private func draw(force: Bool, targetTimestamp: TimeInterval = CACurrentMediaTime(), displayDuration: TimeInterval = 1.0 / 60.0) {
         guard !invalidated, !backgroundSuspended, !videoOutputPaused else { return }
         autoreleasepool {
-            guard let frame = renderSource?.getVideoOutputRender(force: force) else {
+            guard let frame = renderSource?.getVideoOutputRender(force: force, targetTimestamp: force || targetTimestamp <= 0 ? CACurrentMediaTime() : targetTimestamp, displayDuration: displayDuration) else {
                 return
             }
             pixelBuffer = frame.corePixelBuffer
@@ -484,21 +495,25 @@ extension MetalPlayView {
 
     private func checkFormatDescription(pixelBuffer: PixelBufferProtocol) {
         if formatDescription == nil || !pixelBuffer.matche(formatDescription: formatDescription!) {
-            if formatDescription != nil {
-                displayView.removeFromSuperview()
-                displayView = AVSampleBufferDisplayView()
-                displayView.frame = frame
-                addSubview(displayView)
-            }
             formatDescription = pixelBuffer.formatDescription
+        }
+        if displayView.displayLayer.status == .failed {
+            rebuildDisplayView()
         }
     }
 
     private func set(pixelBuffer: CVPixelBuffer, time: CMTime) -> Bool {
         guard let formatDescription else { return false }
         if let timebase = displayLayer.controlTimebase {
-            CMTimebaseSetTime(timebase, time: time)
-            CMTimebaseSetRate(timebase, rate: displayLink.isPaused ? 0 : Double(playbackRate))
+            let rate = displayLink.isPaused ? 0 : Double(playbackRate)
+            let needsAnchor = lastTimebaseTime == nil || lastTimebaseRate != rate
+                || abs(CMTimeGetSeconds(CMTimeSubtract(CMTimebaseGetTime(timebase), time))) > 0.25
+            if needsAnchor {
+                CMTimebaseSetTime(timebase, time: time)
+                CMTimebaseSetRate(timebase, rate: rate)
+                lastTimebaseTime = time
+                lastTimebaseRate = rate
+            }
         }
         return displayView.enqueue(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time)
     }

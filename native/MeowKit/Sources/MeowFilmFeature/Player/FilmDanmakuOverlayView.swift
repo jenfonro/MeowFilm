@@ -23,6 +23,7 @@ final class FilmDanmakuOverlayView: UIView {
         let label: UILabel
         let start: Double
         let lane: Int
+        let centerY: CGFloat
         let scrolling: Bool
     }
     private weak var model: FilmPlaybackModel?
@@ -37,10 +38,35 @@ final class FilmDanmakuOverlayView: UIView {
     private var preferences = FilmDanmakuPreferences()
     private var basePosition = 0.0
     private var baseTime = 0.0
+    private var lastRate: Double?
+    private var lastSamplePosition: Double?
+    private var correction = 0.0
+    private lazy var font = Self.font(for: preferences)
+    private let shadow: NSShadow = {
+        let shadow = NSShadow()
+        shadow.shadowColor = UIColor.black.withAlphaComponent(0.80)
+        shadow.shadowOffset = CGSize(width: 0, height: 1)
+        shadow.shadowBlurRadius = 2
+        return shadow
+    }()
+
+    private static func font(for preferences: FilmDanmakuPreferences) -> UIFont {
+        .systemFont(ofSize: 19 * CGFloat(preferences.fontScale) / 100, weight: .regular)
+    }
     private var lastSize = CGSize.zero
     var contentInsets: UIEdgeInsets = .zero {
         didSet {
-            if abs(oldValue.top - contentInsets.top) > 0.5 || abs(oldValue.bottom - contentInsets.bottom) > 0.5 { reset() }
+            if abs(oldValue.top - contentInsets.top) > 0.5 || abs(oldValue.bottom - contentInsets.bottom) > 0.5 {
+                reset()
+                setNeedsLayout()
+            }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if !isHidden, clock == nil, lastRate != nil, lastTime == nil || lastSize != bounds.size {
+            drawMessages(at: basePosition)
         }
     }
 
@@ -61,6 +87,7 @@ final class FilmDanmakuOverlayView: UIView {
         self.model = model
         let owner = model.preferencesStore.danmaku
         if preferences != owner.preferences || loaded == nil {
+            if preferences.fontScale != owner.preferences.fontScale { font = Self.font(for: owner.preferences) }
             preferences = owner.preferences
             layer.opacity = Float(preferences.opacity) / 100
             reset()
@@ -78,23 +105,47 @@ final class FilmDanmakuOverlayView: UIView {
             load(identity, transport: model.transport)
         }
         isHidden = false
-        if state.position != basePosition || clock == nil {
-            baseTime = CACurrentMediaTime()
-            basePosition = state.position
+        syncPlaybackClock(state: state)
+        if !owner.personMask { maskEngine.stop() }
+    }
+
+    func syncPlaybackClock(state: FilmMediaState) {
+        guard !isHidden, let loaded, loaded.sessionID == state.sessionID, loaded.occurrenceID == state.occurrenceID else { return }
+        let rate = state.paused || state.buffering ? 0 : state.rate
+        let sampleChanged = lastSamplePosition != state.position || lastRate != rate
+        if sampleChanged {
+            let now = CACurrentMediaTime()
+            let projected = playbackTime(at: now)
+            let drift = state.position - projected
+            if rate == 0 || lastRate != rate || abs(drift) > 0.15 {
+                basePosition = state.position
+                correction = 0
+            } else {
+                basePosition = projected
+                correction = min(0.02, max(-0.02, drift / 0.25))
+            }
+            baseTime = now
+            lastRate = rate
+            lastSamplePosition = state.position
         }
-        if !owner.personMask || state.paused || state.buffering { maskEngine.stop() }
-        if state.paused || state.buffering {
-            clock?.invalidate(); clock = nil
-            drawMessages(at: basePosition)
+        if rate == 0 {
+            if clock != nil { clock?.invalidate(); clock = nil; maskEngine.stop() }
+            if sampleChanged || lastTime == nil { drawMessages(at: basePosition) }
         } else if clock == nil, !messages.isEmpty {
             let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+            if #available(iOS 15, *) { link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
             link.add(to: .main, forMode: .common)
             clock = link
         }
     }
 
+    private func playbackTime(at time: Double) -> Double {
+        basePosition + max(0, time - baseTime) * (lastRate ?? 0) * (1 + correction)
+    }
+
     func stop() {
         clock?.invalidate(); clock = nil
+        lastRate = nil; lastSamplePosition = nil
         maskEngine.stop()
         reset()
         isHidden = true
@@ -133,7 +184,7 @@ final class FilmDanmakuOverlayView: UIView {
                     }
                 }
                 messages = merged
-                if !isHidden { update(model, visible: true) }
+                if !isHidden { reset(); update(model, visible: true) }
             } catch { DebugRuntime.logError(.runtimeBridge, sub: "film", event: "danmaku", error: error) }
         }
     }
@@ -141,11 +192,7 @@ final class FilmDanmakuOverlayView: UIView {
     @objc private func tick(_ clock: CADisplayLink) {
         guard let model, let loaded, loaded == model.controlIdentity else { stop(); return }
         let state = model.mediaState
-        let time = basePosition + max(0, clock.timestamp - baseTime) * Double(model.media.videoOutput?.rate ?? 0)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        drawMessages(at: time)
+        drawMessages(at: playbackTime(at: clock.targetTimestamp))
         guard model.preferencesStore.danmaku.personMask, !state.paused, !state.buffering,
               let output = model.media.videoOutput, output.rate > 0,
               state.videoWidth > 0, state.videoHeight > 0 else { maskEngine.stop(); return }
@@ -162,6 +209,9 @@ final class FilmDanmakuOverlayView: UIView {
 
     private func drawMessages(at time: Double) {
         guard !bounds.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         if lastSize != bounds.size { reset(); lastSize = bounds.size }
         if lastTime == nil || time < (lastTime ?? 0) - 0.3 || time - (lastTime ?? 0) > 1 {
             reset()
@@ -174,7 +224,6 @@ final class FilmDanmakuOverlayView: UIView {
         }
         lastTime = time
         let p = preferences
-        let font = UIFont.systemFont(ofSize: 19 * CGFloat(p.fontScale) / 100, weight: .regular)
         let height = ceil(font.lineHeight) + 6
         let effectiveTop = max(0, contentInsets.top)
         let effectiveBottom = max(effectiveTop + height, bounds.height - max(0, contentInsets.bottom))
@@ -200,20 +249,17 @@ final class FilmDanmakuOverlayView: UIView {
             label.font = font
             let color = UIColor(red: CGFloat((message.color >> 16) & 255)/255, green: CGFloat((message.color >> 8) & 255)/255,
                                 blue: CGFloat(message.color & 255)/255, alpha: 1)
-            let shadow = NSShadow()
-            shadow.shadowColor = UIColor.black.withAlphaComponent(0.80)
-            shadow.shadowOffset = CGSize(width: 0, height: 1)
-            shadow.shadowBlurRadius = 2
             label.attributedText = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .shadow: shadow])
-            label.sizeToFit()
-            label.frame.size.height = height
+            let width = label.intrinsicContentSize.width
+            label.bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            let centerY = effectiveTop + CGFloat(lane) * height + height * 0.5
             addSubview(label)
-            tracks.append(Track(label: label, start: message.start, lane: lane, scrolling: scrolling))
+            tracks.append(Track(label: label, start: message.start, lane: lane, centerY: centerY, scrolling: scrolling))
         }
         for track in tracks {
             let width = track.label.bounds.width
             let x = track.scrolling ? bounds.width - (bounds.width + width) * CGFloat((time - track.start) / 6) : (bounds.width - width) / 2
-            track.label.frame.origin = CGPoint(x: x, y: effectiveTop + CGFloat(track.lane) * height)
+            track.label.layer.position = CGPoint(x: x + width * 0.5, y: track.centerY)
         }
     }
 }

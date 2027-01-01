@@ -413,6 +413,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         session.DisplayHdr = initialHdr;
 
         Configure(session.Handle, candidate, startPosition, initialHdr, Volatile.Read(ref rate), aspect, isPrebuffer);
+        if (DebugLog.IsEnabled) MpvNative.Check(MpvNative.mpv_request_log_messages(session.Handle, "warn"));
         MpvNative.Check(MpvNative.mpv_initialize(session.Handle));
         engineVersion = NormalizeEngineVersion(ReadString(session.Handle, "mpv-version"));
         session.Renderer = new MpvD3D11Renderer(session.Handle, activeTarget,
@@ -570,13 +571,13 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     {
         var normalized = NativeHttpMediaPolicy.ValidateRequest(candidate.Address, candidate.Headers, allowAdaptive: true);
         SetOption(handle, "vo", "libmpv"); SetOption(handle, "ao", "wasapi");
-        SetOption(handle, "hwdec", "d3d11va"); SetOption(handle, "keep-open", "no");
-        SetOption(handle, "config", "no"); SetOption(handle, "vo-mmcss-profile", "Playback");
+        SetOption(handle, "hwdec", "d3d11va,d3d11va-copy"); SetOption(handle, "keep-open", "no");
+        SetOption(handle, "config", "no"); SetOption(handle, "vo-mmcss-profile", "Playback"); SetOption(handle, "video-timing-offset", "0.005");
         SetOption(handle, "target-colorspace-hint", displayHdr ? "yes" : "no");
         SetOption(handle, "target-colorspace-hint-mode", "target");
         SetOption(handle, "target-prim", "bt.709");
         SetOption(handle, "target-trc", displayHdr ? "linear" : "srgb");
-        SetOption(handle, "tone-mapping", "spline");
+        SetOption(handle, "tone-mapping", "bt.2390");
         SetOption(handle, "speed", rate.ToString(CultureInfo.InvariantCulture));
         SetOption(handle, "video-aspect-override", aspect ?? "no");
         SetOption(handle, "idle", "yes"); SetOption(handle, "force-window", "no");
@@ -654,7 +655,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                         session.Width = ReadDimension(session.Handle, "video-params/w");
                         session.Height = ReadDimension(session.Handle, "video-params/h");
                         session.VideoConfigured = session.Width > 0 && session.Height > 0;
-                        session.Renderer?.NotifyUpdate();
+                        session.Renderer?.RequestRedraw();
                         if (session.VideoConfigured && session.HasPresentedFrame) session.FirstFrame.TrySetResult();
                     }
                     else if (value.EventId == MpvNative.EventEndFile && value.Data != 0)
@@ -986,7 +987,11 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         var value = new MpvDiagnostics(active.Renderer?.SubmittedFrames ?? 0, ReadCounter(active.Handle, "frame-drop-count"),
             ReadCounter(active.Handle, "decoder-frame-drop-count"), TryReadNumber(active.Handle, "demuxer-cache-time"),
             TryReadNumber(active.Handle, "demuxer-cache-duration"), TryReadNumber(active.Handle, "estimated-vf-fps"),
-            observed.HardwareDecoding, observed.ToneMapped, active.DisplayHdr, lastError ?? "");
+            observed.HardwareDecoding, observed.ToneMapped, active.DisplayHdr, lastError ?? "",
+            TryReadNumber(active.Handle, "avsync") ?? 0,
+            ReadString(active.Handle, "hwdec-current") is { Length: > 0 } hwdecCurrent ? hwdecCurrent : null,
+            ReadString(active.Handle, "video-params/pixelformat") is { Length: > 0 } pixelFormat ? pixelFormat : null,
+            ReadString(active.Handle, "video-params/hw-pixelformat") is { Length: > 0 } hwPixelFormat ? hwPixelFormat : null);
         lastDiagnostics = value;
         StateChanged?.Invoke(this, EventArgs.Empty);
         return value;

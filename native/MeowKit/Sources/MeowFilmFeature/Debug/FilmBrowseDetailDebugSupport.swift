@@ -47,7 +47,7 @@ public extension FilmPlaybackModel {
                 "audioQueuePackets": .int(d.audioQueuePackets),
                 "subtitleQueuePackets": .int(d.subtitleQueuePackets),
                 "videoFrameQueue": .int(d.videoFrameQueue),
-                "hardwareDecoding": .bool(d.hardwareDecoding),
+                "hardwareDecoding": .optional(d.hardwareDecoding),
                 "hwDecodeFallback": .bool(d.hwDecodeFallback),
                 "isHdr": .bool(d.isHDR),
                 "dolbyVision": .bool(d.dolbyVision),
@@ -56,7 +56,10 @@ public extension FilmPlaybackModel {
                 "bufferedSec": .number(d.bufferedSeconds),
                 "audioUnderruns": .uint64(d.audioUnderruns),
                 "submittedPictures": .uint64(d.submittedPictures),
-                "lastErrorCode": .optional(d.lastErrorCode)
+                "lastErrorCode": .optional(d.lastErrorCode),
+                "displayFps": .number(d.displayFPS),
+                "videoPixelFormat": .optional(d.videoPixelFormat),
+                "pipeline": .optional(d.pipeline)
             ])
         } ?? .null
         let lastErrorCode = actionError?.code ?? observationError?.code

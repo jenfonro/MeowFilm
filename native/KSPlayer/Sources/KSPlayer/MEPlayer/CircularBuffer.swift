@@ -18,6 +18,8 @@ public class CircularBuffer<Item: ObjectQueueItem> {
     private let expanding: Bool
     private let sorted: Bool
     private var destroyed = false
+    private var waitingProducers = 0
+    private var waitingConsumers = 0
     private var _totalBytes: Int64 = 0
     public var totalBytes: Int64 {
         condition.lock()
@@ -52,7 +54,9 @@ public class CircularBuffer<Item: ObjectQueueItem> {
         defer { condition.unlock() }
         let generation = flushGeneration
         while !destroyed, !expanding, _count == maxCount {
+            waitingProducers += 1
             condition.wait()
+            waitingProducers -= 1
         }
         // A flush while this producer was waiting for capacity invalidates the
         // value it held: everything queued before the flush is stale.
@@ -86,9 +90,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
                 _doubleCapacity()
             }
         }
-        if _count == 1 {
-            condition.broadcast()
-        }
+        if waitingConsumers > 0 { condition.broadcast() }
     }
 
     public func pop(wait: Bool = false, where predicate: ((Item, Int) -> Bool)? = nil) -> Item? {
@@ -98,7 +100,9 @@ public class CircularBuffer<Item: ObjectQueueItem> {
             return nil
         }
         if wait, !destroyed, headIndex == tailIndex {
+            waitingConsumers += 1
             condition.wait()
+            waitingConsumers -= 1
         }
         if destroyed || headIndex == tailIndex {
             return nil
@@ -114,7 +118,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
             headIndex &+= 1
             _buffer[index] = nil
             _totalBytes -= Int64(max(0, item.size))
-            condition.broadcast()
+            if waitingProducers > 0 { condition.broadcast() }
             return item
         }
     }
@@ -204,9 +208,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
             headIndex &+= 1
             dropped = true
         }
-        if dropped {
-            condition.broadcast()
-        }
+        if dropped, waitingProducers > 0 { condition.broadcast() }
     }
 
     /// Advances the head to the last element satisfying `anchor`, clearing only
@@ -232,7 +234,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
             }
             headIndex &+= 1
         }
-        condition.broadcast()
+        if waitingProducers > 0 { condition.broadcast() }
         return true
     }
 
@@ -245,7 +247,7 @@ public class CircularBuffer<Item: ObjectQueueItem> {
         _totalBytes = 0
         _buffer.removeAll(keepingCapacity: !destroyed)
         _buffer.append(contentsOf: ContiguousArray<Item?>(repeating: nil, count: destroyed ? 1 : maxCount))
-        condition.broadcast()
+        if waitingProducers > 0 || waitingConsumers > 0 { condition.broadcast() }
     }
 
     func wake() {

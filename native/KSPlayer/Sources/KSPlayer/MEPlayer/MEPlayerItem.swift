@@ -10,6 +10,7 @@ import FFmpegKit
 import Libavcodec
 import Libavfilter
 import Libavformat
+import os
 
 private let immediateInterrupt: @convention(c) (UnsafeMutableRawPointer?) -> Int32 = { _ in 1 }
 
@@ -46,10 +47,19 @@ public final class MEPlayerItem: @unchecked Sendable {
     private var runtimeMaxBufferDuration: TimeInterval
     private var runtimeMaxBufferBytes: Int64
     private var inputGeneration: UInt64 = 0
-    // 没有音频数据可以渲染
-    private var isAudioStalled = true
-    private var audioClock = KSClock()
-    private var videoClock = KSClock(continuous: true)
+    private struct ClockState {
+        var audioClock = KSClock()
+        var videoClock = KSClock(continuous: true)
+        var isAudioStalled = true
+        var audioUnderrunFrozen = false
+        var acceptsAudio = false
+        var clockGeneration: UInt64 = 0
+        var audioUnderruns: UInt64 = 0
+    }
+    private let clockLock = OSAllocatedUnfairLock(initialState: ClockState())
+    private let capacityNotifyLock = OSAllocatedUnfairLock(initialState: false)
+    private func withClockState<T>(_ body: (inout ClockState) -> T) -> T { clockLock.withLock(body) }
+    private func clockSnapshot() -> ClockState { clockLock.withLock { $0 } }
     private var isFirst = true
     private var isSeek = false
     private var allPlayerItemTracks = [PlayerItemTrackProtocol]()
@@ -112,6 +122,7 @@ public final class MEPlayerItem: @unchecked Sendable {
     private(set) var assetTracks = [FFmpegAssetTrack]()
     private var videoAdaptation: VideoAdaptationState?
     private var videoDisplayCount = UInt8(0)
+    private var hasDisplayedFirstFrame = false
     private var seekByBytes = false
     private var lastVideoDisplayTime = CACurrentMediaTime()
     public private(set) var chapters: [Chapter] = []
@@ -188,7 +199,7 @@ public final class MEPlayerItem: @unchecked Sendable {
     /// 与 `currentPlaybackTime` 的差别：后者跟 audioClock，而 audioClock 在 prefill /
     /// cold-start / seek 后会瞬间被推到音频 buffer 头，跑在画面之前。
     public var displayedVideoTime: TimeInterval {
-        (videoClock.time - startTime).seconds
+        (clockSnapshot().videoClock.time - startTime).seconds
     }
 
     private var startTime = CMTime.zero
@@ -234,7 +245,7 @@ public final class MEPlayerItem: @unchecked Sendable {
         }
     }
 
-    private lazy var timer: Timer = .scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+    private lazy var timer: Timer = .scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
         self?.codecDidChangeCapacity()
     }
 
@@ -247,6 +258,20 @@ public final class MEPlayerItem: @unchecked Sendable {
         Int(8 * (self?.audioTrack?.bitrate ?? 0))
     } videoBitrate: { [weak self] in
         Int(8 * (self?.videoTrack?.bitrate ?? 0))
+    } isHardwareDecoding: { [weak self] in
+        self?.videoTrack?.isHardwareDecoding ?? false
+    } hwDecodeFallback: { [weak self] in
+        self?.videoTrack?.hwDecodeFallback ?? false
+    } videoPixelFormat: { [weak self] in
+        self?.videoTrack?.videoPixelFormat ?? ""
+    } videoQueuePackets: { [weak self] in
+        self?.videoTrack?.packetCount ?? 0
+    } audioQueuePackets: { [weak self] in
+        self?.audioTrack?.packetCount ?? 0
+    } videoFrameQueue: { [weak self] in
+        self?.videoTrack?.frameCount ?? 0
+    } audioUnderruns: { [weak self] in
+        self?.clockSnapshot().audioUnderruns ?? 0
     }
 
     private static var onceInitial: Void = {
@@ -399,8 +424,7 @@ extension MEPlayerItem {
             (flags & AVFMT_TS_DISCONT != 0) && options.formatName != "ogg"
         if formatCtx.pointee.start_time != Int64.min {
             startTime = CMTime(value: formatCtx.pointee.start_time, timescale: AV_TIME_BASE)
-            videoClock.time = startTime
-            audioClock.time = startTime
+            withClockState { $0.videoClock.time = startTime; $0.audioClock.time = startTime }
         }
         duration = TimeInterval(max(formatCtx.pointee.duration, 0)) / TimeInterval(AV_TIME_BASE)
         fileSize = Double(formatCtx.pointee.bit_rate) * duration / 8
@@ -505,6 +529,13 @@ extension MEPlayerItem {
         videoAdaptation = nil
         videoTrack = nil
         audioTrack = nil
+        withClockState { state in
+            state.acceptsAudio = false
+            state.isAudioStalled = true
+            state.audioUnderrunFrozen = false
+            state.audioClock.isFrozen = false
+            state.clockGeneration &+= 1
+        }
         videoAudioTracks.removeAll()
         assetTracks = (0 ..< Int(formatCtx.pointee.nb_streams)).compactMap { i in
             if let coreStream = formatCtx.pointee.streams[i] {
@@ -593,7 +624,7 @@ extension MEPlayerItem {
             allPlayerItemTracks.append(track)
             audioTrack = track
             videoAudioTracks.append(track)
-            isAudioStalled = false
+            withClockState { $0.isAudioStalled = false; $0.acceptsAudio = true; $0.audioUnderrunFrozen = false }
         }
     }
 
@@ -682,8 +713,9 @@ extension MEPlayerItem {
             flags |= AVSEEK_FLAG_BYTE
             let bytesPerSecond = Double(formatCtx?.pointee.bit_rate ?? 1_440_000) / 8
             increase = Int64((request.time + startTime.seconds - time) * bytesPerSecond)
-            var position = videoClock.position
-            if position < 0 { position = audioClock.position }
+            let clocks = clockSnapshot()
+            var position = clocks.videoClock.position
+            if position < 0 { position = clocks.audioClock.position }
             if position < 0 { position = avio_tell(formatCtx?.pointee.pb) }
             timestamp = position + increase
         } else {
@@ -710,9 +742,14 @@ extension MEPlayerItem {
         if success {
             isSeek = true
             pendingDeferredReadError = nil
-            videoClock.time = CMTime(seconds: request.time + startTime.seconds, preferredTimescale: 1000)
-            audioClock.time = CMTime(seconds: request.time + startTime.seconds, preferredTimescale: 1000)
-            isAudioStalled = true
+            withClockState { state in
+                state.videoClock.time = CMTime(seconds: request.time + startTime.seconds, preferredTimescale: 1000)
+                state.audioClock.time = state.videoClock.time
+                state.isAudioStalled = true
+                state.audioUnderrunFrozen = false
+                state.acceptsAudio = audioTrack != nil
+                state.clockGeneration &+= 1
+            }
             allPlayerItemTracks.forEach { $0.seek(time: request.time + startTime.seconds, generation: inputGeneration) }
         }
         if pendingSeek == nil {
@@ -722,6 +759,7 @@ extension MEPlayerItem {
             state = success ? .reading : .seekCancelled
         }
         lifecycleLock.unlock()
+        if success { codecDidChangeCapacity() }
         DispatchQueue.main.async { request.completion(success) }
     }
 
@@ -920,6 +958,7 @@ extension MEPlayerItem: MediaPlayback {
             self.videoAudioTracks.removeAll()
             self.videoTrack = nil
             self.audioTrack = nil
+            self.withClockState { $0.acceptsAudio = false; $0.audioUnderrunFrozen = false; $0.audioClock.isFrozen = false }
             self.assetTracks.removeAll()
             av_packet_free(&self.outputPacket)
             self.stopRecord()
@@ -1011,7 +1050,7 @@ extension MEPlayerItem: MediaPlayback {
         interruptRequested = true
         inputGeneration &+= 1
         state = .seeking
-        isAudioStalled = true
+        withClockState { $0.isAudioStalled = true; $0.audioUnderrunFrozen = false; $0.clockGeneration &+= 1 }
         let resumedVideoTrack = resumeVideoDecoding ? videoTrack : nil
         if resumeVideoDecoding { videoDecodingPaused = false }
         allPlayerItemTracks.forEach { $0.seek(time: max(0, time) + startTime.seconds, generation: inputGeneration) }
@@ -1031,11 +1070,13 @@ extension MEPlayerItem: MediaPlayback {
             return false
         }
         let absoluteTime = CMTime(seconds: targetAbs, preferredTimescale: CMTimeScale(AV_TIME_BASE))
-        videoClock.time = absoluteTime
-        videoClock.synchronize(to: targetAbs)
-        audioClock.time = absoluteTime
-        audioClock.synchronize(to: targetAbs)
-        isAudioStalled = true
+        withClockState { state in
+            state.videoClock.synchronize(time: absoluteTime, hostTime: CACurrentMediaTime(), force: true)
+            state.audioClock.synchronize(time: absoluteTime, hostTime: CACurrentMediaTime(), force: true)
+            state.isAudioStalled = true
+            state.audioUnderrunFrozen = false
+            state.clockGeneration &+= 1
+        }
         allPlayerItemTracks.forEach { track in
             if track.mediaType == .subtitle {
                 _ = track.seekInBuffer(to: targetAbs)
@@ -1085,6 +1126,21 @@ extension MEPlayerItem: CodecCapacityDelegate {
         wakeReadThread()
     }
 
+    private func scheduleCapacityChange() {
+        let shouldSchedule = capacityNotifyLock.withLock { pending -> Bool in
+            guard !pending else { return false }
+            pending = true
+            return true
+        }
+        guard shouldSchedule else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.capacityNotifyLock.withLock { $0 = false }
+            guard !self.shutdownRequested, [.reading, .paused, .finished].contains(self.state) else { return }
+            self.codecDidChangeCapacity()
+        }
+    }
+
     func codecDidChangeCapacity() {
         guard [.reading, .paused, .finished].contains(state) else { return }
         let computed = options.playable(capacitys: activeCapacityTracks.map { $0 as CapacityProtocol },
@@ -1115,11 +1171,12 @@ extension MEPlayerItem: CodecCapacityDelegate {
     func codecDidFinished(track: some CapacityProtocol) {
         if track.mediaType == .audio {
             lifecycleLock.lock()
-            isAudioStalled = true
+            withClockState { $0.isAudioStalled = true; $0.audioUnderrunFrozen = false; $0.acceptsAudio = false }
             lifecycleLock.unlock()
         }
         let allSatisfy = activeCapacityTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
         if allSatisfy {
+            codecDidChangeCapacity()
             lifecycleLock.lock()
             let deferred = pendingDeferredReadError
             lifecycleLock.unlock()
@@ -1138,7 +1195,7 @@ extension MEPlayerItem: CodecCapacityDelegate {
             // tracks 仍处 loopModel——此时若不走本分支，会掉到下方 delegate?.sourceDidFinished()
             // 把 playbackState 置为 .finished，且无法通过 play() 恢复（所有 track 已 EOF 无帧可解）。
             if !options.isLoopPlay && (audioTrack?.isLoopModel == true || videoTrack?.isLoopModel == true) {
-                isAudioStalled = audioTrack == nil
+                withClockState { $0.isAudioStalled = audioTrack == nil; if audioTrack == nil { $0.audioUnderrunFrozen = false; $0.acceptsAudio = false } }
                 let trimSec: TimeInterval
                 if let loopRange = options.loopRange {
                     // 仍在循环：trim 到 lowerBound（AVSEEK_FLAG_BACKWARD 落到 ≤ lowerBound 的关键帧，
@@ -1158,7 +1215,7 @@ extension MEPlayerItem: CodecCapacityDelegate {
             delegate?.sourceDidFinished()
             timer.fireDate = Date.distantFuture
             if options.isLoopPlay {
-                isAudioStalled = audioTrack == nil
+                withClockState { $0.isAudioStalled = audioTrack == nil; if audioTrack == nil { $0.audioUnderrunFrozen = false; $0.acceptsAudio = false } }
                 audioTrack?.isLoopModel = false
                 videoTrack?.isLoopModel = false
                 if state == .finished {
@@ -1207,121 +1264,100 @@ extension MEPlayerItem: OutputRenderSourceDelegate {
     func setPlaybackRate(_ rate: Double) {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
-        videoClock.setRate(rate)
-        audioClock.setRate(rate)
+        withClockState { $0.videoClock.setRate(rate); $0.audioClock.setRate(rate) }
     }
 
     func mainClock() -> KSClock {
-        lifecycleLock.lock()
-        defer { lifecycleLock.unlock() }
-        return isAudioStalled ? videoClock : audioClock
+        clockLock.withLock { $0.isAudioStalled ? $0.videoClock : $0.audioClock }
     }
 
     public func setVideo(time: CMTime, position: Int64) {
         lifecycleLock.lock()
-        defer { lifecycleLock.unlock() }
-        guard [.reading, .paused, .finished].contains(sourceState) else { return }
-//        print("[video] video interval \(CACurrentMediaTime() - videoClock.lastMediaTime) video diff \(time.seconds - videoClock.time.seconds)")
-        videoClock.time = time
-        videoClock.position = position
-        videoDisplayCount += 1
-        let diff = videoClock.lastMediaTime - lastVideoDisplayTime
+        guard [.reading, .paused, .finished].contains(sourceState) else {
+            lifecycleLock.unlock()
+            return
+        }
+        let last = withClockState { state -> TimeInterval in
+            state.videoClock.time = time
+            state.videoClock.position = position
+            return state.videoClock.lastMediaTime
+        }
+        let isFirstDisplayedFrame = !hasDisplayedFirstFrame
+        hasDisplayedFirstFrame = true
+        videoDisplayCount &+= 1
+        let diff = last - lastVideoDisplayTime
         if diff > 1 {
             dynamicInfo.displayFPS = Double(videoDisplayCount) / diff
             videoDisplayCount = 0
-            lastVideoDisplayTime = videoClock.lastMediaTime
+            lastVideoDisplayTime = last
         }
-    }
-
-    public func setAudio(time: CMTime, position: Int64) {
-//        print("[audio] setAudio: \(time.seconds)")
-        // 切换到主线程的话，那播放起来会更顺滑
-        lifecycleLock.lock()
-        let generation = inputGeneration
         lifecycleLock.unlock()
-        runOnMainThread {
-            self.lifecycleLock.lock()
-            defer { self.lifecycleLock.unlock() }
-            guard generation == self.inputGeneration, [.reading, .paused, .finished].contains(self.sourceState) else { return }
-            self.audioClock.time = time
-            self.audioClock.position = position
-            if self.videoClock.rate > 0 {
-                // If audio later exhausts, the fallback clock continues on
-                // this same media axis, not from the pre-audio start anchor.
-                self.videoClock.synchronize(to: self.audioClock.getTime())
+        if isFirstDisplayedFrame { scheduleCapacityChange() }
+    }
+
+    public func setAudio(time: CMTime, hostTime: TimeInterval, position: Int64) {
+        clockLock.withLock { state in
+            guard state.acceptsAudio else { return }
+            state.audioClock.synchronize(time: time, hostTime: hostTime, force: false)
+            state.audioClock.position = position
+            if state.videoClock.rate > 0 {
+                state.videoClock.synchronizeAnchor(to: state.audioClock.getTime(at: hostTime), hostTime: hostTime)
             }
-            self.isAudioStalled = false
+            state.isAudioStalled = false
+            state.audioUnderrunFrozen = false
+            state.audioClock.isFrozen = false
         }
     }
 
-    public func getVideoOutputRender(force: Bool) -> VideoVTBFrame? {
-        guard [.reading, .paused, .finished].contains(state), let videoTrack else {
-            return nil
-        }
-        let clock = mainClock()
-        if !force, clock.rate > 1 {
-            // Consume only this tick's queued, due frames. Returning the newest
-            // one keeps media speed independent of the display refresh limit.
-            let target = clock.getTime() - options.videoDelay
-            var frame: VideoVTBFrame?
-            let count = videoTrack.outputRenderQueue.count
-            for _ in 0 ..< count {
-                guard let next = videoTrack.getOutputRender(where: { next, _ in
-                    next.seconds - target < 1 / Double(next.fps) / 2
-                }) else { break }
-                if frame != nil { dynamicInfo.droppedVideoFrameCount += 1 }
-                frame = next
+    public func setAudioUnderrun(_ underrun: Bool) {
+        clockLock.withLock { state in
+            guard state.acceptsAudio, !state.isAudioStalled else { return }
+            if underrun {
+                state.audioUnderruns &+= 1
+                let now = CACurrentMediaTime()
+                state.audioClock.freeze(at: now)
+                state.audioUnderrunFrozen = true
+            } else {
+                state.audioClock.isFrozen = false
+                state.audioUnderrunFrozen = false
             }
-            // Preserve the track's real EOF callback when the queue is empty.
-            if count == 0 { return videoTrack.getOutputRender(where: nil) }
+        }
+    }
+
+    public func getVideoOutputRender(force: Bool, targetTimestamp: TimeInterval, displayDuration: TimeInterval) -> VideoVTBFrame? {
+        guard [.reading, .paused, .finished].contains(state), let videoTrack else { return nil }
+        if force {
+            guard let frame = videoTrack.getOutputRender(where: nil) else { return nil }
+            dynamicInfo.audioVideoSyncDiff = frame.seconds - mainClock().getTime(at: targetTimestamp) + options.videoDelay
+            dynamicInfo.submittedPictures += 1
             return frame
         }
-        var type: ClockProcessType = force ? .next : .remain
-        let predicate: ((VideoVTBFrame, Int) -> Bool)? = force ? nil : { [weak self] frame, count -> Bool in
-            guard let self else { return true }
-            (self.dynamicInfo.audioVideoSyncDiff, type) = self.options.videoClockSync(main: clock, nextVideoTime: frame.seconds, fps: Double(frame.fps), frameCount: count)
-            return type != .remain
+        let clock = mainClock()
+        let desired = clock.getTime(at: targetTimestamp) - options.videoDelay
+        let leadWindow = min(0.5 / Double(max(videoTrack.fps, 1)), 0.5 * displayDuration * max(clock.rate, 1.0))
+        var selected: VideoVTBFrame?
+        if let next = videoTrack.outputRenderQueue.peekFirst() {
+            dynamicInfo.audioVideoSyncDiff = next.seconds - desired
+        } else {
+            dynamicInfo.audioVideoSyncDiff = 0
         }
-        let frame = videoTrack.getOutputRender(where: predicate)
-        switch type {
-        case .remain:
-            break
-        case .next:
-            break
-        case .dropNextFrame:
-            if videoTrack.getOutputRender(where: nil) != nil {
-                dynamicInfo.droppedVideoFrameCount += 1
-            }
-        case .flush:
-            let count = videoTrack.outputRenderQueue.count
-            videoTrack.outputRenderQueue.flush()
-            dynamicInfo.droppedVideoFrameCount += UInt32(count)
-        case .seek:
-            videoTrack.outputRenderQueue.flush()
-            videoTrack.seekTime = mainClock().time.seconds
-        case .dropNextPacket:
-            if let videoTrack = videoTrack as? AsyncPlayerItemTrack {
-                let packet = videoTrack.packetQueue.pop { item, _ -> Bool in
-                    !item.isKeyFrame
-                }
-                if packet != nil {
-                    dynamicInfo.droppedVideoPacketCount += 1
-                }
-            }
-        case .dropGOPPacket:
-            if let videoTrack = videoTrack as? AsyncPlayerItemTrack {
-                var packet: Packet? = nil
-                repeat {
-                    packet = videoTrack.packetQueue.pop { item, _ -> Bool in
-                        !item.isKeyFrame
-                    }
-                    if packet != nil {
-                        dynamicInfo.droppedVideoPacketCount += 1
-                    }
-                } while packet != nil
+        while let next = videoTrack.getOutputRender(where: { frame, _ in frame.seconds <= desired + leadWindow }) {
+            if selected != nil { dynamicInfo.droppedVideoFrameCount += 1 }
+            selected = next
+            dynamicInfo.audioVideoSyncDiff = next.seconds - desired
+        }
+        if let selected,
+           desired - selected.seconds > 0.75,
+           let asyncTrack = videoTrack as? AsyncPlayerItemTrack,
+           asyncTrack.packetQueue.contains(where: { $0.isKeyFrame && $0.seconds > selected.seconds }) {
+            while let packet = asyncTrack.packetQueue.pop(where: { item, _ in !item.isKeyFrame && item.seconds < desired }) {
+                dynamicInfo.droppedVideoPacketCount += 1
+                _ = packet
             }
         }
-        return frame
+        if selected != nil { dynamicInfo.submittedPictures += 1 }
+        if selected != nil, videoTrack.frameCount == 0 { scheduleCapacityChange() }
+        return selected
     }
 
     public func getAudioOutputRender() -> AudioFrame? {

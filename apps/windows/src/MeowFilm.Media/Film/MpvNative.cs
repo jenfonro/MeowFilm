@@ -61,6 +61,7 @@ internal static class MpvNative
     internal const int RenderParamD3D11Init = 21;
     internal const int RenderParamD3D11Fbo = 22;
     internal const int RenderParamBlockForTargetTime = 12;
+    internal const int RenderParamAdvancedControl = 10;
     internal const int RenderParamNextFrameInfo = 11;
     internal const int RenderFrameInfoPresent = 1;
     internal const int RenderFrameInfoRedraw = 2;
@@ -165,6 +166,9 @@ internal static class MpvNative
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern nint mpv_create();
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int mpv_request_log_messages(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string minLevel);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int mpv_initialize(nint handle);
@@ -276,4 +280,35 @@ internal static class MpvNative
         -17 or -18 => PlaybackError.FilmFormatUnsupported,
         _ => PlaybackError.PlaybackFailed
     };
+    [DllImport("avrt.dll", CharSet = CharSet.Unicode, EntryPoint = "AvSetMmThreadCharacteristicsW")]
+    internal static extern nint AvSetMmThreadCharacteristicsW([MarshalAs(UnmanagedType.LPWStr)] string taskName, ref uint taskIndex);
+
+    [DllImport("avrt.dll", EntryPoint = "AvRevertMmThreadCharacteristics")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool AvRevertMmThreadCharacteristics(nint avrtHandle);
+    internal const int ProcessPowerThrottling = 4;
+    internal const uint ProcessPowerThrottlingCurrentVersion = 1;
+    internal const uint ProcessPowerThrottlingIgnoreTimerResolution = 0x4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ProcessPowerThrottlingState
+    {
+        public uint Version;
+        public uint ControlMask;
+        public uint StateMask;
+    }
+
+    [DllImport("winmm.dll")]
+    internal static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll")]
+    internal static extern uint timeEndPeriod(uint uPeriod);
+
+    [DllImport("kernel32.dll")]
+    internal static extern nint GetCurrentProcess();
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetProcessInformation(nint hProcess, int processInformationClass,
+        ref ProcessPowerThrottlingState processInformation, uint processInformationSize);
 }
