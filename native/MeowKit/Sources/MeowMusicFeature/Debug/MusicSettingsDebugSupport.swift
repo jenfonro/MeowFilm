@@ -186,8 +186,79 @@ extension MusicSourceManagementViewController: DebugManagementPageConfigurable {
     }
 }
 
-extension MusicSourceExclusionsViewController: DebugSettingsListConfigurable {
-    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.music", moduleId: "music", route: "settings/music/exclusions", fallbackTitle: "错源管理", domain: "music", section: "exclusions") }
+extension MusicSourceExclusionsViewController: DebugPageInspectable, DebugPageActionable, DebugPageRefreshable {
+    public var debugPageStatus: DebugPageStatus {
+        DebugPageStatus(target: "settings.music.exclusions", moduleId: "music", route: "settings/music/exclusions", title: "错源管理")
+    }
+    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        let items = debugGroups.prefix(maxItems).enumerated().map { index, row in
+            DebugContentItem(index: index, id: row.id, kind: "song", title: row.title,
+                subtitle: row.artist, badge: "已禁用 \(row.count) 个源", actions: ["open"])
+        }
+        let section = DebugContentSection(index: 0, id: "groups", title: "错源", kind: "list", layout: "list",
+            hasMore: debugGroups.count > items.count, itemCount: debugGroups.count, items: items)
+        return DebugContentSnapshot(target: "settings.music.exclusions", kind: "sections", sections: [section], extra: [
+            "filter": .string(debugFilter), "groups": .array(items.map { .object(["id": .string($0.id), "title": .string($0.title), "artist": .string($0.subtitle ?? ""), "count": .string($0.badge ?? "")]) })
+        ])
+    }
+    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        switch request.action {
+        case "refresh", "setting.action": debugRefresh(); return .object(["refreshed": .bool(true)])
+        case "search":
+            guard let query = request.params["query"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing query") }
+            debugSetFilter(query); return .object(["filter": .string(query)])
+        case "group.open":
+            guard let id = request.params["songId"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing songId") }
+            debugOpenGroup(id); return .object(["opened": .string(id)])
+        case "add": debugOpenAdd(); return .object(["opened": .bool(true)])
+        default: throw DebugAPIError.invalidArgument("Unsupported music exclusion action")
+        }
+    }
+    public func debugRefresh() { debugReload() }
+}
+
+extension MusicSongExclusionDetailViewController: DebugSettingsListConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.music.exclusions.detail", moduleId: "music", route: "settings/music/exclusions/detail", fallbackTitle: "歌曲错源", domain: "music", section: "exclusions") }
+    public func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue] {
+        ["domain": .string("music"), "section": .string("exclusions-detail"), "songId": .string(debugSongID), "songTitle": .string(debugSongTitle),
+         "items": .array(debugRows.prefix(maxItems).map { .object(["id": .string($0.id), "sourceLabel": .string($0.label), "scope": .string($0.scope)]) })]
+    }
+    public func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
+        switch request.action {
+        case "restore":
+            guard let id = request.params["exclusionId"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing exclusionId") }
+            try await debugRestore(id); return .object(["restored": .string(id)])
+        case "restore.all": try await debugRestoreAll(); return .object(["restoredAll": .bool(true)])
+        case "add": debugAdd(); return .object(["opened": .bool(true)])
+        default: return nil
+        }
+    }
+}
+
+extension MusicExclusionAddViewController: DebugPageInspectable, DebugPageActionable, DebugPageRefreshable {
+    public var debugPageStatus: DebugPageStatus {
+        DebugPageStatus(target: "settings.music.exclusions.add", moduleId: "music", route: "settings/music/exclusions/add", title: "添加错源")
+    }
+    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        DebugContentSnapshot(target: "settings.music.exclusions.add", kind: "list", extra: debugSnapshot(maxItems: maxItems))
+    }
+    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        switch request.action {
+        case "search":
+            guard let query = request.params["query"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing query") }
+            await withCheckedContinuation { continuation in debugSearch(query) { continuation.resume() } }; return .object(["query": .string(query)])
+        case "song.select":
+            guard let id = request.params["songId"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing songId") }
+            try await debugSelectSong(id); return .object(["songId": .string(id)])
+        case "source.toggle":
+            guard let id = request.params["sourceId"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing sourceId") }
+            debugToggleSource(id); return .object(["sourceId": .string(id)])
+        case "submit": try await debugSubmit(); return .object(["saved": .bool(true)])
+        case "refresh", "setting.action": debugRefresh(); return .object(["refreshed": .bool(true)])
+        default: throw DebugAPIError.invalidArgument("Unsupported music exclusion add action")
+        }
+    }
+    public func debugRefresh() { debugLoad() }
 }
 
 extension MusicSearchSettingsViewController: DebugSettingsListConfigurable {

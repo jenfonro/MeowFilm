@@ -29,9 +29,10 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
 | `play.chapters` | `{sessionId,occurrenceId,chapters:[{title,start,end}]}` → `{segments:[{kind:'intro'\|'outro',start,end}]}` |
 | `history.get` | `{limit?,historyAfter?}` → 历史分页卡片；当页损坏整次返回 `CORRUPT_STORAGE` |
-| `library.get` | 人工匹配、屏蔽、偏好和点映资料；iOS 显式 `historyTargetLimit` 时附轻量 `historyTargets` |
-| `library.remove` | `{kind:'history'\|'blocks',id?,block?}` → 删除准确记录；省略或 null 清空对应集合 |
-| `manual.update` | `{action:'save',item}` 或 `{action:'remove',id}` |
+| `library.get` | 人工匹配、屏蔽、偏好和点映资料；顶层附 `sourceNames`、`availableSources` 与 `targets` 展示投影；传入 `historyTargetLimit` 时附 `historyTargets`，可用 `includeFavorites:true` 合并收藏目标 |
+| `library.remove` | `{kind:'history'\|'blocks',id?,block?,targetId?}` → 删除准确记录；`kind:'blocks'` 且仅有 `targetId` 时清除该片全部屏蔽项；省略或 null 清空对应集合；屏蔽快照附展示投影 |
+| `manual.update` | `{action:'save',item}`、`{action:'remove',id}` 或 `{action:'removeTarget',targetId}` |
+| `source.search` | `{sourceKey,query,page?}` → `{sourceKey,sourceName,page,hasMore,items:[{detailId,title,remark,poster}]}`；详情 ID 保留站点原始字符串／整数类型，海报地址经过安全规整 |
 | `rules.group.preview` | `{group,rules,request}` → 草稿预览，不写入 |
 | `rules.preview` | `{request,rules?}` → 预览 |
 | `search.open` | `{query}` → 搜索 snapshot 与本次打开独有的顶层 `attachmentId`；接受调用方 `signal` |
@@ -173,9 +174,9 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 ### 历史与设置读取边界
 
-`history.get` 是历史页唯一分页入口，接收 `limit` 与 `historyAfter`，完整消费当页后返回 `{history,historyAfter}`；当页任一记录损坏或卡片投影失败，整次请求以 `CORRUPT_STORAGE` 失败，不返回部分卡片或游标。`library.get` 只返回设置资料；iOS 人工匹配显式传 `historyTargetLimit` 时，才返回按原历史顺序读取的轻量 `historyTargets`（仅 `targetId`、`title`），不读取续播详情。
+`history.get` 是历史页唯一分页入口，接收 `limit` 与 `historyAfter`，完整消费当页后返回 `{history,historyAfter}`；当页任一记录损坏或卡片投影失败，整次请求以 `CORRUPT_STORAGE` 失败，不返回部分卡片或游标。`library.get` 保持 `manual`、`blocks`、`preferences`、`previewTargets` 的既有形状，顶层附只读 `sourceNames`、`availableSources` 与 `targets`；后者只从历史、收藏及已提交人工匹配记录投影标题、海报和可用 TMDB 元数据。显式传 `historyTargetLimit` 时返回轻量 `historyTargets`（仅 `targetId`、`title`），`includeFavorites:true` 会把未重复的收藏目标并入该候选列表，不读取续播详情。
 
-`library.remove` 的历史删除成功返回 `{removed:true}`；屏蔽删除返回设置快照。删除操作不通过再次读取历史确认事务结果。
+`library.remove` 的历史删除成功返回 `{removed:true}`；屏蔽删除返回设置快照及只读展示投影。按 `targetId` 清除屏蔽项与 `manual.update` 的 `removeTarget` 都在单一 owner-revision CAS 事务中删除目标全部记录并写入偏好 outbox；后者在受影响的活跃会话存在时刷新来源，返回最新 `manual`。`source.search` 只对当前可用且启用的站点发起搜片，未找到或未启用分别返回 `NOT_FOUND` 与 `SOURCE_DISABLED`。
 
 
 ## 播放所有权补充

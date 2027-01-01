@@ -209,7 +209,8 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
             artworkImages: model.artworkImages, preferences: model.searchPreferences, history: model.searchHistory,
             cache: model.searchResultsCache, appearance: assembly.appearance, themeProvider: assembly.pageAppearance, router: self,
             primaryTarget: MeowfilmSearchComposition.music, additionalCategories: categories,
-            initialTargetID: initialTargetID ?? MeowfilmSearchComposition.defaultTarget(on: main?.selectedPage ?? .recommend)
+            initialTargetID: initialTargetID ?? MeowfilmSearchComposition.defaultTarget(on: main?.selectedPage ?? .recommend),
+            searchActivity: model.searchActivity
         ), animated: animated)
     }
 
@@ -272,6 +273,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     func makeFilmSettingsViewController(model: FilmSettingsModel) -> FilmSettingsViewController {
         FilmSettingsViewController(
             model: model,
+            images: assembly.filmImages,
             themeProvider: assembly.pageAppearance,
             isServerStandardUser: assembly.sync?.isServerStandardUser ?? false
         )

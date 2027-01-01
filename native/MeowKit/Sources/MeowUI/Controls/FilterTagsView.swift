@@ -20,7 +20,7 @@ open class FilterTagsView: UIView, UIScrollViewDelegate {
         static let toggleGap: CGFloat = 8
         static let edgeFadeWidth: CGFloat = 18
         static let collapsedHeight: CGFloat = 56
-        static let compactCollapsedHeight: CGFloat = 40
+        static let compactCollapsedHeight: CGFloat = 38
         static let maximumExpandedHeight: CGFloat = 260
         static let expandedBottomInset: CGFloat = 16
         static let expandedCornerRadius: CGFloat = 16
@@ -57,6 +57,7 @@ open class FilterTagsView: UIView, UIScrollViewDelegate {
     private let identifier: String
     private let compact: Bool
     private let showsExpandedBackground: Bool
+    private let leadingInset: CGFloat
     private var filters: [FilterTag] = []
     private var buttons: [FilterTagButton] = []
     private var groupSections: [TagSection] = []
@@ -74,10 +75,11 @@ open class FilterTagsView: UIView, UIScrollViewDelegate {
     }
 
     public init(themeProvider: any PageThemeProviding, identifier: String,
-                compact: Bool = false, showsExpandedBackground: Bool = true) {
+                compact: Bool = false, showsExpandedBackground: Bool = true, leadingInset: CGFloat = 16) {
         self.identifier = identifier
         self.compact = compact
         self.showsExpandedBackground = showsExpandedBackground
+        self.leadingInset = leadingInset
         expandedBackground = WindowGradientView(themeProvider: themeProvider)
         super.init(frame: .zero)
         scroll.showsHorizontalScrollIndicator = false
@@ -111,8 +113,8 @@ open class FilterTagsView: UIView, UIScrollViewDelegate {
     @available(*, unavailable)
     public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    public func collapse() {
-        setExpanded(false, notify: true)
+    public func collapse(notify: Bool = true) {
+        setExpanded(false, notify: notify)
     }
 
     public func toggleExpansion() {
@@ -224,7 +226,7 @@ open class FilterTagsView: UIView, UIScrollViewDelegate {
         if isExpanded {
             let expanded = expandedLayout(metrics: metrics)
             let visibleHeight = max(0, bounds.height - Geometry.expandedVerticalPadding)
-            scrollContainer.frame = CGRect(x: Geometry.inset, y: Geometry.rowTop,
+            scrollContainer.frame = CGRect(x: leadingInset, y: Geometry.rowTop,
                                            width: metrics.chipWidth, height: visibleHeight)
             scroll.frame = scrollContainer.bounds
             scroll.contentSize = expanded.size
@@ -242,7 +244,7 @@ open class FilterTagsView: UIView, UIScrollViewDelegate {
             }
             scroll.isScrollEnabled = expanded.size.height > visibleHeight + 0.5
         } else {
-            scrollContainer.frame = CGRect(x: Geometry.inset, y: Geometry.rowTop,
+            scrollContainer.frame = CGRect(x: leadingInset, y: Geometry.rowTop,
                                            width: metrics.chipWidth, height: Geometry.chipHeight)
             scroll.frame = scrollContainer.bounds
             for label in groupLabels {
@@ -340,7 +342,7 @@ open class FilterTagsView: UIView, UIScrollViewDelegate {
         let sizes = chipSizes
         let intrinsic = sizes.reduce(CGFloat.zero) { $0 + $1.width } +
             CGFloat(max(0, sizes.count - 1)) * Geometry.chipSpacing
-        let fullWidth = max(1, width - Geometry.inset * 2)
+        let fullWidth = max(1, width - leadingInset - Geometry.inset)
         let overflow = intrinsic > fullWidth + 1
         let chipWidth = overflow
             ? max(1, fullWidth - Geometry.toggleLeadingExtent - Geometry.toggleGap)
@@ -463,8 +465,8 @@ private final class FilterTagButton: UIButton {
         }
         accessibilityIdentifier = "\(identifier).tag.\(filter.id)"
         backgroundColor = UIColor(selected ? theme.buttonSelected : theme.chip)
-        layer.borderColor = UIColor(selected ? theme.buttonSelected : theme.border).cgColor
-        setTitleColor(UIColor(theme.ink), for: .normal)
+        layer.borderColor = UIColor(selected ? theme.buttonSelectedBorder : theme.border).cgColor
+        setTitleColor(UIColor(selected ? theme.buttonSelectedText : theme.ink), for: .normal)
         accessibilityTraits = selected ? [.button, .selected] : .button
     }
 }

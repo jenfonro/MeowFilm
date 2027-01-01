@@ -118,6 +118,25 @@ public final class FilmSearchService {
         current?.runtimeDidBecomeAvailable()
     }
 
+    public var hasActiveBackgroundWork: Bool {
+        sessions.compactMap(\.value).contains(where: \.hasActiveWork)
+    }
+
+    public func waitForBackgroundWorkSettlement() async {
+        let active = sessions.compactMap(\.value).filter(\.hasActiveWork)
+        for session in active { await session.drain() }
+    }
+
+    public func pauseForBackgroundExpiration() {
+        for session in sessions.compactMap(\.value) where session.hasActiveWork {
+            session.pauseForBackgroundExpiration()
+        }
+    }
+
+    public func applicationWillEnterForeground() {
+        for session in sessions.compactMap(\.value) { session.applicationWillEnterForeground() }
+    }
+
     /// Accepted settings changes revoke old queries without starting a new one.
     public func metadataSettingsChanged() {
         guard !closed else { return }

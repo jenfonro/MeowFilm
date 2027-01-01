@@ -19,7 +19,9 @@ public struct PageTheme: Equatable, Sendable {
     public var onAccent: PageColor { .init(rgb: dark ? 0x191724 : 0xffffff) }
     public var control: PageColor { .init(rgb: 0xffffff, alpha: dark ? 14 : 102) }
     public var buttonSurface: PageColor { .init(rgb: 0xffffff, alpha: dark ? 15 : 117) }
-    public var buttonSelected: PageColor { .init(rgb: 0xffffff, alpha: dark ? 32 : 186) }
+    public var buttonSelected: PageColor { .init(rgb: accent.rgb, alpha: dark ? 56 : 46) }
+    public var buttonSelectedBorder: PageColor { .init(rgb: accent.rgb, alpha: dark ? 140 : 115) }
+    public var buttonSelectedText: PageColor { accent.mixed(with: ink, ratio: dark ? 0.25 : 0.55) }
     public var panel: PageColor { .init(rgb: 0xffffff, alpha: dark ? 6 : 61) }
 
     private init(palette: PagePalette, dark: Bool, top: PageColor, bottom: PageColor, mid: PageColor,

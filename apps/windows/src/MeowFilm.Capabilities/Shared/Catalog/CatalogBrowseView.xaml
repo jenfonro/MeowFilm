@@ -92,10 +92,10 @@
        <DataTemplate x:DataType="local:CatalogFilterRow">
         <Grid Margin="0,5">
          <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="52" />
+          <ColumnDefinition Width="{x:Bind LabelColumnWidth, Mode=OneWay}" />
           <ColumnDefinition Width="*" />
          </Grid.ColumnDefinitions>
-         <TextBlock Text="{x:Bind Label}" Style="{StaticResource MeowFilm.FilterLabel}" />
+         <TextBlock Text="{x:Bind Label}" Style="{StaticResource MeowFilm.FilterLabel}" VerticalAlignment="Top" Margin="0,9,16,0" TextTrimming="CharacterEllipsis" />
          <Border Grid.Column="1" HorizontalAlignment="Left" Style="{StaticResource Catalog.FilterGroup}">
           <ItemsControl ItemsSource="{x:Bind Options}">
            <ItemsControl.ItemsPanel>

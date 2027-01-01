@@ -31,12 +31,13 @@ public struct MusicSourceExclusion: Equatable, Sendable, Identifiable {
     public var sourceKey: String?
     public var title: String
     public var artist: String
+    public var providerName: String
     public var createdAt: Date
     public var id: String { exclusionID }
     public init(exclusionID: String, songID: String, provider: String, platform: String, sourceKey: String? = nil,
-                title: String, artist: String, createdAt: Date) {
+                title: String, artist: String, providerName: String = "", createdAt: Date) {
         self.exclusionID = exclusionID; self.songID = songID; self.provider = provider; self.platform = platform
-        self.sourceKey = sourceKey; self.title = title; self.artist = artist; self.createdAt = createdAt
+        self.sourceKey = sourceKey; self.title = title; self.artist = artist; self.providerName = providerName; self.createdAt = createdAt
     }
     public static func providerID(_ id: String, platform: String) -> String {
         (id == "official" || id.hasPrefix("official:")) ? "official:" + platform : id

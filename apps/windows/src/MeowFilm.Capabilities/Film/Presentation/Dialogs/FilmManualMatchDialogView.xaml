@@ -2,60 +2,41 @@
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  xmlns:local="using:MeowFilm.Capabilities"
- Width="520">
- <StackPanel Margin="0,4,0,4" Spacing="10">
-  <StackPanel Spacing="5">
-   <TextBlock Text="目标编号" Style="{StaticResource MeowFilm.FormFieldLabel}" />
-   <TextBox x:Name="TargetBox" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="目标编号" />
+ xmlns:art="using:MeowFilm.Desktop.Artwork" Width="620">
+ <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="620">
+  <StackPanel Margin="4" Spacing="8">
+   <TextBlock Text="影片" FontWeight="Normal"/>
+   <StackPanel Orientation="Horizontal" Spacing="8">
+    <TextBox FontWeight="Normal" x:Name="TargetQuery" PlaceholderText="搜索 TMDB 影片名称" Width="300"/>
+    <Button FontWeight="Normal" Content="搜索" Click="TargetSearch_Click"/><Button FontWeight="Normal" Content="使用当前输入作为片名" Click="UseQuery_Click"/>
+    <ComboBox FontWeight="Normal" x:Name="LocalTargets" DisplayMemberPath="Title" Width="210" PlaceholderText="本地历史或收藏" SelectionChanged="LocalTarget_Changed"/>
+   </StackPanel>
+   <ListView x:Name="TargetResults" Height="145" SelectionChanged="Target_Changed" SelectionMode="Single">
+    <ListView.ItemTemplate><DataTemplate x:DataType="local:FilmTmdbCandidate">
+     <Grid Height="48"><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <art:ArtworkImage Address="{x:Bind Poster}" Width="34" Height="44" Stretch="UniformToFill" DisplayIdentity="{x:Bind TargetId}"/>
+      <StackPanel Grid.Column="1"><TextBlock Text="{x:Bind Title}" FontWeight="Normal"/><TextBlock Text="{x:Bind Subtitle}" FontWeight="Normal" FontSize="12"/></StackPanel>
+     </Grid>
+    </DataTemplate></ListView.ItemTemplate>
+   </ListView>
+   <TextBlock x:Name="SelectedTargetText" FontWeight="Normal"/>
+   <TextBox FontWeight="Normal" x:Name="TargetBox" Visibility="Collapsed"/>
+   <TextBox FontWeight="Normal" x:Name="TitleBox" PlaceholderText="影片名称"/>
+   <TextBox FontWeight="Normal" x:Name="NameBox" PlaceholderText="匹配名称"/>
+   <ComboBox FontWeight="Normal" x:Name="KindBox" SelectionChanged="Kind_Changed">
+    <ComboBoxItem Content="站点源" Tag="site"/><ComboBoxItem Content="网盘分享" Tag="share"/>
+   </ComboBox>
+   <StackPanel x:Name="SitePanel" Spacing="8">
+    <ComboBox FontWeight="Normal" x:Name="SourceBox" DisplayMemberPath="Name" SelectedValuePath="SourceKey" PlaceholderText="站点"/>
+    <StackPanel Orientation="Horizontal" Spacing="8"><TextBox FontWeight="Normal" x:Name="SiteQuery" Width="390" PlaceholderText="搜索站点影片"/><Button FontWeight="Normal" Content="搜索站点" Click="SiteSearch_Click"/></StackPanel>
+    <ListView x:Name="SiteResults" Height="130" SelectionChanged="SiteResult_Changed" DisplayMemberPath="Title"/>
+    <StackPanel Orientation="Horizontal" Spacing="8"><TextBox FontWeight="Normal" x:Name="DetailBox" Width="260" PlaceholderText="详情编号"/><ComboBox FontWeight="Normal" x:Name="DetailTypeBox" Width="120"><ComboBoxItem Content="文本编号" Tag="string"/><ComboBoxItem Content="数字编号" Tag="number"/></ComboBox></StackPanel>
+   </StackPanel>
+   <StackPanel x:Name="SharePanel" Spacing="8" Visibility="Collapsed">
+    <TextBox FontWeight="Normal" x:Name="UrlBox" PlaceholderText="分享链接" TextChanged="ShareLink_Changed"/>
+    <StackPanel Orientation="Horizontal" Spacing="8"><ComboBox FontWeight="Normal" x:Name="ProviderBox" DisplayMemberPath="Label" SelectedValuePath="Id" Width="180"/><TextBox FontWeight="Normal" x:Name="PasswordBox" Width="180" PlaceholderText="提取码"/></StackPanel>
+   </StackPanel>
+   <StackPanel Orientation="Horizontal" Spacing="8"><TextBox FontWeight="Normal" x:Name="SeasonBox" Width="130" PlaceholderText="季度编号"/><CheckBox FontWeight="Normal" x:Name="EnabledCheck" Content="启用"/><CheckBox FontWeight="Normal" x:Name="AutoDisableCheck" Content="连续失败自动停用"/></StackPanel>
   </StackPanel>
-  <StackPanel Spacing="5">
-   <TextBlock Text="影片名称" Style="{StaticResource MeowFilm.FormFieldLabel}" />
-   <TextBox x:Name="TitleBox" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="影片名称" />
-  </StackPanel>
-  <StackPanel Spacing="5">
-   <TextBlock Text="匹配名称" Style="{StaticResource MeowFilm.FormFieldLabel}" />
-   <TextBox x:Name="NameBox" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="匹配名称" />
-  </StackPanel>
-  <StackPanel Spacing="5">
-   <TextBlock Text="匹配类型" Style="{StaticResource MeowFilm.FormFieldLabel}" />
-   <ComboBox x:Name="KindBox" ItemsSource="{x:Bind KindOptions}" DisplayMemberPath="Label" SelectedValuePath="Id"
-             Style="{StaticResource MeowFilm.SettingsComboBox}" HorizontalAlignment="Stretch"
-             AutomationProperties.Name="人工匹配类型" />
-  </StackPanel>
-  <StackPanel Spacing="5">
-   <TextBlock Text="站源标识" Style="{StaticResource MeowFilm.FormFieldLabel}" />
-   <TextBox x:Name="SourceBox" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="站源标识" />
-  </StackPanel>
-  <StackPanel Spacing="5">
-   <TextBlock Text="详情编号" Style="{StaticResource MeowFilm.FormFieldLabel}" />
-   <TextBox x:Name="DetailBox" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="详情编号" />
-  </StackPanel>
-  <StackPanel Spacing="5">
-   <TextBlock Text="编号类型" Style="{StaticResource MeowFilm.FormFieldLabel}" />
-   <ComboBox x:Name="DetailTypeBox" ItemsSource="{x:Bind DetailTypeOptions}" DisplayMemberPath="Label" SelectedValuePath="Id"
-             Style="{StaticResource MeowFilm.SettingsComboBox}" HorizontalAlignment="Stretch"
-             AutomationProperties.Name="详情编号类型" />
-  </StackPanel>
-  <StackPanel Spacing="5">
-   <TextBlock Text="网盘类型" Style="{StaticResource MeowFilm.FormFieldLabel}" />
-   <ComboBox x:Name="ProviderBox" ItemsSource="{x:Bind ProviderOptions}" DisplayMemberPath="Label" SelectedValuePath="Id"
-             Style="{StaticResource MeowFilm.SettingsComboBox}" HorizontalAlignment="Stretch"
-             AutomationProperties.Name="分享网盘" />
-  </StackPanel>
-  <StackPanel Spacing="5">
-   <TextBlock Text="分享链接" Style="{StaticResource MeowFilm.FormFieldLabel}" />
-   <TextBox x:Name="UrlBox" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="分享链接" />
-  </StackPanel>
-  <StackPanel Spacing="5">
-   <TextBlock Text="提取码" Style="{StaticResource MeowFilm.FormFieldLabel}" />
-   <TextBox x:Name="PasswordBox" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="分享提取码" />
-  </StackPanel>
-  <StackPanel Spacing="5">
-   <TextBlock Text="季度编号" Style="{StaticResource MeowFilm.FormFieldLabel}" />
-   <TextBox x:Name="SeasonBox" Style="{StaticResource Settings.TextBox}" AutomationProperties.Name="季度编号" />
-  </StackPanel>
-  <CheckBox x:Name="EnabledCheck" Content="启用" Margin="0,6,0,0" />
-  <CheckBox x:Name="AutoDisableCheck" Content="连续失败自动停用" Margin="0,0,0,0" />
- </StackPanel>
-
+ </ScrollViewer>
 </UserControl>

@@ -2,140 +2,142 @@
 import UIKit
 import Combine
 import MeowUI
+import MeowRuntime
 
 @MainActor
-final class FilmPlaybackLibraryController: SettingsListViewController {
-    override var avoidsKeyboard: Bool { false }
+final class FilmPlaybackLibraryController: PageViewController, UITableViewDelegate {
     private let owner: FilmPlaybackSettingsModel
-    private let area: FilmPlaybackLibrary.Area
+    let area: FilmPlaybackLibrary.Area
+    private let images: ArtworkImages?
+    private let search = SettingsTextField()
+    private let table = SettingsTableView()
+    private var dataSource: UITableViewDiffableDataSource<Int, String>!
+    private var groups: [(id: String, title: String, poster: String, count: Int)] = []
 
-    init(owner: FilmPlaybackSettingsModel, area: FilmPlaybackLibrary.Area, themeProvider: any PageThemeProviding) {
-        self.owner = owner; self.area = area
+    init(owner: FilmPlaybackSettingsModel, area: FilmPlaybackLibrary.Area, images: ArtworkImages? = nil, themeProvider: any PageThemeProviding) {
+        self.owner = owner; self.area = area; self.images = images
         super.init(themeProvider: themeProvider)
-        switch area {
-        case .manual: pageTitle = "人工匹配管理"
-        case .blocks: pageTitle = "匹配禁用管理"
-        }
+        pageTitle = area == .manual ? "人工匹配管理" : "匹配禁用管理"
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        table.accessibilityIdentifier = "film.playback-library.list"
+        search.inputAppearance = .capsule
+        search.placeholder = "搜索影片"
+        search.addTarget(self, action: #selector(filterChanged), for: .editingChanged)
+        search.translatesAutoresizingMaskIntoConstraints = false
+        table.translatesAutoresizingMaskIntoConstraints = false
+        table.delegate = self
+        table.register(FilmLibraryGroupCell.self, forCellReuseIdentifier: FilmLibraryGroupCell.reuseIdentifier)
+        dataSource = UITableViewDiffableDataSource<Int, String>(tableView: table) { [weak self] tableView, indexPath, id in
+            guard let self else { return UITableViewCell() }
+            guard let group = groups.first(where: { $0.id == id }) else {
+                let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+                cell.textLabel?.text = search.text?.isEmpty == false ? "无匹配结果" : (area == .manual ? "暂无人工匹配" : "暂无禁用源")
+                cell.textLabel?.font = .systemFont(ofSize: 15, weight: .regular)
+                cell.textLabel?.textColor = UIColor(theme.ink)
+                cell.backgroundColor = .clear; cell.contentView.backgroundColor = .clear
+                cell.accessoryType = .none; cell.selectionStyle = .none
+                return cell
+            }
+            guard let cell = tableView.dequeueReusableCell(withIdentifier: FilmLibraryGroupCell.reuseIdentifier, for: indexPath) as? FilmLibraryGroupCell else { return UITableViewCell() }
+            cell.configure(title: group.title, subtitle: "", count: group.count, area: area,
+                posterURL: FilmPlaybackPresentation.artwork(.string(group.poster)), images: images)
+            cell.accessoryType = .disclosureIndicator; cell.selectionStyle = .default
+            cell.applyTheme(theme)
+            return cell
+        }
+        dataSource.defaultRowAnimation = .none
+        view.addSubview(search); view.addSubview(table)
+        NSLayoutConstraint.activate([
+            search.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16), search.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            search.topAnchor.constraint(equalTo: contentTopAnchor, constant: 8), search.heightAnchor.constraint(equalToConstant: 42),
+            table.leadingAnchor.constraint(equalTo: view.leadingAnchor), table.trailingAnchor.constraint(equalTo: view.trailingAnchor), table.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8), table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
         if area == .manual {
-            pageHeader.setTrailing([PageHeaderTextButton(title: "添加") { [weak self] in self?.editManual(nil) }])
-        }
-        let changes = Publishers.Merge(
-            owner.$library.dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
-            owner.$busy.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher()
-        ).eraseToAnyPublisher()
-        observe(changes, whenVisible: true) { [weak self] in self?.update() }
-        observe(owner.libraryDidMutate.eraseToAnyPublisher(), whenVisible: true) { [weak self] in
-            guard let self else { return }
-            self.run { [owner = self.owner, area = self.area] in try await owner.loadLibrary(area: area) }
-        }
-        update()
-    }
-
-    override func pageDidBecomeVisible() {
-        update()
-        run { [owner, area] in try await owner.loadLibrary(area: area) }
-    }
-
-    private func update() {
-        guard isViewLoaded else { return }
-        guard let library = owner.library, library.area == area else {
-            applySections([SettingsListSection(id: "loading", rows: [
-                SettingsListRow(id: "film.playback-library.loading", title: "加载中", enabled: false),
-            ])])
-            return
-        }
-        let rows: [SettingsListRow]
-        switch area {
-        case .manual:
-            rows = library.manual.map { item in
-                SettingsListRow(
-                    id: "film.manual.\(item.id)",
-                    title: item.name,
-                    detail: "\(item.enabled ? "已启用" : "已停用") · 失败 \(item.failureCount)",
-                    accessory: .disclosure,
-                    enabled: !owner.busy,
-                    action: { [weak self] in self?.editManual(item) }
-                )
-            }
-        case .blocks:
-            rows = library.blocks.enumerated().map { index, item in
-                let detailParts = [item.sourceKey, item.detailID.display, item.lineID?.display].compactMap { $0 }
-                return SettingsListRow(
-                    id: "film.blocks.\(index)",
-                    title: item.targetID,
-                    detail: detailParts.joined(separator: " · "),
-                    accessory: .disclosure,
-                    enabled: !owner.busy,
-                    action: { [weak self] in
-                        self?.presentPageConfirmation(
-                            title: "解除片源屏蔽",
-                            message: item.targetID,
-                            confirmTitle: "确认",
-                            destructive: true,
-                            onConfirm: { [weak self] in
-                                guard let self else { return }
-                                self.run { try await self.owner.removeBlock(item) }
-                            }
-                        )
-                    }
-                )
-            }
-        }
-        var sectionRows = rows
-        if sectionRows.isEmpty {
-            sectionRows.append(SettingsListRow(id: "film.playback-library.empty", title: "暂无记录", enabled: false))
-        }
-        if !rows.isEmpty && area != .manual {
-            sectionRows.append(SettingsListRow(
-                id: "film.playback-library.clear",
-                title: "解除全部屏蔽",
-                enabled: !owner.busy,
-                action: { [weak self] in self?.clear() }
-            ))
-        }
-        if area == .manual, !library.manual.isEmpty {
-            let targets = library.manual.reduce(into: [String]()) { if !$0.contains($1.targetID) { $0.append($1.targetID) } }
-            let sections = targets.map { target in
-                SettingsListSection(
-                    id: "manual.\(target)",
-                    title: library.manual.first(where: { $0.targetID == target })?.value["title"]?.filmText ?? target,
-                    rows: zip(library.manual, rows).filter { $0.0.targetID == target }.map { $0.1 }
-                )
-            }
-            applySections(sections)
+            pageHeader.setTrailing([PageHeaderButton(image: PageIcon.image(.plus, size: PageIconMetrics.Size.pageHeader), accessibilityLabel: "添加人工匹配", action: { [weak self] in self?.add() })])
         } else {
-            applySections([SettingsListSection(id: "main", rows: sectionRows)])
+            pageHeader.setTrailing([])
         }
+        observe(owner.$library.dropFirst().map { _ in () }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.render() }
+        observe(owner.$busy.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(), whenVisible: true) { [weak self] in self?.render() }
     }
 
-    private func editManual(_ item: FilmManualMatch?) {
-        let page = FilmManualMatchEditor(owner: owner, item: item, themeProvider: themeProvider)
+    override func pageDidBecomeVisible() { super.pageDidBecomeVisible(); load(); for cell in table.visibleCells.compactMap({ $0 as? FilmLibraryGroupCell }) { cell.setListVisible(true) } }
+    override func pageDidBecomeInactive() { super.pageDidBecomeInactive(); for cell in table.visibleCells.compactMap({ $0 as? FilmLibraryGroupCell }) { cell.setListVisible(false) } }
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) { (cell as? FilmLibraryGroupCell)?.setListVisible(isPageVisible) }
+    func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) { (cell as? FilmLibraryGroupCell)?.setListVisible(false) }
+    override func applyTheme() { super.applyTheme(); search.applyTheme(theme); table.backgroundColor = .clear }
+    @objc private func filterChanged() { render() }
+
+    private func load() {
+        runPageTask(key: "film.playback.library") { [owner, area] in try await owner.loadLibrary(area: area, force: true) }
+    }
+
+    private func render() {
+        guard isViewLoaded, dataSource != nil, let library = owner.library, library.area == area else { return }
+        let oldGroups = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
+        var order: [String] = []
+        for item in area == .manual ? library.manual.map(\.targetID) : library.blocks.map(\.targetID) where !order.contains(item) { order.append(item) }
+        if area == .blocks {
+            pageHeader.setTrailing(library.blocks.isEmpty ? [] : [PageHeaderTextButton(title: "全部解除") { [weak self] in self?.clearAll() }])
+        }
+        groups = order.map { id in
+            let count = area == .manual ? library.manual.filter { $0.targetID == id }.count : library.blocks.filter { $0.targetID == id }.count
+            let title = owner.displayTarget(for: id)
+            return (id, title, owner.libraryMeta.targets[id]?.poster ?? "", count)
+        }
+        let query = (search.text ?? "").lowercased()
+        let visible = groups.filter { group in
+            let names: [String]
+            if area == .manual {
+                names = (library.manual.filter { $0.targetID == group.id && $0.kind == "site" }).compactMap { $0.value["sourceKey"]?.filmText }.map(owner.displaySourceName(for:))
+            } else {
+                names = library.blocks.filter { $0.targetID == group.id }.map { owner.displaySourceName(for: $0.sourceKey) }
+            }
+            return query.isEmpty || group.title.lowercased().contains(query) || names.contains { $0.lowercased().contains(query) }
+        }
+        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0]); snapshot.appendItems(visible.isEmpty ? ["empty"] : visible.map(\.id))
+        let changed = groups.compactMap { group -> String? in
+            guard let previous = oldGroups[group.id], previous.title != group.title || previous.poster != group.poster || previous.count != group.count,
+                  snapshot.itemIdentifiers.contains(group.id) else { return nil }
+            return group.id
+        }
+        if !changed.isEmpty { snapshot.reconfigureItems(changed) }
+        dataSource.apply(snapshot, animatingDifferences: false)
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard let id = dataSource.itemIdentifier(for: indexPath), id != "empty", groups.contains(where: { $0.id == id }) else { return }
+        let page: UIViewController = area == .manual
+            ? FilmManualMatchDetailController(owner: owner, targetID: id, images: images, themeProvider: themeProvider)
+            : FilmMatchBlocksDetailController(owner: owner, targetID: id, images: images, themeProvider: themeProvider)
         navigationController?.pushViewController(page, animated: true)
     }
 
-    private func clear() {
-        presentPageConfirmation(
-            title: "解除全部片源屏蔽",
-            confirmTitle: "确认",
-            destructive: true,
-            onConfirm: { [weak self] in
-                guard let self else { return }
-                run { [owner] in try await owner.removeBlock() }
-            }
-        )
+    func debugOpenAdd() { add() }
+
+    private func add() {
+        navigationController?.pushViewController(FilmManualMatchEditor(owner: owner, item: nil, images: images, themeProvider: themeProvider), animated: true)
+    }
+    private func clearAll() {
+        presentPageConfirmation(title: "解除全部片源禁用", confirmTitle: "解除", destructive: true) { [weak self] in
+            guard let self else { return }
+            runPageTask(key: "film.blocks.clear") { [owner] in try await owner.removeBlock() }
+        }
     }
 
-    private func run(_ action: @escaping @MainActor () async throws -> Void) {
-        guard !hasActivePageTask(key: "run") else { return }
-        runPageTask(key: "run") { [weak self] in
-            try await action()
-            self?.update()
-        }
+    var debugGroups: [(id: String, title: String, count: Int)] { groups.map { ($0.id, $0.title, $0.count) } }
+    var debugFilter: String { search.text ?? "" }
+    func debugRefresh() { load() }
+    func debugFilter(_ text: String) { search.text = text; render() }
+    func debugOpenGroup(_ id: String) {
+        let page: UIViewController = area == .manual
+            ? FilmManualMatchDetailController(owner: owner, targetID: id, images: images, themeProvider: themeProvider)
+            : FilmMatchBlocksDetailController(owner: owner, targetID: id, images: images, themeProvider: themeProvider)
+        navigationController?.pushViewController(page, animated: false)
     }
 }
 #endif

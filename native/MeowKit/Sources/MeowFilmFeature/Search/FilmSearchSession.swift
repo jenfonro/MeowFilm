@@ -3,6 +3,9 @@ import Foundation
 import Combine
 import MeowDebug
 import MeowRuntime
+#if os(iOS)
+import UIKit
+#endif
 
 /// A display snapshot and consumer lifetime. Node owns live sources, cursors, rules,
 /// cards and search-to-playback facts.
@@ -29,16 +32,31 @@ public final class FilmSearchSession: ObservableObject {
     private var started = false, stopped = false
     private var released = false
     private var runtimeClosed = false
+    private var pausedForBackgroundExpiration = false
     private var presentationVisible = false
     private(set) var invalidated = false
     private var work: Task<Void, Never>?
+    private var workID: UUID?
     private var observation: Task<Void, Never>?
     private var runtimeAvailabilityTask: Task<Void, Never>?
     private var releaseTask: Task<Void, Never>?
     private var settleWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var consecutiveStaleReopens = 0
+    private var singleStreamReconnectPending = false
     private static let maxConsecutiveStaleReopens = 6
     private static let staleReopenBackoff: Duration = .milliseconds(100)
+
+    var hasActiveWork: Bool {
+        !released && !invalidated && !stopped && !pausedForBackgroundExpiration && (snapshot.loading || work != nil)
+    }
+
+    private var isApplicationInBackground: Bool {
+        #if os(iOS)
+        UIApplication.shared.applicationState == .background
+        #else
+        false
+        #endif
+    }
 
     init(query: String, service: FilmSearchService, presentation: FilmSearchSnapshot? = nil) {
         let initial = FilmSearchSnapshot(sessionID: UUID(), query: query, queryKey: FilmSearchService.queryKey(query))
@@ -62,6 +80,8 @@ public final class FilmSearchSession: ObservableObject {
     }
 
     func configurationChanged(signature: String?) {
+        pausedForBackgroundExpiration = false
+        singleStreamReconnectPending = false
         sourceSignature = signature
         consecutiveStaleReopens = 0
         observation?.cancel()
@@ -76,6 +96,7 @@ public final class FilmSearchSession: ObservableObject {
     }
 
     func startIfNeeded() {
+        pausedForBackgroundExpiration = false
         guard service?.ownsWork(for: self) == true, !invalidated, !released, !snapshot.query.isEmpty else { return }
         if runtimeClosed {
             observation?.cancel(); observation = nil
@@ -127,19 +148,54 @@ public final class FilmSearchSession: ObservableObject {
     }
 
     func runtimeDidBecomeAvailable() {
-        guard presentationVisible, !released, !invalidated else { return }
+        guard presentationVisible, !released, !invalidated, !stopped else { return }
+        if allocatedID == nil, runtimeClosed || error != nil {
+            startIfNeeded()
+            return
+        }
+        guard allocatedID != nil else { return }
         guard runtimeAvailabilityTask == nil else { return }
         runtimeAvailabilityTask = Task { [weak self] in
             guard let self else { return }
             defer { self.runtimeAvailabilityTask = nil }
-            let borrowed = await self.transport.borrowedProducer()
-            guard !Task.isCancelled, self.presentationVisible, !self.released, !self.invalidated else { return }
-            if borrowed?.isClosed == true || self.runtimeClosed || (self.allocatedID == nil && self.error != nil) {
-                DebugRuntime.log(.search, sub: "session", event: "runtime.recover", level: .info, data: .object([
-                    "hadSession": .bool(self.allocatedID != nil),
-                ]))
-                self.runtimeClosed = true
-                self.startIfNeeded()
+            let closed = (await self.transport.borrowedProducer())?.isClosed == true
+            guard !self.released, !self.invalidated, !self.stopped, self.presentationVisible,
+                  closed || self.observation == nil else { return }
+            self.transport = self.transport.renewed()
+            self.enqueue { session in
+                guard !session.stopped, !session.released, !session.invalidated,
+                      session.presentationVisible, session.allocatedID != nil else { return }
+                do { try await session.refresh() }
+                catch {
+                    guard !session.stopped, !session.invalidated, !session.released,
+                          !FilmPlaybackError.isCancelled(error) else { return }
+                    session.error = FilmPlaybackError.from(error)
+                }
+            }
+        }
+    }
+
+    func pauseForBackgroundExpiration() {
+        guard !released, !invalidated, !stopped else { return }
+        pausedForBackgroundExpiration = true
+        observation?.cancel()
+        observation = nil
+        finishSettlement()
+    }
+
+    func applicationWillEnterForeground() {
+        guard pausedForBackgroundExpiration || (allocatedID != nil && observation == nil),
+              presentationVisible, !released, !invalidated, !stopped else { return }
+        pausedForBackgroundExpiration = false
+        transport = transport.renewed()
+        enqueue { session in
+            guard !session.stopped, !session.released, !session.invalidated,
+                  session.presentationVisible, session.allocatedID != nil else { return }
+            do { try await session.refresh() }
+            catch {
+                guard !session.stopped, !session.invalidated, !session.released,
+                      !FilmPlaybackError.isCancelled(error) else { return }
+                session.error = FilmPlaybackError.from(error)
             }
         }
     }
@@ -179,6 +235,7 @@ public final class FilmSearchSession: ObservableObject {
 
     /// Retains the Node session and its successful pages.
     public func cancel() {
+        pausedForBackgroundExpiration = false
         guard !released, !stopped else { return }
         stopped = true
         consecutiveStaleReopens = 0
@@ -196,8 +253,9 @@ public final class FilmSearchSession: ObservableObject {
 
 
     public func drain() async {
+        guard snapshot.loading, !pausedForBackgroundExpiration, !stopped, !released, !invalidated else { return }
         await work?.value
-        guard snapshot.loading else { return }
+        guard snapshot.loading, !pausedForBackgroundExpiration, !stopped, !released, !invalidated else { return }
         let id = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -224,7 +282,9 @@ public final class FilmSearchSession: ObservableObject {
             throw error
         }
         consecutiveStaleReopens = 0
+        singleStreamReconnectPending = false
         clearError()
+        attachmentClient = await transport.borrowedProducer()
         observe()
     }
 
@@ -245,8 +305,10 @@ public final class FilmSearchSession: ObservableObject {
     }
 
     func release() -> Task<Void, Never> {
+        pausedForBackgroundExpiration = false
         if let releaseTask { return releaseTask }
         released = true; invalidated = true; stopped = true
+        finishSettlement()
         runtimeAvailabilityTask?.cancel(); runtimeAvailabilityTask = nil
         observation?.cancel()
         let accepted = work, observer = observation
@@ -256,6 +318,7 @@ public final class FilmSearchSession: ObservableObject {
             await observer?.value
             await releaseBinding()
             work = nil
+            workID = nil
         }
         releaseTask = task
         snapshot.loading = false
@@ -302,6 +365,7 @@ public final class FilmSearchSession: ObservableObject {
             ]))
             try accept(value, opening: true)
             consecutiveStaleReopens = 0
+            attachmentClient = await transport.borrowedProducer()
             observe()
         } catch {
             await releaseBinding(missing: FilmPlaybackError.from(error).code == "SESSION_NOT_FOUND")
@@ -376,6 +440,44 @@ public final class FilmSearchSession: ObservableObject {
                         _ = await session.reopenIfStale(error, sessionID: id)
                     }
                     return
+                } else if FilmPlaybackError.from(error).code == "RUNTIME_CONNECTION_FAILED" {
+                    if self.pausedForBackgroundExpiration || self.isApplicationInBackground {
+                        self.observation = nil
+                        self.finishSettlement()
+                        return
+                    }
+                    let failedClient = await transport.borrowedProducer()
+                    let health = await failedClient?.verifyHealthAfterConnectionLost() ?? .unavailable
+                    guard !Task.isCancelled, !self.stopped, !self.released, !self.invalidated else { return }
+                    switch health {
+                    case .healthy:
+                        self.observation = nil
+                        guard !self.singleStreamReconnectPending else {
+                            self.error = FilmPlaybackError.from(error)
+                            self.finishSettlement()
+                            return
+                        }
+                        self.singleStreamReconnectPending = true
+                        self.enqueue { session in
+                            do { try await session.refresh() }
+                            catch {
+                                guard !session.stopped, !session.invalidated, !session.released,
+                                      !FilmPlaybackError.isCancelled(error) else { return }
+                                session.error = FilmPlaybackError.from(error)
+                                session.finishSettlement()
+                            }
+                        }
+                        return
+                    case .rebound, .restarted:
+                        self.observation = nil
+                        self.runtimeDidBecomeAvailable()
+                        return
+                    case .unavailable:
+                        break
+                    }
+                    self.error = FilmPlaybackError.from(error)
+                    self.runtimeClosed = (await transport.borrowedProducer())?.isClosed == true
+                    DebugRuntime.logError(.search, sub: "session", event: "observe.error", error: error)
                 } else {
                     self.error = FilmPlaybackError.from(error)
                     self.runtimeClosed = (await transport.borrowedProducer())?.isClosed == true
@@ -391,6 +493,7 @@ public final class FilmSearchSession: ObservableObject {
     private func receive(_ value: FilmSearchSnapshot, sessionID: UUID) throws {
         guard !Task.isCancelled, allocatedID == sessionID, !stopped, !released, !invalidated else { return }
         try accept(value)
+        singleStreamReconnectPending = false
         clearError()
     }
 
@@ -463,9 +566,12 @@ public final class FilmSearchSession: ObservableObject {
 
     private func enqueue(_ operation: @escaping @MainActor (FilmSearchSession) async -> Void) {
         let previous = work
+        let id = UUID()
+        workID = id
         work = Task { [self] in
             await previous?.value
             await operation(self)
+            if workID == id { work = nil; workID = nil }
         }
     }
 
@@ -486,6 +592,7 @@ public final class FilmSearchSession: ObservableObject {
         MainActor.assumeIsolated {
             self.runtimeAvailabilityTask?.cancel()
             self.observation?.cancel()
+            self.finishSettlement()
             if !self.released, let id = self.allocatedID, let client = self.attachmentClient {
                 let input = self.fields(id)
                 Task { await Self.releaseAttachment(client, input: input) }

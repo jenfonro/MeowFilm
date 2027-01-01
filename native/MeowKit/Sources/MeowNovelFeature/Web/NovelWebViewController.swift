@@ -7,7 +7,7 @@ import MeowRuntime
 
 extension PageViewController {
     func isCoveredByOwnedNovelWeb(_ feature: NovelFeature) -> Bool {
-        guard feature.web.isPresenting, UIApplication.shared.applicationState == .active, isPageActive, viewIfLoaded?.window != nil else { return false }
+        guard feature.web.isPresenting, isPageActive, viewIfLoaded?.window != nil else { return false }
         var ancestor: UIViewController? = self
         while let node = ancestor {
             var presented = node.presentedViewController
@@ -419,9 +419,6 @@ public final class NovelWebViewController: PageViewController, WKNavigationDeleg
             guard let self else { callback?(result); return }
             self.dismissSelf(animated: true) { callback?(result) }
         }
-    }
-    public override func pageDidBecomeHidden() {
-        if UIApplication.shared.applicationState != .active { finish(.failure(CancellationError())) }
     }
     public override func pageDidBecomeInactive() { finish(.failure(CancellationError())) }
 }
