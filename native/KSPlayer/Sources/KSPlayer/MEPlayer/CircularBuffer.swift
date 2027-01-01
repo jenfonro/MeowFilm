@@ -238,6 +238,63 @@ public class CircularBuffer<Item: ObjectQueueItem> {
         return true
     }
 
+    public func truncateTail(fromFirstWhere predicate: (Item) -> Bool) -> Item? {
+        condition.lock()
+        defer { condition.unlock() }
+        var index = headIndex
+        var cutIndex: UInt?
+        var retained: Item?
+        while index < tailIndex {
+            if let item = _buffer[Int(index & mask)], predicate(item) {
+                cutIndex = index
+                retained = item
+                break
+            }
+            index &+= 1
+        }
+        guard let cutIndex, let retained else { return nil }
+        index = cutIndex
+        while index < tailIndex {
+            let slot = Int(index & mask)
+            if let removed = _buffer[slot] {
+                _totalBytes -= Int64(max(0, removed.size))
+                _buffer[slot] = nil
+            }
+            index &+= 1
+        }
+        tailIndex = cutIndex
+        if waitingProducers > 0 { condition.broadcast() }
+        return retained
+    }
+
+    public func truncateTail(fromLastWhere predicate: (Item) -> Bool) -> Item? {
+        condition.lock()
+        defer { condition.unlock() }
+        var index = headIndex
+        var cutIndex: UInt?
+        var retained: Item?
+        while index < tailIndex {
+            if let item = _buffer[Int(index & mask)], predicate(item) {
+                cutIndex = index
+                retained = item
+            }
+            index &+= 1
+        }
+        guard let cutIndex, let retained else { return nil }
+        index = cutIndex
+        while index < tailIndex {
+            let slot = Int(index & mask)
+            if let removed = _buffer[slot] {
+                _totalBytes -= Int64(max(0, removed.size))
+                _buffer[slot] = nil
+            }
+            index &+= 1
+        }
+        tailIndex = cutIndex
+        if waitingProducers > 0 { condition.broadcast() }
+        return retained
+    }
+
     public func flush() {
         condition.lock()
         defer { condition.unlock() }

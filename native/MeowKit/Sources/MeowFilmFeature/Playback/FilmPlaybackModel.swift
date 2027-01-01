@@ -152,6 +152,7 @@ public final class FilmPlaybackModel: ObservableObject {
     @Published public internal(set) var errorState = FilmPlaybackErrorState()
     @Published public private(set) var presentationStatus: FilmPlaybackStatus?
     @Published public private(set) var switchFeedback: FilmSwitchFeedbackState = .none
+    @Published public private(set) var switchingEngine: PlaybackVideoEngine?
     @Published public var requestedShortVideoMode: Bool = false
     var userInitiatedPlayback = false
     var reportsUserProgress: Bool {
@@ -427,6 +428,7 @@ public final class FilmPlaybackModel: ObservableObject {
     private var pendingSwitchCancel: (previousCandidateID: String, previousOccurrenceID: String, fallbackPosition: Double)?
     private var lastCommittedInputs: (occurrenceID: String, inputs: [FilmPreparedVideoInput])?
     var playbackTask: Task<FilmPlaybackSnapshot, Error>?
+    private var activeEngineSwitchTask: Task<FilmPlaybackSnapshot, Error>?
     var isChangingPlaybackTarget = false
     var pendingOpenActionTask: Task<Void, Never>?
     var stoppingMedia: Task<Void, Never>?
@@ -709,6 +711,7 @@ public final class FilmPlaybackModel: ObservableObject {
         closeDrained = false
         allocatedSessionID = nil; hasSessionBeenOpened = false; snapshot = nil
         lastCommittedInputs = nil
+        activeEngineSwitchTask = nil; switchingEngine = nil
         cancelShortVideoPrewarm()
         restorePresentation = nil
         observationError = nil; actionError = nil
@@ -717,6 +720,90 @@ public final class FilmPlaybackModel: ObservableObject {
         mediaState = FilmMediaState(); nativeStatus = nil
         userInitiatedPlayback = false; acknowledgedErrorTokens.removeAll()
         clearSwitchFeedback(); requestedShortVideoMode = false
+    }
+
+    public func switchEngine(to target: PlaybackVideoEngine) async {
+        if preferencesStore.preferences.engine != target {
+            guard await preferencesStore.set(\.engine, target) else { return }
+        }
+        guard canControlPlayback, let prior = liveResolution else { return }
+        if actualEngine == target && switchingEngine == nil { return }
+        cancelTemporaryRate()
+        clearSwitchFeedback()
+        shortVideoPrewarmTask?.cancel()
+        let previousAudioTrackID = mediaState.tracks.first(where: { $0.kind == .audio && $0.isEnabled })?.id
+        let previousSubtitleTrackID = mediaState.tracks.first(where: { $0.kind == .subtitle && $0.isEnabled })?.id
+        let hadSubtitleTracks = mediaState.tracks.contains(where: { $0.kind == .subtitle })
+        playbackTask?.cancel()
+        var task: Task<FilmPlaybackSnapshot, Error>?
+        task = Task<FilmPlaybackSnapshot, Error> { @MainActor [weak self] in
+            guard let self, let owner = task else { throw CancellationError() }
+            defer {
+                if self.activeEngineSwitchTask == owner {
+                    self.activeEngineSwitchTask = nil
+                    self.switchingEngine = nil
+                    if self.committingResolution?.sessionID == prior.sessionID,
+                       self.committingResolution?.occurrenceID == prior.occurrenceID { self.committingResolution = nil }
+                }
+                if self.playbackTask == owner { self.playbackTask = nil }
+            }
+            do {
+                let startPosition = self.pendingPausedSeekPosition ?? self.mediaState.position
+                let inputs: [FilmPreparedVideoInput]
+                if let committed = self.lastCommittedInputs, committed.occurrenceID == prior.occurrenceID {
+                    let entityID = self.activeVideoCacheEntityID ?? self.media.activeVideoCacheEntityID(for: self)
+                    inputs = try committed.inputs.map { prepared in
+                        let input = prepared.input
+                        let url = entityID.map { id in Self.isLoopbackURL(input.url) ? (self.videoProxy.currentURL(forEntityID: id) ?? input.url) : input.url } ?? input.url
+                        return FilmPreparedVideoInput(input: try PlaybackVideoInput(resourceID: input.resourceID, url: url,
+                            title: input.title, format: input.format, startPosition: startPosition,
+                            decryption: input.decryption, requestContext: input.requestContext), displayURL: prepared.displayURL)
+                    }
+                } else {
+                    let payload = try FilmPlayPayload(value: prior.play, occurrenceID: prior.occurrenceID,
+                        title: prior.snapshot.work.title, position: startPosition, paused: !self.desiredPlaying)
+                    inputs = try await self.playbackInputs(for: payload, routeKey: prior.routeKey, probeMeta: prior.probeMeta,
+                        activateWindow: false, allowReuseActiveEntity: true)
+                }
+                try Task.checkCancellation()
+                let receive: @MainActor (FilmMediaEvent) -> Void = { [weak self] event in self?.receiveMedia(event, resolution: prior) }
+                self.committingResolution = prior
+                try await self.media.play(prior, inputs: inputs, paused: !self.desiredPlaying, model: self,
+                    preservePosition: true, engine: target, allowEngineFallback: false, receive: receive)
+                guard self.playbackTask == owner, self.activeEngineSwitchTask == owner, !Task.isCancelled,
+                      self.media.isCurrent(sessionID: prior.sessionID, occurrenceID: prior.occurrenceID) else { throw CancellationError() }
+                self.lastCommittedInputs = (prior.occurrenceID, inputs)
+                try? await self.shortVideoPreloadCoordinator?.releaseOutsideWindow(keeping: [])
+                if let state = self.media.state(sessionID: prior.sessionID, occurrenceID: prior.occurrenceID) { self.mediaState = state }
+                self.nativeStatus = self.mediaState.paused ? .paused : .playing
+                if let previousAudioTrackID,
+                   self.mediaState.tracks.contains(where: { $0.kind == .audio && $0.id == previousAudioTrackID && !$0.isEnabled }) {
+                    try? await self.selectTrack(id: previousAudioTrackID, kind: .audio)
+                }
+                if hadSubtitleTracks {
+                    if let previousSubtitleTrackID,
+                       self.mediaState.tracks.contains(where: { $0.kind == .subtitle && $0.id == previousSubtitleTrackID && !$0.isEnabled }) {
+                        try? await self.selectTrack(id: previousSubtitleTrackID, kind: .subtitle)
+                    } else if previousSubtitleTrackID == nil,
+                              self.mediaState.tracks.contains(where: { $0.kind == .subtitle && $0.isEnabled }) {
+                        try? self.disableSubtitle()
+                    }
+                }
+                self.mediaStore.notifyChange()
+                return self.snapshot ?? prior.snapshot
+            } catch {
+                if !FilmPlaybackError.isCancelled(error), !Task.isCancelled,
+                   self.playbackTask == owner, self.activeEngineSwitchTask == owner {
+                    self.actionError = FilmPlaybackError.from(error)
+                }
+                throw error
+            }
+        }
+        guard let owner = task else { return }
+        playbackTask = owner
+        activeEngineSwitchTask = owner
+        switchingEngine = target
+        _ = await owner.result
     }
 
     public func acknowledgeError(token: String) {

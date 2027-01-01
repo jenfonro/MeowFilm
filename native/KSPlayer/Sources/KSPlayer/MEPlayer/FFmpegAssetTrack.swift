@@ -9,6 +9,7 @@ import AVFoundation
 import FFmpegKit
 import Libavcodec
 import Libavformat
+import os
 import Libavutil
 
 public class FFmpegAssetTrack: MediaPlayerTrack {
@@ -346,17 +347,20 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
         stream = nil
     }
 
+    private let enabledState = OSAllocatedUnfairLock(initialState: false)
+
     public var isEnabled: Bool {
-        get {
-            stream?.pointee.discard == AVDISCARD_DEFAULT
-        }
-        set {
-            var discard = newValue ? AVDISCARD_DEFAULT : AVDISCARD_ALL
-            if mediaType == .subtitle, !isImageSubtitle {
-                discard = AVDISCARD_DEFAULT
-            }
-            stream?.pointee.discard = discard
-        }
+        get { enabledState.withLock { $0 } }
+        set { enabledState.withLock { $0 = newValue } }
+    }
+
+    func applyDiscardToStream() {
+        guard let stream else { return }
+        let enabled = enabledState.withLock { $0 }
+        let discard = mediaType == .subtitle && !isImageSubtitle
+            ? AVDISCARD_DEFAULT
+            : (enabled ? AVDISCARD_DEFAULT : AVDISCARD_ALL)
+        if stream.pointee.discard != discard { stream.pointee.discard = discard }
     }
 }
 

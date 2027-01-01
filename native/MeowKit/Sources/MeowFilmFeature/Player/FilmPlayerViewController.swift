@@ -307,6 +307,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     let danmakuButton = SlashedToggleButton(frame: .zero)
     let infoSwitch = CompactSettingsSwitch()
     let defaultRateButton = UIButton(type: .system)
+    let videoTrackButton = UIButton(type: .system)
+    let audioTrackButton = UIButton(type: .system)
+    let engineButton = UIButton(type: .system)
     let drawerMain = UIStackView(), drawerDanmaku = UIStackView()
     var updateDrawerValues: [() -> Void] = []
     private let rateButton = FilmPlayerMenuButton(type: .system)
@@ -574,6 +577,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         observeDistinct(model.$presentation.removeDuplicates(by: { lhs, rhs in
                 switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSamePresentation(as: rhs); default: false }
             }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$switchingEngine.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$opening.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$presentationStatus.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$errorState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
@@ -1498,6 +1502,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     func settingRow(_ title: String, _ control: UIView) -> UIStackView {
         let label = UILabel()
         label.text = title; label.textColor = .white; label.font = .systemFont(ofSize: 14, weight: .regular)
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
         let stack = row([label, UIView(), control])
         stack.heightAnchor.constraint(equalToConstant: 44).isActive = true
         return stack

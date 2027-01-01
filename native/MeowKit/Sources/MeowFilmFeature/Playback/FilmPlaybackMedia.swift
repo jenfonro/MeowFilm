@@ -313,7 +313,7 @@ public final class FilmPlaybackMedia {
     }
 
     func play(_ resolution: FilmPlayResolution, inputs: [FilmPreparedVideoInput], paused: Bool, model: FilmPlaybackModel,
-                      preservePosition: Bool, receive: @escaping @MainActor (FilmMediaEvent) -> Void) async throws {
+                      preservePosition: Bool, engine: PlaybackVideoEngine? = nil, allowEngineFallback: Bool = true, receive: @escaping @MainActor (FilmMediaEvent) -> Void) async throws {
         guard !inputs.isEmpty else {
             throw FilmPlaybackError.invalidResponse
         }
@@ -321,7 +321,7 @@ public final class FilmPlaybackMedia {
         var lastError: Error = FilmPlaybackError(code: "MEDIA_UNAVAILABLE")
         for (index, prepared) in inputs.enumerated() {
             let input = prepared.input
-            let identity = "\(resolution.occurrenceID):\(index)"
+            let identity = "\(resolution.occurrenceID):\(index):\(UUID().uuidString.lowercased())"
             let cachedInput: PlaybackVideoInput
             do { cachedInput = try await self.cachedInput(input, resolution: resolution, model: model) }
             catch let error as FilmVideoDiskCache.UpstreamStatusError { throw error }
@@ -340,6 +340,7 @@ public final class FilmPlaybackMedia {
                 _ = try await lease.play(media, paused: paused,
                     preservePosition: preservePosition, initialRate: model.hasCommittedMedia ? nil : preferences.preferences.defaultRate,
                     showsNowPlaying: preferences.preferences.showsControlCenter,
+                    engine: engine, allowEngineFallback: allowEngineFallback,
                     canCommit: { [weak self] in
                         self?.pending === record && model.hasActivePlaybackSession && model.sessionID == sessionID
                     })
@@ -478,7 +479,7 @@ public final class FilmPlaybackMedia {
             guard let record, record.cachedEntityID == entityID,
                   !Self.isLocalCENCURL(url), Self.loopbackEntityID(from: url) == nil else { return }
             record.state.displayURL = url
-            record.receive(.state(record.state))
+            if current == nil || current === record { record.receive(.state(record.state)) }
         }
         update(current); update(pending)
         for record in warmRecords.values where record.cachedEntityID == entityID {
@@ -595,7 +596,9 @@ public final class FilmPlaybackMedia {
             terminateURLExpired(record)
             return
         }
-        record.receive(.state(record.state))
+        if event.kind != .started && (current == nil || current === record) {
+            record.receive(.state(record.state))
+        }
         if current === record, event.kind == .progress || event.kind == .paused {
             updateCacheWindow(for: record)
         }

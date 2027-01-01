@@ -48,9 +48,9 @@ FilmPlaybackMedia 通过 PlaybackHTTPHeaderPolicy 合并请求头；KSPlayer 每
 
 `makePlaybackVideoDecoder(engine:)` 直接创建对应 session。Aether 在未提交阶段出现 `.unsupportedFormat` 时，PlaybackVideoLease 显式关闭并排空旧核，为同一业务 occurrence 创建 KSPlayer，按最新 donor 位置对齐、渲染首帧后提交；不重复 play.resolve。网络、输入、超时、普通输出、seek 和取消不触发能力回退，提交后不换核。
 
-KSPlayer 没有视频轨时在 ready 前以 `videoTracksUnplayable` 失败，不把被移除的视频输出解释为取消；非取消的未就绪或首帧前 EOF 会作为地址失败返回候选消费流程，真取消仍停止当前请求。等待首帧期间只有尚未接受任何帧的非循环 EOF 立即失败；已经接受的画面仍允许完成实际呈现。未提交事件携带该内核的真实 duration，与 `canSeek` 使用相同的有效时长边界。
+Aether 不提供多视频轨切换，设置抽屉对应项显示「当前内核不支持」。KSPlayer 没有视频轨时在 ready 前以 `videoTracksUnplayable` 失败，不把被移除的视频输出解释为取消；非取消的未就绪或首帧前 EOF 会作为地址失败返回候选消费流程，真取消仍停止当前请求。等待首帧期间只有尚未接受任何帧的非循环 EOF 立即失败；已经接受的画面仍允许完成实际呈现。未提交事件携带该内核的真实 duration，与 `canSeek` 使用相同的有效时长边界。
 
-Aether 7.68.0 的 DASH 支持未加密 static、单 Period、SegmentBase／sidx，缺少 SegmentTemplate／SegmentList 和加密 DASH；本地 wrapper 对非空 ClearKey 返回不支持。运行器提供的本地 CENC 候选为明文，原始候选仍可携带 ClearKey。FilmPlayPayload 对支持的 DRM 密钥形状执行实际输入校验，非法为 MEDIA_INPUT_INVALID，非 ClearKey 为 MEDIA_DRM_UNSUPPORTED。
+AetherKernel 支持 ClearKey CENC progressive／fMP4 原生解密；原始加密 DASH 仍不支持并回退 KSPlayer。Aether 7.68.0 的 DASH 支持未加密 static、单 Period、SegmentBase／sidx，缺少 SegmentTemplate／SegmentList。运行器提供的本地 CENC 候选为明文，原始候选仍可携带 ClearKey。FilmPlayPayload 对支持的 DRM 密钥形状执行实际输入校验，非法为 MEDIA_INPUT_INVALID，非 ClearKey 为 MEDIA_DRM_UNSUPPORTED。
 
 Aether 准备时 autoplay=false、静音并关闭上游系统 owner，截止 15 秒。原生路径以 AVPlayerLayer.displayedPixelBuffer、软件路径以 sampleBufferRenderer.displayedPixelBuffer 确认首帧；ready 状态不作为像素准入。关闭取消准备、seek、渲染和进度任务并等待 stopAndDrain。依赖与封装见[AetherKernel](../../native/AetherKernel/README.md)。 播放期的轨道与章节快照在就绪或轨道选择变化时更新；KSPlayer 只在零拷贝硬解像素缓冲可用时向帧采样提供 CIImage，软件解码不在主线程转换帧。字幕按实际内容变化更新，无字幕轨时进度回调降至低频。调试诊断区分内核管线；Aether 仅报告上游公开的格式、缓冲余量与管线路由，未公开的硬解状态、显示 FPS、像素格式、丢帧和同步偏差保持未提供，不用管线路由推断实际硬解。
 
@@ -90,7 +90,7 @@ Aether 准备时 autoplay=false、静音并关闭上游系统 owner，截止 15 
 
 ## 影视播放器
 
-FilmPlayerViewController 全屏模态普通模式横屏，短视频模式竖屏并提供倍速菜单，退出返回竖屏根容器；播放器强制深色界面样式，弹出菜单使用播放器深色主题覆写，避免浅色外观下出现亮底菜单。同一 surface 贯穿控制层、旋转与 PiP。横屏按左右 `safeAreaInsets` 避让刘海／灵动岛并延展为宽屏布局；顶栏使用非胶囊 `20pt` `.continuous` 圆角长条，与底栏保持同款几何。顶部与底部使用一致的深色半透明遮罩覆盖全宽；横屏超宽画面下控制层仅保留圆角边距通栏延展，左右侧边按钮只在真正存在刘海／灵动岛的对应单侧避让安全区。控制层提供播放、上下集、时间、网盘、画质、换源、弹幕、当前倍速、PiP 和设置，底部控制栏保持对称间距，进度条支持点击轨道直接定位（tap-to-seek），无可用上一集或下一集时隐藏对应按钮；切换竖屏与锁定按钮分别位于左、右侧。触控区至少 44pt，空间不足分行并截断可变标签。
+FilmPlayerViewController 全屏模态普通模式横屏，短视频模式竖屏并提供倍速菜单，退出返回竖屏根容器；播放器强制深色界面样式，弹出菜单使用播放器深色主题覆写，避免浅色外观下出现亮底菜单。同一 surface 贯穿控制层、旋转与 PiP。横屏按左右 `safeAreaInsets` 避让刘海／灵动岛并延展为宽屏布局；顶栏使用非胶囊 `20pt` `.continuous` 圆角长条，与底栏保持同款几何。顶部与底部使用一致的深色半透明遮罩覆盖全宽；横屏超宽画面下控制层仅保留圆角边距通栏延展，左右侧边按钮只在真正存在刘海／灵动岛的对应单侧避让安全区。控制层提供播放、上下集、时间、网盘、画质、换源、弹幕、当前倍速、PiP 和设置，设置抽屉包含默认倍速、视频轨、音频轨及播放内核；视频轨与音频轨按当前可用轨道选择，Aether 下视频轨显示「当前内核不支持」，播放内核可原地切换，底部控制栏保持对称间距，进度条支持点击轨道直接定位（tap-to-seek），无可用上一集或下一集时隐藏对应按钮；切换竖屏与锁定按钮分别位于左、右侧。触控区至少 44pt，空间不足分行并截断可变标签。
 
 「统计信息」面板可滚动，宽屏分两列，窄屏合为单列。左列展示六项实时技术信息：`Player version`、`Video url`、`Video volume`、`Video time`、`Video duration`、`Video resolution`。其中 `Video url` 仅在内存中展示，不写入日志或 `--debug` JSON。右列展示五项业务信息：名称、站源、网盘、路径、文件。与设置抽屉同开时，统计信息改为单列，横屏停靠在抽屉左侧，竖屏位于抽屉上方。收起抽屉不关闭统计信息，可用面板关闭按钮或抽屉内的开关关闭；页面隐藏或退出时关闭。
 
