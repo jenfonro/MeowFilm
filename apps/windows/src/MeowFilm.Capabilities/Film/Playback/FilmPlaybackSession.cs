@@ -17,6 +17,11 @@ namespace MeowFilm.Capabilities;
 /// Stable native film owner. Node owns keyword-anchored sessions, source resolution, caching, and library;
 /// this class observes snapshots, fences native publication, and reports exact media occurrences.
 /// </summary>
+internal enum FilmSwitchFeedbackKind { None, Searching, Failed, Succeeded }
+internal sealed record SwitchUndoContext(string PreviousCandidateId, string SwitchedOccurrenceId, double FallbackPosition);
+internal sealed record SwitchOrigin(string PreviousCandidateId, string PreviousOccurrenceId, double FallbackPosition);
+internal sealed record PendingSwitchCancel(string PreviousOccurrenceId, string PreviousCandidateId, double PreviousPosition);
+
 public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.ComponentModel.INotifyPropertyChanged
 {
     private sealed record CommittedRecoverySnapshot(string CandidateId, double Position, bool Paused, FilmSourceInfo SourceInfo, string? EntityId, string? RouteKey, IReadOnlyList<FilmPlaybackCandidate> MediaCandidates);
@@ -64,11 +69,16 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private Input? pending, current;
     private CancellationTokenSource? playbackWindow;
     private CancellationTokenSource? pendingPublication;
+    private CancellationTokenSource? switchFeedbackLifetime;
+    private PendingSwitchCancel? pendingSwitchCancel;
+    private SwitchOrigin? activeSwitchOrigin;
+    private SwitchUndoContext? switchUndoContext;
+    private FilmSwitchFeedbackKind switchFeedbackKind;
     private string processingId = "";
     private SessionRequest? sessionOwner;
     private IReadOnlyDictionary<string, object?>? playbackRequest;
     private string notifiedResolveError = "";
-    private bool closed, progressDirty, presenting, sessionPinnedToSite;
+    private bool closed, progressDirty, presenting;
     private CommittedRecoverySnapshot? pendingRuntimeRecovery;
     private long lastProgressSentTick;
     private bool lastProgressPaused;
@@ -89,6 +99,12 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private void Changed(string name) => PropertyChanged?.Invoke(this, new(name));
     private object debugSnapshot = new { hasSession = false, hasOutput = false, pending = false };
     internal string ExecutionError { get; private set; } = "";
+    internal FilmSwitchFeedbackKind SwitchFeedbackKind { get => switchFeedbackKind; private set { if (switchFeedbackKind == value) return; switchFeedbackKind = value; Changed(nameof(SwitchFeedbackKind)); Changed(nameof(SwitchFeedbackText)); Changed(nameof(SwitchFeedbackCanCancel)); } }
+    internal string SwitchFeedbackText => SwitchFeedbackKind switch { FilmSwitchFeedbackKind.Searching => "正在匹配片源", FilmSwitchFeedbackKind.Failed => "暂无匹配片源", FilmSwitchFeedbackKind.Succeeded => "换源成功", _ => "" };
+    internal bool SwitchFeedbackCanCancel => SwitchFeedbackKind is FilmSwitchFeedbackKind.Searching or FilmSwitchFeedbackKind.Succeeded;
+    private void ClearSwitchFeedback() { switchFeedbackLifetime?.Cancel(); switchFeedbackLifetime = null; pendingSwitchCancel = null; activeSwitchOrigin = null; switchUndoContext = null; SwitchFeedbackKind = FilmSwitchFeedbackKind.None; }
+    private void ClearSwitchFeedbackVisual() { switchFeedbackLifetime?.Cancel(); switchFeedbackLifetime = null; SwitchFeedbackKind = FilmSwitchFeedbackKind.None; }
+    private void ArmSwitchFeedbackClear(TimeSpan delay) { switchFeedbackLifetime?.Cancel(); var c = switchFeedbackLifetime = new CancellationTokenSource(); _ = Task.Run(async () => { try { await Task.Delay(delay, c.Token); await dispatcher.EnqueueAsync(ClearSwitchFeedback); } catch (OperationCanceledException) { } }); }
     private double rate = 1;
     // A user command after dispatch takes precedence over the pause value in that reply.
     private bool pauseCommandSinceDispatch;
@@ -324,10 +340,6 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             if (!ReferenceEquals(owner, sessionOwner) || closed) return;
             if (!reconnect)
             {
-                bool siteEntry = openParameters.TryGetProperty("entry", out var entry) && entry.ValueKind == JsonValueKind.Object &&
-                    entry.TryGetProperty("siteEntry", out var site) && site.ValueKind == JsonValueKind.Object &&
-                    (!openParameters.TryGetProperty("searchReference", out var search) || search.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined);
-                sessionPinnedToSite = siteEntry;
                 rate = PlayerSettings.DefaultRate;
                 pauseCommandSinceDispatch = false;
                 if (!ReferenceEquals(page, targetPage)) SetPauseIntent(false);
@@ -550,6 +562,22 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         }
     }
 
+    private bool ConsumePendingSwitchCancel(FilmPlaybackSnapshot next)
+    {
+        if (pendingSwitchCancel is not { } cancel || next.Player.Current is not { } currentSnapshot) return false;
+        if (currentSnapshot.OccurrenceId == cancel.PreviousOccurrenceId && next.Stage == "playing")
+        {
+            pendingSwitchCancel = null; SwitchFeedbackKind = FilmSwitchFeedbackKind.None; return true;
+        }
+        if (currentSnapshot.OccurrenceId != cancel.PreviousOccurrenceId)
+        {
+            pendingSwitchCancel = null;
+            _ = DispatchUndoSwitchAsync(cancel.PreviousCandidateId, cancel.PreviousPosition);
+            return true;
+        }
+        return false;
+    }
+
     private void Apply(FilmPlaybackSnapshot next, bool replaceSession = false)
     {
         if (snapshot is { } previous &&
@@ -561,10 +589,11 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         bool enteringShortVideo = snapshot?.Player.ShortVideo != true && next.Player.ShortVideo;
         bool leavingShortVideo = snapshot?.Player.ShortVideo == true && !next.Player.ShortVideo;
         snapshot = next;
+        bool consumedPendingSwitchCancel = ConsumePendingSwitchCancel(next);
         media.SetShortVideoEnabled(next.Player.ShortVideo);
         if (leavingShortVideo) CancelShortVideoPrefetch();
         if (enteringShortVideo && current is { Started: true } started) StartShortVideoPrefetch(next.SessionId, started.OccurrenceId);
-        if (current is { } active && !IsTransitioning && next.Player.Current?.OccurrenceId != active.RuntimeOccurrenceId &&
+        if (!consumedPendingSwitchCancel && current is { } active && !IsTransitioning && next.Player.Current?.OccurrenceId != active.RuntimeOccurrenceId &&
             !(active.RuntimeIndependent && next.Player.Current is null))
         {
             progressDirty = false;
@@ -691,6 +720,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
 
     internal Task CloseSessionAsync()
     {
+        ClearSwitchFeedback();
         sessionOwner = null; playbackRequest = null; notifiedResolveError = "";
         pendingPublication?.Cancel();
         observation?.Cancel();
@@ -722,7 +752,6 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private async Task CloseCoreAsync(string? closingAttachmentId)
     {
         CancelShortVideoPrefetch();
-        sessionPinnedToSite = false;
         media.SetShortVideoEnabled(false);
         Exception? failure = null;
         async Task Drain(Task work)
@@ -860,8 +889,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         if (rpc is null || snapshot is null || connection is null || closed || closing is not null)
             return Task.FromException(new FilmPlaybackException("STALE_SESSION"));
         var state = snapshot;
-        if (action == "search.more") sessionPinnedToSite = false;
-        switch (action)
+                switch (action)
         {
             case "play": return PlayAsync(page!);
             case "next": return StepAsync(page!, true);
@@ -926,8 +954,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         linked.Token.ThrowIfCancellationRequested();
         if (IsInactiveOwner(owner) || !IsCurrentPage(targetPage) || snapshot?.SessionId != state.SessionId)
             throw new FilmPlaybackException("STALE_SESSION");
-        if (sourceId is "smart" or "tmdb" or "douban") sessionPinnedToSite = false;
-        Apply(new FilmPlaybackSnapshot(value));
+                Apply(new FilmPlaybackSnapshot(value));
     }
 
     internal async Task CommitBrowseLineAsync(FilmPlaybackPage targetPage, string lineId, CancellationToken token = default)
@@ -1170,18 +1197,54 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     }
 
     internal Task ChangePanAsync(FilmPlaybackPage targetPage, string provider)
-    { sessionPinnedToSite = false; return ScheduleSmartAsync(targetPage, "pan", new { pan = provider }); }
+    { return ScheduleSmartAsync(targetPage, "pan", new { pan = provider }); }
 
     internal Task ChangeQualityAsync(FilmPlaybackPage targetPage, string quality)
-    { sessionPinnedToSite = false; return ScheduleSmartAsync(targetPage, "quality", new { quality }); }
+    { return ScheduleSmartAsync(targetPage, "quality", new { quality }); }
 
     internal Task SwitchSourceAsync(FilmPlaybackPage targetPage)
-    { sessionPinnedToSite = false; return ScheduleSmartAsync(targetPage, "switch"); }
+    {
+        if (HasOutput && current is { } old)
+        {
+            switchUndoContext = null;
+            activeSwitchOrigin = new SwitchOrigin(old.CandidateId, old.RuntimeOccurrenceId, Position);
+            SwitchFeedbackKind = FilmSwitchFeedbackKind.Searching;
+        }
+        return ScheduleSmartAsync(targetPage, "switch");
+    }
+
+    internal Task CancelActiveSourceSwitchAsync()
+    {
+        if (SwitchFeedbackKind == FilmSwitchFeedbackKind.Searching)
+        {
+            if (activeSwitchOrigin is { } origin) { pendingSwitchCancel = new PendingSwitchCancel(origin.PreviousOccurrenceId, origin.PreviousCandidateId, origin.FallbackPosition); activeSwitchOrigin = null; }
+            pendingPublication?.Cancel();
+            ClearSwitchFeedbackVisual();
+        }
+        else if (SwitchFeedbackKind == FilmSwitchFeedbackKind.Succeeded && switchUndoContext is { } undo)
+            return UndoSourceSwitchAsync(undo);
+        return Task.CompletedTask;
+    }
+
+    private Task UndoSourceSwitchAsync(SwitchUndoContext undo)
+    {
+        if (switchUndoContext is null || current?.RuntimeOccurrenceId != undo.SwitchedOccurrenceId) return Task.CompletedTask;
+        switchUndoContext = null;
+        return DispatchUndoSwitchAsync(undo.PreviousCandidateId, undo.FallbackPosition);
+    }
+
+    private Task DispatchUndoSwitchAsync(string previousCandidateId, double fallbackPosition)
+    {
+        double position = Position > 0 ? Position : fallbackPosition;
+        ClearSwitchFeedback();
+        return ScheduleResolve(page!, new Dictionary<string, object?> { ["mode"] = "smart", ["action"] = "undo_switch", ["candidateId"] = previousCandidateId, ["position"] = position, ["paused"] = media.DesiredPaused }, immediateSwitch: true);
+    }
 
     internal Task BlockSourceAsync(FilmPlaybackPage targetPage, string occurrenceId, bool wholeItem) =>
         Track(BlockAndResolveAsync(targetPage, occurrenceId, wholeItem));
 
-    internal Task RetryAsync(FilmPlaybackPage targetPage) => ScheduleSmartAsync(targetPage, "retry");
+    internal Task RetryAsync(FilmPlaybackPage targetPage) =>
+        ScheduleSmartAsync(targetPage, "retry", HasOutput && double.IsFinite(Position) && Position >= 0 ? new { position = Position } : null);
 
     internal Task StepAsync(FilmPlaybackPage targetPage, bool next)
     {
@@ -1215,6 +1278,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         if (!IsCurrentPage(targetPage) || !HasSession || rpc is null || snapshot is null || connection is null)
             return Task.FromException(new FilmPlaybackException("STALE_SESSION"));
         SetExecutionError("");
+        if (!input.TryGetValue("action", out var scheduleAction) || scheduleAction is not "switch") ClearSwitchFeedback();
         playbackRequest = null;
         pendingPublication?.Cancel();
         var request = new Dictionary<string, object?>(input, StringComparer.Ordinal);
@@ -1377,7 +1441,9 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private async Task ResolveAndPlayAsync(FilmPlaybackPage targetPage,
         IReadOnlyDictionary<string, object?> request, IReadOnlyDictionary<string, object?> requestIdentity)
     {
-        bool isRetryRequest = request.TryGetValue("action", out var requestedAction) && Equals(requestedAction, "retry");
+        bool consumedPendingSwitchCancel = false;
+        string? requestedAction = request.TryGetValue("action", out var requested) ? requested as string : null;
+        bool isLockedResolveRequest = string.Equals(requestedAction, "retry", StringComparison.Ordinal) || string.Equals(requestedAction, "undo_switch", StringComparison.Ordinal);
         var client = rpc ?? throw new FilmPlaybackException("STALE_SESSION");
         var capturedConnection = connection ?? throw new FilmPlaybackException("STALE_SESSION");
         var initialSnapshot = snapshot ?? throw new FilmPlaybackException("STALE_SESSION");
@@ -1389,11 +1455,11 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         processingId = requestId;
         try
         {
-            string? pan = request.TryGetValue("pan", out var requested) && requested is JsonElement selected
+            string? pan = request.TryGetValue("pan", out var requestedPan) && requestedPan is JsonElement selected
                 ? selected.GetString() : initialSnapshot.Player.ActivePan is { Length: > 0 } currentPan
                     ? currentPan : initialSnapshot.Player.Current?.Provider;
             if (pan is { Length: > 0 }) VerifyPan?.Invoke(pan);
-            var (resolution, direct) = await client.ResolvePlayAsync(initialSnapshot.SessionId, request, capturedConnection.Revoked);
+            var (resolution, direct) = await client.ResolvePlayAsync(initialSnapshot.SessionId, request, runtimeOperation.Token);
             while (IsActive())
             {
                 RequireResolution(resolution, initialSnapshot.SessionId);
@@ -1415,19 +1481,19 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                         if (candidateIndex == 0) input.IsLocalCenc = localCenc;
                         var source = new CacheSource(candidate.Address, candidate.Headers, input.RouteKey ?? "");
                         FilmVideoIdentity? identity;
-                        try { identity = await TryIdentifyAsync(source, capturedConnection.Revoked, candidateIndex == 0 && !localCenc, candidateIndex == 0 && !localCenc); }
+                        try { identity = await TryIdentifyAsync(source, runtimeOperation.Token, candidateIndex == 0 && !localCenc, candidateIndex == 0 && !localCenc); }
                         catch (HttpRequestException error)
                         {
                             int? failureStatus = videoCache.TakeFailureStatus(input.RouteKey);
                             if (error.StatusCode is not (System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Gone) ||
                                 failureStatus is not int actualStatus || actualStatus is not (401 or 403 or 410)) throw;
                             if (!IsActive()) return;
-                            if (resolution.Mode != "smart" || sessionPinnedToSite || isRetryRequest) throw;
+                            if (resolution.Mode != "smart" || !resolution.CanAutoSwitch || isLockedResolveRequest) throw;
                             statusFailover = await client.ResolvePlayAsync(initialSnapshot.SessionId, new Dictionary<string, object?>
                             {
                                 ["mode"] = "smart", ["action"] = "switch", ["failedCandidateId"] = resolution.CandidateId,
                                 ["routeKey"] = input.RouteKey, ["failureStatus"] = actualStatus, ["paused"] = resolution.Paused
-                            }, capturedConnection.Revoked);
+                            }, runtimeOperation.Token);
                             break;
                         }
                         if (!IsActive()) return;
@@ -1445,7 +1511,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                                 ["sessionId"] = initialSnapshot.SessionId.ToString(), ["mode"] = "smart", ["action"] = "route.identity",
                                 ["routeKey"] = input.RouteKey, ["entityId"] = identity.EntityId,
                                 ["probeMeta"] = new { contentType = identity.ContentType, totalBytes = identity.TotalBytes, acceptRanges = true }
-                            }, capturedConnection.Revoked); }
+                            }, runtimeOperation.Token); }
                             catch (Exception) when (capturedConnection.Revoked.IsCancellationRequested) { }
                             if (!IsActive()) return;
                             if (current is { EntityId: { Length: > 0 } oldEntity, Started: true } existing &&
@@ -1458,6 +1524,11 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                                 existing.SourceInfo = input.SourceInfo;
                                 existing.RouteKey = input.RouteKey;
                                 existing.TotalBytes = identity.TotalBytes;
+                                if (activeSwitchOrigin is { } origin && origin.PreviousOccurrenceId != existing.RuntimeOccurrenceId)
+                                {
+                                    switchUndoContext = new SwitchUndoContext(origin.PreviousCandidateId, existing.RuntimeOccurrenceId, origin.FallbackPosition);
+                                    activeSwitchOrigin = null; SwitchFeedbackKind = FilmSwitchFeedbackKind.Succeeded; ArmSwitchFeedbackClear(TimeSpan.FromSeconds(5));
+                                }
                                 Apply(resolution.Snapshot);
                                 Comments = [];
                                 Changed(nameof(Comments));
@@ -1509,11 +1580,16 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     outputReady = true;
                     UpdateVideoWindow(input);
                     Apply(resolution.Snapshot);
+                    if (activeSwitchOrigin is { } origin && origin.PreviousOccurrenceId != input.RuntimeOccurrenceId)
+                    {
+                        switchUndoContext = new SwitchUndoContext(origin.PreviousCandidateId, input.OccurrenceId, origin.FallbackPosition);
+                        activeSwitchOrigin = null; SwitchFeedbackKind = FilmSwitchFeedbackKind.Succeeded; ArmSwitchFeedbackClear(TimeSpan.FromSeconds(5));
+                    }
                     _ = Track(ReadCommentsAsync(input, initialSnapshot.SessionId, client, capturedConnection), notifyError: false);
                     if (snapshot?.Player.ShortVideo == true && ReferenceEquals(current, input)) StartShortVideoPrefetch(initialSnapshot.SessionId, input.OccurrenceId);
                 }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception error) when (IsActive() && resolution.Mode == "smart" && !sessionPinnedToSite && !isRetryRequest && !IsLocalPlaybackFailure(Code(error)))
+                catch (Exception error) when (IsActive() && resolution.Mode == "smart" && resolution.CanAutoSwitch && !isLockedResolveRequest && !IsLocalPlaybackFailure(Code(error)))
                 {
                     lastMediaError = Code(error);
                 }
@@ -1569,6 +1645,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                 {
                     "pan" => "NO_MATCH_PAN", "quality" => "NO_MATCH_QUALITY", "switch" => "NO_MATCH_SWITCH", _ => code
                 } : code;
+            if (code == "NO_MATCH_SWITCH" && HasOutput && requestedAction == "switch") { activeSwitchOrigin = null; ClearSwitchFeedbackVisual(); SwitchFeedbackKind = FilmSwitchFeedbackKind.Failed; ArmSwitchFeedbackClear(TimeSpan.FromSeconds(3)); return; }
+            if (requestedAction == "switch" && HasOutput && SwitchFeedbackKind == FilmSwitchFeedbackKind.Searching) { activeSwitchOrigin = null; ClearSwitchFeedbackVisual(); }
             if (!IsOverlayPresentingPlaybackError(targetPage) && code != notifiedResolveError)
             {
                 notifiedResolveError = code;
@@ -1577,9 +1655,10 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         }
         finally
         {
+            if (snapshot is { } finalSnapshot) consumedPendingSwitchCancel = ConsumePendingSwitchCancel(finalSnapshot);
             if (ReferenceEquals(pendingPublication, publication)) pendingPublication = null;
             if (processingId == requestId) processingId = "";
-            if (!IsTransitioning && current is { } stale && snapshot?.Player.Current?.OccurrenceId != stale.OccurrenceId)
+            if (!consumedPendingSwitchCancel && !IsTransitioning && current is { } stale && snapshot?.Player.Current?.OccurrenceId != stale.RuntimeOccurrenceId)
                 StopCurrentNativeOutput();
             NotifyMedia();
         }
@@ -1754,7 +1833,9 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                 finally { completion.TrySetResult(); }
             }
             if (!IsActive()) return;
-            var refreshRequest = new Dictionary<string, object?> { ["action"] = isRuntimeRebind ? "play" : "retry", ["paused"] = recovery.Paused };
+            var refreshRequest = new Dictionary<string, object?> {
+                ["action"] = isRuntimeRebind ? "play" : "retry", ["paused"] = recovery.Paused,
+                ["position"] = Math.Max(0, recovery.Position) };
             if (isRuntimeRebind) refreshRequest["mode"] = "smart";
             var refreshed = await client.ResolvePlayAsync(state.SessionId, refreshRequest, runtimeOperation.Token);
             if (!IsActive() || refreshed.Resolution.CandidateId != recovery.CandidateId)

@@ -23,7 +23,7 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | `browse.inspect` | `{sessionId,sourceId,refresh?}` → `{sessionId,sourceId,kind,lines:[{id,label,provider,isPan,requiresPanExpand,episodeCount}],autoSelectLineId}`；仅探测具体站点或人工源线路清单，不触发 `data.expand`，不修改 `session.browsing`；接受调用方 `signal` |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
 | `session.release` | `{sessionId,keepMedia?,forceDestroy?,attachmentId?}` → `{released:true}`、`{retained:true}` 或携带旧 `attachmentId` 时 `{released:false,superseded:true}` |
-| `play.resolve` | `{sessionId,mode?:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,paused?,prewarm?}` → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}`；请求中止时立即撤销当前解析令牌 |
+| `play.resolve` | `{sessionId,mode?:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,candidateId?,position?,paused?,prewarm?}` → `{sessionId,occurrenceId,candidateId,mode,canAutoSwitch,play,sourceInfo,resumePosition,snapshot}`；`action:'undo_switch'` 要求 `candidateId`，可带有限非负 `position`；`action:'retry'` 可带有限非负 `position`；请求中止时立即撤销当前解析令牌 |
 | `play.danmaku` | `{sessionId,occurrenceId,descriptor?}` → `{sessionId,occurrenceId,items}`，见[弹幕读取](#弹幕读取) |
 | `play.progress` | `{sessionId,occurrenceId,position,duration,paused,ended?}` → snapshot；真实播放进度含 `position = 0` 也建立历史，`ended:true` 标记完播 |
 | `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
@@ -41,6 +41,8 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | `search.release` | `{sessionId,attachmentId}` → `{released:true}`，只释放对应附着 |
 | `data.metadata.entry` | 同上 → `{value,...}`、请求身份、成功时间、完整度和 cache 状态，刷新失败可带同身份旧成功值 |
 | `data.invalidate` | `{domain}` → 失效指定来源、账号或元数据域并排空 |
+
+`canAutoSwitch` 由运行器按本次解析的智能模式且未指定 `sourceFilter` 计算；播放器快照以 `player.canAutoSwitch` 提供同一能力状态。手动换源、切画质或切线路在解析开始时记录与令牌绑定的回滚上下文；同请求并发复用同一解析，不重复预跳过。取消或保留当前播放的解析失败会恢复解析前的排除项、播放意图、来源亲和与约束。`undo_switch` 精确解析指定候选，不尝试其他候选；成功时移除目标候选的跳过记录，不排除当前源。`retry` 同样精确锁定当前／最近失败候选，可从指定位置恢复。
 
 `data.expand` 是内部惰性分享展开能力，没有独立 HTTP 注册端点。事件入口另为 `GET /v1/film/events/{sessionId}?after=<sequence>`。
 

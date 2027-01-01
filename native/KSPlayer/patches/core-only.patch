@@ -1383,7 +1383,45 @@
  
  //    private let reverb = AVAudioUnitReverb()
  //    private let nbandEQ = AVAudioUnitEQ()
-@@ -157,29 +164,50 @@
+@@ -131,24 +138,29 @@
+         }
+     }
+ 
++    private var _volume: Float = 1.0
++    private var _isMuted = false
++
+     public var volume: Float {
+-        get {
+-            sourceNode?.volume ?? 1
+-        }
++        get { _volume }
+         set {
+-            sourceNode?.volume = newValue
++            _volume = newValue.isFinite ? min(1, max(0, newValue)) : 0
++            applyOutputVolume()
+         }
+     }
+ 
+     public var isMuted: Bool {
+-        get {
+-            engine.mainMixerNode.outputVolume == 0.0
+-        }
++        get { _isMuted }
+         set {
+-            engine.mainMixerNode.outputVolume = newValue ? 0.0 : 1.0
++            _isMuted = newValue
++            applyOutputVolume()
+         }
+     }
+ 
++    private func applyOutputVolume() {
++        engine.mainMixerNode.outputVolume = _isMuted ? 0.0 : _volume
++    }
++
+     public required init() {
+         engine.attach(timePitch)
+         if let audioUnit = engine.outputNode.audioUnit {
+@@ -157,29 +169,51 @@
          #if !os(macOS)
          outputLatency = AVAudioSession.sharedInstance().outputLatency
          #endif
@@ -1394,6 +1432,7 @@
 +            self.prepare(audioFormat: format)
 +            if shouldResume { self.play() }
 +        }
++        applyOutputVolume()
 +    }
 +
 +    deinit {
@@ -1439,20 +1478,21 @@
              return noErr
          }
          guard let sourceNode else {
-@@ -195,9 +223,11 @@
+@@ -195,9 +229,12 @@
          }
          // 一定要传入format，这样多音轨音响才不会有问题。
          engine.connect(nodes: nodes, format: audioFormat)
 +        timePitch.rate = playbackRate
 +        configureMaximumFramesPerSlice(nodes: [engine.outputNode, engine.mainMixerNode] + nodes, outputFrames: 4096, upstreamFrames: 16384)
          engine.prepare()
++        applyOutputVolume()
          if isRunning {
 -            try? engine.start()
 +            play()
              // 从多声道切换到2声道马上调用start会不生效。需要异步主线程才可以
              DispatchQueue.main.async { [weak self] in
                  self?.play()
-@@ -209,17 +239,42 @@
+@@ -209,17 +246,42 @@
          [timePitch, engine.mainMixerNode]
      }
  
@@ -1497,7 +1537,7 @@
          if engine.isRunning {
              engine.pause()
          }
-@@ -233,16 +288,43 @@
+@@ -233,16 +295,43 @@
          #endif
      }
  
@@ -1543,7 +1583,7 @@
      }
  
  //    private func addRenderCallback(audioUnit: AudioUnit, streamDescription: UnsafePointer<AudioStreamBasicDescription>) {
-@@ -281,6 +363,7 @@
+@@ -281,6 +370,7 @@
                  continue
              }
              if sourceNodeAudioFormat != currentRender.audioFormat {
@@ -1551,7 +1591,7 @@
                  runOnMainThread { [weak self] in
                      guard let self else {
                          return
-@@ -303,7 +386,7 @@
+@@ -303,7 +393,7 @@
          }
          let sizeCopied = (numberOfFrames - numberOfSamples) * sampleSize
          for i in 0 ..< ioData.count {

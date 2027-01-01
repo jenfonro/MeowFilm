@@ -138,22 +138,27 @@ public class AudioEnginePlayer: AudioOutput {
         }
     }
 
+    private var _volume: Float = 1.0
+    private var _isMuted = false
+
     public var volume: Float {
-        get {
-            sourceNode?.volume ?? 1
-        }
+        get { _volume }
         set {
-            sourceNode?.volume = newValue
+            _volume = newValue.isFinite ? min(1, max(0, newValue)) : 0
+            applyOutputVolume()
         }
     }
 
     public var isMuted: Bool {
-        get {
-            engine.mainMixerNode.outputVolume == 0.0
-        }
+        get { _isMuted }
         set {
-            engine.mainMixerNode.outputVolume = newValue ? 0.0 : 1.0
+            _isMuted = newValue
+            applyOutputVolume()
         }
+    }
+
+    private func applyOutputVolume() {
+        engine.mainMixerNode.outputVolume = _isMuted ? 0.0 : _volume
     }
 
     public required init() {
@@ -171,6 +176,7 @@ public class AudioEnginePlayer: AudioOutput {
             self.prepare(audioFormat: format)
             if shouldResume { self.play() }
         }
+        applyOutputVolume()
     }
 
     deinit {
@@ -226,6 +232,7 @@ public class AudioEnginePlayer: AudioOutput {
         timePitch.rate = playbackRate
         configureMaximumFramesPerSlice(nodes: [engine.outputNode, engine.mainMixerNode] + nodes, outputFrames: 4096, upstreamFrames: 16384)
         engine.prepare()
+        applyOutputVolume()
         if isRunning {
             play()
             // 从多声道切换到2声道马上调用start会不生效。需要异步主线程才可以

@@ -200,6 +200,7 @@ extension FilmPlayerViewController {
             shortVideoDrag = nil
             updatePan(translation: translation)
             guard var interaction = panInteraction else { return }
+            finishAdjustmentGesture()
             panInteraction = nil
             let cancelled = !canUseVideoGestures || hasOpenOverlayPanel
             switch interaction.finish(cancelled: cancelled, current: model.controlIdentity) {
@@ -214,6 +215,7 @@ extension FilmPlayerViewController {
         case .cancelled, .failed:
             let wasShortVideoDrag = shortVideoDrag == true
             shortVideoDrag = nil
+            finishAdjustmentGesture()
             panInteraction = nil
             if wasShortVideoDrag { settleShortVideo(forward: nil) }
             else { continuePendingShortVideoAutoAdvance() }
@@ -371,8 +373,10 @@ struct FilmPlayerPanInteraction {
             let position = min(duration, max(0, initialPosition + x / width * min(180.0, duration)))
             previewPosition = position
             return .seek(position)
-        case .brightness: return .brightness(min(1, max(0, initialBrightness - y / height)))
-        case .volume: return .volume(min(1, max(0, initialVolume - y / height)))
+        case .brightness, .volume:
+            let travel = max(180.0, height * 0.65)
+            if mode == .brightness { return .brightness(min(1, max(0, initialBrightness - y / travel))) }
+            return .volume(min(1, max(0, initialVolume - y / travel)))
         default: return nil
         }
     }

@@ -25,10 +25,10 @@ export function createSessionRecord({ id, registryKey, sessionKey, targetId, key
     playback: { stage: 'loading', error: null, errorStage: null, selectionError: null, reportError: null,
       feedbackFailure: null, userSelected: false, playIntent, activePlayIntent: null, affinity: null,
       currentSource: null, stopped: false, released: false, current: null, lastFailed: null,
-      constraint: { action: 'default' }, resumePosition: 0, resumeCandidateId: null, position: 0, duration: 0,
+      constraint: { action: 'default' }, resumePosition: 0, resumeCandidateId: null, requestedPosition: undefined, position: 0, duration: 0,
       paused: false, shortVideo: false, shortVideoPrefetchKey: null, previewEpisodes: false, reportQueue: Promise.resolve(),
       refreshResolution: false, activeResolution: null, resolutionWork: null, resolvingCandidate: null,
-      preserveCurrentOnFailure: false, syncTimer: null, syncCycleEndMs: 0, pendingPauseFinalSync: false },
+      preserveCurrentOnFailure: false, pendingSwitchRollback: null, lockExplicitCandidate: false, syncTimer: null, syncCycleEndMs: 0, pendingPauseFinalSync: false },
     sse: { attached: true, detachedAt: 0, sequence: 0, listeners: new Set() },
   };
 }

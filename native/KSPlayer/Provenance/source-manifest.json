@@ -19,7 +19,7 @@
     "Sources/KSPlayer/Core/Utility.swift": "e107d8b82353926138d2f95622dc55446eafb11f94d9261f40946535bad10044",
     "Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift": "429e9d4c8b0b4b8a241c67f016e1092c0f8e4eb2e589858feb10d7891df0168e",
     "Sources/KSPlayer/MEPlayer/AVFoundationExtension.swift": "b7212ac114db9c63459c4dd9085c8039bdd6c21577e168cf36d2038d7d858f83",
-    "Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift": "09aab31d2aa74a854f1ab618b2244e87511cfe78ad929deec3090304d1d1c700",
+    "Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift": "45e0913319c96759eaca0dc5b5a7ac58e022f260fefdbd280e911cbf1773a55c",
     "Sources/KSPlayer/MEPlayer/AudioGraphPlayer.swift": "373a804b9b3ee640ea95dd715d1506387fe8cfa4f20c744596411642c18cf48b",
     "Sources/KSPlayer/MEPlayer/AudioRenderActivity.swift": "1e2cf9a1e5a2d9dc2a5ba14feef8f922a930894f394776da21aa3ca40b756253",
     "Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift": "b25a4dc308aced8b3c67f42c33947825b55499ad51c8b56a8e5477e043972b56",

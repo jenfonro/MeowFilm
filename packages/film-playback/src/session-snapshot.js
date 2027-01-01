@@ -238,6 +238,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       } : null,
       shortVideo: session.playback.shortVideo,
       mode: session.playback.playIntent.mode,
+      canAutoSwitch: session.playback.playIntent.mode === 'smart' && !session.playback.playIntent.sourceFilter,
       canRetry: hasActiveMedia || Boolean(session.playback.lastFailed),
       canPrevious,
       canNext,
