@@ -131,6 +131,16 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
         }
     }
 
+    public func setHistoryFastStart(_ enabled: Bool) async throws {
+        let saved = try await settingsRepository.updatePreferences { current in
+            var next = current ?? .defaults
+            next.historyFastStart = enabled
+            return next
+        }
+        preferences = saved.value
+        draft?.historyFastStart = saved.value.historyFastStart
+    }
+
     public func savePreferences() async throws {
         guard let draft else { throw FilmPlaybackError(code: "INVALID_REQUEST") }
         try beginPreferences(); defer { finishPreferences() }
@@ -171,6 +181,7 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
             keywords: try normalizeStrings(draft.keywords),
             siteCleanKeywords: try normalizeStrings(draft.siteCleanKeywords),
             iosAutoPrepare: draft.iosAutoPrepare,
+            historyFastStart: draft.historyFastStart,
             metadataViewProvider: draft.metadataViewProvider
         )
     }

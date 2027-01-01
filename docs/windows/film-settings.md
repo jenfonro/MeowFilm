@@ -132,3 +132,5 @@ TMDB／豆瓣凭据与设置保存为共享 SQLite 中的 plain typed fields；�
 ### 图片与视频缓存上限
 
 通用缓存设置分别保存图片 `image_cache_limit_mb`、影视视频 `film_video_cache_limit_mb` 与可空内存缓冲 `film_video_memory_buffer_mb`；硬盘缓存关闭时显示内存缓冲设置，导入、导出、清空和重置分别处理这些值。视频缓存目录固定为 `<dataRoot>/resources-v1/film-video/`。内存缓冲值为 `32..4096 MB`，未设置时 Windows 默认 `512 MB`，由 `libmpv` 内存缓冲上限承接。
+
+播放控制设置提供默认关闭的「历史快速起播」开关；标题旁信息图标以 `Flyout` 显示说明，不将提示文字常驻在设置布局中。

@@ -677,6 +677,15 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
             await store.SaveDefaultAsync(val.GetDouble());
             return new { saved = true, domain = "film", key, value = store.DefaultRate };
         }
+        if (key == "historyfaststart")
+        {
+            if (val.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw DebugApiException.InvalidArgument("Boolean 'value' is required for historyFastStart.");
+            var preferences = await capability.PlaybackSettings.ReadPreferencesAsync(cancellationToken);
+            var saved = await capability.PlaybackSettings.SavePreferencesAsync(preferences with { HistoryFastStart = val.GetBoolean() }, "historyFastStart");
+            capability.DebugSettings.DebugPlaybackSettings?.RefreshPreferences(saved);
+            return new { saved = true, domain = "film", key = "historyFastStart", value = saved.HistoryFastStart };
+        }
         if (key.StartsWith("danmaku.", StringComparison.Ordinal))
         {
             var field = new[] { "enabled", "displayArea", "opacity", "fontScale", "blockFixed", "blockScroll", "blockColor", "blockAdvanced", "blockRepeatCount" }
@@ -704,7 +713,7 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         var sources = capability.Sources;
         var metadata = capability.Metadata;
         var cmd = (DebugParams.GetString(parameters, "command") ?? "").Trim().ToLowerInvariant();
-        if (cmd.StartsWith("manual.", StringComparison.Ordinal) || cmd.StartsWith("block.", StringComparison.Ordinal))
+        if (cmd == "historyfaststartinfo" || cmd.StartsWith("manual.", StringComparison.Ordinal) || cmd.StartsWith("block.", StringComparison.Ordinal))
         {
             var playbackResult = await fsv.TryDebugPlaybackSettingsActionAsync(cmd, parameters, cancellationToken);
             if (playbackResult is not null) return new { executed = true, domain = "film", command = cmd, result = playbackResult };

@@ -313,6 +313,7 @@ public partial class FilmSettingsView : UserControl, IDesktopHeaderSource, INoti
     {
         domain = "film",
         defaultRate = businessSettings?.Player.DefaultRate, danmaku = businessSettings?.Player.Current,
+        historyFastStart = businessSettings?.CachedPreferences?.HistoryFastStart ?? false,
         section,
         tabs = DescribeDebugTabs(),
         rulesLoaded = RulesLoaded,

@@ -1269,16 +1269,18 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
         {
             ["iosAutoPrepare"] = false,
             ["metadataViewProvider"] = "tmdb",
+            ["historyFastStart"] = false,
             ["ruleOrder"] = new JsonArray(),
             ["panOrder"] = new JsonArray(),
             ["keywords"] = new JsonArray(),
             ["siteCleanKeywords"] = new JsonArray()
         };
-        if (db.TryQuerySingle("SELECT ios_auto_prepare,metadata_view_provider FROM film_preferences WHERE singleton=1",
-            r => (r.GetBool(0), r.GetString(1)), out var root))
+        if (db.TryQuerySingle("SELECT ios_auto_prepare,metadata_view_provider,history_fast_start FROM film_preferences WHERE singleton=1",
+            r => (r.GetBool(0), r.GetString(1), r.GetBool(2)), out var root))
         {
             obj["iosAutoPrepare"] = root.Item1;
             obj["metadataViewProvider"] = root.Item2;
+            obj["historyFastStart"] = root.Item3;
         }
         var lists = new Dictionary<string, JsonArray>(StringComparer.Ordinal);
         foreach (var (kind, val) in db.Query("SELECT list_kind,item_value FROM film_preference_items ORDER BY list_kind,position",
@@ -2160,11 +2162,12 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
 
             bool iosAuto = obj.TryGetProperty("iosAutoPrepare", out var ia) && ia.ValueKind == JsonValueKind.True;
             string metaProv = obj.TryGetProperty("metadataViewProvider", out var mp) && mp.ValueKind == JsonValueKind.String && mp.GetString() == "douban" ? "douban" : "tmdb";
+            bool historyFastStart = obj.TryGetProperty("historyFastStart", out var hfs) && hfs.ValueKind == JsonValueKind.True;
             db.Execute("""
-                INSERT INTO film_preferences(singleton,ios_auto_prepare,metadata_view_provider)
-                VALUES(1,$ios,$prov)
-                ON CONFLICT(singleton) DO UPDATE SET ios_auto_prepare=excluded.ios_auto_prepare,metadata_view_provider=excluded.metadata_view_provider
-                """, ("$ios", iosAuto), ("$prov", metaProv));
+                INSERT INTO film_preferences(singleton,ios_auto_prepare,metadata_view_provider,history_fast_start)
+                VALUES(1,$ios,$prov,$fastStart)
+                ON CONFLICT(singleton) DO UPDATE SET ios_auto_prepare=excluded.ios_auto_prepare,metadata_view_provider=excluded.metadata_view_provider,history_fast_start=excluded.history_fast_start
+                """, ("$ios", iosAuto), ("$prov", metaProv), ("$fastStart", historyFastStart));
 
             foreach (string listKind in new[] { "ruleOrder", "panOrder", "keywords", "siteCleanKeywords" })
             {

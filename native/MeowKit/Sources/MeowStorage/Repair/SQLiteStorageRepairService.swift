@@ -745,6 +745,7 @@ private extension SQLiteStorageRepairService {
             "cached_images",
             "ios_music_audio_files",
             "film_video_cache_entities",
+            "film_video_episode_entities",
             "film_video_cache_blocks"
         ]
 
@@ -941,6 +942,7 @@ private extension SQLiteStorageRepairService {
                 isLost = lostIndexTables.contains("ios_music_audio_files")
             case .filmVideo:
                 isLost = lostIndexTables.contains("film_video_cache_entities")
+                    || lostIndexTables.contains("film_video_episode_entities")
                     || lostIndexTables.contains("film_video_cache_blocks")
             }
 
@@ -948,6 +950,7 @@ private extension SQLiteStorageRepairService {
                 if ns == .filmVideo {
                     try candidateDB.execute("DELETE FROM film_video_route_entities")
                     try candidateDB.execute("DELETE FROM film_video_cache_blocks")
+                    try candidateDB.execute("DELETE FROM film_video_episode_entities")
                     try candidateDB.execute("DELETE FROM film_video_cache_entities")
                 }
                 if nsIsDir {

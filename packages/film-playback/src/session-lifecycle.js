@@ -584,9 +584,8 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     const admitted = () => runtime.isActive(session, 'init', token);
 
     try {
-      const previousHistory = await library.history(session.identity.targetId);
+      const previousHistory = session.entry.initialHistory;
       if (!admitted()) return;
-      session.entry.initialHistory = previousHistory ?? null;
       if (session.entry.hydrated) {
         const { sourceId, lineId, season } = session.browsing;
         session.entry.hydrated = null;
@@ -652,8 +651,9 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         }
       }
 
-      // Step 2: Determine initial playIntent & resumePosition
-      if (session.metadata.sources.length > 0) {
+      // Step 2: Determine initial playIntent & resumePosition unless fast-start playback has begun.
+      const preservePlaybackIntent = Boolean(session.playback.activeResolution || session.playback.current || session.playback.fastStartCache);
+      if (!preservePlaybackIntent && session.metadata.sources.length > 0) {
         metadata.initializePlayIntentFromMetadata(session, previousHistory);
         const primaryMeta = metadata.playbackMetadataSource(session);
         if (primaryMeta?.kind === 'tv' && session.browsing.season !== null) {
@@ -664,7 +664,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
           }
           if (!admitted()) return;
         }
-      } else {
+      } else if (!preservePlaybackIntent) {
         // No official metadata on session
         const initialSeason = session.identity.requestedSeason ?? previousHistory?.episode?.season ?? 1;
         const initialEpisode = session.identity.requestedEpisode ?? previousHistory?.episode?.episode ?? 1;
@@ -1098,6 +1098,19 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
           session.playback.resumePosition = historyPosition(previousHistory);
         }
       }
+    }
+    if (!hydrate && session.identity.kind === 'tv' && session.identity.requestedEpisode !== undefined) {
+      const requestedMatches = previousHistory?.episode?.episode === session.identity.requestedEpisode &&
+        (session.identity.requestedSeason === undefined || session.identity.requestedSeason === previousHistory.episode.season);
+      if (!requestedMatches) {
+        session.playback.playIntent = { ...session.playback.playIntent, mode: 'smart', kind: 'tv',
+          ...(session.identity.requestedSeason !== undefined ? { season: session.identity.requestedSeason } : {}),
+          episode: session.identity.requestedEpisode };
+      }
+    }
+    if (!hydrate && session.identity.kind === 'tv' && session.playback.playIntent.episode === undefined) {
+      session.playback.playIntent = { ...session.playback.playIntent, kind: 'tv',
+        season: session.identity.requestedSeason ?? 1, episode: 1 };
     }
     session.candidates.noSources = computeNoSources(session);
     sessions.set(session.identity.id, session);

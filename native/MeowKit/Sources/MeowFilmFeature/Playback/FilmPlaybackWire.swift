@@ -295,6 +295,33 @@ public enum FilmResourceQuality: String, CaseIterable, Sendable {
         case .hd: "720P"
         }
     }
+
+    public static func normalizedKey(from raw: String?) -> String {
+        guard let raw else { return "" }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let direct = FilmResourceQuality(rawValue: text) { return direct.rawValue }
+        switch text {
+        case "8k", "4320p":
+            return FilmResourceQuality.uhd8K.rawValue
+        case "4k·hdr", "4k hdr", "4k-hdr", "4k_hdr", "4khdr":
+            return FilmResourceQuality.hdr.rawValue
+        case "4k·60帧", "4k 60帧", "4k-60帧", "4k_60帧", "4k60帧",
+             "4k·fps", "4k fps", "4k-fps", "4k_fps", "4kfps",
+             "4k·60fps", "4k 60fps", "4k-60fps", "4k_60fps", "4k60fps",
+             "4k·60", "4k 60", "4k-60", "4k_60", "4k60":
+            return FilmResourceQuality.highFrameRate.rawValue
+        case "4k", "2160p", "uhd":
+            return FilmResourceQuality.uhd.rawValue
+        case "2k", "1440p", "qhd":
+            return FilmResourceQuality.qhd.rawValue
+        case "1080p", "1080i", "fhd":
+            return FilmResourceQuality.fullHD.rawValue
+        case "720p", "hd":
+            return FilmResourceQuality.hd.rawValue
+        default:
+            return ""
+        }
+    }
 }
 
 public enum FilmPreferenceDimension: String, CaseIterable, Sendable {
@@ -314,6 +341,7 @@ public struct FilmPlaybackPreferences: Equatable, Sendable {
     public var keywords: [String]
     public var siteCleanKeywords: [String]
     public var iosAutoPrepare: Bool
+    public var historyFastStart: Bool
     public var metadataViewProvider: FilmMetadataProvider
 
     public static let defaults = Self(ruleOrder: [.quality, .pan, .keyword],
@@ -322,9 +350,10 @@ public struct FilmPlaybackPreferences: Equatable, Sendable {
 
     public init(ruleOrder: [FilmPreferenceDimension], panOrder: [FilmPanProvider],
                 keywords: [String], siteCleanKeywords: [String], iosAutoPrepare: Bool,
-                metadataViewProvider: FilmMetadataProvider = .tmdb) {
+                historyFastStart: Bool = false, metadataViewProvider: FilmMetadataProvider = .tmdb) {
         self.ruleOrder = ruleOrder; self.panOrder = panOrder; self.keywords = keywords
         self.siteCleanKeywords = siteCleanKeywords; self.iosAutoPrepare = iosAutoPrepare
+        self.historyFastStart = historyFastStart
         self.metadataViewProvider = metadataViewProvider
     }
 
@@ -646,6 +675,30 @@ public struct FilmPlayerCurrent: Equatable, Sendable {
     public let path: String?
     public let fileName: String?
 
+    init(occurrenceID: String, candidateID: String, position: Double, duration: Double,
+         prewarm: Bool?, paused: Bool, title: String, season: Int?, episode: Int?,
+         globalEpisode: Int?, episodeLabel: String, sourceLabel: String, quality: String,
+         provider: String?, siteLabel: String?, lineLabel: String?, path: String?, fileName: String?) {
+        self.occurrenceID = occurrenceID
+        self.candidateID = candidateID
+        self.position = position
+        self.duration = duration
+        self.prewarm = prewarm
+        self.paused = paused
+        self.title = title
+        self.season = season
+        self.episode = episode
+        self.globalEpisode = globalEpisode
+        self.episodeLabel = episodeLabel
+        self.sourceLabel = sourceLabel
+        self.quality = quality
+        self.provider = provider
+        self.siteLabel = siteLabel
+        self.lineLabel = lineLabel
+        self.path = path
+        self.fileName = fileName
+    }
+
     init?(_ value: RuntimeValue?) throws {
         guard let value, value != .null else { return nil }
         let fields = try value.filmRequiredObject()
@@ -811,6 +864,52 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         return FilmResumePreview(position: try fields.filmNumber("position"), duration: try fields.filmNumber("duration"))
     }
 
+    func applyingFastStartDisplay(_ binding: EpisodeCacheBinding, occurrenceID: String, position: Double) -> Self {
+        var result = self
+        let normalizedQuality = FilmResourceQuality.normalizedKey(from: binding.qualityKey)
+        let qualityKeyValue = normalizedQuality.isEmpty ? binding.qualityKey : normalizedQuality
+        let qualityBadge = FilmResourceQuality(rawValue: qualityKeyValue)?.title ?? binding.qualityKey
+        let panProvider = binding.panProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let providerValue = panProvider.isEmpty ? nil : panProvider
+        let resolvedSeason = binding.season > 0 ? binding.season : player.activeSeason
+        let resolvedEpisode = binding.episode > 0 ? binding.episode : player.activeEpisode
+        let resolvedGlobal = binding.globalEpisode > 0 ? binding.globalEpisode : nil
+        result.player.current = FilmPlayerCurrent(
+            occurrenceID: occurrenceID,
+            candidateID: binding.candidateID,
+            position: position,
+            duration: binding.durationSec,
+            prewarm: false,
+            paused: false,
+            title: work.title,
+            season: resolvedSeason,
+            episode: resolvedEpisode,
+            globalEpisode: resolvedGlobal,
+            episodeLabel: player.activeEpisodeLabel,
+            sourceLabel: binding.sourceLabel,
+            quality: qualityBadge,
+            provider: providerValue,
+            siteLabel: binding.siteLabel.isEmpty ? nil : binding.siteLabel,
+            lineLabel: binding.lineLabel.isEmpty ? nil : binding.lineLabel,
+            path: binding.filePath.isEmpty ? nil : binding.filePath,
+            fileName: binding.fileName.isEmpty ? nil : binding.fileName
+        )
+        if !binding.sourceLabel.isEmpty { result.player.activeSourceLabel = binding.sourceLabel }
+        if !qualityKeyValue.isEmpty {
+            result.player.activeQuality = qualityKeyValue
+            result.player.availableQualities = result.player.availableQualities.map {
+                FilmPlayerOption(key: $0.key, label: $0.label, active: $0.key == qualityKeyValue)
+            }
+        }
+        if !panProvider.isEmpty {
+            result.player.activePan = panProvider
+            result.player.availablePans = result.player.availablePans.map {
+                FilmPlayerOption(key: $0.key, label: $0.label, active: $0.key == panProvider)
+            }
+        }
+        return result
+    }
+
     func retainingLoadedPresentation(_ previous: Self?) -> Self {
         guard let previous else { return self }
         var result = self
@@ -877,6 +976,20 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
 
 }
 
+public struct FilmFastStartCache: Sendable, Equatable {
+    public enum Branch: String, Sendable { case complete, partial }
+    public let entityID: String; public let branch: Branch; public let candidateID: String; public let routeKey: String
+    public let quality: String; public let panProvider: String; public let sourceKey: String; public let sourceLabel: String
+    public let siteLabel: String; public let lineLabel: String; public let path: String; public let fileName: String; public let displayURL: String
+    public var value: RuntimeObject { ["entityId": .string(entityID), "branch": .string(branch.rawValue), "candidateId": .string(candidateID), "routeKey": .string(routeKey), "quality": .string(quality), "panProvider": .string(panProvider), "sourceKey": .string(sourceKey), "sourceLabel": .string(sourceLabel), "siteLabel": .string(siteLabel), "lineLabel": .string(lineLabel), "path": .string(path), "fileName": .string(fileName), "displayUrl": .string(displayURL)] }
+}
+
+public struct FilmFastStartMeta: Sendable, Equatable {
+    public let sourceKey: String; public let candidateID: String; public let lineLabel: String; public let fileName: String
+    public let season: Int; public let episode: Int; public let globalEpisode: Int
+    public var value: RuntimeObject { ["sourceKey": .string(sourceKey), "candidateId": .string(candidateID), "lineLabel": .string(lineLabel), "fileName": .string(fileName), "season": .number(Double(season)), "episode": .number(Double(episode)), "globalEpisode": .number(Double(globalEpisode))] }
+}
+
 public struct FilmPlayResolution: Sendable {
     public let sessionID: UUID
     public let occurrenceID: String
@@ -890,6 +1003,24 @@ public struct FilmPlayResolution: Sendable {
     public let probeMeta: RuntimeObject?
     public let entityID: String?
     public let snapshot: FilmPlaybackSnapshot
+
+    init(sessionID: UUID, occurrenceID: String, candidateID: String, mode: String,
+         canAutoSwitch: Bool, play: RuntimeValue, sourceInfo: RuntimeObject,
+         resumePosition: Double, routeKey: String?, probeMeta: RuntimeObject?,
+         entityID: String?, snapshot: FilmPlaybackSnapshot) {
+        self.sessionID = sessionID
+        self.occurrenceID = occurrenceID
+        self.candidateID = candidateID
+        self.mode = mode
+        self.canAutoSwitch = canAutoSwitch
+        self.play = play
+        self.sourceInfo = sourceInfo
+        self.resumePosition = resumePosition
+        self.routeKey = routeKey
+        self.probeMeta = probeMeta
+        self.entityID = entityID
+        self.snapshot = snapshot
+    }
 
     public init(value: RuntimeValue) throws {
         let fields = try value.filmRequiredObject()
@@ -991,7 +1122,7 @@ public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, Can
         case "SHARE_NOT_FOUND": return "分享不存在或文件已删除"
         case "SHARE_PASSWORD_REQUIRED": return "该分享需要提取码"
         case "SHARE_PASSWORD_INVALID": return "分享提取码错误"
-        case "MEDIA_URL_EXPIRED": return "影片地址失效"
+        case "MEDIA_URL_EXPIRED": return "上游视频已失效"
         case "RATE_LIMITED": return "请求过于频繁，请稍后重试"
         case "UPSTREAM_FORMAT", "INVALID_DETAIL", "INVALID_RESULT", "INVALID_RESPONSE": return "返回数据格式错误"
         case "UPSTREAM_HTTP", "UPSTREAM_ERROR", "MEDIA_UPSTREAM_ERROR": return "上游服务请求失败"

@@ -152,9 +152,11 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
     const active = session.playback.current ?? null;
     const displayCand = active?.candidate ?? session.playback.resolvingCandidate ??
       (session.playback.stage === 'cached' ? selection.peekCachedCandidate(session) : null);
-    const activeCand = displayCand;
-    const activeQuality = qualityKey(activeCand?.quality);
-    const activePan = providerFamily(activeCand?.panProvider) ?? '';
+    const override = active?.displayOverride;
+    const activeCand = override ? { ...displayCand, quality: override.quality, panProvider: override.panProvider,
+      lineLabel: override.lineLabel, path: override.path, fileName: override.fileName, source: { ...displayCand?.source, name: override.siteLabel || override.sourceLabel } } : displayCand;
+    const activeQuality = qualityKey(override?.quality ?? activeCand?.quality);
+    const activePan = providerFamily(override?.panProvider ?? activeCand?.panProvider) ?? '';
 
     const qualitySet = new Set();
     const panSet = new Set();
@@ -250,7 +252,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       canNext,
       canSwitchSource: hasActiveMedia && !session.candidates.noSources,
       canBlockSource: hasActiveMedia && !session.candidates.noSources,
-      activeSourceLabel: formatSourceLabel(activeCand),
+      activeSourceLabel: override?.sourceLabel ?? formatSourceLabel(activeCand),
       activeEpisodeLabel,
       activeSeason: activeSeason ?? null,
       activeEpisode: activeEpisode ?? null,
@@ -278,13 +280,13 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
         episode: resolveIntentCoordinates(active.intent, active.intent?.mode === 'direct' ? active.candidate : null).episode ?? null,
         globalEpisode: active.intent?.globalEpisode ?? active.candidate.globalEpisode ?? null,
         episodeLabel: formatEpisodeLabel(active.intent, { hasTmdb, directTarget: active.intent?.mode === 'direct' ? active.candidate : null }),
-        sourceLabel: formatSourceLabel(active.candidate),
-        quality: formatQualityBadge(active.candidate.quality),
-        provider: providerFamily(active.candidate.panProvider) ?? null,
-        siteLabel,
-        lineLabel,
-        path,
-        fileName,
+        sourceLabel: override?.sourceLabel ?? formatSourceLabel(active.candidate),
+        quality: formatQualityBadge(override?.quality ?? active.candidate.quality),
+        provider: providerFamily(override?.panProvider ?? active.candidate.panProvider) ?? null,
+        siteLabel: override?.siteLabel ?? siteLabel,
+        lineLabel: override?.lineLabel ?? lineLabel,
+        path: override?.path ?? path,
+        fileName: override?.fileName ?? fileName,
       } : null,
     };
   }

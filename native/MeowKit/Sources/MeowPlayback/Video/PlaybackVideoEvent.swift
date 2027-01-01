@@ -23,7 +23,7 @@ public enum PlaybackVideoError: Error, Equatable, LocalizedError, Sendable {
         case .resourceReleaseFailed: return "视频资源释放失败"
         case .pictureInPictureUnavailable: return "画中画当前不可用"
         case .pictureInPictureFailed: return "画中画启动失败"
-        case .urlExpired: return "影片地址失效"
+        case .urlExpired: return "上游视频已失效"
         }
     }
 }

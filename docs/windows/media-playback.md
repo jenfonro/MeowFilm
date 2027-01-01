@@ -37,3 +37,5 @@ SwapChain 绑定经 `swapChainGate` 串行并保持 COM 引用计数：首次提
 ## 播放路由边界
 
 影视能力提供的明确 HTTP(S) 直链直接交给媒体内核；回环清洗仅用于需要 headers、清单或加密处理的路由。媒体层不访问 SQLite、不持有视频缓存，也不复制影视业务路由状态。
+
+影视会话切换渲染实例时，`FilmPlayback` 保持当前目标画面；新的 `MpvD3D11Renderer` 首帧就绪并提交目标后，旧 renderer 通过 `DetachTarget()` 移交目标所有权，随后再退役旧实例。不得在新首帧前清除目标，以维持切换期间的既有画面。

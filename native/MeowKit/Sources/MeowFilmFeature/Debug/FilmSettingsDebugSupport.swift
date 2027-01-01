@@ -76,7 +76,7 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
             }
             page = FilmPlaybackPreferencesController(owner: playback, area: .autoPrepare, themeProvider: themeProvider)
         case "player":
-            page = FilmPlayerSettingsController(owner: model.player, themeProvider: themeProvider)
+            page = FilmPlayerSettingsController(owner: model.player, playback: model.playback, themeProvider: themeProvider)
         default:
             throw DebugAPIError.notFound("Unknown film settings section: \(section)")
         }
@@ -108,6 +108,7 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
                     "autoPictureInPicture": .bool(model.player.preferences.autoPictureInPicture),
                     "backgroundPlayback": .bool(model.player.preferences.backgroundPlayback),
                     "playbackAvailable": .bool(model.playback != nil),
+                    "historyFastStart": .bool(model.playback?.preferences?.historyFastStart ?? false),
                     "homeVideosCount": .int(model.snapshot?.homeVideos.count ?? 0),
                     "isServerStandardUser": .bool(isServerStandardUser)
                 ])
@@ -422,12 +423,35 @@ extension FilmSmartPlaybackSettingsController: DebugSettingsListConfigurable {
 extension FilmPlayerSettingsController: DebugSettingsListConfigurable {
     public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.film", moduleId: "film", route: "settings/film/player", fallbackTitle: "播放器设置", domain: "film", section: "player") }
 
+    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        let rows = debugContentRows(maxItems: maxItems)
+        var payload = debugSettingsPayload(maxItems: maxItems)
+        payload["historyFastStart"] = .bool(playback?.preferences?.historyFastStart ?? false)
+        payload["infoButton"] = .string("film.player.historyFastStart.info")
+        payload["infoButtonVisible"] = .bool(area == .controls)
+        return DebugContentSnapshot(
+            target: debugSettingsSpec.target,
+            kind: "settings",
+            loading: debugIsBusy,
+            error: debugErrorText,
+            rows: rows,
+            settings: .object(payload)
+        )
+    }
+
     public func debugHandleExtraAction(_ request: DebugActionRequest) async throws -> DebugJSONValue? {
         switch request.action {
         case "setting.set":
             let key = (request.params["key"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let value = (request.params["value"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             switch key {
+            case "historyFastStart", "film.player.historyFastStart":
+                guard let playback, let enabled = request.params["value"]?.boolValue else {
+                    throw DebugAPIError.invalidArgument("\(key) requires a bool value and playback settings")
+                }
+                try await playback.setHistoryFastStart(enabled)
+                update()
+                return .object(["key": .string("historyFastStart"), "value": .bool(enabled), "saved": .bool(true)])
             case "engine", "playerEngine", "film.player.engine":
                 guard let engine = PlaybackVideoEngine(rawValue: value.lowercased()) else {
                     throw DebugAPIError.invalidArgument("Unsupported playback engine '\(value)' (expected 'native' or 'aether')")

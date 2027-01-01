@@ -54,6 +54,27 @@ public struct FilmPlaybackTransport: Sendable {
         try await perform { try await request(operation, parameters) }
     }
 
+    @discardableResult
+    func upstreamActivated(sessionID: UUID, occurrenceID: String) async throws -> FilmPlaybackSnapshot {
+        let value = try await call("session.command", parameters: .object([
+            "sessionId": .string(sessionID.uuidString.lowercased()),
+            "action": .string("upstream.activated"),
+            "occurrenceId": .string(occurrenceID),
+        ]))
+        let snapshot = try FilmPlaybackSnapshot(value: value)
+        guard snapshot.sessionID == sessionID else { throw FilmPlaybackError.invalidResponse }
+        return snapshot
+    }
+
+    func invalidateRoute(sessionID: UUID, routeKey: String) async throws {
+        _ = try await call("session.command", parameters: .object([
+            "sessionId": .string(sessionID.uuidString.lowercased()),
+            "action": .string("route.invalidate"),
+            "routeKey": .string(routeKey),
+        ]))
+    }
+
+
     /// Called only after the previous executor and native media have drained.
     /// Release/feedback calls stay pinned until that boundary.
     public func renew() async { await renewConnection() }
@@ -154,7 +175,7 @@ extension FilmPlaybackError {
         case .resourceReleaseFailed: .init(code: "MEDIA_RELEASE_FAILED")
         case .pictureInPictureUnavailable: .init(code: "PICTURE_IN_PICTURE_UNAVAILABLE")
         case .pictureInPictureFailed: .init(code: "PICTURE_IN_PICTURE_FAILED")
-        case .urlExpired: .init(code: "MEDIA_URL_EXPIRED", detail: "影片地址失效")
+        case .urlExpired: .init(code: "MEDIA_URL_EXPIRED", detail: "上游视频已失效")
         }
         }
         if let error = error as? FilmSearchError {

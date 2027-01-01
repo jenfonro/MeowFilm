@@ -2,7 +2,8 @@
 CREATE TABLE film_preferences (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     ios_auto_prepare INTEGER NOT NULL CHECK (ios_auto_prepare IN (0, 1)),
-    metadata_view_provider TEXT NOT NULL CHECK (metadata_view_provider IN ('tmdb', 'douban'))
+    metadata_view_provider TEXT NOT NULL CHECK (metadata_view_provider IN ('tmdb', 'douban')),
+    history_fast_start INTEGER NOT NULL DEFAULT 0 CHECK (history_fast_start IN (0, 1))
 ) STRICT;
 
 CREATE TABLE film_preference_items (

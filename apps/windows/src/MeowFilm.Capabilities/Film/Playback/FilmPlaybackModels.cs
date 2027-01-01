@@ -49,7 +49,7 @@ internal static class FilmPlaybackError
     {
         "EMPTY_DIRECTORY" => "该线路暂无可播内容",
         "NO_VIDEO_SOURCES" => "暂无可用视频源",
-        "MEDIA_URL_EXPIRED" => "影片地址失效",
+        "MEDIA_URL_EXPIRED" => "上游视频已失效",
         "NO_MATCH" => "未找到匹配片源",
         "NO_MATCH_PAN" => "暂无匹配网盘片源",
         "NO_MATCH_QUALITY" => "暂无匹配画质片源",
@@ -646,6 +646,15 @@ internal sealed record FilmSourceInfo(string SourceKey, JsonElement DetailId, Js
             FilmJson.Text(value, "pan") is { Length: > 0 } pan ? pan : null);
     }
 }
+
+internal enum FastStartState { None, Pending, Standby, OfflineComplete }
+
+internal sealed record FastStartCacheInput(string EntityId, string Branch, string CandidateId, string RouteKey,
+    string Quality, string PanProvider, string SourceKey, string SourceLabel, string SiteLabel, string LineLabel,
+    string Path, string FileName, string DisplayUrl);
+
+internal sealed record FastStartMeta(string SourceKey, string CandidateId, string LineLabel, string FileName,
+    int Season, int Episode, int GlobalEpisode);
 
 internal sealed record FilmPlayResolution(Guid SessionId, string OccurrenceId, string CandidateId,
     bool CanAutoSwitch, string Mode, IReadOnlyList<MeowFilm.Media.FilmPlaybackCandidate> Candidates, FilmSourceInfo SourceInfo,

@@ -327,6 +327,15 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
         RequestRedraw();
     }
 
+    internal void DetachTarget()
+    {
+        lock (swapChainGate)
+        {
+            committed = false;
+            target.TargetChanged -= SurfaceChanged;
+        }
+    }
+
     internal void ResetFirstPresent()
     {
         Volatile.Write(ref firstPresent, new(TaskCreationOptions.RunContinuationsAsynchronously));
@@ -607,9 +616,12 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
             renderContext = 0;
         }
         nint oldSwapChain3 = 0, oldSwapChain = 0;
+        bool clearTarget;
         lock (swapChainGate)
         {
 
+            clearTarget = committed;
+            committed = false;
             oldSwapChain3 = swapChain3;
             oldSwapChain = swapChain;
             swapChain3 = 0;
@@ -618,7 +630,7 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
         try
         {
             try { await lastBind.ConfigureAwait(false); }
-            finally { if (committed) await target.BindSwapChainAsync(0).ConfigureAwait(false); }
+            finally { if (clearTarget) await target.BindSwapChainAsync(0).ConfigureAwait(false); }
         }
         finally
         {

@@ -23,6 +23,10 @@ public final class SettingsTableCell: UITableViewCell {
     private var leadingIconHeight: NSLayoutConstraint!
     private let textStack = UIStackView()
     private let titleLabel = UILabel()
+    private let titleLine = UIStackView()
+    private let titleInfoButton = UIButton(type: .system)
+    private let titleLineSpacer = UIView()
+    private var titleInfoHint: String?
     private let detailLabel = UILabel()
     private let valueLabel = UILabel()
     private let switchView = SettingsSwitch()
@@ -68,7 +72,21 @@ public final class SettingsTableCell: UITableViewCell {
         textStack.spacing = 2
         textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
         textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        textStack.addArrangedSubview(titleLabel)
+        titleLine.axis = .horizontal
+        titleLine.alignment = .center
+        titleLine.spacing = 6
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        titleLine.addArrangedSubview(titleLabel)
+        titleInfoButton.setContentHuggingPriority(.required, for: .horizontal)
+        titleInfoButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        titleInfoButton.isHidden = true
+        titleInfoButton.addAction(UIAction { [weak self] _ in self?.presentTitleInfo() }, for: .touchUpInside)
+        titleLine.addArrangedSubview(titleInfoButton)
+        titleLineSpacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+        titleLineSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLine.addArrangedSubview(titleLineSpacer)
+        textStack.addArrangedSubview(titleLine)
         textStack.addArrangedSubview(detailLabel)
 
         valueLabel.font = .preferredFont(forTextStyle: .subheadline)
@@ -163,6 +181,8 @@ public final class SettingsTableCell: UITableViewCell {
         valueLabel.text = nil
         valueLabel.isHidden = true
         titleLabel.text = nil
+        titleInfoHint = nil
+        titleInfoButton.isHidden = true
         detailLabel.text = nil
         detailLabel.isHidden = true
         rowStack.isHidden = false
@@ -333,6 +353,18 @@ public final class SettingsTableCell: UITableViewCell {
         }
 
         titleLabel.text = row.title
+        titleInfoHint = row.titleInfoHint
+        titleInfoButton.isHidden = row.titleInfoHint == nil
+        if row.titleInfoHint != nil {
+            titleInfoButton.setImage(PageIcon.system(.infoCircle, pointSize: 15), for: .normal)
+            titleInfoButton.tintColor = UIColor(theme.settings.muted)
+            titleInfoButton.accessibilityLabel = "\(row.title)说明"
+            titleInfoButton.accessibilityIdentifier = row.id + ".info"
+        } else {
+            titleInfoButton.setImage(nil, for: .normal)
+            titleInfoButton.accessibilityLabel = nil
+            titleInfoButton.accessibilityIdentifier = nil
+        }
         titleLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
         titleLabel.textColor = titleColor
 
@@ -459,6 +491,37 @@ public final class SettingsTableCell: UITableViewCell {
         }
     }
 
+    private func presentTitleInfo() {
+        guard let text = titleInfoHint, let presenter = sequence(first: next, next: { $0?.next }).compactMap({ $0 as? UIViewController }).first else { return }
+        let theme = currentTheme ?? PageTheme(dark: traitCollection.userInterfaceStyle == .dark)
+        let content = UIViewController()
+        content.modalPresentationStyle = .popover
+        let label = UILabel()
+        label.text = text
+        label.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+        label.textColor = UIColor(theme.settings.ink)
+        label.numberOfLines = 0
+        let container = UIView()
+        container.backgroundColor = UIColor(theme.settings.surface)
+        container.addSubview(label)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+            label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12),
+            container.widthAnchor.constraint(lessThanOrEqualToConstant: 320),
+        ])
+        content.view = container
+        let size = label.sizeThatFits(CGSize(width: 288, height: CGFloat.greatestFiniteMagnitude))
+        content.preferredContentSize = CGSize(width: min(320, size.width + 32), height: size.height + 24)
+        guard let popover = content.popoverPresentationController else { return }
+        popover.sourceView = titleInfoButton
+        popover.sourceRect = titleInfoButton.bounds
+        popover.delegate = SettingsHintPopoverDelegate.shared
+        presenter.present(content, animated: true)
+    }
+
     private func configureLeadingIcon(_ icon: SettingsListRow.LeadingIcon, theme: PageTheme) {
         leadingIconContainer.isHidden = false
         switch icon {
@@ -499,5 +562,10 @@ public final class SettingsTableCell: UITableViewCell {
             }
         }
     }
+}
+@MainActor
+private final class SettingsHintPopoverDelegate: NSObject, UIPopoverPresentationControllerDelegate {
+    static let shared = SettingsHintPopoverDelegate()
+    func adaptivePresentationStyle(for controller: UIPresentationController) -> UIModalPresentationStyle { .none }
 }
 #endif

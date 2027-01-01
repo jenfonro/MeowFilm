@@ -201,7 +201,7 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
       { sql: `SELECT ${manualColumns.join(',')} FROM film_manual_matches ORDER BY position_order`, rows: true },
       { sql: `SELECT ${blockColumns.join(',')} FROM film_blocked_sources ORDER BY position_order`, rows: true },
       { sql: 'SELECT position_order,target_id FROM film_preview_targets ORDER BY position_order', rows: true },
-      { sql: 'SELECT metadata_view_provider FROM film_preferences WHERE singleton=1', rows: true },
+      { sql: 'SELECT metadata_view_provider,history_fast_start FROM film_preferences WHERE singleton=1', rows: true },
       { sql: 'SELECT list_kind,position,item_value FROM film_preference_items ORDER BY list_kind,position', rows: true },
     ]);
     revision = state[0]?.revision ?? 0;
@@ -237,6 +237,7 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
     if ((prefState[0]?.revision ?? 0) > 0) {
       if (prefs[0]) {
         value.preferences.metadataViewProvider = prefs[0].metadata_view_provider;
+        value.preferences.historyFastStart = prefs[0].history_fast_start === 1;
         for (const key of preferenceLists) {
           value.preferences[key] = items.filter(row => row.list_kind === key).map(row => row.item_value);
         }

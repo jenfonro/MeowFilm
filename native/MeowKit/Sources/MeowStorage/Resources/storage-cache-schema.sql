@@ -294,6 +294,36 @@ CREATE TABLE film_video_route_entities (
 
 CREATE INDEX idx_film_video_route_entities_entity ON film_video_route_entities(entity_id);
 
+
+CREATE TABLE film_video_episode_entities (
+    target_id TEXT NOT NULL CHECK (target_id LIKE 'work:%'),
+    episode_scope TEXT NOT NULL CHECK (length(episode_scope) > 0),
+    entity_id TEXT NOT NULL REFERENCES film_video_cache_entities(entity_id) ON DELETE CASCADE,
+    content_kind TEXT NOT NULL CHECK (content_kind IN ('movie', 'tv')),
+    season INTEGER NOT NULL DEFAULT 0 CHECK (season >= 0),
+    episode INTEGER NOT NULL DEFAULT 0 CHECK (episode >= 0),
+    global_episode INTEGER NOT NULL DEFAULT 0 CHECK (global_episode >= 0),
+    candidate_id TEXT NOT NULL DEFAULT '',
+    route_key TEXT NOT NULL DEFAULT '',
+    quality_key TEXT NOT NULL DEFAULT '',
+    pan_provider TEXT NOT NULL DEFAULT '',
+    source_key TEXT NOT NULL DEFAULT '',
+    source_label TEXT NOT NULL DEFAULT '',
+    site_label TEXT NOT NULL DEFAULT '',
+    line_label TEXT NOT NULL DEFAULT '',
+    file_path TEXT NOT NULL DEFAULT '',
+    file_name TEXT NOT NULL DEFAULT '',
+    display_url TEXT NOT NULL DEFAULT '',
+    duration_sec REAL NOT NULL DEFAULT 0 CHECK (duration_sec >= 0),
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms > 0),
+    PRIMARY KEY (target_id, episode_scope, entity_id)
+) STRICT;
+
+CREATE INDEX idx_film_video_episode_entities_entity
+    ON film_video_episode_entities(entity_id);
+CREATE INDEX idx_film_video_episode_entities_lookup
+    ON film_video_episode_entities(target_id, content_kind, season, episode, updated_at_ms DESC);
+
 -- module: cache/shared/22_search_cache.sql
 CREATE TABLE cached_music_search_queries (
     scope TEXT NOT NULL,

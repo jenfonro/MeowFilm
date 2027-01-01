@@ -161,3 +161,7 @@ Windows C#、iOS Swift 和 Node 使用各平台本机 `<dataRoot>/storage-v1/meo
 小说搜索结果中的书源动态变量由 `cached_novel_search_book_variables` 按 `(query_text, sources_fingerprint, installation_id, book_url)` 归属到父书目，使用与 `novel_book_variables` 相同的受限值树和节点类型列 `kind`，不存整包 JSON。变量节点与书目一并提交、计入查询的 `estimated_bytes`，冷命中时随书目还原，删除父书目时级联删除。
 
 音乐来源的第三方扩展仅用受限 value-tree 表达；`cached_music_search_item_source_extras.kind` 为查询类别，`value_kind` 为节点值类型。原生必须按歌曲及来源各自的 `artist_position` 还原有序歌手，不把展示串当作结构化输入。
+
+影视偏好 `film_preferences.history_fast_start` 为整数布尔列，默认 `0` 并受 `CHECK (0, 1)` 约束；属于跨端 `film.preferences` 整机导出、导入及云同步字段。
+
+可重建缓存库的 `film_video_episode_entities` 以 `(target_id, episode_scope, entity_id)` 为主键，记录作品集身份与视频缓存实体的关联及其展示／路由元数据。该 `STRICT` 表通过 `entity_id` 外键引用 `film_video_cache_entities(entity_id)`，删除缓存实体时 `ON DELETE CASCADE` 清理关联；实体索引支持级联与按作品集检索。缓存损坏修复将其作为视频缓存关系表一并清理，不影响永久库数据。

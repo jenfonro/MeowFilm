@@ -112,6 +112,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     public string Id => "film";
     public string Title => "影视";
     public string Version => "0.1.0";
+    internal FilmPlaybackSettings PlaybackSettings => business;
     public IDebugModuleAdapter DebugAdapter => debugAdapter;
     internal FilmSettingsView DebugSettings => settings;
     internal IStorageDatabase DebugStorage => storage;
