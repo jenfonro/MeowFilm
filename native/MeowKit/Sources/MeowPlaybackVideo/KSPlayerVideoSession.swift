@@ -22,10 +22,15 @@ private final class DisplayLinkProxy: NSObject {
 
 @MainActor
 private final class KSPlayerContainerView: UIView {
+    private struct SubtitleRenderKey: Equatable {
+        let text: String
+        let image: ObjectIdentifier?
+    }
     private let videoHost = UIView()
     private let subtitleImageView = UIImageView()
     private let subtitleLabel = UILabel()
     private weak var playerView: UIView?
+    private var renderedSubtitleKey: [SubtitleRenderKey]?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -78,6 +83,11 @@ private final class KSPlayerContainerView: UIView {
     }
 
     func renderSubtitle(parts: [SubtitlePart]) {
+        let key = parts.map { part in
+            SubtitleRenderKey(text: part.text?.string ?? "", image: part.image.map(ObjectIdentifier.init))
+        }
+        guard renderedSubtitleKey != key else { return }
+        renderedSubtitleKey = key
         guard !parts.isEmpty else {
             clearSubtitle()
             return
@@ -113,6 +123,7 @@ private final class KSPlayerContainerView: UIView {
     }
 
     func clearSubtitle() {
+        renderedSubtitleKey = []
         subtitleImageView.image = nil
         subtitleImageView.isHidden = true
         subtitleLabel.attributedText = nil
@@ -158,22 +169,24 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         return player.playbackRate
     }
     public func copyCurrentVideoFrame() -> CIImage? {
-        guard let pixel = player?.videoOutput?.pixelBuffer else { return nil }
-        if let buffer = pixel.cvPixelBuffer { return CIImage(cvPixelBuffer: buffer) }
-        guard let image = pixel.cgImage() else { return nil }
-        return CIImage(cgImage: image)
+        guard let buffer = player?.videoOutput?.pixelBuffer?.cvPixelBuffer else { return nil }
+        return CIImage(cvPixelBuffer: buffer)
     }
 
     public var displayLayer: AVSampleBufferDisplayLayer? { player?.videoOutput?.displayLayer }
     public var playerLayer: AVPlayerLayer? { nil }
     public var onDisplayLayerChanged: (() -> Void)?
 
-    public var chapters: [PlaybackVideoChapter] {
-        guard let player else { return [] }
-        return player.chapters.map { PlaybackVideoChapter(title: $0.title, start: $0.start, end: $0.end) }
-    }
-    public var tracks: [PlaybackVideoTrack] {
-        guard let player else { return [] }
+    public var chapters: [PlaybackVideoChapter] { chaptersSnapshot }
+    public var tracks: [PlaybackVideoTrack] { tracksSnapshot }
+
+    private func refreshMetadataSnapshots() {
+        guard let player else {
+            tracksSnapshot = []
+            chaptersSnapshot = []
+            return
+        }
+        chaptersSnapshot = player.chapters.map { PlaybackVideoChapter(title: $0.title, start: $0.start, end: $0.end) }
         let videoTracks = player.tracks(mediaType: .video).map {
             PlaybackVideoTrack(id: Int($0.trackID), kind: .video, name: $0.name, codec: $0.description,
                                language: $0.languageCode, isEnabled: $0.isEnabled)
@@ -186,7 +199,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             PlaybackVideoTrack(id: Int($0.trackID), kind: .subtitle, name: $0.name, codec: $0.description,
                                language: $0.languageCode, isEnabled: $0.isEnabled)
         }
-        return videoTracks + audioTracks + subtitleTracks
+        tracksSnapshot = videoTracks + audioTracks + subtitleTracks
     }
     public var position: Double {
         guard !isSeeking, let value = player?.currentPlaybackTime, value.isFinite else {
@@ -238,11 +251,20 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         return PlaybackVideoDiagnostics(
             droppedFrames: UInt64(d?.droppedVideoFrameCount ?? 0),
             avSyncDiffSeconds: d?.audioVideoSyncDiff ?? 0,
-            hardwareDecoding: options?.hardwareDecode ?? true,
+            videoQueuePackets: d?.videoQueuePackets ?? 0,
+            audioQueuePackets: d?.audioQueuePackets ?? 0,
+            videoFrameQueue: d?.videoFrameQueue ?? 0,
+            hardwareDecoding: d?.isHardwareDecoding ?? false,
+            hwDecodeFallback: d?.hwDecodeFallback ?? false,
             isHDR: isDolbyVision || isPQ || isHLG,
             dolbyVision: isDolbyVision,
             videoFormat: videoTrack?.description,
-            bufferedSeconds: buffered
+            bufferedSeconds: buffered,
+            audioUnderruns: d?.audioUnderruns ?? 0,
+            submittedPictures: d?.submittedPictures ?? 0,
+            displayFPS: d?.displayFPS ?? 0,
+            videoPixelFormat: d.flatMap { $0.videoPixelFormat.isEmpty ? nil : $0.videoPixelFormat },
+            pipeline: d?.isHardwareDecoding == true ? "ksplayer-vt" : "ksplayer-sw"
         )
     }
 
@@ -264,6 +286,8 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     #endif
     private var options: KSOptions?
     private var activeSubtitleTrack: KSSubtitleProtocol?
+    private var tracksSnapshot: [PlaybackVideoTrack] = []
+    private var chaptersSnapshot: [PlaybackVideoChapter] = []
     private var preparingContinuation: CheckedContinuation<Void, Error>?
     private var prepareDeadlineTask: Task<Void, Never>?
     @MainActor private final class SeekOperation {
@@ -679,8 +703,10 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             throw PlaybackVideoError.unsupportedFormat
         }
         player.select(track: track)
+        refreshMetadataSnapshots()
         if kind == .subtitle {
             activeSubtitleTrack = track as? KSSubtitleProtocol
+            updateSubtitleFrameRate()
             updateSubtitleOverlay()
         }
     }
@@ -691,7 +717,9 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             for track in player.tracks(mediaType: .subtitle) {
                 track.isEnabled = false
             }
+            refreshMetadataSnapshots()
         }
+        updateSubtitleFrameRate()
         containerView.clearSubtitle()
     }
 
@@ -752,6 +780,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     // MARK: - MediaPlayerDelegate
 
     public func readyToPlay(player: some MediaPlayerProtocol) {
+        refreshMetadataSnapshots()
         refreshActiveSubtitleTrack()
         finishPreparation(.success(()))
     }
@@ -824,9 +853,9 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         let proxy = DisplayLinkProxy(owner: self)
         displayLinkProxy = proxy
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 15)
         link.add(to: .main, forMode: .common)
         displayLink = link
+        updateSubtitleFrameRate()
         #else
         guard progressTimer == nil, !cancelled, committed else { return }
         progressTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -854,9 +883,17 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     }
     #endif
 
+    private func updateSubtitleFrameRate() {
+        #if os(iOS)
+        displayLink?.preferredFrameRateRange = activeSubtitleTrack == nil
+            ? CAFrameRateRange(minimum: 4, maximum: 8, preferred: 4)
+            : CAFrameRateRange(minimum: 10, maximum: 30, preferred: 15)
+        #endif
+    }
+
     private func handleClockTick() {
         guard !cancelled, !backgroundSuspended, committed else { return }
-        updateSubtitleOverlay()
+        if activeSubtitleTrack != nil { updateSubtitleOverlay() }
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastProgressEmitUptime >= 0.25 {
             lastProgressEmitUptime = now
@@ -875,10 +912,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
 
     private func updateSubtitleOverlay() {
         guard !backgroundAudioOnly else { return }
-        guard let track = activeSubtitleTrack else {
-            containerView.clearSubtitle()
-            return
-        }
+        guard let track = activeSubtitleTrack else { return }
         let time = player?.displayedVideoTime ?? position
         let parts = track.search(for: time)
         containerView.renderSubtitle(parts: parts)

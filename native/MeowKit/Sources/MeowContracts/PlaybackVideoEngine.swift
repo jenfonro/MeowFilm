@@ -63,7 +63,7 @@ public struct PlaybackVideoDiagnostics: Equatable, Sendable {
     public let audioQueuePackets: Int
     public let subtitleQueuePackets: Int
     public let videoFrameQueue: Int
-    public let hardwareDecoding: Bool
+    public let hardwareDecoding: Bool?
     public let hwDecodeFallback: Bool
     public let isHDR: Bool
     public let dolbyVision: Bool
@@ -73,6 +73,9 @@ public struct PlaybackVideoDiagnostics: Equatable, Sendable {
     public let audioUnderruns: UInt64
     public let submittedPictures: UInt64
     public let lastErrorCode: String?
+    public let displayFPS: Double
+    public let videoPixelFormat: String?
+    public let pipeline: String?
 
     public init(
         droppedFrames: UInt64 = 0,
@@ -81,7 +84,7 @@ public struct PlaybackVideoDiagnostics: Equatable, Sendable {
         audioQueuePackets: Int = 0,
         subtitleQueuePackets: Int = 0,
         videoFrameQueue: Int = 0,
-        hardwareDecoding: Bool = false,
+        hardwareDecoding: Bool? = nil,
         hwDecodeFallback: Bool = false,
         isHDR: Bool = false,
         dolbyVision: Bool = false,
@@ -90,7 +93,10 @@ public struct PlaybackVideoDiagnostics: Equatable, Sendable {
         bufferedSeconds: Double = 0,
         audioUnderruns: UInt64 = 0,
         submittedPictures: UInt64 = 0,
-        lastErrorCode: String? = nil
+        lastErrorCode: String? = nil,
+        displayFPS: Double = 0,
+        videoPixelFormat: String? = nil,
+        pipeline: String? = nil
     ) {
         self.droppedFrames = droppedFrames
         self.avSyncDiffSeconds = avSyncDiffSeconds
@@ -108,5 +114,8 @@ public struct PlaybackVideoDiagnostics: Equatable, Sendable {
         self.audioUnderruns = audioUnderruns
         self.submittedPictures = submittedPictures
         self.lastErrorCode = lastErrorCode
+        self.displayFPS = displayFPS
+        self.videoPixelFormat = videoPixelFormat
+        self.pipeline = pipeline
     }
 }

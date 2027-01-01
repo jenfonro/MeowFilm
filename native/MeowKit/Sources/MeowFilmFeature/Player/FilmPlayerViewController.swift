@@ -544,8 +544,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         observeDistinct(model.$opening.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$presentationStatus.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$errorState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observe(model.mediaStore.didChange.eraseToAnyPublisher(), immediateOnMain: true, whenVisible: true) { [weak self] _ in
-            self?.syncModelState()
+        observe(model.mediaStore.didChange.eraseToAnyPublisher(), immediateOnMain: true, whenVisible: true) { [weak self] change in
+            guard let self else { return }
+            if case .playbackProgress = change, lastControlsVisible == false,
+               lastControlIdentity == model.controlIdentity, holdToken == nil || model.hasTemporaryRate {
+                renderPlaybackProgress(state: model.mediaState)
+            } else {
+                syncModelState()
+            }
         }
         render()
     }
@@ -958,6 +964,35 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         alert?.overrideUserInterfaceStyle = .dark
     }
 
+    private func renderPlaybackProgress(state: FilmMediaState) {
+        seek.duration = state.duration
+        seek.buffered = state.bufferedPosition
+        if !scrubbing { seek.value = panInteraction?.previewPosition ?? state.position }
+        let seekValue = model.playbackTime(seek.value) + " / " + model.playbackTime(state.duration)
+        if seek.accessibilityValue != seekValue { seek.accessibilityValue = seekValue }
+        let positionText = model.playbackTime(panInteraction?.previewPosition ?? (scrubbing ? seek.value : state.position))
+        if position.text != positionText { position.text = positionText }
+        let durationText = model.playbackTime(state.duration)
+        if duration.text != durationText { duration.text = durationText }
+        if shortVideoTimeLabel.text != positionText { shortVideoTimeLabel.text = positionText }
+        if !infoPanel.isHidden { updateInfoPanel() }
+        danmaku.syncPlaybackClock(state: state)
+        updateSkipChapter()
+    }
+
+    private func updateSkipChapter() {
+        guard !isShortVideo, !hasOpenOverlayPanel, let segment = model.skipSegment else {
+            skipChapter.isHidden = true
+            return
+        }
+        let title = segment.kind == .intro ? "跳过片头" : "跳过片尾"
+        if skipChapter.accessibilityLabel != title {
+            setTitle(title, on: skipChapter)
+            skipChapter.accessibilityLabel = title
+        }
+        skipChapter.isHidden = false
+    }
+
     func render() {
         guard isViewLoaded else { return }
         if videoSession != model.sessionID, let surface = model.makeVideoView() {
@@ -1012,9 +1047,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         if infoPanel.isHidden == interaction.showsInfo {
             infoPanel.isHidden = !interaction.showsInfo
+            if infoPanel.isHidden { updateInfoPanel() }
             view.setNeedsLayout()
         }
-        updateInfoPanel()
         danmakuButton.isOn = model.preferencesStore.danmaku.preferences.enabled
         danmaku.update(model, visible: isPageRendered && !dismissing && !model.isBackgroundAudioOnlyActive)
         let playing = model.canControlPlayback
@@ -1022,10 +1057,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let paused = model.controlIdentity == nil ? !model.desiredPlaying : state.paused
         setImage(paused ? Self.playIcon : Self.pauseIcon, on: play)
         play.accessibilityLabel = paused ? "播放" : "暂停"
-        seek.duration = state.duration
-        seek.buffered = state.bufferedPosition
-        if !scrubbing { seek.value = panInteraction?.previewPosition ?? state.position }
-        seek.accessibilityValue = model.playbackTime(seek.value) + " / " + model.playbackTime(state.duration)
+        renderPlaybackProgress(state: state)
         let seekEnabled = playing && state.duration > 0
         if seek.isEnabled != seekEnabled {
             seek.isEnabled = seekEnabled
@@ -1034,12 +1066,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                 sliderIdentity = nil
             }
         }
-        let positionText = model.playbackTime(panInteraction?.previewPosition ?? (scrubbing ? seek.value : state.position))
-        if position.text != positionText { position.text = positionText }
-        let durationText = model.playbackTime(state.duration)
-        if duration.text != durationText { duration.text = durationText }
-        let shortTime = positionText
-        if shortVideoTimeLabel.text != shortTime { shortVideoTimeLabel.text = shortTime }
         updateSettingsGrids(state: state)
         pip.isEnabled = state.pictureInPicture || playing && state.pictureInPictureAvailable
         pip.isSelected = state.pictureInPicture
@@ -1048,12 +1074,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         nextButton.isHidden = !(model.executionStage != nil && snapshot?.player.canNext == true)
         previous.isEnabled = !previous.isHidden
         nextButton.isEnabled = !nextButton.isHidden
-        if let segment = model.skipSegment {
-            let skipTitle = segment.kind == .intro ? "跳过片头" : "跳过片尾"
-            setTitle(skipTitle, on: skipChapter)
-            skipChapter.accessibilityLabel = skipTitle
-            skipChapter.isHidden = false
-        } else { skipChapter.isHidden = true }
         let playable = model.hasPlayableResolution
         pan.optionValues = snapshot?.player.availablePans.map {
             ($0.key, FilmPanProvider(rawValue: $0.key)?.shortTitle ?? $0.label)
@@ -1171,7 +1191,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         lockButton.isHidden = isShortVideo || drawerOpen
         let visible = !drawerOpen && (isShortVideo || (!isInteractionLocked && interaction.controls == .visible))
         renderSwitchFeedback(model.switchFeedback, controlsVisible: visible)
-        skipChapter.isHidden = isShortVideo || model.skipSegment == nil || hasOpenOverlayPanel
+        updateSkipChapter()
         let controlsAlpha: CGFloat = visible ? 1 : 0
         if lastControlsVisible != visible {
             UIView.animate(withDuration: 0.22) {
@@ -1849,6 +1869,7 @@ private final class FilmBufferRingView: UIView {
     func startAnimating() {
         guard !isAnimating else { return }
         let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+        if #available(iOS 15, *) { spin.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
         spin.toValue = 2 * Double.pi; spin.duration = 0.9; spin.repeatCount = .infinity
         layer.add(spin, forKey: "spin")
     }

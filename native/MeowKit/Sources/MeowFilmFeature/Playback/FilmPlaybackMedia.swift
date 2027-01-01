@@ -99,7 +99,6 @@ public final class FilmPlaybackMedia {
     // Keep it addressable until physical release, or transfer to its model's warm slots.
     private var outputs: [ObjectIdentifier: Media] = [:]
     private var warmRecords: [ObjectIdentifier: Media] = [:]
-    private var cachedEntities: [String: FilmVideoDiskCache.Entity] = [:]
     private var lastCoverageEmission: TimeInterval = 0
 
     public func debugSnapshot() -> DebugJSONValue {
@@ -367,17 +366,8 @@ public final class FilmPlaybackMedia {
     }
 
     func releaseWarmSlot(_ slot: PlaybackVideoLease.WarmSlot) async throws {
-        let record = warmRecords[ObjectIdentifier(slot)]
         defer { warmRecords.removeValue(forKey: ObjectIdentifier(slot)) }
         try await lease.releaseWarmSlot(slot)
-        if let record, let url = record.state.activeURL,
-           let entityID = Self.loopbackEntityID(from: url), current?.cachedEntityID != entityID,
-           !warmRecords.filter({ $0.key != ObjectIdentifier(slot) }).values.contains(where: { record in
-               guard let url = record.state.activeURL else { return false }
-               return Self.loopbackEntityID(from: url) == entityID
-           }) {
-            cachedEntities.removeValue(forKey: entityID)
-        }
     }
 
     private func prewarmedCachedInput(_ input: PlaybackVideoInput) async throws -> PlaybackVideoInput {
@@ -387,7 +377,6 @@ public final class FilmPlaybackMedia {
             input.url.path.range(of: #"^/cenc/[A-Za-z0-9_-]{32}/[A-Za-z0-9_-]{32}/stream\.mp4$"#, options: .regularExpression) != nil
         let isRemoteDirect = input.url.scheme == "http" || input.url.scheme == "https"
         guard isLocalCENC || isRemoteDirect, let entity = try? await videoCache.identify(input.url, headers: input.requestContext.headers) else { return input }
-        cachedEntities[entity.id] = entity
         let localURL = try await videoProxy.open(entity, upstream: input.url, headers: input.requestContext.headers)
         return try PlaybackVideoInput(resourceID: input.resourceID, url: localURL, title: input.title,
             format: input.format == .automatic ? .progressive : input.format, startPosition: input.startPosition,
@@ -446,7 +435,6 @@ public final class FilmPlaybackMedia {
         do { entity = try await videoCache.identify(input.url, headers: input.requestContext.headers) }
         catch let error as FilmVideoDiskCache.UpstreamStatusError { throw error }
         catch { return input }
-        cachedEntities[entity.id] = entity
         let localURL = try await videoProxy.open(entity, upstream: input.url, headers: input.requestContext.headers)
         return try PlaybackVideoInput(resourceID: input.resourceID, url: localURL, title: input.title,
             format: input.format == .automatic ? .progressive : input.format, startPosition: input.startPosition,
@@ -479,6 +467,21 @@ public final class FilmPlaybackMedia {
         lastCoverageEmission = now
         record.state.bufferedPosition = combinedBufferedPosition(record, duration: record.state.duration)
         record.receive(.state(record.state))
+    }
+
+    private func updateCacheWindow(for record: Media) {
+        let state = record.state
+        guard let entityID = record.cachedEntityID, let total = videoProxy.totalBytes(forEntityID: entityID), total > 0,
+              state.duration > 0, state.duration.isFinite, state.position.isFinite else { return }
+        let ratio = min(1, max(0, state.position / state.duration))
+        let bytePosition = ratio == 1 ? total - 1 : Int64(Double(total) * ratio)
+        let block = Int(bytePosition / Int64(FilmVideoDiskCache.blockSize))
+        guard block != record.lastCacheBlock else { return }
+        record.lastCacheBlock = block
+        Task { [weak self, weak record] in
+            guard let self, let record, current === record, record.lastCacheBlock == block else { return }
+            try? await videoProxy.activate(entityID: entityID, positionBytes: bytePosition)
+        }
     }
 
     private func receive(_ event: PlaybackVideoEvent) {
@@ -518,13 +521,8 @@ public final class FilmPlaybackMedia {
             return
         }
         record.receive(.state(record.state))
-        if let entityID = record.cachedEntityID, let entity = cachedEntities[entityID], record.state.duration > 0 {
-            let bytePosition = min(entity.totalBytes - 1, max(0, Int64(Double(entity.totalBytes) * min(1, max(0, record.state.position / record.state.duration)))))
-            let block = Int(bytePosition / Int64(FilmVideoDiskCache.blockSize))
-            if block != record.lastCacheBlock {
-                record.lastCacheBlock = block
-                Task { [videoProxy] in try? await videoProxy.activate(entity: entity, positionBytes: bytePosition) }
-            }
+        if current === record, event.kind == .progress || event.kind == .paused {
+            updateCacheWindow(for: record)
         }
         switch event.kind {
         case .preparing, .prepared: break
@@ -533,6 +531,7 @@ public final class FilmPlaybackMedia {
             record.nativeAttempt = event.nativeAttempt ?? record.nativeAttempt
             current = record; pending = nil; lastAttempt = record.nativeAttempt
             record.cachedEntityID = Self.loopbackEntityID(from: record.state.activeURL ?? URL(fileURLWithPath: "/"))
+            updateCacheWindow(for: record)
             record.receive(.state(record.state)); record.receive(.started(occurrenceID: occurrenceID))
         case .progress, .paused: break
         case .stopped:

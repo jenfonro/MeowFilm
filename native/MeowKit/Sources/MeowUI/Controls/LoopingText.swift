@@ -94,6 +94,7 @@ public final class LoopingTextView: UIView {
     }
     private func installAnimation(period: CGFloat) {
         let animation = CABasicAnimation(keyPath: "transform.translation.x")
+        if #available(iOS 15, *) { animation.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
         animation.fromValue = 0; animation.toValue = -period
         animation.duration = max(minimumDuration, Double(period / pointsPerSecond))
         animation.repeatCount = .infinity

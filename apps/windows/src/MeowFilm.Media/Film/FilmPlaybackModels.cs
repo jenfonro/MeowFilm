@@ -33,7 +33,11 @@ public sealed record MpvDiagnostics(
     bool HardwareDecoding,
     bool ToneMapped,
     bool DisplayHdrEnabled,
-    string LastError);
+    string LastError,
+    double AvSyncSeconds,
+    string? HwdecCurrent,
+    string? VideoPixelFormat,
+    string? VideoHwPixelFormat);
 
 public enum FilmTrackKind { Video = 1, Audio = 2, Subtitle = 3 }
 

@@ -34,6 +34,14 @@ public actor FilmVideoDiskCache {
         public init(statusCode: Int) { self.statusCode = statusCode }
     }
 
+    private struct BlockKey: Hashable, Sendable { let entityID: String; let index: Int }
+    private struct EvictionCandidate: Sendable {
+        let key: BlockKey
+        let filename: String
+        let length: Int64
+        let lastAccess: Int64
+    }
+    private static let fileQueue = DispatchQueue(label: "meowfilm.film.cache.files", qos: .userInitiated, attributes: .concurrent)
     private let database: SQLiteDatabase
     private let directory: URL
     private let session: URLSession
@@ -48,7 +56,15 @@ public actor FilmVideoDiskCache {
     private var activeCenterBlock: Int?
     private var prefetchTask: Task<Void, Never>?
     private var upstreamFailureStatuses: [String: Int] = [:]
-    private var inflightBlocks: [String: Task<Void, Error>] = [:]
+    private var warmedEntities: Set<String> = []
+    private var warmingEntities: [String: Task<Void, Error>] = [:]
+    private var readingBlocks: [BlockKey: Int] = [:]
+    private var lastTouches: [BlockKey: ContinuousClock.Instant] = [:]
+    private var cachedStoredBytes: Int64? = nil
+    private var loadingStoredBytes: Task<Void, Error>?
+    private var evicting = false
+    private var blockRemoval: (key: BlockKey, task: Task<Void, Error>)?
+    private var inflightBlocks: [BlockKey: Task<Void, Error>] = [:]
     private var inflightRefreshes: [String: Task<Bool, Never>] = [:]
     private var refreshHandlers: [String: UpstreamRefreshHandler] = [:]
     private var upstreamGeneration: [String: Int] = [:]
@@ -86,11 +102,25 @@ public actor FilmVideoDiskCache {
     public func setUpstreamRefreshHandler(forEntityID entityID: String, handler: @escaping UpstreamRefreshHandler) { refreshHandlers[entityID] = handler }
     public func removeUpstreamRefreshHandler(entityID: String) { refreshHandlers.removeValue(forKey: entityID) }
     public func setOnUpstreamSwapped(_ handler: (@Sendable (Entity, URL, [String: String]) -> Void)?) { onUpstreamSwapped = handler }
-    private func warmCoverage(_ id: String) async throws {
-        let indices = try await database.read { db in try db.query("SELECT block_index FROM film_video_cache_blocks WHERE entity_id=?", [.text(id)]) { try $0.integer(0) } }
-        let tail = try await database.read { db in try db.queryOne("SELECT (total_bytes + ? - 1) / ? - 1 FROM film_video_cache_entities WHERE entity_id=?", [.integer(Self.blockSize), .integer(Self.blockSize), .text(id)]) { try $0.integer(0) } }
-        let total = try await database.read { db in try db.queryOne("SELECT total_bytes FROM film_video_cache_entities WHERE entity_id=?", [.text(id)]) { try $0.int64(0) } }
-        coverageByEntity.withLock { $0.blocks[id] = Set(indices); if let tail { $0.tails[id] = tail }; if let total { $0.totals[id] = total } }
+    private func warmCoverage(_ entity: Entity) async throws {
+        if warmedEntities.contains(entity.id) { return }
+        guard !closed, !clearing else { throw CacheError.closed }
+        if let pending = warmingEntities[entity.id] { return try await pending.value }
+        let task = Task {
+            defer { self.warmingEntities.removeValue(forKey: entity.id) }
+            if let removal = self.blockRemoval, removal.key.entityID == entity.id { try await removal.task.value }
+            let indices = try await self.database.read { db in
+                try db.query("SELECT block_index FROM film_video_cache_blocks WHERE entity_id=?", [.text(entity.id)]) { try $0.integer(0) }
+            }
+            self.coverageByEntity.withLock {
+                $0.blocks[entity.id] = Set(indices)
+                $0.tails[entity.id] = Int((entity.totalBytes - 1) / Int64(Self.blockSize))
+                $0.totals[entity.id] = entity.totalBytes
+            }
+            self.warmedEntities.insert(entity.id)
+        }
+        warmingEntities[entity.id] = task
+        try await task.value
     }
 
     /// Fingerprint a byte-range resource using its length and the first/last 64 KiB.
@@ -114,30 +144,35 @@ public actor FilmVideoDiskCache {
         guard offset >= 0, length > 0, offset < entity.totalBytes else { return Data() }
         upstreamFailureStatuses.removeValue(forKey: entity.id)
         let end = offset + min(Int64(length), entity.totalBytes - offset) - 1
-        guard limitBytes > 0 else { return try await Self.range(url, offset, end, headers, session).data }
         activeReads += 1
+        defer { finishRead() }
+        guard limitBytes > 0 else { return try await Self.range(url, offset, end, headers, session).data }
         do {
-        let first = Int(offset / Int64(Self.blockSize)), last = Int(end / Int64(Self.blockSize))
-        try await warmCoverage(entity.id)
-        for index in first...last {
-            if !hasBlock(entityID: entity.id, index: index), isUpstreamExpired(entityID: entity.id) { throw UpstreamExpiredError() }
-            try await ensureBlock(entity, url: url, headers: headers, index: index)
-        }
-        var result = Data(); result.reserveCapacity(Int(end - offset + 1))
-        for index in first...last {
-            let file = directory.appendingPathComponent("\(entity.id)-\(index).block")
-            let block = try Data(contentsOf: file)
-            let blockStart = Int64(index * Self.blockSize)
-            let lo = Int(max(offset, blockStart) - blockStart)
-            let hi = Int(min(end, blockStart + Int64(block.count) - 1) - blockStart) + 1
-            result.append(block[lo..<hi])
-            try await touch(entity, index: index)
-        }
-        finishRead()
-        return result
+            let first = Int(offset / Int64(Self.blockSize)), last = Int(end / Int64(Self.blockSize))
+            try await warmCoverage(entity)
+            var result = Data(); result.reserveCapacity(Int(end - offset + 1))
+            for index in first...last {
+                let key = BlockKey(entityID: entity.id, index: index)
+                // A shared download can complete before this reader resumes; claim only a live block.
+                repeat {
+                    try await ensureBlock(entity, url: url, headers: headers, index: index)
+                } while !hasBlock(entityID: entity.id, index: index) || blockRemoval?.key == key
+                readingBlocks[key, default: 0] += 1
+                defer {
+                    let remaining = readingBlocks[key, default: 0] - 1
+                    readingBlocks[key] = remaining == 0 ? nil : remaining
+                }
+                let file = directory.appendingPathComponent("\(entity.id)-\(index).block")
+                let start = Int64(index) * Int64(Self.blockSize)
+                let lower = max(offset, start)
+                let upper = min(end, start + Int64(Self.blockSize) - 1)
+                result.append(try await Self.readFile(file, offset: lower - start, length: Int(upper - lower + 1)))
+                try await touch(key)
+            }
+            try await evictIfNeeded()
+            return result
         } catch {
             if let status = error as? UpstreamStatusError { upstreamFailureStatuses[entity.id] = status.statusCode }
-            finishRead()
             throw error
         }
     }
@@ -171,7 +206,7 @@ public actor FilmVideoDiskCache {
     /// the budget, 25% of capacity trails playback and 75% leads it; entity head/tail remain pinned.
     public func updatePlaybackWindow(for entity: Entity, positionBytes: Int64) async throws {
         guard !closed, !clearing else { throw CacheError.closed }
-        try await warmCoverage(entity.id)
+        try await warmCoverage(entity)
         let position = min(max(0, positionBytes), entity.totalBytes - 1)
         let center = Int(position / Int64(Self.blockSize))
         let budget = limitBytes
@@ -194,6 +229,7 @@ public actor FilmVideoDiskCache {
         activeEntity = entity; activePosition = position; activeCenterBlock = center
         windowBounds = sliding ? (entity.id, first, last) : (whole ? (entity.id, 0, tail) : nil)
         if restart { previous?.cancel(); await previous?.value }
+        guard !closed, !clearing, activeEntity?.id == entity.id, activeCenterBlock == center, limitBytes == budget else { return }
         try await database.transaction { db in
             _ = try db.execute("UPDATE film_video_cache_blocks SET pinned=0 WHERE pinned=1")
             if sliding {
@@ -202,7 +238,7 @@ public actor FilmVideoDiskCache {
                 _ = try db.execute("UPDATE film_video_cache_blocks SET pinned=1 WHERE entity_id=? AND block_index BETWEEN 0 AND ?", [.text(entity.id), .integer(tail)])
             }
         }
-        guard !closed, !clearing, activeEntity?.id == entity.id, limitBytes == budget else { return }
+        guard !closed, !clearing, activeEntity?.id == entity.id, activeCenterBlock == center, limitBytes == budget else { return }
         if restart { prefetchTask = nil }
         if !shouldKeepWholePrefetch, restart, let (url, headers) = prefetchSources[entity.id] {
             let indices = whole ? Array(center...tail) + Array((0..<center).reversed()) : Array(center...last)
@@ -213,14 +249,14 @@ public actor FilmVideoDiskCache {
             }
             _ = url; _ = headers
         }
-        try await evict()
+        try await evictIfNeeded()
     }
 
     private var prefetchSources: [String: (URL, [String: String])] = [:]
     public func setUpstream(for entity: Entity, url: URL, headers: [String: String] = [:]) async {
         coverageByEntity.withLock { $0.expired.remove(entity.id) }
         prefetchSources[entity.id] = (url, headers)
-        try? await warmCoverage(entity.id)
+        try? await warmCoverage(entity)
     }
     private func prefetch(_ entity: Entity, index: Int, center: Int, whole: Bool = false) async throws -> Bool {
         guard !closed, !clearing, activeEntity?.id == entity.id,
@@ -228,24 +264,26 @@ public actor FilmVideoDiskCache {
         activeReads += 1
         defer { finishRead() }
         try await ensureBlock(entity, url: url, headers: headers, index: index)
+        try await evictIfNeeded()
         return true
     }
 
     public func endPlayback(entityID: String? = nil) async throws {
         guard !closed, !clearing else { return }
         if let entityID, activeEntity?.id != entityID { return }
-        prefetchTask?.cancel()
-        await prefetchTask?.value
+        let previous = prefetchTask
+        previous?.cancel()
         activeEntity = nil
         activePosition = 0
         activeCenterBlock = nil
         windowBounds = nil
         prefetchTask = nil
+        await previous?.value
         guard !closed, !clearing, activeEntity == nil else { return }
         try await database.transaction { db in
             _ = try db.execute("UPDATE film_video_cache_blocks SET pinned=0 WHERE pinned=1")
         }
-        if limitBytes > 0 { try await evict() }
+        if limitBytes > 0 { try await evictIfNeeded() }
     }
 
     public func updateLimit(megabytes: Int) async throws {
@@ -263,7 +301,7 @@ public actor FilmVideoDiskCache {
         try await database.transaction { db in
             _ = try db.execute("UPDATE film_video_cache_blocks SET pinned=0 WHERE pinned=1")
         }
-        if limitBytes > 0 { try await evict() }
+        if limitBytes > 0 { try await evictIfNeeded() }
     }
     public func clear() async throws {
         guard !closed else { throw CacheError.closed }
@@ -282,15 +320,21 @@ public actor FilmVideoDiskCache {
         for task in refreshTasks { _ = await task.value }
         inflightBlocks.removeAll(); inflightRefreshes.removeAll()
         await waitForReads()
+        for task in Array(warmingEntities.values) { _ = try? await task.value }
         defer { clearing = false }
         try await database.transaction { db in
             _ = try db.execute("DELETE FROM film_video_route_entities")
             _ = try db.execute("DELETE FROM film_video_cache_entities")
         }
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        for file in files where file.pathExtension == "block" { try FileManager.default.removeItem(at: file) }
-        prefetchSources.removeAll(); refreshHandlers.removeAll(); upstreamFailureStatuses.removeAll()
+        cachedStoredBytes = 0
+        warmedEntities.removeAll(); lastTouches.removeAll()
         coverageByEntity.withLock { $0.blocks.removeAll(); $0.tails.removeAll(); $0.totals.removeAll(); $0.expired.removeAll() }
+        let directory = directory
+        try await Self.fileIO {
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            for file in files where file.pathExtension == "block" { try FileManager.default.removeItem(at: file) }
+        }
+        prefetchSources.removeAll(); refreshHandlers.removeAll(); upstreamFailureStatuses.removeAll()
     }
     public func statistics() async throws -> Statistics {
         let rows = try await database.read { db in try db.queryOne("SELECT COALESCE(SUM(stored_bytes),0), count(*), (SELECT count(*) FROM film_video_cache_blocks) FROM film_video_cache_entities") { c in
@@ -311,6 +355,7 @@ public actor FilmVideoDiskCache {
         for task in refreshTasks { _ = await task.value }
         inflightBlocks.removeAll(); inflightRefreshes.removeAll()
         await waitForReads()
+        for task in Array(warmingEntities.values) { _ = try? await task.value }
     }
     private func waitForReads() async {
         if activeReads > 0 {
@@ -323,7 +368,11 @@ public actor FilmVideoDiskCache {
     }
 
     private func ensureBlock(_ entity: Entity, url: URL, headers: [String: String], index: Int) async throws {
-        let key = "\(entity.id):\(index)"
+        let key = BlockKey(entityID: entity.id, index: index)
+        if let removal = blockRemoval, removal.key == key { try await removal.task.value }
+        guard !closed, !clearing else { throw CacheError.closed }
+        if hasBlock(entityID: entity.id, index: index) { return }
+        if isUpstreamExpired(entityID: entity.id) { throw UpstreamExpiredError() }
         if let existing = inflightBlocks[key] { try await existing.value; return }
         let task = Task { try await self.downloadBlock(entity, url: url, headers: headers, index: index) }
         inflightBlocks[key] = task
@@ -333,11 +382,6 @@ public actor FilmVideoDiskCache {
     private func downloadBlock(_ entity: Entity, url: URL, headers: [String: String], index: Int) async throws {
         let name = "\(entity.id)-\(index).block"
         let target = directory.appendingPathComponent(name)
-        if FileManager.default.fileExists(atPath: target.path) {
-            coverageByEntity.withLock { $0.blocks[entity.id, default: []].insert(index) }
-            try await touch(entity, index: index)
-            return
-        }
         let start = Int64(index * Self.blockSize), end = min(entity.totalBytes - 1, start + Int64(Self.blockSize) - 1)
         let response: RangeResult
         do { response = try await Self.range(url, start, end, headers, session) }
@@ -358,22 +402,27 @@ public actor FilmVideoDiskCache {
             }
         }
         try Task.checkCancellation()
+        try await loadStoredBytes()
         let temp = directory.appendingPathComponent(".\(UUID().uuidString).tmp")
-        try response.data.write(to: temp, options: .atomic)
-        var values = URLResourceValues(); values.isExcludedFromBackup = true
-        var excludedTemp = temp; try excludedTemp.setResourceValues(values)
-        if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: temp); return }
-        try FileManager.default.moveItem(at: temp, to: target)
+        try await Self.fileIO {
+            defer { try? FileManager.default.removeItem(at: temp) }
+            try response.data.write(to: temp)
+            var values = URLResourceValues(); values.isExcludedFromBackup = true
+            var excludedTemp = temp; try excludedTemp.setResourceValues(values)
+            guard Darwin.rename(temp.path, target.path) == 0 else { throw Self.fileError() }
+        }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let bounds = windowBounds
         let shouldPin = bounds.map { $0.entityID == entity.id && (index == 0 || Int64(index) * Int64(Self.blockSize) + Int64(response.data.count) >= entity.totalBytes || (index >= $0.first && index <= $0.last)) } ?? false
-        try await database.transaction { db in
+        let inserted = try await database.transaction { db in
             _ = try db.execute("INSERT INTO film_video_cache_entities(entity_id,total_bytes,block_size_bytes,head_sha256,tail_sha256,content_type,stored_bytes,created_at_ms,last_accessed_at_ms) VALUES(?,?,?,?,?,?,0,?,?) ON CONFLICT(entity_id) DO NOTHING", [.text(entity.id), .integer(entity.totalBytes), .integer(Self.blockSize), .text(entity.headSHA256), .text(entity.tailSHA256), .text(entity.contentType), .integer(now), .integer(now)])
             let inserted = try db.execute("INSERT OR IGNORE INTO film_video_cache_blocks(entity_id,block_index,filename,byte_length,pinned,last_accessed_at_ms) VALUES(?,?,?,?,?,?)", [.text(entity.id), .integer(index), .text(name), .integer(response.data.count), .bool(shouldPin), .integer(now)])
             if inserted > 0 { _ = try db.execute("UPDATE film_video_cache_entities SET stored_bytes=stored_bytes+?,last_accessed_at_ms=? WHERE entity_id=?", [.integer(response.data.count), .integer(now), .text(entity.id)]) }
+            return inserted
         }
+        if inserted > 0 { cachedStoredBytes! += Int64(response.data.count) }
+        lastTouches[BlockKey(entityID: entity.id, index: index)] = .now
         coverageByEntity.withLock { state in state.blocks[entity.id, default: []].insert(index); state.tails[entity.id] = Int((entity.totalBytes - 1) / Int64(Self.blockSize)); state.totals[entity.id] = entity.totalBytes; state.observer?(entity.id) }
-        try await evict()
     }
     private func isCancellationError(_ error: Error) -> Bool {
         if Task.isCancelled || error is CancellationError { return true }
@@ -403,33 +452,123 @@ public actor FilmVideoDiskCache {
         if !result, !closed, !clearing { coverageByEntity.withLock { $0.expired.insert(entity.id) } }
         return result
     }
-    private func touch(_ entity: Entity, index: Int) async throws {
+    private func touch(_ key: BlockKey) async throws {
+        let instant = ContinuousClock.now
+        if let last = lastTouches[key], last.duration(to: instant) < .seconds(30) { return }
+        lastTouches[key] = instant
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        try await database.transaction { db in
-            _ = try db.execute("UPDATE film_video_cache_blocks SET last_accessed_at_ms=? WHERE entity_id=? AND block_index=?", [.integer(now), .text(entity.id), .integer(index)])
-            _ = try db.execute("UPDATE film_video_cache_entities SET last_accessed_at_ms=? WHERE entity_id=?", [.integer(now), .text(entity.id)])
-        }
-    }
-    private func evict() async throws {
-        while try await statistics().storedBytes > limitBytes {
-            guard let row = try await database.read({ db in try db.queryOne("SELECT entity_id,block_index,filename,byte_length FROM film_video_cache_blocks WHERE pinned=0 ORDER BY last_accessed_at_ms,entity_id,block_index LIMIT 1", map: { c in (try c.text(0), try c.integer(1), try c.text(2), try c.int64(3)) }) }) else { return }
-            if activeEntity?.id == row.0, activeCenterBlock == row.1 { activeCenterBlock = nil }
-            let file = directory.appendingPathComponent(row.2)
-            do { try FileManager.default.removeItem(at: file) }
-            catch {
-                let failure = error as NSError
-                guard (failure.domain == NSCocoaErrorDomain && failure.code == NSFileNoSuchFileError) ||
-                      (failure.domain == NSPOSIXErrorDomain && failure.code == Int(ENOENT)) else { throw error }
-            }
-            coverageByEntity.withLock { state in state.blocks[row.0]?.remove(row.1); state.observer?(row.0) }
+        do {
             try await database.transaction { db in
-                guard try db.execute("DELETE FROM film_video_cache_blocks WHERE entity_id=? AND block_index=?", [.text(row.0), .integer(row.1)]) > 0 else { return }
-                _ = try db.execute("UPDATE film_video_cache_entities SET stored_bytes=stored_bytes-? WHERE entity_id=?", [.integer(row.3), .text(row.0)])
-                _ = try db.execute("DELETE FROM film_video_cache_entities WHERE entity_id=? AND stored_bytes=0 AND NOT EXISTS (SELECT 1 FROM film_video_cache_blocks WHERE entity_id=?)", [.text(row.0), .text(row.0)])
+                _ = try db.execute("UPDATE film_video_cache_blocks SET last_accessed_at_ms=? WHERE entity_id=? AND block_index=?", [.integer(now), .text(key.entityID), .integer(key.index)])
+                _ = try db.execute("UPDATE film_video_cache_entities SET last_accessed_at_ms=? WHERE entity_id=?", [.integer(now), .text(key.entityID)])
+            }
+        } catch {
+            if lastTouches[key] == instant { lastTouches.removeValue(forKey: key) }
+            throw error
+        }
+    }
+
+    private func loadStoredBytes() async throws {
+        guard cachedStoredBytes == nil else { return }
+        if let loadingStoredBytes { return try await loadingStoredBytes.value }
+        let task = Task {
+            defer { self.loadingStoredBytes = nil }
+            self.cachedStoredBytes = try await self.database.read { db in
+                try db.queryOne("SELECT COALESCE(SUM(stored_bytes), 0) FROM film_video_cache_entities") { try $0.int64(0) }!
+            }
+        }
+        loadingStoredBytes = task
+        try await task.value
+    }
+
+    private func evictIfNeeded() async throws {
+        guard !evicting, !closed, !clearing, limitBytes > 0 else { return }
+        activeReads += 1
+        defer { finishRead() }
+        try await loadStoredBytes()
+        guard cachedStoredBytes! > limitBytes, !evicting, !closed, !clearing else { return }
+        try await evict()
+    }
+
+    private func evict() async throws {
+        evicting = true
+        defer { evicting = false }
+        var cursor: EvictionCandidate?
+        while !closed, !clearing, limitBytes > 0, cachedStoredBytes! > limitBytes {
+            let after = cursor
+            let rows = try await database.read { db in
+                let boundary = after == nil ? "" : " AND (last_accessed_at_ms,entity_id,block_index) > (?,?,?)"
+                let parameters: [SQLiteValue] = after.map { [.integer($0.lastAccess), .text($0.key.entityID), .integer($0.key.index)] } ?? []
+                return try db.query("SELECT entity_id,block_index,filename,byte_length,last_accessed_at_ms FROM film_video_cache_blocks WHERE pinned=0\(boundary) ORDER BY last_accessed_at_ms,entity_id,block_index LIMIT 64", parameters) { c in
+                    EvictionCandidate(key: BlockKey(entityID: try c.text(0), index: try c.integer(1)),
+                                      filename: try c.text(2), length: try c.int64(3), lastAccess: try c.int64(4))
+                }
+            }
+            guard let last = rows.last else { return }
+            cursor = last
+            for candidate in rows {
+                let key = candidate.key
+                if let warming = warmingEntities[key.entityID] { try await warming.value }
+                guard !closed, !clearing, limitBytes > 0, cachedStoredBytes! > limitBytes else { return }
+                guard readingBlocks[key] == nil, inflightBlocks[key] == nil else { continue }
+                let task = Task {
+                    defer { self.blockRemoval = nil }
+                    try await self.removeBlock(candidate)
+                }
+                blockRemoval = (key, task)
+                try await task.value
             }
         }
     }
-    private enum CacheError: Error { case rangeUnsupported, closed, invalidLimit }
+
+    private func removeBlock(_ candidate: EvictionCandidate) async throws {
+        let key = candidate.key, length = candidate.length
+        let deleted = try await database.transaction { db in
+            guard try db.execute("DELETE FROM film_video_cache_blocks WHERE entity_id=? AND block_index=? AND pinned=0 AND last_accessed_at_ms=?", [.text(key.entityID), .integer(key.index), .integer(candidate.lastAccess)]) > 0 else { return false }
+            _ = try db.execute("UPDATE film_video_cache_entities SET stored_bytes=stored_bytes-? WHERE entity_id=?", [.integer(length), .text(key.entityID)])
+            _ = try db.execute("DELETE FROM film_video_cache_entities WHERE entity_id=? AND stored_bytes=0 AND NOT EXISTS (SELECT 1 FROM film_video_cache_blocks WHERE entity_id=?)", [.text(key.entityID), .text(key.entityID)])
+            return true
+        }
+        guard deleted else { return }
+        cachedStoredBytes! -= length
+        if activeEntity?.id == key.entityID, activeCenterBlock == key.index { activeCenterBlock = nil }
+        lastTouches.removeValue(forKey: key)
+        coverageByEntity.withLock { state in state.blocks[key.entityID]?.remove(key.index); state.observer?(key.entityID) }
+        let file = directory.appendingPathComponent(candidate.filename)
+        try await Self.fileIO {
+            guard Darwin.unlink(file.path) == 0 || errno == ENOENT else { throw Self.fileError() }
+        }
+    }
+
+    private nonisolated static func fileIO<T: Sendable>(_ action: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            fileQueue.async { continuation.resume(with: Result(catching: action)) }
+        }
+    }
+
+    private nonisolated static func readFile(_ file: URL, offset: Int64, length: Int) async throws -> Data {
+        try await fileIO {
+            let fd = Darwin.open(file.path, O_RDONLY)
+            guard fd >= 0 else { throw fileError() }
+            defer { _ = Darwin.close(fd) }
+            var data = Data(count: length)
+            try data.withUnsafeMutableBytes { buffer in
+                let bytes = buffer.baseAddress!
+                var read = 0
+                while read < length {
+                    let count = Darwin.pread(fd, bytes.advanced(by: read), length - read, off_t(offset + Int64(read)))
+                    if count < 0, errno == EINTR { continue }
+                    guard count >= 0 else { throw fileError() }
+                    guard count > 0 else { throw CacheError.incompleteBlock }
+                    read += count
+                }
+            }
+            return data
+        }
+    }
+
+    private nonisolated static func fileError() -> NSError { NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    private enum CacheError: Error { case rangeUnsupported, closed, invalidLimit, incompleteBlock }
     private struct RangeResult { let data: Data; let total: Int64?; let type: String }
     private static func range(_ url: URL, _ start: Int64, _ end: Int64, _ headers: [String: String], _ session: URLSession) async throws -> RangeResult {
         var request = URLRequest(url: url); request.httpMethod = "GET"; request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")

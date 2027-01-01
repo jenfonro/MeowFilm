@@ -94,7 +94,6 @@ open class KSOptions {
     public var videoDisable = false
     @Published
     public var videoInterlacingType: VideoInterlacingType?
-    private var videoClockDelayCount = 0
 
     public internal(set) var formatName = ""
     public internal(set) var prepareTime = 0.0
@@ -219,8 +218,10 @@ open class KSOptions {
         nil
     }
 
-    open func videoFrameMaxCount(fps _: Float, naturalSize _: CGSize, isLive: Bool) -> UInt8 {
-        isLive ? 4 : 16
+    open func videoFrameMaxCount(fps: Float, naturalSize: CGSize, isLive: Bool) -> UInt8 {
+        if isLive { return 8 }
+        if max(naturalSize.width, naturalSize.height) >= 2160 || naturalSize.width * naturalSize.height >= 6_000_000 { return 16 }
+        return fps >= 45 ? 32 : 24
     }
 
     open func audioFrameMaxCount(fps: Float, channelCount: Int) -> UInt8 {
@@ -339,50 +340,6 @@ open class KSOptions {
             displayManager.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: refreshRate, videoDynamicRange: dynamicRange.rawValue)
         }
         #endif
-    }
-
-    open func videoClockSync(main: KSClock, nextVideoTime: TimeInterval, fps: Double, frameCount: Int) -> (Double, ClockProcessType) {
-        let desire = main.getTime() - videoDelay
-        let diff = nextVideoTime - desire
-//        print("[video] video diff \(diff) nextVideoTime \(nextVideoTime) main \(main.time.seconds)")
-        if diff >= 1 / fps / 2 {
-            videoClockDelayCount = 0
-            return (diff, .remain)
-        } else {
-            if diff < -4 / fps {
-                videoClockDelayCount += 1
-                let log = "[video] video delay=\(diff), clock=\(desire), delay count=\(videoClockDelayCount), frameCount=\(frameCount)"
-                if frameCount == 1 {
-                    if diff < -1, videoClockDelayCount % 10 == 0 {
-                        KSLog("\(log) drop gop Packet")
-                        return (diff, .dropGOPPacket)
-                    } else if videoClockDelayCount % 5 == 0 {
-                        KSLog("\(log) drop next frame")
-                        return (diff, .dropNextFrame)
-                    } else {
-                        return (diff, .next)
-                    }
-                } else {
-                    if diff < -8, videoClockDelayCount % 100 == 0 {
-                        KSLog("\(log) seek video track")
-                        return (diff, .seek)
-                    }
-                    if diff < -1, videoClockDelayCount % 10 == 0 {
-                        KSLog("\(log) flush video track")
-                        return (diff, .flush)
-                    }
-                    if videoClockDelayCount % 2 == 0 {
-                        KSLog("\(log) drop next frame")
-                        return (diff, .dropNextFrame)
-                    } else {
-                        return (diff, .next)
-                    }
-                }
-            } else {
-                videoClockDelayCount = 0
-                return (diff, .next)
-            }
-        }
     }
 
     open func availableDynamicRange(_ contentRange: DynamicRange?) -> DynamicRange? {
@@ -620,6 +577,7 @@ public struct KSClock {
     private var anchorTime: TimeInterval = 0
     private var anchorMediaTime = CACurrentMediaTime()
     private(set) var rate: Double
+    var isFrozen = false
     public internal(set) var time = CMTime.zero {
         didSet {
             lastMediaTime = CACurrentMediaTime()
@@ -645,12 +603,38 @@ public struct KSClock {
         self.rate = rate
     }
 
+    mutating func synchronize(time: CMTime, hostTime: TimeInterval, force: Bool) {
+        let target = time.seconds
+        let current = getTime(at: hostTime)
+        let difference = target - current
+        self.time = time
+        lastMediaTime = hostTime
+        if force || rate == 0 || !anchorTime.isFinite || abs(difference) >= 0.08 {
+            anchorTime = target
+        } else {
+            anchorTime = current + difference * 0.25
+        }
+        anchorMediaTime = hostTime
+    }
+
+
+    mutating func synchronizeAnchor(to time: TimeInterval, hostTime: TimeInterval) {
+        let current = getTime(at: hostTime)
+        let difference = time - current
+        anchorTime = abs(difference) >= 0.08 ? time : current + difference * 0.25
+        anchorMediaTime = hostTime
+    }
+    mutating func freeze(at now: TimeInterval) {
+        anchorTime = getTime(at: now)
+        anchorMediaTime = now
+        isFrozen = true
+    }
+
     mutating func synchronize(to time: TimeInterval) {
-        anchorTime = time
-        anchorMediaTime = CACurrentMediaTime()
+        synchronize(time: CMTime(seconds: time, preferredTimescale: 1000), hostTime: CACurrentMediaTime(), force: true)
     }
 
     func getTime(at now: TimeInterval = CACurrentMediaTime()) -> TimeInterval {
-        anchorTime + (now - anchorMediaTime) * rate
+        isFrozen ? anchorTime : anchorTime + (now - anchorMediaTime) * rate
     }
 }

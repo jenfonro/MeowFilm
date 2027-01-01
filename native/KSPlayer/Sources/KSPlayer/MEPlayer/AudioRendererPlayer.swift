@@ -82,7 +82,7 @@ public class AudioRendererPlayer: AudioOutput {
         }
         synchronizer.setRate(playbackRate, time: time)
         // 要手动的调用下，这样才能及时的更新音频的时间
-        renderSource?.setAudio(time: time, position: -1)
+        renderSource?.setAudio(time: time, hostTime: CACurrentMediaTime(), position: -1)
         renderer.requestMediaDataWhenReady(on: serializationQueue) { [weak self] in
             guard let self else {
                 return
@@ -93,7 +93,7 @@ public class AudioRendererPlayer: AudioOutput {
             guard let self else {
                 return
             }
-            self.renderSource?.setAudio(time: time, position: -1)
+            self.renderSource?.setAudio(time: time, hostTime: CACurrentMediaTime(), position: -1)
         }
     }
 
@@ -123,8 +123,10 @@ public class AudioRendererPlayer: AudioOutput {
     private func request() {
         while renderer.isReadyForMoreMediaData, !isPaused {
             guard var render = renderSource?.getAudioOutputRender() else {
+                renderSource?.setAudioUnderrun(true)
                 break
             }
+            renderSource?.setAudioUnderrun(false)
             var array = [render]
             let loopCount = Int32(render.audioFormat.sampleRate) / 20 / Int32(render.numberOfSamples) - 2
             if loopCount > 0 {

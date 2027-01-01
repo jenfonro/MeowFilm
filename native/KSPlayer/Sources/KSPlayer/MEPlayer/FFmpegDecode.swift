@@ -16,6 +16,12 @@ class FFmpegDecode: DecodeProtocol {
     private var codecContext: UnsafeMutablePointer<AVCodecContext>?
     private var initializationError: Error?
     private var bestEffortTimestamp = Int64(0)
+    private var cachedDisplayData: MasteringDisplayMetadata?
+    private var cachedContentData: ContentLightMetadata?
+    private var cachedAmbientData: AmbientViewingEnvironment?
+    private(set) var isHardwareDecoding = false
+    private(set) var hwDecodeFallback = false
+    private(set) var videoPixelFormat = ""
     private let frameChange: FrameChange
     private let filter: MEFilter
     private let seekByBytes: Bool
@@ -71,6 +77,11 @@ class FFmpegDecode: DecodeProtocol {
         if result == 0 { _ = receiveFrames(from: packet, completionHandler: completionHandler) }
     }
 
+    private static func fourCC(_ value: OSType) -> String {
+        let bytes = [UInt8((value >> 24) & 0xff), UInt8((value >> 16) & 0xff), UInt8((value >> 8) & 0xff), UInt8(value & 0xff)]
+        return String(bytes: bytes, encoding: .ascii) ?? ""
+    }
+
     private func receiveFrames(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void) -> Bool {
         guard let codecContext, let coreFrame else { return false }
         while true {
@@ -83,6 +94,15 @@ class FFmpegDecode: DecodeProtocol {
                     completionHandler(.failure(NSError(errorCode: packet.assetTrack.mediaType == .audio ? .codecAudioReceiveFrame : .codecVideoReceiveFrame, avErrorCode: AVError.invalidData.code)))
                     return false
                 }
+                let transfer = inputFrame.pointee.color_trc
+                let isPQ = transfer == AVCOL_TRC_SMPTE2084
+                let isHLG = transfer == AVCOL_TRC_ARIB_STD_B67
+                let isHDR = isPQ || isHLG
+                if !isPQ {
+                    cachedDisplayData = nil
+                    cachedContentData = nil
+                }
+                if !isHDR { cachedAmbientData = nil }
                 var displayData: MasteringDisplayMetadata?
                 var contentData: ContentLightMetadata?
                 var ambientViewingEnvironment: AmbientViewingEnvironment?
@@ -149,16 +169,16 @@ class FFmpegDecode: DecodeProtocol {
                                 let data = sideData.data.withMemoryRebound(to: AVDynamicHDRPlus.self, capacity: 1) { $0 }.pointee
                             } else if sideData.type == AV_FRAME_DATA_DYNAMIC_HDR_VIVID { // AVDynamicHDRVivid
                                 let data = sideData.data.withMemoryRebound(to: AVDynamicHDRVivid.self, capacity: 1) { $0 }.pointee
-                            } else if sideData.type == AV_FRAME_DATA_MASTERING_DISPLAY_METADATA {
+                            } else if sideData.type == AV_FRAME_DATA_MASTERING_DISPLAY_METADATA, isPQ {
                                 let data = sideData.data.withMemoryRebound(to: AVMasteringDisplayMetadata.self, capacity: 1) { $0 }.pointee
                                 displayData = MasteringDisplayMetadata(metadata: data)
-                            } else if sideData.type == AV_FRAME_DATA_CONTENT_LIGHT_LEVEL {
+                            } else if sideData.type == AV_FRAME_DATA_CONTENT_LIGHT_LEVEL, isPQ {
                                 let data = sideData.data.withMemoryRebound(to: AVContentLightMetadata.self, capacity: 1) { $0 }.pointee
                                 contentData = ContentLightMetadata(
                                     MaxCLL: UInt16(truncatingIfNeeded: data.MaxCLL).bigEndian,
                                     MaxFALL: UInt16(truncatingIfNeeded: data.MaxFALL).bigEndian
                                 )
-                            } else if sideData.type == AV_FRAME_DATA_AMBIENT_VIEWING_ENVIRONMENT {
+                            } else if sideData.type == AV_FRAME_DATA_AMBIENT_VIEWING_ENVIRONMENT, (isPQ || isHLG) {
                                 let data = sideData.data.withMemoryRebound(to: AVAmbientViewingEnvironment.self, capacity: 1) { $0 }.pointee
                                 ambientViewingEnvironment = AmbientViewingEnvironment(
                                     ambient_illuminance: UInt32(truncatingIfNeeded: data.ambient_illuminance.num).bigEndian,
@@ -170,6 +190,20 @@ class FFmpegDecode: DecodeProtocol {
                     }
                 }
 
+                if isPQ {
+                    if let displayData { cachedDisplayData = displayData }
+                    if let contentData { cachedContentData = contentData }
+                    displayData = cachedDisplayData
+                    contentData = cachedContentData
+                }
+                if isHDR {
+                    if let ambientViewingEnvironment { cachedAmbientData = ambientViewingEnvironment }
+                    ambientViewingEnvironment = cachedAmbientData
+                }
+                let pixelFormat = AVPixelFormat(rawValue: inputFrame.pointee.format)
+                isHardwareDecoding = pixelFormat == AV_PIX_FMT_VIDEOTOOLBOX
+                hwDecodeFallback = options.hardwareDecode && !isHardwareDecoding
+                if let formatName = av_get_pix_fmt_name(pixelFormat) { videoPixelFormat = String(cString: formatName) }
                 var outputError: Error?
                 filter.filter(options: options, inputFrame: inputFrame) { avframe in
                     do {
@@ -182,6 +216,9 @@ class FFmpegDecode: DecodeProtocol {
                                 videoFrame.edrMetaData = EDRMetaData(displayData: displayData, contentData: contentData, ambientViewingEnvironment: ambientViewingEnvironment)
                             }
                             if let pixel = pixelBuffer.cvPixelBuffer {
+                                if pixelFormat == AV_PIX_FMT_VIDEOTOOLBOX {
+                                    videoPixelFormat = Self.fourCC(CVPixelBufferGetPixelFormatType(pixel))
+                                }
                                 if var displayData {
                                     CVBufferSetAttachment(pixel, kCVImageBufferMasteringDisplayColorVolumeKey,
                                         Data(bytes: &displayData, count: MemoryLayout<MasteringDisplayMetadata>.size) as CFData, .shouldPropagate)

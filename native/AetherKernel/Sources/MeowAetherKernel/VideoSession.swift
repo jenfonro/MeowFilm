@@ -34,7 +34,12 @@ public struct AetherVideoDiagnostics: Equatable, Sendable {
     public let dolbyVisionProfile: Int?
     public let bufferedSeconds: Double
     public let isBuffering: Bool
-    public let hardwareDecoding: Bool
+    public let hardwareDecoding: Bool?
+    public let displayFPS: Double
+    public let videoPixelFormat: String?
+    public let pipeline: String?
+    public let droppedFrames: UInt64
+    public let avSyncDiffSeconds: Double
 }
 
 private final class AetherLogSinkBox: @unchecked Sendable {
@@ -249,9 +254,14 @@ public final class AetherVideoSession {
         return AetherVideoDiagnostics(
             videoFormat: String(describing: format),
             dolbyVisionProfile: engine.sourceDVProfile,
-            bufferedSeconds: bufferedPosition,
+            bufferedSeconds: max(0, bufferedPosition - position),
             isBuffering: isBuffering,
-            hardwareDecoding: playerLayer != nil
+            hardwareDecoding: nil,
+            displayFPS: 0,
+            videoPixelFormat: nil,
+            pipeline: playerLayer != nil ? "aether-native" : "aether-software",
+            droppedFrames: 0,
+            avSyncDiffSeconds: 0
         )
     }
     public var volume: Float {

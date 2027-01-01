@@ -86,7 +86,6 @@ class MetalRender {
         encoder.endEncoding()
         commandBuffer.present(drawable)
         commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
     }
 
     @MainActor
@@ -114,10 +113,10 @@ class MetalRender {
             drawable.addPresentedHandler { _ in onPresented() }
         }
         #endif
+        commandBuffer.addCompletedHandler { _ in _ = pixelBuffer }
         commandBuffer.present(drawable)
         commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        return commandBuffer.status == .completed
+        return true
     }
 
     private func setFragmentBuffer(pixelBuffer: PixelBufferProtocol, encoder: MTLRenderCommandEncoder) {

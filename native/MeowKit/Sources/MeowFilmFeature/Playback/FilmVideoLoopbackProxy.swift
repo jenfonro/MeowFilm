@@ -36,6 +36,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
         var finished = false
         init(id: UUID, connection: NWConnection) { self.id = id; self.connection = connection }
     }
+    private let requestQueue = DispatchQueue(label: "meowfilm.film.request", qos: .userInitiated)
     private let cache: FilmVideoDiskCache
     private let lock = NSLock()
     private var listener: NWListener?
@@ -102,7 +103,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
                         default: break
                         }
                     }
-                    listener.start(queue: DispatchQueue(label: "meowfilm.film.loopback", qos: .utility))
+                    listener.start(queue: self.requestQueue)
                 }
             }
             startTask = task
@@ -119,8 +120,12 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
         }
     }
 
-    public func activate(entity: FilmVideoDiskCache.Entity, positionBytes: Int64) async throws {
-        guard lock.withLock({ sources[entity.id] }) != nil else { return }
+    public func totalBytes(forEntityID entityID: String) -> Int64? {
+        lock.withLock { sources[entityID]?.entity.totalBytes }
+    }
+
+    public func activate(entityID: String, positionBytes: Int64) async throws {
+        guard let entity = lock.withLock({ sources[entityID]?.entity }) else { return }
         try await cache.updatePlaybackWindow(for: entity, positionBytes: positionBytes)
     }
 
@@ -162,7 +167,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
                 default: break
                 }
             }
-            fresh.start(queue: DispatchQueue(label: "meowfilm.film.loopback", qos: .utility))
+            fresh.start(queue: requestQueue)
         }
     }
 
@@ -180,12 +185,6 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
         let localURL = try await open(entity, upstream: upstream, headers: headers)
         try await cache.updatePlaybackWindow(for: entity, positionBytes: 0)
         return localURL
-    }
-
-    /// Updates the active window for a session route; subsequent ranges prefetch ahead and retain behind.
-    public func updatePlayback(routeKey: String, positionBytes: Int64) async throws {
-        guard let entity = try await cache.entity(forRouteKey: routeKey) else { return }
-        try await cache.updatePlaybackWindow(for: entity, positionBytes: positionBytes)
     }
 
     private enum ProxyError: Error { case noPort, closed }
@@ -243,7 +242,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
             default: break
             }
         }
-        connection.start(queue: DispatchQueue(label: "meowfilm.film.request", qos: .utility))
+        connection.start(queue: requestQueue)
         connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self, weak entry] data, _, _, error in
             guard let self, let entry else { return }
             guard error == nil, let data, let request = String(data: data, encoding: .utf8),

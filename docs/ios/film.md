@@ -52,7 +52,7 @@ KSPlayer 没有视频轨时在 ready 前以 `videoTracksUnplayable` 失败，不
 
 Aether 7.68.0 的 DASH 支持未加密 static、单 Period、SegmentBase／sidx，缺少 SegmentTemplate／SegmentList 和加密 DASH；本地 wrapper 对非空 ClearKey 返回不支持。运行器提供的本地 CENC 候选为明文，原始候选仍可携带 ClearKey。FilmPlayPayload 对支持的 DRM 密钥形状执行实际输入校验，非法为 MEDIA_INPUT_INVALID，非 ClearKey 为 MEDIA_DRM_UNSUPPORTED。
 
-Aether 准备时 autoplay=false、静音并关闭上游系统 owner，截止 15 秒。原生路径以 AVPlayerLayer.displayedPixelBuffer、软件路径以 sampleBufferRenderer.displayedPixelBuffer 确认首帧；ready 状态不作为像素准入。关闭取消准备、seek、渲染和进度任务并等待 stopAndDrain。依赖与封装见[AetherKernel](../../native/AetherKernel/README.md)。
+Aether 准备时 autoplay=false、静音并关闭上游系统 owner，截止 15 秒。原生路径以 AVPlayerLayer.displayedPixelBuffer、软件路径以 sampleBufferRenderer.displayedPixelBuffer 确认首帧；ready 状态不作为像素准入。关闭取消准备、seek、渲染和进度任务并等待 stopAndDrain。依赖与封装见[AetherKernel](../../native/AetherKernel/README.md)。 播放期的轨道与章节快照在就绪或轨道选择变化时更新；KSPlayer 只在零拷贝硬解像素缓冲可用时向帧采样提供 CIImage，软件解码不在主线程转换帧。字幕按实际内容变化更新，无字幕轨时进度回调降至低频。调试诊断区分内核管线；Aether 仅报告上游公开的格式、缓冲余量与管线路由，未公开的硬解状态、显示 FPS、像素格式、丢帧和同步偏差保持未提供，不用管线路由推断实际硬解。
 
 ## 系统媒体与 PiP
 

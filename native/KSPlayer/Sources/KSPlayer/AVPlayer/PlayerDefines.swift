@@ -161,16 +161,6 @@ public struct VideoAdaptationState {
     public internal(set) var loadedCount: Int = 0
 }
 
-public enum ClockProcessType {
-    case remain
-    case next
-    case dropNextFrame
-    case dropNextPacket
-    case dropGOPPacket
-    case flush
-    case seek
-}
-
 // 缓冲情况
 public protocol CapacityProtocol {
     var fps: Float { get }
