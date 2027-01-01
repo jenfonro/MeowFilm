@@ -727,7 +727,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private func scheduleLockButtonFade() {
         lockFadeTask?.cancel()
         lockFadeTask = Task { [weak self] in
-            do { try await ContinuousClock().sleep(for: .milliseconds(2200)) } catch { return }
+            do { try await ContinuousClock().sleep(for: .milliseconds(3000)) } catch { return }
             guard let self, isInteractionLocked else { return }
             UIView.animate(withDuration: 0.25, animations: {
                 self.lockButton.alpha = 0
@@ -1268,7 +1268,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         guard !isInteractionLocked, !keepsControlsVisible, isPageRendered,
               !hasActiveObservationTask(key: "hideControls") else { return }
         runObservationTask(key: "hideControls") { [weak self] in
-            do { try await ContinuousClock().sleep(for: .milliseconds(2200)) } catch { return }
+            do { try await ContinuousClock().sleep(for: .milliseconds(4000)) } catch { return }
             guard let self, self.isPageRendered, !self.keepsControlsVisible else { return }
             self.dispatch(.hideControls)
         }
