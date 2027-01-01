@@ -5,13 +5,11 @@ import MeowDebug
 public enum RuntimeHTTPError: LocalizedError, Sendable, Equatable, CancellationErrorRepresentable {
     case cancelled, timeout, closed, connectionFailed(Int), invalidRequest, invalidResponse, remote(String)
     public var isCancellationError: Bool { self == .cancelled || self == .remote("CANCELLED") }
-    public var disconnected: Bool {
-        switch self {
-        case .connectionFailed(NSURLErrorCannotConnectToHost),
-             .connectionFailed(NSURLErrorNetworkConnectionLost), .connectionFailed(NSURLErrorCannotFindHost): return true
-        default: return false
-        }
+    public var isHostUnreachable: Bool {
+        switch self { case .connectionFailed(NSURLErrorCannotConnectToHost), .connectionFailed(NSURLErrorCannotFindHost): return true; default: return false }
     }
+    public var isConnectionLost: Bool { self == .connectionFailed(NSURLErrorNetworkConnectionLost) }
+    public var disconnected: Bool { isHostUnreachable || isConnectionLost }
 
     public var errorDescription: String? {
         switch self {
@@ -60,6 +58,10 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
     private let eventConfiguration: URLSessionConfiguration
     private let delegateQueue: OperationQueue?
     private let onHostUnreachable: (@Sendable () -> Void)?
+    private let transportReporter: (@Sendable (Int, Bool) -> Void)?
+    private let healthLock = NSLock()
+    private var suspectedLostHandler: (@Sendable () -> Void)?
+    private var healthVerifier: (@Sendable () async -> RuntimeSession.ForegroundHealthResult)?
 
     public convenience init(baseURL: URL, timeout: TimeInterval = 30) throws {
         try self.init(baseURL: baseURL, timeout: timeout, configuration: .ephemeral)
@@ -75,6 +77,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         self.timeout = timeout
         self.delegateQueue = delegateQueue
         self.onHostUnreachable = nil
+        transportReporter = nil
+        suspectedLostHandler = nil; healthVerifier = nil
         state = RuntimeHTTPState(hasImageSession: true)
         configuration.httpShouldSetCookies = false
         configuration.httpCookieStorage = nil
@@ -103,6 +107,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         timeout = 0
         delegateQueue = parent.delegateQueue
         onHostUnreachable = { [weak parent] in parent?.notifyHostUnreachable() }
+        transportReporter = { [weak parent] code, allowProbe in parent?.reportTransportErrorCode(code, allowSuspectedLostProbe: allowProbe) }
+        suspectedLostHandler = nil; healthVerifier = nil
         state = RuntimeHTTPState(hasImageSession: false)
         let configuration = parent.eventConfiguration.copy() as! URLSessionConfiguration
         configuration.httpMaximumConnectionsPerHost = 64
@@ -125,8 +131,27 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         try await state.waitUntilClosed()
     }
 
-    public func describe(timeout: TimeInterval? = nil) async throws -> RuntimeValue {
-        try await request(method: "GET", path: "/v1/describe", timeout: timeout)
+    public func describe(timeout: TimeInterval? = nil, isHealthProbe: Bool = false) async throws -> RuntimeValue {
+        try await request(method: "GET", path: "/v1/describe", timeout: timeout, isHealthProbe: isHealthProbe)
+    }
+
+    func setConnectionHealthHandlers(onSuspectedLost: @escaping @Sendable () -> Void,
+                                     verifier: @escaping @Sendable () async -> RuntimeSession.ForegroundHealthResult) {
+        healthLock.withLock { suspectedLostHandler = onSuspectedLost; healthVerifier = verifier }
+    }
+    public func verifyHealthAfterConnectionLost() async -> RuntimeSession.ForegroundHealthResult {
+        let verifier = healthLock.withLock { healthVerifier }
+        guard let verifier else { return .unavailable }
+        return await verifier()
+    }
+    func reportTransportErrorCode(_ code: Int, allowSuspectedLostProbe: Bool = true) {
+        if let transportReporter { transportReporter(code, allowSuspectedLostProbe); return }
+        let error = RuntimeHTTPError.connectionFailed(code)
+        if error.isHostUnreachable { notifyHostUnreachable() }
+        else if error.isConnectionLost && allowSuspectedLostProbe {
+            let handler = healthLock.withLock { suspectedLostHandler }
+            if let handler { handler() } else { notifyHostUnreachable() }
+        }
     }
 
     /// The relative reference is both the public image identity and cache key.
@@ -175,8 +200,8 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         if let debugOp { request.setValue(debugOp, forHTTPHeaderField: "X-Meow-Debug-Op") }
         if let debugTrace { request.setValue(debugTrace, forHTTPHeaderField: "X-Meow-Debug-Trace") }
         let started = debugEnabled ? DispatchTime.now().uptimeNanoseconds : 0
-        let read = RuntimeHTTPImageRead(provider: provider, state: state, expectedRequestID: requestID) { [weak self] in
-            self?.notifyHostUnreachable()
+        let read = RuntimeHTTPImageRead(provider: provider, state: state, expectedRequestID: requestID) { [weak self] code in
+            self?.reportTransportErrorCode(code)
         }
         let outgoing = request
         let data: Data = try await withTaskCancellationHandler(operation: { try await withCheckedThrowingContinuation { continuation in
@@ -224,7 +249,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
             let transport = try state.rulesClient { RuntimeHTTPClient(rulesFor: self) }
             let value = try await transport.request(method: "POST", path: path,
                                                     body: body, module: module, timeout: effectiveTimeout,
-                                                    onDispatch: onDispatch)
+                                                    onDispatch: onDispatch, isHealthProbe: false)
             guard !state.isTerminated else { throw RuntimeHTTPError.closed }
             return value
         }
@@ -232,7 +257,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                                  body: body, module: module,
                                  timeout: effectiveTimeout,
                                  onDispatch: onDispatch,
-                                 channel: channel)
+                                 channel: channel, isHealthProbe: false)
     }
 
     public func settingsChanged(_ change: RuntimeSettingsChange) async throws {
@@ -273,7 +298,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
         let state = state
         let events = RuntimeHTTPEvents(sessionID: sessionID, after: after, expectedRequestID: requestID,
                                        isClientTerminated: { state.isTerminated },
-                                       onConnectionLost: { [weak self] in self?.notifyHostUnreachable() }) { state.endEvents(id) }
+                                       onTransportErrorCode: { [weak self] code in self?.reportTransportErrorCode(code) }) { state.endEvents(id) }
         try state.startEvents(id, events.connection)
         events.connection.start(request: request, configuration: eventConfiguration, admissionTimeout: timeout)
         return events
@@ -327,7 +352,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
     private func request(method: String, path: String, body: Data? = nil, raw: Bool = false,
                          module: RuntimeModule? = nil, timeout: TimeInterval? = nil,
                          onDispatch: (@Sendable () throws -> Void)? = nil,
-                         channel: RuntimeHTTPChannel = .rpc) async throws -> RuntimeValue {
+                         channel: RuntimeHTTPChannel = .rpc, isHealthProbe: Bool = false) async throws -> RuntimeValue {
         guard !Task.isCancelled else { throw RuntimeHTTPError.cancelled }
         if let admissionError { throw admissionError }
         guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
@@ -381,7 +406,7 @@ public final class RuntimeHTTPClient: @unchecked Sendable {
                                     continuation.resume(throwing: RuntimeHTTPError.cancelled)
                                 } else {
                                     if RuntimeHTTPError.connectionFailed(code).disconnected {
-                                        self.notifyHostUnreachable()
+                                        self.reportTransportErrorCode(code, allowSuspectedLostProbe: !isHealthProbe)
                                     }
                                     continuation.resume(throwing: RuntimeHTTPError.connectionFailed(code))
                                 }
@@ -611,7 +636,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
     private let provider: RuntimeModule
     private let state: RuntimeHTTPState
     private let expectedRequestID: String
-    private let onConnectionFailed: @Sendable () -> Void
+    private let onTransportErrorCode: @Sendable (Int) -> Void
     private var task: URLSessionDataTask?
     private var continuation: CheckedContinuation<Data, Error>?
     private var response: HTTPURLResponse?
@@ -619,9 +644,9 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
     private var failure: Error?
     private var timer: DispatchWorkItem?
     init(provider: RuntimeModule, state: RuntimeHTTPState, expectedRequestID: String,
-         onConnectionFailed: @escaping @Sendable () -> Void) {
+         onTransportErrorCode: @escaping @Sendable (Int) -> Void) {
         self.provider = provider; self.state = state; self.expectedRequestID = expectedRequestID
-        self.onConnectionFailed = onConnectionFailed
+        self.onTransportErrorCode = onTransportErrorCode
     }
     func install(_ task: URLSessionDataTask, continuation: CheckedContinuation<Data, Error>, timeout: TimeInterval) {
         lock.lock()
@@ -670,7 +695,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         self.continuation = nil; self.task = nil
         timer?.cancel(); timer = nil
         let result: Result<Data, Error>
-        var connectionFailed = false
+        var transportErrorCode: Int?
         if let failure { result = .failure(failure) }
         else if let error {
             let code = (error as NSError).code
@@ -679,7 +704,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
             } else if code == NSURLErrorCancelled {
                 result = .failure(RuntimeHTTPError.cancelled)
             } else {
-                connectionFailed = RuntimeHTTPError.connectionFailed(code).disconnected
+                if RuntimeHTTPError.connectionFailed(code).disconnected { transportErrorCode = code }
                 result = .failure(RuntimeHTTPError.connectionFailed(code))
             }
         } else if let response {
@@ -697,7 +722,7 @@ private final class RuntimeHTTPImageRead: NSObject, URLSessionDataDelegate, @unc
         bytes.removeAll()
         lock.unlock()
         let finalResult: Result<Data, Error> = state.isTerminated ? .failure(RuntimeHTTPError.closed) : result
-        if connectionFailed { onConnectionFailed() }
+        if let code = transportErrorCode { onTransportErrorCode(code) }
         continuation.resume(with: finalResult)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask,

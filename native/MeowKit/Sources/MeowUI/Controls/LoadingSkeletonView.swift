@@ -2,7 +2,7 @@
 import UIKit
 
 /// Shared light/dark shimmer loading skeleton view.
-/// Responds to page visibility, app foreground/background, and reduce-motion settings.
+/// Responds to page visibility, application activity, and reduce-motion settings.
 @MainActor
 public final class LoadingSkeletonView: UIView, PageThemeable {
     public static let preferredHeight: CGFloat = 232
@@ -120,7 +120,7 @@ public final class LoadingSkeletonView: UIView, PageThemeable {
         let active = displayVisible &&
             !isHidden &&
             window != nil &&
-            UIApplication.shared.applicationState != .background &&
+            UIApplication.shared.applicationState == .active &&
             !UIAccessibility.isReduceMotionEnabled &&
             bounds.width > 0 &&
             bounds.height > 0

@@ -104,6 +104,9 @@ final class MusicHistoryCardViewController: MusicPageViewController,
         renderState()
         updateVisiblePlayback(force: true)
     }
+    override func pageApplicationWillResignActive() { updateVisiblePlayback(force: true) }
+    override func pageApplicationDidBecomeActive() { updateVisiblePlayback(force: true) }
+
     override func pageDidBecomeHidden() {
         updateVisiblePlayback(force: true)
     }
@@ -154,7 +157,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
 
     private func configure(_ cell: MusicQueueSongCell, row: MusicSong) {
         let active = row.occurrenceID == queue.current?.id && row.songID == queue.current?.songID
-        let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
+        let playing = isPageRendered && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
         cell.row.artwork.songList = thumbnails
         cell.row.configure(track: row, images: artworkImages,
                            active: active, playing: playing, favorite: nil, removable: false, reorderable: false, theme: theme)
@@ -244,7 +247,7 @@ final class MusicHistoryCardViewController: MusicPageViewController,
                   let cell = table.cellForRow(at: path) as? MusicQueueSongCell else { continue }
             cell.row.artwork.setListVisible(isPageVisible && isSelectedPage?() == true)
             let active = row.occurrenceID == queue.current?.id && row.songID == queue.current?.songID
-            let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
+            let playing = isPageRendered && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
             if force || cell.row.isActiveRow != active || cell.row.isRowPlaying != playing {
                 configure(cell, row: row)
             }

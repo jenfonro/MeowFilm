@@ -32,8 +32,8 @@ private final class PageLifecycleCleanup: @unchecked Sendable {
     }
 }
 
-/// Page resources live until removal; appearance and foreground only control
-/// visibility. Returning to a retained page does not reactivate its content.
+/// Page resources live until removal. Navigation controls page visibility;
+/// application activity also gates rendering and modal presentation.
 @MainActor
 open class PageViewController: UIViewController {
     private final class ActiveDocumentPickerSession: NSObject, UIDocumentPickerDelegate {
@@ -123,8 +123,9 @@ open class PageViewController: UIViewController {
     public weak var lifetimeOwner: PageViewController?
     public private(set) var isPageActive = false
     public private(set) var isPageVisible = false
+    public private(set) var isApplicationActive = false
+    public var isPageRendered: Bool { isPageVisible && isApplicationActive }
     private var contentVisible = false
-    private var foreground = false
     private var modalCovered = false
     private var isPageInvalidated = false
     private weak var completedAppearanceTransition: (any UIViewControllerTransitionCoordinator)?
@@ -171,7 +172,7 @@ open class PageViewController: UIViewController {
             hasOwnHeader = true
             installHeader()
         }
-        foreground = UIApplication.shared.applicationState == .active
+        isApplicationActive = UIApplication.shared.applicationState == .active
         lifecycleCleanup.registerSubscription(themeProvider.pageThemeChanges
             .sink { [weak self] in Task { @MainActor in self?.applyThemeIfNeeded() } })
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
@@ -183,8 +184,7 @@ open class PageViewController: UIViewController {
                 forName: name, object: nil, queue: .main
             ) { [weak self] notification in
                 MainActor.assumeIsolated {
-                    self?.foreground = notification.name == UIApplication.didBecomeActiveNotification
-                    self?.updateVisibility()
+                    self?.updateApplicationActivity(notification.name == UIApplication.didBecomeActiveNotification)
                 }
             })
         }
@@ -352,6 +352,8 @@ open class PageViewController: UIViewController {
     open func pageDidBecomeInactive() { reconcileDocumentPickerSession() }
     open func pageDidBecomeVisible() { reconcileDocumentPickerSession() }
     open func pageDidBecomeHidden() {}
+    open func pageApplicationWillResignActive() {}
+    open func pageApplicationDidBecomeActive() {}
     /// UI presentation only; this does not activate resources or reload content.
     open func pageDidFinishAppearing() { reconcileDocumentPickerSession() }
 
@@ -528,6 +530,7 @@ open class PageViewController: UIViewController {
     public enum LifecycleEvent: Sendable {
         case navigationDidShow
         case pageVisibilityChanged
+        case applicationActiveChanged
         case modalChanged
         case tasksDidSettle
     }
@@ -629,7 +632,7 @@ open class PageViewController: UIViewController {
     // MARK: - Unified Feedback & Error-Source Queue
 
     public var canPresentPageAlert: Bool {
-        guard isPageVisible, view.window != nil,
+        guard isPageRendered, view.window != nil,
               presentedViewController == nil, pendingPageModal == nil,
               !isBeingPresented, !isBeingDismissed,
               !isMovingToParent, !isMovingFromParent else { return false }
@@ -947,8 +950,28 @@ open class PageViewController: UIViewController {
         }
     }
 
+    private func updateApplicationActivity(_ active: Bool) {
+        guard isApplicationActive != active else { return }
+        isApplicationActive = active
+        if active, isPageVisible {
+            if themeNeedsUpdate || appliedTheme != theme {
+                applyThemeIfNeeded(force: true)
+            }
+            if canPresentPageAlert {
+                reconcileDocumentPickerSession()
+            }
+        }
+        Self.postLifecycleEvent(.applicationActiveChanged)
+        guard isPageVisible else { return }
+        if active {
+            pageApplicationDidBecomeActive()
+        } else {
+            pageApplicationWillResignActive()
+        }
+    }
+
     private func updateVisibility() {
-        let visible = contentVisible && foreground && isPageActive && !modalCovered
+        let visible = contentVisible && isPageActive && !modalCovered
         guard isPageVisible != visible else { return }
         isPageVisible = visible
         Self.postLifecycleEvent(.pageVisibilityChanged)

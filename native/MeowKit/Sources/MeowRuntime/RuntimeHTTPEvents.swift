@@ -11,7 +11,7 @@ public struct RuntimeHTTPEvents: AsyncSequence, Sendable {
 
     init(sessionID: UUID, after: Int64? = nil, expectedRequestID: String,
          isClientTerminated: @escaping @Sendable () -> Bool = { false },
-         onConnectionLost: (@Sendable () -> Void)? = nil,
+         onTransportErrorCode: (@Sendable (Int) -> Void)? = nil,
          drained: @escaping @Sendable () -> Void) {
         let (stream, continuation) = AsyncThrowingStream<RuntimeValue, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.stream = stream
@@ -19,7 +19,7 @@ public struct RuntimeHTTPEvents: AsyncSequence, Sendable {
                                                 expectedRequestID: expectedRequestID,
                                                 continuation: continuation,
                                                 isClientTerminated: isClientTerminated,
-                                                onConnectionLost: onConnectionLost,
+                                                onTransportErrorCode: onTransportErrorCode,
                                                 drained: drained)
         lifetime = RuntimeHTTPEventLifetime(connection)
         continuation.onTermination = { [weak connection] termination in
@@ -77,7 +77,7 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
     private let continuation: AsyncThrowingStream<RuntimeValue, Error>.Continuation
     private let isClientTerminated: @Sendable () -> Bool
     private let onDrain: @Sendable () -> Void
-    private let onConnectionLost: (@Sendable () -> Void)?
+    private let onTransportErrorCode: (@Sendable (Int) -> Void)?
     private var parser: RuntimeHTTPEventParser
     private var session: URLSession?
     private var failure: RuntimeHTTPError?
@@ -91,13 +91,13 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
     init(sessionID: UUID, after: Int64? = nil, expectedRequestID: String,
          continuation: AsyncThrowingStream<RuntimeValue, Error>.Continuation,
          isClientTerminated: @escaping @Sendable () -> Bool = { false },
-         onConnectionLost: (@Sendable () -> Void)? = nil,
+         onTransportErrorCode: (@Sendable (Int) -> Void)? = nil,
          drained: @escaping @Sendable () -> Void) {
         self.after = after
         self.expectedRequestID = expectedRequestID
         self.continuation = continuation
         self.isClientTerminated = isClientTerminated
-        self.onConnectionLost = onConnectionLost
+        self.onTransportErrorCode = onTransportErrorCode
         onDrain = drained
         parser = RuntimeHTTPEventParser(sessionID: sessionID)
     }
@@ -208,7 +208,7 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        var connectionLost = false
+        var transportErrorCode: Int?
         lock.lock()
         if failure == nil {
             if let error {
@@ -219,7 +219,7 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
                     failure = .cancelled
                 } else {
                     failure = .connectionFailed(code)
-                    connectionLost = RuntimeHTTPError.connectionFailed(code).disconnected
+                    if RuntimeHTTPError.connectionFailed(code).disconnected { transportErrorCode = code }
                 }
             } else {
                 if !responseAccepted || (!received && after == nil) || parser.incomplete {
@@ -233,7 +233,7 @@ final class RuntimeHTTPEventConnection: NSObject, URLSessionDataDelegate, @unche
         }
         admissionTimer?.cancel(); admissionTimer = nil
         lock.unlock()
-        if connectionLost { onConnectionLost?() }
+        if let code = transportErrorCode { onTransportErrorCode?(code) }
         session.finishTasksAndInvalidate()
     }
 
