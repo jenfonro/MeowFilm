@@ -1,5 +1,6 @@
 #if os(iOS)
 import UIKit
+import MeowDebug
 import MeowUI
 
 @MainActor
@@ -60,7 +61,7 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
                         guard let self else { return }
                         if detecting { cancelDetection(); render() } else { detect([video.key]) }
                     },
-                ]), statusBadge: badge, selectionEnabled: !video.isBuiltin, canMove: true,
+                ]), statusBadges: [.init(status: badge.status, text: badge.text)] + (video.options.aggregateImages ? [.init(status: .success, text: "聚合图片")] : []), selectionEnabled: !video.isBuiltin, canMove: true,
                 move: { [weak self] from, to in
                     guard let self else { return }
                     var keys = allVideos.map(\.key)
@@ -127,15 +128,20 @@ final class FilmVideoSourcesViewController: FilmSourceManagementController {
                 self.render()
             }
         ) { [weak self, service] in
-            for key in keys {
-                if self?.detectionStopRequested == true { return }
-                try Task.checkCancellation()
-                _ = try await service.detect(key)
-                completedCount += 1
-                guard let self, !Task.isCancelled else { return }
-                guard self.detectionStopRequested != true else { return }
-                self.detectingKeys.remove(key)
-                self.render()
+            var iterator = keys.makeIterator()
+            try await withThrowingTaskGroup(of: (FilmSourceKey, Result<FilmSourceDetection, Error>).self) { group in
+                for _ in 0..<min(3, keys.count) {
+                    guard let key = iterator.next() else { break }
+                    group.addTask { do { return (key, .success(try await service.detect(key))) } catch { return (key, .failure(error)) } }
+                }
+                while let (key, result) = try await group.next() {
+                    if self?.detectionStopRequested == true { group.cancelAll(); return }
+                    if case .failure(let error) = result, !(error is CancellationError) { DebugRuntime.logError(.filmCatalog, sub: "sources", event: "detect.error", error: error) }
+                    completedCount += 1
+                    guard let self, !Task.isCancelled else { group.cancelAll(); return }
+                    self.detectingKeys.remove(key); self.render()
+                    if let next = iterator.next() { group.addTask { do { return (next, .success(try await service.detect(next))) } catch { return (next, .failure(error)) } } }
+                }
             }
         }
     }
@@ -171,22 +177,30 @@ final class FilmVideoDetailController: FilmSourcePageController {
         var options: [(String, String, WritableKeyPath<FilmVideoOptions, Bool>)] = [
             ("启用", "enabled", \.enabled), ("首页显示", "home", \.homeVisible),
         ]
-        if !video.isBuiltin {
+        if !video.isBuiltin && !video.isConfigSite {
             options += [("搜索启用", "search", \.searchEnabled), ("聚合图片", "images", \.aggregateImages)]
         }
         var sections: [SettingsListSection] = [
             SettingsListSection(id: "options", title: "选项", rows: options.map { title, id, path in
-                SettingsListRow(
+                let optionEnabled: Bool
+                switch id {
+                case "enabled": optionEnabled = !busy
+                case "home": optionEnabled = !busy && video.options.enabled
+                case "search": optionEnabled = !busy && video.options.enabled && !video.isBuiltin && !video.isConfigSite
+                case "images": optionEnabled = !busy && video.options.enabled && video.options.searchEnabled && !video.isBuiltin && !video.isConfigSite
+                default: optionEnabled = false
+                }
+                return SettingsListRow(
                     id: "film.video.option.\(id)",
                     title: title,
                     accessory: busy && busyRowID == "film.video.option.\(id)"
                         ? .loading(accessibilityLabel: "处理中")
-                        : .toggle(isOn: video.options[keyPath: path], enabled: !busy, onChange: { [weak self] value in
+                        : .toggle(isOn: video.options[keyPath: path], enabled: optionEnabled, onChange: { [weak self] value in
                             guard let self else { return }
                             var changed = video.options; changed[keyPath: path] = value
                             saveOptions(changed, busyRowID: "film.video.option.\(id)")
                         }),
-                    enabled: !busy
+                    enabled: optionEnabled
                 )
             }),
             SettingsListSection(id: "order", title: "排序", rows: [
@@ -194,7 +208,7 @@ final class FilmVideoDetailController: FilmSourcePageController {
                                 enabled: !busy, action: { [weak self] in self?.editOrder(video) }),
             ]),
         ]
-        if !video.isBuiltin {
+        if !video.isBuiltin && !video.isConfigSite {
             sections.append(SettingsListSection(id: "actions", title: "操作", rows: [
                 SettingsListRow(id: "film.video.detect", title: detecting ? "取消检测" : "检测",
                                 accessory: detecting ? .loading(accessibilityLabel: "检测中") : .none,

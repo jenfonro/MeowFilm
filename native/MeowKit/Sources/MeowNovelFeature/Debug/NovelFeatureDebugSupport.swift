@@ -296,7 +296,8 @@ extension NovelSettingsViewController: DebugSettingsListConfigurable {
     public func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue] {
         let sources = feature.sources.prefix(maxItems).map { s -> DebugJSONValue in
             .object([ "id": .string(s.installationId), "name": .string(s.name), "enabled": .bool(s.enabled),
-                "enabledExplore": .bool(s.enabledExplore), "errorCode": .optional(s.errorCode)
+                "enabledExplore": .bool(s.enabledExplore), "enabledSearch": .bool(s.enabledSearch),
+                "detectionResult": .optional(s.detection?.result), "errorCode": .optional(s.errorCode)
             ])
         }
         return [
@@ -334,6 +335,21 @@ extension NovelSourcesViewController: DebugManagementPageConfigurable {
                 }
                 try await feature.refreshSources()
                 return .object(["imported": .int(receipt.sources.count), "failed": .int(previewFailureCount + receipt.failures.count)])
+            case "source.set_search_enabled":
+                guard let enabled = request.params["enabled"]?.boolValue,
+                      let id = request.params["sourceId"]?.stringValue,
+                      let source = feature.sources.first(where: { $0.id == id }) else { throw DebugAPIError.invalidArgument("Missing sourceId or enabled.") }
+                try await feature.sourcesConfig.update(source, patch: ["enabledSearch": .bool(enabled)])
+                try await feature.refreshSources()
+                return .object(["enabledSearch": .bool(enabled)])
+            case "source.detect":
+                guard let id = request.params["sourceId"]?.stringValue,
+                      let source = feature.sources.first(where: { $0.id == id }) else { throw DebugAPIError.notFound("Source not found") }
+                let owner = UUID()
+                feature.web.setActive(true, owner: owner, installationIDs: [id], allowInteractive: false)
+                defer { feature.web.setActive(false, owner: owner) }
+                let detection = try await NovelWebBroker.$currentOwner.withValue(owner) { try await feature.probeSource(source) }
+                return .object(["detectionResult": .string(detection.result)])
             case "toggle":
                 guard let id = request.params["sourceId"]?.stringValue,
                       let source = feature.sources.first(where: { $0.id == id }) else { throw DebugAPIError.notFound("Source not found") }

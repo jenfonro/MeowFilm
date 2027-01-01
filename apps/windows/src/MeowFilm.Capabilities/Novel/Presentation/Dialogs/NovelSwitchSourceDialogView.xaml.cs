@@ -443,15 +443,16 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
     {
         var snapshot = consumer.Snapshot;
         var targetBook = session.Book;
-        var cached = await module.Library.ReadCandidateCacheAsync(session.Entry.IdentityKey, module.Sources.Sources, ct);
-        var candidateInput = snapshot.Candidates.Concat(cached).DistinctBy(book => book.SourceIdentity).ToArray();
+        var cached = await module.Library.ReadCandidateCacheAsync(session.Entry.IdentityKey, module.Sources.Sources, ct, session.Book.InstallationId);
+        var candidateInput = new[] { targetBook }.Concat(snapshot.Candidates).Concat(cached).DistinctBy(book => book.SourceIdentity).ToArray();
         var match = await module.Rules.SourceCandidatesAsync(candidateInput, targetBook, ct);
         var matchedKeys = match.Candidates.Where(candidate => candidate.SameBook)
             .Select(candidate => candidate.InstallationId + "\n" + candidate.BookUrl).ToHashSet(StringComparer.Ordinal);
         string? filterGroup = GroupBox.SelectedItem is NovelSwitchGroupOption { Key.Length: > 0 } opt ? opt.Key : null;
         var sourceById = module.Sources.Sources.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
         var allMatched = candidateInput
-            .Where(book => sourceById.TryGetValue(book.InstallationId, out var source) && source.Enabled && matchedKeys.Contains(book.SourceIdentity))
+            .Where(book => sourceById.TryGetValue(book.InstallationId, out var source) && (book.SourceIdentity == targetBook.SourceIdentity ? source.Enabled :
+                source.CanSearch && source.Revision == book.Revision && matchedKeys.Contains(book.SourceIdentity)))
             .Select(book => (Source: sourceById[book.InstallationId], Book: book))
             .OrderByDescending(item => item.Book.InstallationId == session.Book.InstallationId).ThenBy(item => item.Source.Order).ToArray();
 

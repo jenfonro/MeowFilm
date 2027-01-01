@@ -379,7 +379,9 @@ public sealed class FilmSettingsVideoRow(FilmVideoSource source, bool canDetect)
     public FilmVideoSource Source { get; private set; } = source;
     public string Name => Source.Name;
     public bool IsBuiltin => Source.IsBuiltin;
-    public bool CanToggleSearch => !IsBuiltin;
+    public bool CanToggleHome => Enabled;
+    public bool CanToggleSearch => Source.SupportsSearch && Enabled;
+    public bool CanToggleAggregate => Source.AllowsAggregateImages;
     public bool CanManageCat => !IsBuiltin;
     public bool Enabled => Source.Options.Enabled;
     public bool HomeVisible => Source.Options.HomeVisible;
@@ -395,16 +397,24 @@ public sealed class FilmSettingsVideoRow(FilmVideoSource source, bool canDetect)
     public ManagementStatusTone StateTone => IsBuiltin ? ManagementStatusTone.Neutral : Detecting ? ManagementStatusTone.Info : Source.Detection?.Result switch
     {
         "valid" => ManagementStatusTone.Success,
-        "invalid" or "search_error" or "category_error" => ManagementStatusTone.Failure,
+        "invalid" => ManagementStatusTone.Failure,
+        "search_error" or "category_error" => ManagementStatusTone.Warning,
         _ => ManagementStatusTone.Neutral
     };
-    public bool HasDiagnostics => !Detecting && Source.Detection?.Steps.Any(step =>
-        !string.IsNullOrWhiteSpace(step.Error) && !FilmPlaybackError.IsCancelled(step.Error.Trim())) == true;
-    public string Diagnostics => HasDiagnostics
-        ? string.Join("  ", Source.Detection!.Steps
-            .Where(step => !string.IsNullOrWhiteSpace(step.Error) && !FilmPlaybackError.IsCancelled(step.Error.Trim()))
-            .Select(step => $"{FilmSettingsLogic.FormatProbeOperation(step.Operation)}：{FilmSettingsLogic.LocalizeSourceError(step.Error, "检测失败")}"))
+    public bool HasDetection => !Detecting && Source.Detection is not null;
+    public string Diagnostics => Source.Detection is { } detection
+        ? string.Join("\n", new[] { StateText, DateTimeOffset.FromUnixTimeMilliseconds(detection.CheckedAt).ToLocalTime().ToString("g") }
+            .Concat(detection.Steps.Select(step =>
+            {
+                var status = step.State switch
+                {
+                    "success" => "通过", "failed" => "失败", "empty" => "无结果", "unsupported" => "不支持", _ => step.State
+                };
+                var error = FilmSettingsLogic.LocalizeSourceError(step.Error, "检测失败");
+                return $"{FilmSettingsLogic.FormatProbeOperation(step.Operation)}：{status}" + (error is null ? "" : $"（{error}）");
+            })))
         : "";
+    public string AggregateAccessibleName => $"聚合图片 {Name}";
     public string StateAccessibleName => $"检测状态 {Name}";
     public string EnabledAccessibleName => $"启用视频源 {Name}";
     public string HomeAccessibleName => $"首页显示 {Name}";
@@ -415,10 +425,10 @@ public sealed class FilmSettingsVideoRow(FilmVideoSource source, bool canDetect)
     public void SetDetecting(bool detecting)
     {
         Detecting = detecting;
-        Changed(nameof(Detecting)); Changed(nameof(StateText)); Changed(nameof(StateTone)); Changed(nameof(HasDiagnostics));
+        Changed(nameof(Detecting)); Changed(nameof(StateText)); Changed(nameof(StateTone)); Changed(nameof(HasDetection));
     }
     public void Update(FilmVideoSource source, bool canDetect)
     {
-        Source = source; CanDetect = !source.IsBuiltin && canDetect; Changed(nameof(Source)); Changed(nameof(Name)); Changed(nameof(Enabled)); Changed(nameof(HomeVisible)); Changed(nameof(SearchEnabled)); Changed(nameof(AggregateImages)); Changed(nameof(CanDetect)); Changed(nameof(StateText)); Changed(nameof(StateTone)); Changed(nameof(HasDiagnostics)); Changed(nameof(Diagnostics));
+        Source = source; CanDetect = !source.IsBuiltin && canDetect; Changed(nameof(Source)); Changed(nameof(Name)); Changed(nameof(Enabled)); Changed(nameof(HomeVisible)); Changed(nameof(SearchEnabled)); Changed(nameof(CanToggleHome)); Changed(nameof(CanToggleSearch)); Changed(nameof(CanToggleAggregate)); Changed(nameof(AggregateAccessibleName)); Changed(nameof(AggregateImages)); Changed(nameof(CanDetect)); Changed(nameof(StateText)); Changed(nameof(StateTone)); Changed(nameof(HasDetection)); Changed(nameof(Diagnostics));
     }
 }

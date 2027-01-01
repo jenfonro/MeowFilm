@@ -62,7 +62,9 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     {
         var previous = sources;
         var previousById = previous.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
-        sources = configuration.Sources.Select(s => previousById.TryGetValue(s.InstallationId, out var prior) && prior.Revision == s.Revision && prior.Order == s.Order ? prior : s.Source()).OrderBy(s => s.Order)
+        sources = configuration.Sources.Select(s => previousById.TryGetValue(s.InstallationId, out var prior) &&
+            prior.Revision == s.Revision && prior.Order == s.Order && prior.EnabledSearch == s.EnabledSearch &&
+            prior.Detection == s.Projection?.Detection ? prior : s.Source()).OrderBy(s => s.Order)
             .ThenBy(s => s.Name, StringComparer.CurrentCulture).ThenBy(s => s.InstallationId, StringComparer.Ordinal).ToArray();
         initialized = true;
         var activeById = sources.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
@@ -113,30 +115,54 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     public Task<JsonElement> SearchPageAsync(NovelSource source, string query, int page, CancellationToken admissionAndWebToken) => work.Run(async ct =>
     {
         await EnsureReadyAsync(ct);
-        if (!IsCurrent(source)) throw new BridgeException("STALE_SOURCE");
+        if (!IsCurrent(source) || !source.CanSearch) throw new BridgeException("STALE_SOURCE");
         await ReadSourceAsync(source, ct);
         admissionAndWebToken.ThrowIfCancellationRequested();
         return await InvokePhysicalAsync(source, "search", new { keyword = query, page }, admissionAndWebToken, allowInteractive: false);
     }, CancellationToken.None);
 
-    private async Task<JsonElement> InvokePhysicalAsync(NovelSource source, string action, object payload, CancellationToken webToken, bool allowInteractive = true)
+    public Task<NovelSourceDetection> ProbeAsync(NovelSource source, CancellationToken token = default) => work.Run(async ct =>
     {
-        webToken.ThrowIfCancellationRequested();
-        string callId = Guid.NewGuid().ToString("D");
-        lock (gate)
-        {
-            invoking.Add(callId, (source, webToken, allowInteractive && action != "search"));
-            EnsureWebObservation();
-        }
-        using var detached = webToken.Register(StopIdleWebObservation);
-        try
+        await EnsureReadyAsync(ct);
+        var current = sources.FirstOrDefault(item => item.InstallationId == source.InstallationId && item.Revision == source.Revision)
+            ?? throw new BridgeException("STALE_SOURCE");
+        if (current.ErrorCode == "CORRUPT_STORAGE") throw new BridgeException("CORRUPT_STORAGE");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(180));
+        var value = await WithWebCallAsync(current, timeout.Token, false, async callId => Unwrap(await runtime.CallReadAsync(
+            "source.runtime.library.probe", new { installationId = current.InstallationId, revision = current.Revision,
+                actions = current.Actions, callId }, CancellationToken.None, TimeSpan.FromSeconds(180), timeout.Token)));
+        var detection = new NovelSourceDetection(value.GetProperty("result").GetString()!, value.GetProperty("checkedAt").GetInt64(),
+            Array.AsReadOnly(value.GetProperty("steps").EnumerateArray().Select(step => new NovelSourceProbeStep(
+                step.GetProperty("operation").GetString()!, step.GetProperty("state").GetString()!,
+                step.TryGetProperty("error", out var error) ? error.GetString() : null)).ToArray()));
+        await changes.WaitAsync(ct);
+        try { await configuration.RecordDetectionAsync(current, detection, ct); await PublishChangeAsync(); }
+        finally { changes.Release(); }
+        return detection;
+    }, token);
+
+    private Task<JsonElement> InvokePhysicalAsync(NovelSource source, string action, object payload, CancellationToken webToken, bool allowInteractive = true) =>
+        WithWebCallAsync(source, webToken, allowInteractive && action != "search", async callId =>
         {
             var input = new { installationId = source.InstallationId, revision = source.Revision, action, payload, callId };
             if (action is "search" or "bookInfo" or "toc" or "content" or "explore" or "exploreKinds")
                 return Unwrap(await runtime.CallReadAsync("source.runtime.library.invoke", input, CancellationToken.None,
                     TimeSpan.FromSeconds(65), webToken));
             return await CallAsync("library.invoke", input, CancellationToken.None);
+        });
+
+    private async Task<JsonElement> WithWebCallAsync(NovelSource source, CancellationToken webToken, bool allowInteractive, Func<string, Task<JsonElement>> invoke)
+    {
+        webToken.ThrowIfCancellationRequested();
+        string callId = Guid.NewGuid().ToString("D");
+        lock (gate)
+        {
+            invoking.Add(callId, (source, webToken, allowInteractive));
+            EnsureWebObservation();
         }
+        using var detached = webToken.Register(StopIdleWebObservation);
+        try { return await invoke(callId); }
         finally { lock (gate) invoking.Remove(callId); StopIdleWebObservation(); }
     }
 
@@ -358,8 +384,17 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     public Task<JsonElement> GetAsync(NovelSource source, CancellationToken token = default) => work.Run(async ct =>
     {
         await configuration.LoadAsync(ct); var item = await configuration.ReadDefinitionAsync(source, ct);
-        return NovelJson.Value(new { source = sources.FirstOrDefault(value => value.InstallationId == item.InstallationId && value.Revision == item.Revision) ?? item.Source(), definition = item.Definition });
+        return NovelJson.Value(new { source = sources.FirstOrDefault(value => value.InstallationId == item.InstallationId && value.Revision == item.Revision) ?? item.Source(), definition = EditableDefinition(item).ToJsonString() });
     }, token);
+    private static JsonObject EditableDefinition(NovelSourceDefinition source)
+    {
+        var definition = JsonNode.Parse(source.Definition!)!.AsObject();
+        definition["enabled"] = source.Enabled;
+        definition["enabledExplore"] = source.EnabledExplore;
+        definition["enabledSearch"] = source.EnabledSearch;
+        return definition;
+    }
+
     public Task<JsonElement> SaveAsync(NovelSource source, string definition, CancellationToken token = default) =>
         EditAsync(async ct =>
         {
@@ -390,7 +425,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
             var metadata = configuration.Sources.FirstOrDefault(s => s.InstallationId == id) ?? throw new BridgeException("SOURCE_NOT_FOUND");
             definitions.Add(await configuration.ReadDefinitionAsync(metadata.Source(), ct));
         }
-        using var stream = new MemoryStream(); using (var writer = new Utf8JsonWriter(stream)) { writer.WriteStartArray(); foreach (var definition in definitions) using (var doc = JsonDocument.Parse(definition.Definition!)) doc.RootElement.WriteTo(writer); writer.WriteEndArray(); }
+        using var stream = new MemoryStream(); using (var writer = new Utf8JsonWriter(stream)) { writer.WriteStartArray(); foreach (var definition in definitions) EditableDefinition(definition).WriteTo(writer); writer.WriteEndArray(); }
         string text = Encoding.UTF8.GetString(stream.ToArray());
         return NovelJson.Value(new { text });
     }, token);
@@ -512,6 +547,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
                 ["order"] = s.Order,
                 ["enabled"] = s.Enabled,
                 ["enabledExplore"] = s.EnabledExplore,
+                ["enabledSearch"] = s.EnabledSearch,
                 ["protocol"] = s.Protocol,
                 ["definition"] = defNode
             });
@@ -556,6 +592,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
                 ["order"] = s.Order,
                 ["enabled"] = s.Enabled,
                 ["enabledExplore"] = s.EnabledExplore,
+                ["enabledSearch"] = s.EnabledSearch,
                 ["protocolName"] = s.Protocol,
                 ["definition"] = s.Definition ?? "{}"
             });

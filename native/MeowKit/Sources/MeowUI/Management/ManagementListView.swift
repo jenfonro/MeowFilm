@@ -160,13 +160,14 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         public let selectionEnabled: Bool, canMove: Bool
         public let edit: (() -> Void)?, open: (() -> Void)?, toggle: (Bool) -> Void
         public let menu: PageMenu
-        public let statusBadge: (status: SettingsStatusBadge.Status, text: String)?
+        public struct StatusBadge: Equatable { public let status: SettingsStatusBadge.Status; public let text: String; public init(status: SettingsStatusBadge.Status, text: String) { self.status = status; self.text = text } }
+        public let statusBadges: [StatusBadge]
         public init(id: String, title: String, detail: String = "", enabled: Bool, failed: Bool = false,
                     controlsEnabled: Bool = true, toggleEnabled: Bool = true,
                     showsSelection: Bool = true, showsToggle: Bool = true,
                     edit: (() -> Void)? = nil, open: (() -> Void)? = nil,
                     toggle: @escaping (Bool) -> Void, menu: PageMenu,
-                    statusBadge: (status: SettingsStatusBadge.Status, text: String)? = nil,
+                    statusBadges: [StatusBadge] = [],
                     selectionEnabled: Bool = true, canMove: Bool = false,
                     move: ((Int, Int) -> Void)? = nil) {
             self.id = id; self.title = title; self.detail = detail; self.enabled = enabled
@@ -174,7 +175,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
             self.toggleEnabled = toggleEnabled; self.showsSelection = showsSelection
             self.showsToggle = showsToggle
             self.edit = edit; self.open = open; self.toggle = toggle; self.menu = menu
-            self.statusBadge = statusBadge; self.selectionEnabled = selectionEnabled
+            self.statusBadges = statusBadges; self.selectionEnabled = selectionEnabled
             self.canMove = canMove; self.move = move
         }
 
@@ -194,8 +195,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
             let hasEdit: Bool
             let hasOpen: Bool
             let menuItems: [String]
-            let statusBadgeStatus: SettingsStatusBadge.Status?
-            let statusBadgeText: String?
+            let statusBadges: [StatusBadge]
         }
 
         @MainActor var displaySignature: DisplaySignature {
@@ -213,8 +213,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
                 hasEdit: edit != nil,
                 hasOpen: open != nil,
                 menuItems: menu.signature,
-                statusBadgeStatus: statusBadge?.status,
-                statusBadgeText: statusBadge?.text
+                statusBadges: statusBadges
             )
         }
     }
@@ -312,8 +311,8 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
             empty.bottomAnchor.constraint(lessThanOrEqualTo: emptyContainer.bottomAnchor, constant: -24),
         ])
 
-        footer.axis = .horizontal; footer.alignment = .center; footer.spacing = 10
-        footer.isLayoutMarginsRelativeArrangement = true; footer.layoutMargins = .init(top: 0, left: 14, bottom: 0, right: 12)
+        footer.axis = .horizontal; footer.alignment = .center; footer.spacing = 8
+        footer.isLayoutMarginsRelativeArrangement = true; footer.layoutMargins = .init(top: 0, left: 12, bottom: 0, right: 10)
         footer.layer.cornerRadius = 26; footer.layer.shadowColor = UIColor.black.cgColor; footer.layer.shadowOpacity = 0.1; footer.layer.shadowRadius = 18; footer.layer.shadowOffset = .init(width: 0, height: 8)
         count.contentHorizontalAlignment = .leading
         count.titleLabel?.numberOfLines = 0
@@ -331,16 +330,39 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         deleteButton.addAction(UIAction { [weak self] _ in self?.onDelete?() }, for: .touchUpInside)
         deleteButton.accessibilityIdentifier = "management.delete"
         footerMore.setImage(PageIcon.image(.more, size: PageIconMetrics.Size.list), for: .normal); footerMore.accessibilityLabel = "批量更多操作"
-        batchActions.axis = .horizontal; batchActions.alignment = .center; batchActions.spacing = 10
+        batchActions.axis = .horizontal; batchActions.alignment = .center; batchActions.spacing = 6
         for button in [inverse, deleteButton, footerMore] { batchActions.addArrangedSubview(button) }
         for child in [count, batchActions] { footer.addArrangedSubview(child) }
         for button in [inverse, deleteButton, footerMore] {
-            button.backgroundColor = UIColor(resolvedTheme.settings.input); button.layer.cornerRadius = 12
+            var config = UIButton.Configuration.plain()
+            config.cornerStyle = .capsule
+            config.contentInsets = .init(top: 6, leading: 12, bottom: 6, trailing: 12)
+            button.configuration = config
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
+            button.configurationUpdateHandler = { [weak self] button in
+                guard let self, var config = button.configuration else { return }
+                let theme = self.resolvedTheme
+                let settings = theme.settings
+                let neutralFill = settings.surface.mixed(with: settings.ink, ratio: theme.dark ? 0.10 : 0.06)
+                let fill = button === self.deleteButton && button.isEnabled
+                    ? settings.surface.mixed(with: settings.danger, ratio: theme.dark ? 0.16 : 0.08)
+                    : neutralFill
+                config.background.backgroundColor = UIColor(fill)
+                config.baseForegroundColor = UIColor(button.isEnabled
+                    ? (button === self.deleteButton ? settings.danger : settings.ink)
+                    : settings.muted)
+                config.background.strokeColor = UIColor(settings.border).withAlphaComponent(theme.dark ? 0.45 : 0.35)
+                config.background.strokeWidth = 0.5
+                config.cornerStyle = .capsule
+                config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                    var outgoing = incoming
+                    outgoing.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 13), compatibleWith: button.traitCollection)
+                    return outgoing
+                }
+                button.configuration = config
+            }
         }
-        inverse.widthAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
-        deleteButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
-        footerMore.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        footerMore.widthAnchor.constraint(equalTo: footerMore.heightAnchor).isActive = true
         count.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         count.setContentHuggingPriority(.defaultLow, for: .horizontal)
         batchActions.setContentHuggingPriority(.required, for: .horizontal)
@@ -372,6 +394,12 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
     @available(*, unavailable)
     public required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        updateFooterLayout()
+        if footer.bounds.height > 0 { footer.layer.cornerRadius = footer.axis == .horizontal ? footer.bounds.height / 2 : 22 }
+    }
+
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         applyFonts()
@@ -389,16 +417,17 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         let width = footer.bounds.width - footer.layoutMargins.left - footer.layoutMargins.right
         guard width > 0 else { return }
         let actions = batchActions.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        let vertical = count.intrinsicContentSize.width + actions.width + 10 > width
+        let vertical = count.intrinsicContentSize.width + actions.width + footer.spacing > width
         footer.axis = vertical ? .vertical : .horizontal
         footer.alignment = vertical ? .fill : .center
-        let countWidth = vertical ? width : max(1, width - actions.width - 10)
+        let countWidth = vertical ? width : max(1, width - actions.width - footer.spacing)
         let titleHeight = count.titleLabel?.sizeThatFits(.init(width: max(1, countWidth - 24),
                                                              height: .greatestFiniteMagnitude)).height ?? 0
         let countHeight = max(44, ceil(titleHeight) + 12)
         let requiredFooterHeight = vertical
             ? countHeight + max(32, actions.height) + footer.spacing + 12
             : max(52, countHeight + 8)
+        footer.layer.cornerRadius = vertical ? 22 : requiredFooterHeight / 2
         if abs(footerHeight.constant - requiredFooterHeight) > 0.01 {
             footerHeight.constant = requiredFooterHeight
         }
@@ -416,6 +445,7 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
             button.titleLabel?.font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 13), compatibleWith: traitCollection)
             button.titleLabel?.adjustsFontForContentSizeCategory = true
         }
+        for button in [inverse, deleteButton, footerMore] { button.setNeedsUpdateConfiguration() }
         reconfigureVisibleRows()
         setNeedsLayout()
     }
@@ -479,22 +509,20 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
         table.backgroundColor = UIColor(settings.surface); footer.backgroundColor = UIColor(settings.surface)
         table.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
         table.layer.borderColor = UIColor(settings.border).cgColor
+        footer.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
+        footer.layer.borderColor = UIColor(settings.border).cgColor
         table.separatorColor = UIColor(settings.separator)
         empty.textColor = UIColor(settings.muted)
         search.applyTheme(theme)
         tintColor = UIColor(settings.ink)
         count.setTitleColor(UIColor(settings.ink), for: .normal)
-        for button in [inverse, deleteButton, footerMore] {
-            button.backgroundColor = UIColor(settings.input)
-            button.setTitleColor(UIColor(button === deleteButton ? settings.danger : settings.ink), for: .normal)
-            button.setTitleColor(UIColor(settings.muted), for: .disabled)
-        }
         for button in toolButtons {
             button.layer.borderWidth = SettingsVisualMetrics.cardBorderWidth
             button.layer.borderColor = UIColor(settings.border).cgColor
             button.backgroundColor = UIColor(settings.surface)
             button.tintColor = UIColor(settings.ink)
         }
+        for button in [inverse, deleteButton, footerMore] { button.setNeedsUpdateConfiguration() }
         updateCount()
         updateFooterLayout()
         reconfigureVisibleRows()
@@ -611,7 +639,7 @@ private final class ManagementRowCell: UITableViewCell {
     private let select = UIButton(type: .system)
     private let title = UILabel()
     private let detail = UILabel()
-    private let badge = SettingsStatusBadge(status: .neutral, text: "", theme: PageTheme())
+    private var badges: [SettingsStatusBadge] = []
     private let badgeRow = UIStackView()
     private let toggleSwitch = SettingsSwitch()
     func registerInteractiveControls(on page: PageViewController) {
@@ -634,11 +662,11 @@ private final class ManagementRowCell: UITableViewCell {
         detail.font = .systemFont(ofSize: 11)
         detail.lineBreakMode = .byTruncatingTail
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        badge.translatesAutoresizingMaskIntoConstraints = false
+
         badgeRow.axis = .horizontal
         badgeRow.alignment = .center
         badgeRow.spacing = 6
-        badgeRow.addArrangedSubview(badge)
+
         badgeRow.addArrangedSubview(detail)
         let badgeSpacer = UIView()
         badgeSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -710,13 +738,16 @@ private final class ManagementRowCell: UITableViewCell {
         title.adjustsFontForContentSizeCategory = true; detail.adjustsFontForContentSizeCategory = true
         title.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
         detail.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1
-        if let statusBadge = row.statusBadge {
-            badge.update(status: statusBadge.status, text: statusBadge.text, theme: theme)
-            badge.isHidden = false
-        } else {
-            badge.isHidden = true
+        while badges.count < row.statusBadges.count {
+            let badge = SettingsStatusBadge(status: .neutral, text: "", theme: theme)
+            badges.append(badge); badgeRow.insertArrangedSubview(badge, at: badges.count - 1)
         }
-        badgeRow.isHidden = row.statusBadge == nil && row.detail.isEmpty
+        for (index, badge) in badges.enumerated() {
+            if row.statusBadges.indices.contains(index) {
+                let item = row.statusBadges[index]; badge.update(status: item.status, text: item.text, theme: theme); badge.isHidden = false
+            } else { badge.isHidden = true }
+        }
+        badgeRow.isHidden = row.statusBadges.isEmpty && row.detail.isEmpty
         toggleSwitch.isHidden = !row.showsToggle
         toggleSwitch.isOn = row.enabled
         toggleSwitch.isEnabled = row.controlsEnabled && row.toggleEnabled

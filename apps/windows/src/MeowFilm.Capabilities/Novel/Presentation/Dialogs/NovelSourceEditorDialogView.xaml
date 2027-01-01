@@ -20,6 +20,7 @@
               AutomationProperties.Name="更多书源操作">
        <Button.Flyout>
         <MenuFlyout Placement="BottomEdgeAlignedLeft">
+         <MenuFlyoutItem x:Name="DetectionMenuItem" Text="检测" Click="Detection_Click"/>
          <MenuFlyoutItem Text="复制书源" Click="CopySource_Click"/>
         </MenuFlyout>
        </Button.Flyout>

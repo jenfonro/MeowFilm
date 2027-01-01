@@ -147,12 +147,12 @@ public partial class FilmSettingsView
             new("更新状态", new(1, GridUnitType.Star), 76),
             new("操作", new(1, GridUnitType.Star), 232)];
         private static readonly ManagementColumn[] VideoColumns = [
-            new("站源名称", new(1, GridUnitType.Star), 80, Alignment: HorizontalAlignment.Left),
-            new("检测状态", new(1, GridUnitType.Star), 76),
-            new("启用", new(1, GridUnitType.Star), 52),
-            new("首页显示", new(1, GridUnitType.Star), 68),
-            new("搜索启用", new(1, GridUnitType.Star), 68),
-            new("操作", new(1, GridUnitType.Star), 148)];
+            new("站源名称", new(1.4, GridUnitType.Star), 100, Alignment: HorizontalAlignment.Left),
+            new("检测状态", new(1.6, GridUnitType.Star), 184),
+            new("启用", new(64, GridUnitType.Pixel), 60),
+            new("首页显示", new(76, GridUnitType.Pixel), 72),
+            new("搜索启用", new(76, GridUnitType.Pixel), 72),
+            new("操作", new(172, GridUnitType.Pixel), 168)];
 
         private readonly HashSet<Grid> catRowGrids = [];
         private readonly HashSet<Grid> videoRowGrids = [];
@@ -186,21 +186,21 @@ public partial class FilmSettingsView
             if (previousWide != wide)
             {
                 previousWide = wide;
-                list.SetColumns(wide ? definitions : definitions.Select(column => column with
+                list.SetColumns(wide || list == VideosList ? definitions : definitions.Select(column => column with
                 {
                     Width = new GridLength(1, GridUnitType.Star), MinWidth = 0
                 }).ToArray());
             }
             foreach (var grid in grids.ToArray()) SyncRow(grid, list, definitions);
         }
-        private static void SyncRow(Grid grid, ManagementList list, ManagementColumn[] definitions)
+        private void SyncRow(Grid grid, ManagementList list, ManagementColumn[] definitions)
         {
             bool wide = list.ActualWidth >= 720;
             for (int i = 0; i < grid.ColumnDefinitions.Count; i++)
             {
                 var column = grid.ColumnDefinitions[i];
-                column.Width = wide ? definitions[i].Width : new GridLength(1, GridUnitType.Star);
-                column.MinWidth = wide ? definitions[i].MinWidth : 0;
+                column.Width = wide || list == VideosList ? definitions[i].Width : new GridLength(1, GridUnitType.Star);
+                column.MinWidth = wide || list == VideosList ? definitions[i].MinWidth : 0;
             }
         }
 
@@ -407,9 +407,9 @@ public partial class FilmSettingsView
 
         private async Task SetAggregateImagesAsync(FilmSettingsVideoRow row)
         {
-            if (!Active || section != "videos" || !CanEditSources || !VideoRows.Contains(row) || row.AggregateImages) return;
+            if (!Active || section != "videos" || !CanEditSources || !VideoRows.Contains(row) || !row.CanToggleAggregate) return;
             await RunSourcesAsync(token => sources.SaveVideoOptionsAsync(
-                row.Source.Key, row.Source.Options with { AggregateImages = true }, cancellationToken: token), "聚合图片来源已保存");
+                row.Source.Key, row.Source.Options with { AggregateImages = !row.AggregateImages }, cancellationToken: token), "聚合图片来源已保存");
         }
 
         private Task SaveVideoOrderAsync(IReadOnlyList<FilmSourceKey> order) =>
@@ -417,9 +417,10 @@ public partial class FilmSettingsView
 
         private void VideoStatus_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is not Button { DataContext: FilmSettingsVideoRow row } anchor ||
-                !CurrentVideo(anchor, row) || !row.HasDiagnostics) return;
-            OpenPopup(anchor, row.Name + "：检测详情", row.Diagnostics);
+            if (sender is not FrameworkElement { DataContext: FilmSettingsVideoRow row } anchor ||
+                !row.HasDetection) return;
+            OpenPopup(anchor, row.Name + "：检测详情", row.Diagnostics, row.CanDetect ? "重新检测" : null,
+                row.CanDetect ? () => DetectVideosAsync([row]) : null);
         }
 
         private async void DetectVideo_Click(object sender, RoutedEventArgs e)
@@ -436,23 +437,51 @@ public partial class FilmSettingsView
         }
         private Task DetectVideosAsync(FilmSettingsVideoRow[] rows)
         {
-            var keys = rows.Select(row => row.Source.Key).ToArray();
             return RunSourcesAsync(async token =>
             {
-                foreach (var row in rows) row.SetDetecting(true);
-                try
+                using var slots = new SemaphoreSlim(3);
+                await Task.WhenAll(rows.Where(row => row.CanDetect).Select(async row =>
                 {
-                    foreach (var key in keys)
+                    await slots.WaitAsync(token);
+                    try
                     {
-                        if (!Active || section != "videos") break;
-                        await sources.DetectAsync(key, token);
+                        if (!Active || section != "videos") return;
+                        row.SetDetecting(true);
+                        await sources.DetectAsync(row.Source.Key, token);
+                        if (sources.Videos.FirstOrDefault(video => video.Key == row.Source.Key) is { } detected)
+                            row.Update(detected, sources.Cats.Any(cat => cat.InstallationId == detected.Key.InstallationId && cat.CanDetect));
+                        row.SetDetecting(false);
                     }
-                }
-                finally
+                    catch (Exception error) when (FilmPlaybackError.IsCancelled(error)) { }
+                    catch (Exception error) { if (Active) Notify(FilmPlaybackError.Message(error, "视频源检测失败")); }
+                    finally { row.SetDetecting(false); slots.Release(); }
+                }));
+            });
+        }
+
+        private async void VideoOrder_Click(object sender, RoutedEventArgs e)
+        {
+            if (!Active || section != "videos" || !CanEditSources || popupLifetime is not null ||
+                sender is not MenuFlyoutItem { Tag: FilmSourceKey key } ||
+                VideoRows.FirstOrDefault(row => row.Source.Key == key) is not { } row) return;
+            using var lifetime = new CancellationTokenSource();
+            popupLifetime = lifetime;
+            var field = new TextBox { Header = "排序", Text = row.Source.Order.ToString() };
+            try
+            {
+                await DesktopModalHost.ShowDialogAsync(this, new DesktopDialogRequest
                 {
-                    foreach (var row in rows) row.SetDetecting(false);
-                }
-            }, "视频源检测完成");
+                    Title = row.Name, Content = field, PrimaryButtonText = "保存", CloseButtonText = "取消",
+                    OnPrimaryAsync = async () =>
+                    {
+                        if (!int.TryParse(field.Text, out int order)) { Notify("请输入整数"); return false; }
+                        await RunSourcesAsync(token => sources.SaveVideoOptionsAsync(key, row.Source.Options, order, token), "排序已保存");
+                        return true;
+                    }
+                }, lifetime.Token);
+            }
+            catch (OperationCanceledException) { }
+            finally { if (ReferenceEquals(popupLifetime, lifetime)) popupLifetime = null; }
         }
         private void DeleteVideo_Click(object sender, RoutedEventArgs e)
         {

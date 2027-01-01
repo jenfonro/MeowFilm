@@ -16,7 +16,7 @@ struct NovelSourceDraft {
             else { throw NovelError.invalidResponse }
         } else {
             base = ["bookSourceName": .string("新建书源"), "bookSourceType": .number(0), "enabled": .bool(true), "enabledCookieJar": .bool(true),
-                    "enabledExplore": .bool(true)]
+                    "enabledExplore": .bool(true), "enabledSearch": .bool(true)]
             switch `protocol` {
             case .legado: base["ruleSearch"] = .object([:])
             case .qysg: base["html"] = .string("")
@@ -81,7 +81,7 @@ struct NovelSourceDraft {
     var tabs: [NovelSourceTab] { NovelSourceFieldCatalog.tabs(`protocol`) }
     var extensionFields: [NovelSourceField] {
         get throws {
-            let known = Set(tabs.flatMap(\.fields).map(\.path) + ["bookSourceType", "enabled", "enabledExplore", "enabledCookieJar"])
+            let known = Set(tabs.flatMap(\.fields).map(\.path) + ["bookSourceType", "enabled", "enabledExplore", "enabledSearch", "enabledCookieJar"])
             var fields: [NovelSourceField] = []
             for (key, value) in base where !known.contains(key) {
                 if tabs.flatMap(\.fields).contains(where: { $0.path.hasPrefix(key + ".") }) {
@@ -102,6 +102,7 @@ struct NovelSourceDraft {
             .init(path: "bookSourceType", label: "内容类型", kind: .number),
             .init(path: "enabled", label: "启用", kind: .bool),
             .init(path: "enabledExplore", label: "发现", kind: .bool),
+            .init(path: "enabledSearch", label: "搜索", kind: .bool),
             .init(path: "enabledCookieJar", label: "CookieJar", kind: .bool)]
         for field in fields {
             guard let text = edits[field.id] else { continue }

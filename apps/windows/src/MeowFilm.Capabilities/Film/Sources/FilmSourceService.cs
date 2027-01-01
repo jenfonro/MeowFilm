@@ -124,8 +124,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                 bool enabled = onlySiteKeys?.Contains(video.Key.SiteKey) ?? video.Options.Enabled;
                 if (enableSiteKeys?.Contains(video.Key.SiteKey) == true) enabled = true;
                 if (disableSiteKeys?.Contains(video.Key.SiteKey) == true) enabled = false;
-                return FreezeVideo(video with { Options = video.Options with
-                    { Enabled = enabled, SearchEnabled = video.IsBuiltin ? false : enabled } });
+                return video.WithOptions(video.Options with { Enabled = enabled });
             }).ToArray();
             result = videos.Where(video => installationId is null || video.Key.InstallationId == installationId).ToArray();
             return new(videos, document.Deleted, "upsert", Videos.Where((video, index) => video.Options != videos[index].Options).Select(video => video.Key).ToArray());
@@ -282,10 +281,10 @@ public sealed partial class FilmSourceService : IAsyncDisposable
         CancellationToken cancellationToken = default) => MutateSourcesAsync(() =>
     {
         ArgumentNullException.ThrowIfNull(options);
-        FindVideo(key);
-        if (key.IsBuiltin) options = options with { SearchEnabled = false, AggregateImages = false };
-        var videos = Videos.Select(video => video.Key == key ? video with { Options = options, Order = order ?? video.Order } :
-            options.AggregateImages && video.Options.AggregateImages
+        var current = FindVideo(key);
+        var saved = current.WithOptions(options) with { Order = order ?? current.Order };
+        var videos = Videos.Select(video => video.Key == key ? saved :
+            saved.Options.AggregateImages && video.Options.AggregateImages
                 ? video with { Options = video.Options with { AggregateImages = false } } : video)
             .OrderBy(video => video.Order).ThenBy(video => order is not null && video.Key == key ? 0 : 1).ToArray();
         return new(videos, document.Deleted, "upsert", ChangedVideoKeys(Videos, videos));
@@ -355,7 +354,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                         !current.CanDetect || current.Generation != cat.Generation ||
                         !Videos.Any(item => item.Key == key)) throw new OperationCanceledException(probe.Token);
                     return await CommitAsync(Cats, Videos.Select(item => item.Key == key
-                        ? item with { Detection = result } : item), document.Deleted, ct).ConfigureAwait(false);
+                        ? item.WithDetection(result) : item), document.Deleted, ct).ConfigureAwait(false);
                 }, probe.Token).ConfigureAwait(false);
                 return result;
             }
@@ -724,7 +723,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
             {
                 var seenKeys = new HashSet<FilmSourceKey>();
                 var normalized = new List<FilmVideoSource>();
-                bool hasAggregate = false;
+                bool hasAggregate = Videos.Any(v => !networkIds.Contains(v.Key.InstallationId) && v.AllowsAggregateImages && v.Options.AggregateImages);
                 int index = 0;
                 foreach (var v in importedVideos)
                 {
@@ -732,9 +731,9 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                         string.IsNullOrWhiteSpace(v.Key.SiteKey) || v.Key.SiteKey.Any(char.IsControl) ||
                         string.IsNullOrWhiteSpace(v.Name) || v.Api is null || !seenKeys.Add(v.Key))
                         continue;
-                    bool agg = v.Options.AggregateImages && !hasAggregate;
+                    bool agg = v.AllowsAggregateImages && v.Options.AggregateImages && !hasAggregate;
                     if (agg) hasAggregate = true;
-                    var opts = v.Options with { AggregateImages = agg };
+                    var opts = v.WithOptions(v.Options with { AggregateImages = agg }).Options;
                     var actions = v.Actions.Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.Ordinal).ToArray();
                     var methods = new ReadOnlyDictionary<string, string>(
                         v.Methods.Where(kv => !string.IsNullOrWhiteSpace(kv.Key) && kv.Value is not null)
@@ -972,8 +971,9 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                     }
                     det = new FilmSourceDetection(dRes, dChk, dPlay, steps);
                 }
-                videos.Add(new FilmVideoSource(new FilmSourceKey(id, siteKey), name, api, actions, methods,
-                    new FilmVideoOptions(en, home, search, agg), order, det));
+                var imported = new FilmVideoSource(new FilmSourceKey(id, siteKey), name, api, actions, methods,
+                    new FilmVideoOptions(en, home, search, agg), order, det);
+                videos.Add(imported.WithOptions(imported.Options));
                 idx++;
             }
             if (videosEl.GetArrayLength() > 0 && videoInvalid > 0)
@@ -1197,7 +1197,7 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                     {
                         int order = videos.Count == 0 ? 0 : (int)Math.Min((long)videos.Max(video => video.Order) + 1, int.MaxValue);
                         videos.Add(new(key, site.Name, site.Api, site.Actions, site.Methods, site.IsConfigSite
-                            ? new FilmVideoOptions(Enabled: true, HomeVisible: true, SearchEnabled: false, AggregateImages: false)
+                            ? new FilmVideoOptions(HomeVisible: false, SearchEnabled: false)
                             : new FilmVideoOptions(), order));
                     }
                     else
@@ -1206,7 +1206,8 @@ public sealed partial class FilmSourceService : IAsyncDisposable
                         if (old.Api != site.Api || !old.Actions.SequenceEqual(site.Actions) ||
                             !old.Methods.OrderBy(pair => pair.Key).SequenceEqual(site.Methods.OrderBy(pair => pair.Key)))
                             InvalidateProbe(key);
-                        videos[index] = old with { Name = site.Name, Api = site.Api, Actions = site.Actions, Methods = site.Methods };
+                        var updated = old with { Name = site.Name, Api = site.Api, Actions = site.Actions, Methods = site.Methods };
+                        videos[index] = updated.WithOptions(updated.Options);
                     }
                 }
             }

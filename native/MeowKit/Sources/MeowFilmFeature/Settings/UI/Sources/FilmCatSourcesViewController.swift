@@ -70,7 +70,7 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
                         perform({ [service] in _ = try await service.restartCat(cat.installationId) }, success: "已重启")
                     },
                 ]),
-                statusBadge: badge)
+                statusBadges: [.init(status: badge.status, text: badge.text)])
         }
         manager.setRows(rows, total: cats.count,
                         validIDs: Set(cats.map { rowID($0.installationId) }),

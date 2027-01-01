@@ -47,7 +47,7 @@ public struct CatScriptTransport: Sendable {
 
 /// Delegates cat source probing to the shared Node owner (`cat.script.probe`).
 struct FilmSourceProbe {
-    private static let validResults: Set<String> = ["valid", "search_error", "category_error", "invalid"]
+    private static let validResults: Set<String> = ["valid", "search_error", "category_error", "invalid", "skipped"]
     private static let staleCancellationCodes: Set<String> = [
         "CANCELLED", "STALE_SESSION", "DISABLED", "STARTING",
     ]
@@ -68,6 +68,7 @@ struct FilmSourceProbe {
                 "installationId": .string(cat.installationId),
                 "generation": .number(Double(cat.generation)),
                 "siteId": .string(site.key.siteKey),
+                "siteName": .string(site.name),
                 "siteApi": .string(site.api),
                 "actions": .array(site.actions.map(RuntimeValue.string)),
             ])

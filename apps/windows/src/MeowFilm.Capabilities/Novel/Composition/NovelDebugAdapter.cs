@@ -470,6 +470,21 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     await capability.Sources.UpdateAsync(source, new { enabled = nextEnabled }, cancellationToken);
                     return new { executed = true, domain = "novel", command = cmd, id = source.InstallationId, enabled = nextEnabled };
                 }
+                if (cmd is "source.detect" or "source.set_enabled_search")
+                {
+                    var source = DebugLookup.ResolveItem(capability.Sources.Sources, parameters, "Novel source", (item, key) =>
+                        string.Equals(item.InstallationId, key, StringComparison.OrdinalIgnoreCase) || string.Equals(item.Name, key, StringComparison.OrdinalIgnoreCase),
+                        idKeys: ["sourceId", "id"]);
+                    if (cmd == "source.detect") await capability.Sources.ProbeAsync(source, cancellationToken);
+                    else
+                    {
+                        bool enabledSearch = DebugParams.GetBool(parameters, "enabledSearch") ?? !source.EnabledSearch;
+                        await capability.Sources.UpdateAsync(source, new { enabledSearch }, cancellationToken);
+                    }
+                    var saved = capability.Sources.Sources.Single(item => item.InstallationId == source.InstallationId);
+                    return new { executed = true, domain = "novel", command = cmd, id = saved.InstallationId, saved.Enabled,
+                        saved.EnabledExplore, saved.EnabledSearch, detectionResult = saved.Detection?.Result };
+                }
                 if (cmd is "source.set_enabled")
                 {
                     bool enabled = DebugParams.GetBool(parameters, "enabled") ?? throw DebugApiException.InvalidArgument("Missing boolean 'enabled'.");
@@ -649,7 +664,7 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                 var match = await capability.Rules.SourceCandidatesAsync(consumer.Snapshot.Candidates, s.Book, cancellationToken);
                 var keys = match.Candidates.Where(candidate => candidate.SameBook)
                     .Select(candidate => candidate.InstallationId + "\n" + candidate.BookUrl).ToHashSet(StringComparer.Ordinal);
-                var candidates = consumer.Snapshot.Candidates.Where(book => keys.Contains(book.SourceIdentity) && capability.Sources.Sources.Any(source => source.InstallationId == book.InstallationId && source.Enabled)).ToArray();
+                var candidates = consumer.Snapshot.Candidates.Where(book => keys.Contains(book.SourceIdentity) && capability.Sources.Sources.Any(source => source.InstallationId == book.InstallationId && source.Revision == book.Revision && source.CanSearch)).ToArray();
                     var picked = DebugLookup.ResolveItem(candidates, parameters, "Book source candidate",
                         (book, key) => string.Equals(book.InstallationId, key, StringComparison.OrdinalIgnoreCase),
                         ["sourceIndex"], ["sourceId"], defaultIndex: null);

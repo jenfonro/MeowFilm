@@ -148,6 +148,22 @@ public struct NovelSourceClient: Sendable {
         defer { Task { await runtime.unregisterCallOwner(callId) } }
         return try await runtime.call("library.invoke", .object(fields))
     }
+    public func probe(_ source: NovelSource) async throws -> NovelSourceDetection {
+        var fields: RuntimeObject = ["installationId": .string(source.id), "revision": .number(Double(source.revision)),
+            "actions": .array(source.actions.map(RuntimeValue.string))]
+        let owner = await MainActor.run { NovelWebBroker.currentOwner }
+        let callId = UUID().uuidString.lowercased()
+        fields["callId"] = .string(callId)
+        if let owner { await runtime.registerCallOwner(callId, ownerID: owner) }
+        defer { Task { await runtime.unregisterCallOwner(callId) } }
+        let value = try await runtime.call("library.probe", .object(fields), timeout: .seconds(180))
+        guard let result = value["result"].string, let checkedAt = value["checkedAt"].int64Value, let rawSteps = value["steps"].array else { throw NovelError.invalidResponse }
+        let steps = try rawSteps.map { step -> NovelSourceProbeStep in
+            guard let operation = step["operation"].string, let status = step["state"].string else { throw NovelError.invalidResponse }
+            return NovelSourceProbeStep(operation: operation, state: status, error: step["error"] == .null ? nil : step["error"].string)
+        }
+        return NovelSourceDetection(result: result, checkedAt: checkedAt, steps: steps)
+    }
     public func search(_ source: NovelSource, keyword: String, page: Int) async throws -> [NovelBook] {
         let value = try await invoke(source, action: "search", payload: .object(["keyword": .string(keyword), "page": .number(Double(page))]))
         return try books(value["books"], source: source)

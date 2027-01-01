@@ -169,7 +169,7 @@
     </StackPanel>
    </ScrollViewer>
   </Grid>
-  <Grid x:Name="CatsPage" x:Load="False" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed">
+  <Grid x:Name="CatsPage" x:Load="False" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" HorizontalAlignment="Stretch" Visibility="Collapsed">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto" />
     <RowDefinition />
@@ -212,7 +212,7 @@
     </desktop:ManagementList.RowTemplate>
    </desktop:ManagementList>
   </Grid>
-  <Grid x:Name="VideosPage" x:Load="False" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" Visibility="Collapsed">
+  <Grid x:Name="VideosPage" x:Load="False" Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" HorizontalAlignment="Stretch" Visibility="Collapsed">
    <Grid.RowDefinitions>
     <RowDefinition Height="Auto" />
     <RowDefinition />
@@ -229,14 +229,13 @@
      <DataTemplate x:DataType="local:FilmSettingsVideoRow">
       <Grid Loaded="VideoRow_Loaded">
        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-       <Grid Grid.Column="0" Margin="6,0">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <Border Grid.Column="0" Style="{StaticResource FilmSettings.AggregateBadge}" CornerRadius="4" BorderThickness="1" Margin="0,0,6,0" Padding="0,2" Visibility="{x:Bind AggregateImages, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}"><TextBlock Text="聚合" Style="{StaticResource FilmSettings.AggregateText}" Margin="6,0" /></Border>
-        <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-       </Grid>
-       <desktop:ManagementStatus Grid.Column="1" Content="{x:Bind StateText, Mode=OneWay}" Tone="{x:Bind StateTone, Mode=OneWay}" IsInteractive="{x:Bind HasDiagnostics, Mode=OneWay}" Click="VideoStatus_Click" HorizontalAlignment="Center" Margin="6,0" AutomationProperties.Name="{x:Bind StateAccessibleName, Mode=OneWay}" />
+       <TextBlock Grid.Column="0" Margin="6,0" Text="{x:Bind Name, Mode=OneWay}" Style="{StaticResource FilmSettings.CellText}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+        <desktop:ManagementStatus Content="{x:Bind StateText, Mode=OneWay}" Tone="{x:Bind StateTone, Mode=OneWay}" IsInteractive="{x:Bind HasDetection, Mode=OneWay}" Click="VideoStatus_Click" AutomationProperties.Name="{x:Bind StateAccessibleName, Mode=OneWay}" />
+        <desktop:ManagementStatus Content="聚合图片" Tone="Success" IsInteractive="False" Visibility="{x:Bind AggregateImages, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" AutomationProperties.Name="{x:Bind AggregateAccessibleName, Mode=OneWay}" />
+       </StackPanel>
        <CheckBox Grid.Column="2" Tag="enabled" IsChecked="{x:Bind Enabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.Switch}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAccessibleName, Mode=OneWay}" />
-       <CheckBox Grid.Column="3" Tag="home" IsChecked="{x:Bind HomeVisible, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind HomeAccessibleName, Mode=OneWay}" />
+       <CheckBox Grid.Column="3" Tag="home" IsEnabled="{x:Bind CanToggleHome, Mode=OneWay}" IsChecked="{x:Bind HomeVisible, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind HomeAccessibleName, Mode=OneWay}" />
        <CheckBox Grid.Column="4" Tag="search" IsEnabled="{x:Bind CanToggleSearch, Mode=OneWay}" IsChecked="{x:Bind SearchEnabled, Mode=OneWay}" Click="VideoOption_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind SearchAccessibleName, Mode=OneWay}" />
        <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0" Visibility="{x:Bind CanManageCat, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}">
         <Button Content="检测" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" IsEnabled="{x:Bind CanDetect, Mode=OneWay}" Click="DetectVideo_Click"
@@ -245,7 +244,8 @@
         <Button Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" AutomationProperties.Name="{x:Bind MoreAccessibleName, Mode=OneWay}"><desktop:DesktopIcon Kind="More" Size="14"/>
          <Button.Flyout>
           <MenuFlyout Placement="BottomEdgeAlignedLeft">
-           <ToggleMenuFlyoutItem Text="设置聚合图片" Tag="{x:Bind Source.Key, Mode=OneWay}" IsChecked="{x:Bind AggregateImages, Mode=OneWay}" Click="VideoAggregate_Click" />
+           <ToggleMenuFlyoutItem Text="聚合图片" IsEnabled="{x:Bind CanToggleAggregate, Mode=OneWay}" Tag="{x:Bind Source.Key, Mode=OneWay}" IsChecked="{x:Bind AggregateImages, Mode=OneWay}" Click="VideoAggregate_Click" />
+           <MenuFlyoutItem Text="排序" Tag="{x:Bind Source.Key, Mode=OneWay}" Click="VideoOrder_Click" />
           </MenuFlyout>
          </Button.Flyout>
         </Button>

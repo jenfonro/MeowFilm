@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -16,7 +17,19 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     private readonly Button sourceSort, sourceGroups, sourceMore, ruleGroups, ruleMore;
     private FrameworkElement? activeDialogSurface;
     private NovelSourceEditor? activeSourceEditor;
-    private readonly Dictionary<string, MenuFlyout> sourceRowMenus = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, NovelSettingsSourceRow> sourceRows = new(StringComparer.Ordinal);
+    private readonly HashSet<Grid> sourceRowGrids = [];
+    private CancellationTokenSource? batchDetection;
+    private bool? sourceWide;
+    private static readonly ManagementColumn[] SourceColumns =
+    [
+        new("书源名称", new(1.8, GridUnitType.Star), 120, Alignment: HorizontalAlignment.Left),
+        new("检测状态", new(1, GridUnitType.Star), 96),
+        new("启用", new(64, GridUnitType.Pixel), 60),
+        new("发现", new(64, GridUnitType.Pixel), 60),
+        new("搜索", new(64, GridUnitType.Pixel), 60),
+        new("操作", new(172, GridUnitType.Pixel), 168)
+    ];
     private readonly Dictionary<string, MenuFlyout> ruleRowMenus = new(StringComparer.Ordinal);
     private string tab = "sources", sourceQuery = "", ruleQuery = "";
     private string? sourceGroup, sourceProtocol, ruleGroup;
@@ -58,6 +71,8 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             protocol = s.Protocol,
             enabled = s.Enabled,
             enabledExplore = s.EnabledExplore,
+            enabledSearch = s.EnabledSearch,
+            detectionResult = s.Detection?.Result,
             errorCode = s.ErrorCode
         }).ToArray()
     };
@@ -79,13 +94,14 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         SearchRuleList.Delete += () => Run(ct => RemoveSearchRulesAsync(module.Library.SearchCleanRules.Where(r => SearchRuleList.Selected.Contains(r.Id)).ToArray(), ct));
         SourceList.Delete += () => Run(ct => RemoveSourcesAsync(module.Sources.Sources.Where(s => SourceList.Selected.Contains(s.InstallationId)).ToArray(), ct));
         RuleList.Delete += () => Run(ct => RemoveRulesAsync(module.Library.Rules.Where(r => RuleList.Selected.Contains(r.Id)).ToArray(), ct));
+        SyncSourceColumns(SourceList.ActualWidth);
         InitSourceMenus();
         InitRuleMenus();
         ApplyTabVisuals();
         visibility = DesktopVisual.ObserveVisibility(this, visible =>
         {
             if (disposed || shuttingDown) return;
-            if (!visible) { admitting = false; return; }
+            if (!visible) { admitting = false; batchDetection?.Cancel(); return; }
             admitting = true; Resume();
             RefreshActiveTab();
             Run(async ct => { await module.Library.InitializeAsync(ct); await module.Sources.EnsureReadyAsync(ct); RefreshActiveTab(); }, waitPrevious: true);
@@ -185,7 +201,8 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         string query = sourceQuery.Trim();
         var values = module.Sources.Sources.Where(s => (sourceProtocol is null || s.Protocol == sourceProtocol) &&
             (sourceGroup is null || NovelGroups.Split(s.Group).Contains(sourceGroup)) &&
-            (sourceStatus == 0 || sourceStatus == 1 && s.Enabled || sourceStatus == 2 && !s.Enabled || sourceStatus == 3 && s.EnabledExplore || sourceStatus == 4 && !s.EnabledExplore) &&
+            (sourceStatus == 0 || sourceStatus == 1 && s.Enabled || sourceStatus == 2 && !s.Enabled || sourceStatus == 3 && s.EnabledExplore || sourceStatus == 4 && !s.EnabledExplore ||
+             sourceStatus == 5 && s.EnabledSearch || sourceStatus == 6 && !s.EnabledSearch) &&
             (query.Length == 0 || new[] { s.Name, s.SourceUrl, s.Group }.Any(value => value.Contains(query, StringComparison.CurrentCultureIgnoreCase))));
         IOrderedEnumerable<NovelSource> ordered = sort switch
         {
@@ -205,12 +222,115 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     {
         var allSources = module.Sources.Sources;
         var validIds = allSources.Select(s => s.InstallationId).ToHashSet(StringComparer.Ordinal);
-        foreach (string stale in sourceRowMenus.Keys.Where(id => !validIds.Contains(id)).ToArray())
-            sourceRowMenus.Remove(stale);
-        SourceList.SetRows(VisibleSources().Select(source => new ManagementRow(source.InstallationId, source.Name,
-            string.Join(" · ", new[] { NovelSourceDraft.Title(source.Protocol), source.Group, source.ErrorCode }.Where(value => !string.IsNullOrEmpty(value))), source.Enabled,
-            () => Run(ct => EditSourceAsync(source, source.Protocol, ct)), enabled => Run(ct => module.Sources.UpdateAsync(source, new { enabled }, ct)), GetSourceRowMenu(source.InstallationId), source.ErrorCode is not null)).ToArray(),
-            allSources.Count, validIds, allSources.Count == 0 ? "暂无书源，请先导入" : "没有匹配的书源");
+        foreach (string stale in sourceRows.Keys.Where(id => !validIds.Contains(id)).ToArray()) sourceRows.Remove(stale);
+        foreach (var source in allSources)
+        {
+            if (sourceRows.TryGetValue(source.InstallationId, out var row)) row.Update(source);
+            else sourceRows.Add(source.InstallationId, new(source));
+        }
+        var rows = VisibleSources().Select(source => sourceRows.TryGetValue(source.InstallationId, out var row)
+            ? new ManagementRow(source.InstallationId, source.Name, "", source.Enabled, Item: row) : null)
+            .Where(row => row is not null).Cast<ManagementRow>().ToArray();
+        SourceList.SetRows(rows, allSources.Count, validIds,
+            allSources.Count == 0 ? "暂无书源" : "没有匹配的书源");
+    }
+
+    private void SourceList_SizeChanged(object sender, SizeChangedEventArgs e) => SyncSourceColumns(e.NewSize.Width);
+
+    private void SyncSourceColumns(double width)
+    {
+        bool wide = width >= 720;
+        if (wide == sourceWide) return;
+        sourceWide = wide;
+        SourceList.SetColumns(wide ? SourceColumns : SourceColumns);
+        foreach (var grid in sourceRowGrids) SyncRow(grid, wide);
+    }
+
+    private static void SyncRow(Grid grid, bool wide)
+    {
+        for (int i = 0; i < SourceColumns.Length; i++)
+        {
+            grid.ColumnDefinitions[i].Width = SourceColumns[i].Width;
+            grid.ColumnDefinitions[i].MinWidth = SourceColumns[i].MinWidth;
+        }
+    }
+
+    private void SourceRow_Loaded(object sender, RoutedEventArgs e)
+    {
+        var grid = (Grid)sender;
+        sourceRowGrids.Add(grid);
+        SyncRow(grid, sourceWide == true);
+    }
+
+    private void SourceRow_Unloaded(object sender, RoutedEventArgs e) => sourceRowGrids.Remove((Grid)sender);
+
+    private void SourceEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: NovelSettingsSourceRow row }) Run(ct => EditSourceAsync(row.Source, row.Source.Protocol, ct));
+    }
+
+    private void SourceMore_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: NovelSettingsSourceRow row } button) GetSourceRowMenu(row.Source.InstallationId).ShowAt(button);
+    }
+
+    private void SourceSwitch_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { Tag: string key, DataContext: NovelSettingsSourceRow row } button) return;
+        bool value = button.IsChecked == true;
+        button.IsChecked = key switch { "enabled" => row.Enabled, "enabledExplore" => row.EnabledExplore, _ => row.EnabledSearch };
+        Run(ct => module.Sources.UpdateAsync(row.Source, new Dictionary<string, bool> { [key] = value }, ct));
+    }
+
+    private void SourceStatus_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: NovelSettingsSourceRow row } || row.Source.Detection is not { } detection) return;
+        Run(async ct =>
+        {
+            if (await NovelSourceEditorDialogView.ShowDetectionAsync(this, row.Source.Name, detection, ct) == DesktopDialogResult.Primary)
+                await ProbeSourceAsync(row, ct);
+        });
+    }
+
+    private void SourceDetect_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: NovelSettingsSourceRow row }) Run(ct => ProbeSourceAsync(row, ct));
+    }
+
+    private async Task ProbeSourceAsync(NovelSettingsSourceRow row, CancellationToken token)
+    {
+        row.SetDetecting(true);
+        try { await module.Sources.ProbeAsync(row.Source, token); }
+        finally { row.SetDetecting(false); }
+    }
+
+    private async Task DetectSelectedSourcesAsync(CancellationToken token)
+    {
+        using var batch = CancellationTokenSource.CreateLinkedTokenSource(token);
+        batchDetection = batch;
+        using var slots = new SemaphoreSlim(4);
+        try
+        {
+            var rows = SourceList.Selected.Select(id => sourceRows.TryGetValue(id, out var row) ? row : null)
+                .Where(row => row is { CanDetect: true }).Cast<NovelSettingsSourceRow>().ToArray();
+            await Task.WhenAll(rows.Select(async row =>
+            {
+                await slots.WaitAsync(batch.Token);
+                try
+                {
+                    if (!admitting || tab != "sources") return;
+                    await ProbeSourceAsync(row, batch.Token);
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception error)
+                {
+                    DebugLog.Warn(DebugCategories.Novel, "settings", "source.probe_failed", error: error);
+                    if (admitting && tab == "sources") module.Notify($"{row.Name}：检测失败");
+                }
+                finally { slots.Release(); }
+            }));
+        }
+        finally { batchDetection = null; }
     }
 
     private void InitSourceMenus()
@@ -230,10 +350,14 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             Item("粘贴导入", () => Run(async ct => await PreviewSourcesAsync(this, await module.Sources.PreviewImportAsync(text: await NovelPresentation.ClipboardTextAsync(), token: ct), ct))),
             Item("导出书源", () => Run(ct => ExportSourcesAsync(module.Sources.Sources.Select(s => s.InstallationId).ToArray(), ct))));
 
-        SourceList.More.ContextFlyout = Menu(
+        var detect = Item("检测所选", () => Run(DetectSelectedSourcesAsync));
+        var cancel = Item("取消检测", () => batchDetection?.Cancel());
+        var batchMenu = Menu(detect, cancel,
             Item("导出选中书源", () => Run(ct => ExportSourcesAsync(SourceList.Selected.ToArray(), ct))),
             Item("启用所选", () => Run(ct => BatchSourcesAsync(true, ct))),
             Item("禁用所选", () => Run(ct => BatchSourcesAsync(false, ct))));
+        batchMenu.Opening += (_, _) => { detect.IsEnabled = batchDetection is null; cancel.IsEnabled = batchDetection is not null; };
+        SourceList.More.ContextFlyout = batchMenu;
     }
 
     private void PopulateSourceSortMenu(MenuFlyout menu)
@@ -258,7 +382,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         menu.Items.Add(Item("分组管理", () => Run(ct => ManageGroupsAsync(true, ct))));
         menu.Items.Add(protocols);
         menu.Items.Add(Item("全部分组", () => { sourceGroup = null; sourceStatus = 0; RefreshSources(); }, sourceGroup is null && sourceStatus == 0));
-        string[] statuses = ["已启用", "已禁用", "已启用发现", "已禁用发现"];
+        string[] statuses = ["已启用", "已禁用", "已启用发现", "已禁用发现", "已启用搜索", "已禁用搜索"];
         for (int index = 0; index < statuses.Length; index++)
         {
             int status = index + 1;
@@ -270,7 +394,6 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
 
     private MenuFlyout GetSourceRowMenu(string installationId)
     {
-        if (sourceRowMenus.TryGetValue(installationId, out var cached)) return cached;
         var menu = Menu();
         menu.Opening += (_, _) =>
         {
@@ -279,12 +402,14 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             if (source is null) return;
             menu.Items.Add(Item("置顶", () => Run(ct => MoveSourceAsync(source, true, ct))));
             menu.Items.Add(Item("置底", () => Run(ct => MoveSourceAsync(source, false, ct))));
-            if (source.HasExplore) menu.Items.Add(Item(source.EnabledExplore ? "禁用发现" : "启用发现", () => Run(ct => module.Sources.UpdateAsync(source, new { enabledExplore = !source.EnabledExplore }, ct))));
+            menu.Items.Add(Item("检测", () =>
+            {
+                if (sourceRows.TryGetValue(installationId, out var row)) Run(ct => ProbeSourceAsync(row, ct));
+            }));
             if (source.Enabled && source.Actions.Contains("login")) menu.Items.Add(Item("登录", () => Run(async ct => { await module.Sources.InvokeAsync(source, "login", new { }, ct); module.Notify("书源登录已完成"); })));
             menu.Items.Add(Item("导出", () => Run(ct => ExportSourcesAsync([source.InstallationId], ct))));
             menu.Items.Add(Item("删除", () => Run(ct => RemoveSourcesAsync([source], ct))));
         };
-        sourceRowMenus[installationId] = menu;
         return menu;
     }
 
@@ -556,4 +681,49 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             }
         }, token) == DesktopDialogResult.Primary;
 
+}
+
+public sealed class NovelSettingsSourceRow(NovelSource source) : INotifyPropertyChanged
+{
+    public NovelSource Source { get; private set; } = source;
+    public string Name => Source.Name;
+    public string Detail => Source.Group.Length == 0 ? NovelSourceDraft.Title(Source.Protocol) : $"{NovelSourceDraft.Title(Source.Protocol)} · {Source.Group}";
+    public bool Enabled => Source.Enabled;
+    public bool EnabledExplore => Source.EnabledExplore;
+    public bool EnabledSearch => Source.EnabledSearch;
+    public bool CanToggleExplore => Enabled && Source.HasExplore;
+    public bool CanToggleSearch => Enabled && Source.HasSearch;
+    public bool Detecting { get; private set; }
+    public bool CanDetect => !Detecting && Source.ErrorCode is null;
+    public bool HasDetection => !Detecting && Source.Detection is not null;
+    public string StateText => Detecting ? "检测中" : Source.ErrorCode is not null ? "损坏" :
+        NovelSourceEditorDialogView.DetectionLabel(Source.Detection?.Result);
+    public ManagementStatusTone StateTone => Detecting ? ManagementStatusTone.Info :
+        Source.ErrorCode is not null ? ManagementStatusTone.Failure : Source.Detection?.Result switch
+        {
+            "valid" => ManagementStatusTone.Success,
+            "explore_error" or "search_error" => ManagementStatusTone.Warning,
+            "invalid" => ManagementStatusTone.Failure,
+            _ => ManagementStatusTone.Neutral
+        };
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void Update(NovelSource source)
+    {
+        if (ReferenceEquals(Source, source)) return;
+        Source = source;
+        Notify(nameof(Name), nameof(Detail), nameof(CanDetect), nameof(Enabled), nameof(EnabledExplore), nameof(EnabledSearch), nameof(CanToggleExplore),
+            nameof(CanToggleSearch), nameof(HasDetection), nameof(StateText), nameof(StateTone));
+    }
+
+    internal void SetDetecting(bool value)
+    {
+        Detecting = value;
+        Notify(nameof(Detecting), nameof(CanDetect), nameof(HasDetection), nameof(StateText), nameof(StateTone));
+    }
+
+    private void Notify(params string[] properties)
+    {
+        foreach (var name in properties) PropertyChanged?.Invoke(this, new(name));
+    }
 }

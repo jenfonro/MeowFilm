@@ -130,6 +130,17 @@ public final class NovelFeature: ObservableObject {
         local.searchPurifyRules = rules
     }
 
+    public func acceptsForSearch(_ source: NovelSource) -> Bool {
+        !closed && sources.contains { $0.id == source.id && $0.revision == source.revision && $0.enabled && $0.enabledSearch }
+    }
+    public func probeSource(_ source: NovelSource) async throws -> NovelSourceDetection {
+        guard !closed, sources.contains(where: { $0.id == source.id && $0.revision == source.revision && $0.errorCode != "CORRUPT_STORAGE" }) else { throw NovelError.noSource }
+        let detection = try await sourcesClient.probe(source)
+        let result = try await sourcesConfig.recordDetection(source, detection: detection)
+        try await refreshSources()
+        return result.source.detection ?? detection
+    }
+
     public func searchSession(forQuery query: String) async throws -> NovelSearchSession {
         let key = try await rules.cleanSearch(text: query, rules: searchPurifyRules)
         try Task.checkCancellation()

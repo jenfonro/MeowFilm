@@ -52,7 +52,7 @@ public final class NovelSearchSession: ObservableObject {
         self.feature = feature
         sourceObservation = feature.$sources.dropFirst().sink { [weak self] sources in
             guard let self, !closed, !query.isEmpty else { return }
-            let available = sources.filter { $0.enabled && $0.actions.contains("search") }
+            let available = sources.filter { $0.enabled && $0.enabledSearch && $0.actions.contains("search") }
             let revisions = Dictionary(uniqueKeysWithValues: available.map { ($0.id, $0.revision) })
             guard states.count != available.count || states.contains(where: { revisions[$0.source.id] != $0.source.revision }) else { return }
             readCache = true
@@ -87,7 +87,7 @@ public final class NovelSearchSession: ObservableObject {
         }
         readCache = !force
         refreshFirstPage = force
-        configure(keyword, sources: feature.sources.filter { $0.enabled && $0.actions.contains("search") }, start: true)
+        configure(keyword, sources: feature.sources.filter { $0.enabled && $0.enabledSearch && $0.actions.contains("search") }, start: true)
     }
     public func suspend() { pausedForBackgroundExpiration = false; active = false; wakeSettlementWaiters() }
     public func pauseForBackgroundExpiration() {
@@ -240,7 +240,7 @@ public final class NovelSearchSession: ObservableObject {
             let candidate = pendingSources.removeFirst()
             guard let stateIndex = stateIndexByID[candidate.source.id] else { continue }
             let source = candidate.source, page = candidate.page + 1
-            guard feature.accepts(source) else { states[stateIndex].status = .cancelled; continue }
+            guard feature.acceptsForSearch(source) else { states[stateIndex].status = .cancelled; continue }
             states[stateIndex].status = .loading
             let keyword = waveKeyword, client = feature.sourcesClient, requestID = UUID()
             let key = cacheKey, refresh = refreshFirstPage && page == 1
@@ -256,7 +256,7 @@ public final class NovelSearchSession: ObservableObject {
                     }
                 }
                 guard !closed, activeWaveID == waveID else { return }
-                guard feature.accepts(source) else { states[stateIndex].status = .cancelled; return }
+                guard feature.acceptsForSearch(source) else { states[stateIndex].status = .cancelled; return }
                 let result: Result<[NovelBook], Error>
                 do {
                     result = .success(try await NovelWebBroker.$currentOwner.withValue(waveID) {
@@ -264,7 +264,7 @@ public final class NovelSearchSession: ObservableObject {
                     })
                 } catch { result = .failure(error) }
                 var added: [NovelBook] = []
-                if case .success(let incoming) = result, let key, feature.accepts(source) {
+                if case .success(let incoming) = result, let key, feature.acceptsForSearch(source) {
                     var known = Set(previous.map(\.bookUrl))
                     added = incoming.filter { known.insert($0.bookUrl).inserted }
                     do {
@@ -279,7 +279,7 @@ public final class NovelSearchSession: ObservableObject {
                     states[index].status = .idle
                     return
                 }
-                if !feature.accepts(states[index].source) { states[index].status = .cancelled }
+                if !feature.acceptsForSearch(states[index].source) { states[index].status = .cancelled }
                 else {
                     switch result {
                     case .success:

@@ -199,7 +199,7 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
     private func availableGroups() -> [String] {
         var seen = Set<String>()
         var result: [String] = []
-        let sources = search?.states.map(\.source) ?? session.feature.sources
+        let sources = search?.states.map(\.source) ?? session.feature.sources.filter { $0.enabled && $0.enabledSearch }
         for source in sources {
             let trimmed = source.group.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }

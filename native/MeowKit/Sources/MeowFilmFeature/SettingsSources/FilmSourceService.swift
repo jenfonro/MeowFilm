@@ -485,10 +485,9 @@ public actor FilmSourceService {
     private func saveVideoOptionsCore(_ key: FilmSourceKey, options: FilmVideoOptions, order: Int?) async throws {
         let previous = try findVideo(key)
         var options = options
-        if previous.isBuiltin {
-            options.searchEnabled = false
-            options.aggregateImages = false
-        }
+        if previous.isBuiltin { options.searchEnabled = false; options.aggregateImages = false }
+        if previous.isConfigSite { options.searchEnabled = false; options.aggregateImages = false }
+        if !options.enabled || !options.searchEnabled { options.aggregateImages = false }
         var videos = snapshot.videos.map { original in
             var video = original
             if video.key == key { video.options = options; video.order = order ?? video.order }
@@ -527,8 +526,9 @@ public actor FilmSourceService {
             if enableSiteKeys?.contains(video.key.siteKey) == true { nextEnabled = true }
             if disableSiteKeys?.contains(video.key.siteKey) == true { nextEnabled = false }
             video.options.enabled = nextEnabled
-            video.options.searchEnabled = !video.isBuiltin && nextEnabled
-            if video.isBuiltin { video.options.aggregateImages = false }
+            if video.isConfigSite { video.options.searchEnabled = false }
+            else { video.options.searchEnabled = !video.isBuiltin && nextEnabled }
+            if video.isBuiltin || video.isConfigSite || !nextEnabled { video.options.aggregateImages = false }
             return video
         }
         try await commit(cats: snapshot.cats, videos: updated, deleted: Set(document.deleted), videoAction: "upsert")
@@ -575,11 +575,14 @@ public actor FilmSourceService {
                     }
                     videos[index].name = site.name; videos[index].api = site.api
                     videos[index].actions = site.actions; videos[index].methods = site.methods
+                    if site.isConfigSite {
+                        videos[index].options.searchEnabled = false; videos[index].options.aggregateImages = false
+                    }
                 } else {
                     let highest = videos.map(\.order).max()
                     let order = highest.map { $0 == Int.max ? $0 : $0 + 1 } ?? 0
                     videos.append(.init(key: key, name: site.name, api: site.api, actions: site.actions,
-                        methods: site.methods, options: site.isConfigSite ? .init(enabled: true, homeVisible: true, searchEnabled: false, aggregateImages: false) : .init(), order: order))
+                        methods: site.methods, options: site.isConfigSite ? .init(enabled: true, homeVisible: false, searchEnabled: false, aggregateImages: false) : .init(), order: order))
                 }
             }
         }
@@ -655,8 +658,24 @@ public actor FilmSourceService {
               current.canDetect, current.generation == generation,
               snapshot.videos.contains(where: { $0.key == key }) else { throw CancellationError() }
         var videos = snapshot.videos
-        if let index = videos.firstIndex(where: { $0.key == key }) { videos[index].detection = result }
-        try await commit(cats: snapshot.cats, videos: videos, deleted: Set(document.deleted))
+        if let index = videos.firstIndex(where: { $0.key == key }) {
+            var video = videos[index]
+            switch result.result {
+            case "valid":
+                if !video.isBuiltin && !video.isConfigSite { video.options.enabled = true; video.options.homeVisible = true; video.options.searchEnabled = true }
+            case "search_error":
+                if !video.isBuiltin && !video.isConfigSite { video.options.enabled = true; video.options.homeVisible = true; video.options.searchEnabled = false; video.options.aggregateImages = false }
+            case "category_error":
+                if !video.isBuiltin && !video.isConfigSite { video.options.enabled = true; video.options.homeVisible = false; video.options.searchEnabled = true }
+            case "invalid":
+                if !video.isBuiltin && !video.isConfigSite { video.options.enabled = false; video.options.homeVisible = false; video.options.searchEnabled = false; video.options.aggregateImages = false }
+            case "skipped": break
+            default: break
+            }
+            video.detection = result
+            videos[index] = video
+        }
+        try await commit(cats: snapshot.cats, videos: videos, deleted: Set(document.deleted), videoAction: "upsert")
         return result
     }
 
@@ -906,7 +925,7 @@ public actor FilmSourceService {
         if let importedVideos {
             var seenKeys = Set(keptLocalVideos.map(\.key))
             var normalized: [FilmVideoSource] = []
-            var hasAggregate = keptLocalVideos.contains { $0.options.aggregateImages }
+            var hasAggregate = keptLocalVideos.contains { $0.options.aggregateImages && $0.options.enabled && $0.options.searchEnabled && !$0.isBuiltin && !$0.isConfigSite }
             for (idx, v) in importedVideos.enumerated() {
                 guard !v.isBuiltin, validIDs.contains(v.key.installationId),
                       !localIDs.contains(v.key.installationId),
@@ -918,10 +937,11 @@ public actor FilmSourceService {
                       seenKeys.insert(v.key).inserted else {
                     continue
                 }
-                let agg = v.options.aggregateImages && !hasAggregate
-                if agg { hasAggregate = true }
                 var opts = v.options
-                opts.aggregateImages = agg
+                if v.isConfigSite { opts.searchEnabled = false }
+                if v.isBuiltin || v.isConfigSite || !opts.enabled || !opts.searchEnabled { opts.aggregateImages = false }
+                if opts.aggregateImages && hasAggregate { opts.aggregateImages = false }
+                if opts.aggregateImages { hasAggregate = true }
                 var seenAct = Set<String>()
                 let actions = v.actions.filter { !$0.isEmpty && seenAct.insert($0).inserted }
                 let methods = v.methods.filter { !$0.key.isEmpty }
@@ -937,9 +957,28 @@ public actor FilmSourceService {
                     detection: v.detection
                 ))
             }
-            nextVideos = (keptLocalVideos + normalized).sorted { $0.order < $1.order }
+            var selectedAggregate = false
+            nextVideos = (keptLocalVideos + normalized).map { original in
+                var video = original
+                if video.isBuiltin || video.isConfigSite || !video.options.enabled || !video.options.searchEnabled { video.options.aggregateImages = false }
+                if video.options.aggregateImages {
+                    if selectedAggregate { video.options.aggregateImages = false }
+                    else { selectedAggregate = true }
+                }
+                return video
+            }.sorted { $0.order < $1.order }
         } else {
-            nextVideos = snapshot.videos.filter { $0.isBuiltin || validIDs.contains($0.key.installationId) && !finalDeleted.contains($0.key) }
+            var selectedAggregate = false
+            nextVideos = snapshot.videos.filter { $0.isBuiltin || validIDs.contains($0.key.installationId) && !finalDeleted.contains($0.key) }.map { original in
+                var video = original
+                if video.isConfigSite { video.options.searchEnabled = false }
+                if video.isBuiltin || video.isConfigSite || !video.options.enabled || !video.options.searchEnabled { video.options.aggregateImages = false }
+                if video.options.aggregateImages {
+                    if selectedAggregate { video.options.aggregateImages = false }
+                    else { selectedAggregate = true }
+                }
+                return video
+            }
         }
 
         cancelDetections()

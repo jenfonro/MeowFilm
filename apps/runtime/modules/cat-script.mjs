@@ -28,7 +28,7 @@ const failure = error => {
 const success = value => ({ ok: true, contract: catScriptContract, value: value ?? null });
 
 /** Passive Cat protocol owner; the caller owns its data-root and session. */
-export function createCatScriptModule({ dataRoot, openDatabase, configurationOwner = 'runtime', accounts, debug } = {}) {
+export function createCatScriptModule({ dataRoot, openDatabase, configurationOwner = 'runtime', accounts, panPort = null, debug } = {}) {
   requireValue(typeof dataRoot === 'string');
   requireValue(['runtime', 'native'].includes(configurationOwner));
   const native = configurationOwner === 'native';
@@ -166,15 +166,17 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
       return runtime.invoke({ ...input, payload: input.payload ?? {} }, { signal,
         ...(context.timeoutMs === undefined ? {} : { timeoutMs: context.timeoutMs }) });
     });
-  method('probe', ['installationId', 'generation', 'siteId', 'siteApi', 'actions'], (input, signal) => {
+  method('probe', ['installationId', 'generation', 'siteId', 'siteApi', 'siteName', 'actions'], async (input, signal) => {
     identifier(input.installationId);
     if (input.generation !== undefined) integer(input.generation);
     requireValue(typeof input.siteId === 'string' && input.siteId.length > 0 &&
       !/[\u0000-\u001f\u007f]/.test(input.siteId));
     requireValue(input.siteApi === undefined ||
       typeof input.siteApi === 'string' && !/[\u0000-\u001f\u007f]/.test(input.siteApi));
+    requireValue(input.siteName === undefined || typeof input.siteName === 'string' && !/[\u0000-\u001f\u007f]/.test(input.siteName));
     requireValue(Array.isArray(input.actions) &&
       input.actions.every(action => typeof action === 'string' && action.length > 0 && !/[\u0000-\u001f\u007f]/.test(action)));
+    const status = await runtime.status();
     return runCatSourceProbe({
       invoke: (operation, payload, activeSignal) => runtime.invoke({
         installationId: input.installationId,
@@ -185,6 +187,10 @@ export function createCatScriptModule({ dataRoot, openDatabase, configurationOwn
       }, { signal: activeSignal }),
       actions: input.actions,
       siteApi: input.siteApi ?? '',
+      siteName: input.siteName ?? '',
+      siteId: input.siteId,
+      panPort,
+      panProviders: status?.routing?.providers,
       signal,
       debug,
     });

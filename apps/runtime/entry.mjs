@@ -32,7 +32,7 @@ export async function assembleAppModules({
     mark('pan');
     const pan = own(createPanRuntimeModule({ dataRoot, openDatabase, debug, syncContext: sync.panContext }));
     mark('cat');
-    const cat = own(createCatScriptModule({ dataRoot, configurationOwner: 'native', accounts: pan.accounts, openDatabase, debug }));
+    const cat = own(createCatScriptModule({ dataRoot, configurationOwner: 'native', accounts: pan.accounts, panPort: pan.port, openDatabase, debug }));
     mark('source');
     const source = own(createSourceRuntimeModule({ dataRoot, openDatabase, platform, debug }));
     mark('tmdb');

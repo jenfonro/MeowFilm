@@ -43,6 +43,7 @@ public struct NovelSource: Codable, Equatable, Sendable, Identifiable {
     public var order: Double
     public var enabled: Bool
     public var enabledExplore: Bool
+    public var enabledSearch: Bool
     public var `protocol`: String
     public var actions: [String]
     public var errorCode: String?
@@ -50,13 +51,15 @@ public struct NovelSource: Codable, Equatable, Sendable, Identifiable {
     public var lastUpdateTime: Double?
     public var respondTime: Double?
     public var hasExplore: Bool?
+    public var hasSearch: Bool?
+    public var detection: NovelSourceDetection?
     public var id: String { installationId }
 }
 
 extension NovelSource {
     private enum CodingKeys: String, CodingKey {
-        case installationId, revision, name, sourceUrl, group, order, enabled, enabledExplore
-        case `protocol`, actions, errorCode, weight, lastUpdateTime, respondTime, hasExplore
+        case installationId, revision, name, sourceUrl, group, order, enabled, enabledExplore, enabledSearch
+        case `protocol`, actions, errorCode, weight, lastUpdateTime, respondTime, hasExplore, hasSearch, detection
     }
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -68,14 +71,32 @@ extension NovelSource {
             order: try fields.decode(Double.self, forKey: .order),
             enabled: try fields.decode(Bool.self, forKey: .enabled),
             enabledExplore: try fields.decode(Bool.self, forKey: .enabledExplore),
+            enabledSearch: try fields.decode(Bool.self, forKey: .enabledSearch),
             protocol: try fields.decode(String.self, forKey: .protocol),
             actions: try fields.decode([String].self, forKey: .actions),
             errorCode: try fields.decodeIfPresent(String.self, forKey: .errorCode),
             weight: try fields.decodeIfPresent(Double.self, forKey: .weight),
             lastUpdateTime: try fields.decodeIfPresent(Double.self, forKey: .lastUpdateTime),
             respondTime: try fields.decodeIfPresent(Double.self, forKey: .respondTime),
-            hasExplore: try fields.decodeIfPresent(Bool.self, forKey: .hasExplore))
+            hasExplore: try fields.decodeIfPresent(Bool.self, forKey: .hasExplore),
+            hasSearch: try fields.decodeIfPresent(Bool.self, forKey: .hasSearch),
+            detection: try fields.decodeIfPresent(NovelSourceDetection.self, forKey: .detection))
     }
+}
+
+
+public struct NovelSourceProbeStep: Codable, Equatable, Sendable {
+    public let operation: String
+    public let state: String
+    public let error: String?
+    public init(operation: String, state: String, error: String? = nil) { self.operation = operation; self.state = state; self.error = error }
+}
+
+public struct NovelSourceDetection: Codable, Equatable, Sendable {
+    public let result: String
+    public let checkedAt: Int64
+    public let steps: [NovelSourceProbeStep]
+    public init(result: String, checkedAt: Int64, steps: [NovelSourceProbeStep]) { self.result = result; self.checkedAt = checkedAt; self.steps = steps }
 }
 
 /// Runtime locators remain separate from the local UUID. Metadata enrichment or

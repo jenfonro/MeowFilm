@@ -69,7 +69,7 @@ internal sealed partial class NovelDiscoveryController(NovelCapability owner) : 
     string ICatalogBrowseController.DataMoreAutomationName => "加载更多书籍";
 
     internal static bool CanExplore(NovelSource source) =>
-        source.Enabled && source.EnabledExplore;
+        source.CanExplore;
 
     internal bool HasLoadedKindsFor(NovelSource? source) =>
         loadedKindsSource is { } loaded && source is not null &&

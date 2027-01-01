@@ -159,7 +159,8 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         if (e is NovelSourceProjectionChange change)
         {
             foreach (var session in sessions.Values) session.InvalidateSources(change.Retired);
-            if (Session is { } book && change.Retired.Contains(book.Book.InstallationId))
+            if (Session is { } book && change.Retired.Contains(book.Book.InstallationId) &&
+                !Sources.Sources.Any(source => source.InstallationId == book.Book.InstallationId && source.Enabled))
             { book.Cancel(); view.PauseReading(); }
         }
         discovery.InvalidateDiscoverySource();
@@ -318,7 +319,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         string trimmed = title.Trim();
         string cleaned = (await Rules.CleanSearchAsync(trimmed, Library.SearchCleanRules, token)).Trim();
         string query = cleaned.Length > 0 ? cleaned : trimmed;
-        var sourceSnapshot = Sources.Sources.Where(source => source.Enabled && source.Actions.Contains("search", StringComparer.Ordinal))
+        var sourceSnapshot = Sources.Sources.Where(source => source.CanSearch)
             .OrderBy(source => source.Order).ToArray();
         if (!searchSessions.TryGetValue(query, out var search))
         {
@@ -373,7 +374,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
 
     private void RebindSearchSessions()
     {
-        var sourceSnapshot = Sources.Sources.Where(source => source.Enabled && source.Actions.Contains("search", StringComparer.Ordinal))
+        var sourceSnapshot = Sources.Sources.Where(source => source.CanSearch)
             .OrderBy(source => source.Order).ToArray();
         foreach (var (query, current) in searchSessions.ToArray())
         {
@@ -401,27 +402,32 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         bool hasHistory = entry is { ReadAt: not null } || entry?.Anchor is not null;
         if (entry is null) entry = new NovelEntry(Guid.NewGuid().ToString("N"), key, book);
         else if (!hasHistory) entry = entry with { Book = book, IdentityKey = key };
-        var cached = await Library.ReadCandidateCacheAsync(entry.IdentityKey, Sources.Sources, token);
+        var cached = await Library.ReadCandidateCacheAsync(entry.IdentityKey, Sources.Sources, token, entry.Book.InstallationId);
         var frozen = await CacheCandidateEvidenceAsync(entry.Book, cached.Concat(request.FrozenCandidatesSnapshot).Append(book), token);
         ReceiveEntry(entry, request with { PrimaryBook = entry.Book, FrozenCandidatesSnapshot = frozen });
     }
     private async Task<IReadOnlyList<NovelBook>> CacheCandidateEvidenceAsync(NovelBook target, IEnumerable<NovelBook> candidates, CancellationToken token)
     {
-        var unique = candidates.Append(target).DistinctBy(book => book.SourceIdentity).ToArray();
+        var available = Sources.Sources.Where(source => source.CanSearch).ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
+        var unique = candidates.Where(book => available.TryGetValue(book.InstallationId, out var source) && source.Revision == book.Revision)
+            .Concat(Sources.Sources.Where(source => source.InstallationId == target.InstallationId && source.Enabled &&
+                source.Revision == target.Revision).Select(_ => target)).DistinctBy(book => book.SourceIdentity).ToArray();
         var matches = await Rules.SourceCandidatesAsync(unique, target, token);
         var acceptedKeys = matches.Candidates.Where(candidate => candidate.SameBook && !candidate.NeedsConfirmation)
             .Select(candidate => candidate.InstallationId + "\n" + candidate.BookUrl).ToHashSet(StringComparer.Ordinal);
-        var sourceOrder = Sources.Sources.Where(source => source.Enabled).ToDictionary(source => source.InstallationId, source => source.Order, StringComparer.Ordinal);
+        var sourceOrder = available.ToDictionary(pair => pair.Key, pair => pair.Value.Order, StringComparer.Ordinal);
+        if (Sources.Sources.FirstOrDefault(source => source.InstallationId == target.InstallationId && source.Enabled) is { } primary)
+            sourceOrder.TryAdd(primary.InstallationId, primary.Order);
         var accepted = unique.Where(book => acceptedKeys.Contains(book.SourceIdentity) && sourceOrder.ContainsKey(book.InstallationId))
             .OrderBy(book => sourceOrder[book.InstallationId]).ToArray();
-        return await Library.SaveCandidateCacheAsync(matches.TargetKey, accepted, Sources.Sources, token);
+        return await Library.SaveCandidateCacheAsync(matches.TargetKey, accepted, Sources.Sources, token, target.InstallationId);
     }
 
     public async Task ReceiveLibraryEntryAsync(NovelEntry entry, CancellationToken token = default)
     {
         await Library.InitializeAsync(token);
         var canonical = await Library.ReadEntryAsync(entry, token);
-        var cached = await Library.ReadCandidateCacheAsync(canonical.IdentityKey, Sources.Sources, token);
+        var cached = await Library.ReadCandidateCacheAsync(canonical.IdentityKey, Sources.Sources, token, canonical.Book.InstallationId);
         ReceiveEntry(canonical, new(canonical.Book, cached, canonical.Book.Name));
     }
     private void ReceiveEntry(NovelEntry entry, NovelOpenRequest request)
