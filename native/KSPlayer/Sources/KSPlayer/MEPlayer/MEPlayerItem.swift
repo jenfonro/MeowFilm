@@ -55,6 +55,58 @@ public final class MEPlayerItem: @unchecked Sendable {
     private var allPlayerItemTracks = [PlayerItemTrackProtocol]()
     private var maxFrameDuration = 10.0
     private var videoAudioTracks = [PlayerItemTrackProtocol]()
+    private var videoDecodingPaused: Bool
+
+    private var isVideoDecodingPaused: Bool {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        return videoDecodingPaused
+    }
+
+    private var activeCapacityTracks: [PlayerItemTrackProtocol] {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        if videoDecodingPaused, let audioTrack { return [audioTrack] }
+        return videoAudioTracks
+    }
+
+    var hasAudioTrack: Bool {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        return audioTrack != nil
+    }
+
+    var hasPlayableAudioFrame: Bool {
+        lifecycleLock.lock()
+        let track = audioTrack
+        lifecycleLock.unlock()
+        return (track?.frameCount ?? 0) > 0
+    }
+
+    var isAudioTrackExhausted: Bool {
+        lifecycleLock.lock()
+        let track = audioTrack
+        lifecycleLock.unlock()
+        guard let track else { return true }
+        return track.isEndOfFile && track.frameCount == 0 && track.packetCount == 0
+    }
+
+    func setVideoDecodingPaused(_ paused: Bool) {
+        lifecycleLock.lock()
+        videoDecodingPaused = paused
+        let track = videoTrack
+        lifecycleLock.unlock()
+        track?.setDecodingPaused(paused)
+        wakeReadThread()
+    }
+
+    func resumeReadingAfterFailedForegroundResync() {
+        setVideoDecodingPaused(false)
+        lifecycleLock.lock()
+        if sourceState == .seekCancelled, pendingSeek == nil, activeSeek == nil { state = .reading }
+        lifecycleLock.unlock()
+        wakeReadThread()
+    }
     private var videoTrack: SyncPlayerItemTrack<VideoVTBFrame>?
     private var audioTrack: SyncPlayerItemTrack<AudioFrame>?
     private(set) var assetTracks = [FFmpegAssetTrack]()
@@ -72,14 +124,14 @@ public final class MEPlayerItem: @unchecked Sendable {
     public var bufferedPacketBytes: Int64 {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
-        return videoAudioTracks.reduce(Int64(0)) { $0 + $1.packetBytes }
+        return activeCapacityTracks.reduce(Int64(0)) { $0 + $1.packetBytes }
     }
 
     public func updateBufferLimits(maxDuration: TimeInterval, maxBytes: Int64) {
         lifecycleLock.lock()
         runtimeMaxBufferDuration = maxDuration
         runtimeMaxBufferBytes = maxBytes
-        let computed = options.playable(capacitys: videoAudioTracks.map { $0 as CapacityProtocol },
+        let computed = options.playable(capacitys: activeCapacityTracks.map { $0 as CapacityProtocol },
                                         isFirst: isFirst, isSeek: isSeek)
         let loadedTime = max(0, bufferedEndTime - currentPlaybackTime)
         let progress = options.preferredForwardBufferDuration == 0
@@ -98,7 +150,8 @@ public final class MEPlayerItem: @unchecked Sendable {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
         let byteLimit = runtimeMaxBufferBytes > 0 && bufferedPacketBytes >= runtimeMaxBufferBytes
-        let durationLimit = runtimeMaxBufferDuration > 0 && !videoAudioTracks.isEmpty && videoAudioTracks.allSatisfy { $0.loadedTime > runtimeMaxBufferDuration }
+        let tracks = activeCapacityTracks
+        let durationLimit = runtimeMaxBufferDuration > 0 && !tracks.isEmpty && tracks.allSatisfy { $0.loadedTime > runtimeMaxBufferDuration }
         return byteLimit || durationLimit
     }
 
@@ -116,8 +169,9 @@ public final class MEPlayerItem: @unchecked Sendable {
         lifecycleLock.lock()
         let deferredErrorPending = pendingDeferredReadError != nil
         lifecycleLock.unlock()
-        guard !videoAudioTracks.isEmpty else { return playbackTime }
-        let minimum = videoAudioTracks
+        let tracks = activeCapacityTracks
+        guard !tracks.isEmpty else { return playbackTime }
+        let minimum = tracks
             .map { track in
                 if track.isEndOfFile && duration > 0 && !deferredErrorPending {
                     return duration
@@ -214,6 +268,7 @@ public final class MEPlayerItem: @unchecked Sendable {
     public init(url: URL, options: KSOptions) {
         self.url = url
         self.options = options
+        videoDecodingPaused = options.startWithVideoDecodingPaused
         runtimeMaxBufferDuration = options.maxBufferDuration
         runtimeMaxBufferBytes = options.maxBufferBytes
         timer.fireDate = Date.distantFuture
@@ -501,6 +556,7 @@ extension MEPlayerItem {
                 track.outputRenderQueue.fps = first.nominalFrameRate
                 track.delegate = self
                 allPlayerItemTracks.append(track)
+                if videoDecodingPaused { track.setDecodingPaused(true) }
                 videoTrack = track
                 if first.codecpar.codec_id != AV_CODEC_ID_MJPEG {
                     videoAudioTracks.append(track)
@@ -734,6 +790,7 @@ extension MEPlayerItem {
                 }
                 packet.assetTrack = first
                 if first.mediaType == .video {
+                    guard !isVideoDecodingPaused else { return readResult }
                     if options.readVideoTime == 0 {
                         options.readVideoTime = CACurrentMediaTime()
                     }
@@ -760,7 +817,7 @@ extension MEPlayerItem {
                 //                        if IS_AVERROR_INVALIDDATA(readResult)
                 let readError = NSError(errorCode: .readFrame, avErrorCode: readResult)
                 lifecycleLock.lock()
-                let canDrain = !isFirst && videoAudioTracks.contains { $0.packetCount > 0 || $0.frameCount > 0 }
+                let canDrain = !isFirst && activeCapacityTracks.contains { $0.packetCount > 0 || $0.frameCount > 0 }
                 if canDrain {
                     pendingDeferredReadError = readError
                     videoAudioTracks.forEach { $0.isEndOfFile = true }
@@ -918,6 +975,10 @@ extension MEPlayerItem: MediaPlayback {
     }
 
     public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
+        seek(time: time, resumeVideoDecoding: false, completion: completion)
+    }
+
+    public func seek(time: TimeInterval, resumeVideoDecoding: Bool, completion: @escaping ((Bool) -> Void)) {
         lifecycleLock.lock()
         let previousState = sourceState
         guard !shutdownRequested, time.isFinite,
@@ -928,9 +989,10 @@ extension MEPlayerItem: MediaPlayback {
         }
         let target = max(0, time)
         let targetAbs = target + startTime.seconds
-        if target > currentPlaybackTime, !videoAudioTracks.isEmpty, pendingSeek == nil, activeSeek == nil,
-           videoAudioTracks.allSatisfy({ $0.canSeekInBuffer(to: targetAbs) }) {
-            if seekInBuffer(to: targetAbs) {
+        let tracks = activeCapacityTracks
+        if !resumeVideoDecoding, target > currentPlaybackTime, !tracks.isEmpty, pendingSeek == nil, activeSeek == nil,
+           tracks.allSatisfy({ $0.canSeekInBuffer(to: targetAbs) }) {
+            if seekInBuffer(to: targetAbs, tracks: tracks) {
                 pendingDeferredReadError = nil
                 let shouldResume = !shouldPauseReading()
                 lifecycleLock.unlock()
@@ -950,19 +1012,22 @@ extension MEPlayerItem: MediaPlayback {
         inputGeneration &+= 1
         state = .seeking
         isAudioStalled = true
+        let resumedVideoTrack = resumeVideoDecoding ? videoTrack : nil
+        if resumeVideoDecoding { videoDecodingPaused = false }
         allPlayerItemTracks.forEach { $0.seek(time: max(0, time) + startTime.seconds, generation: inputGeneration) }
         assetTracks.forEach {
             $0.closedCaptionsTrack?.subtitle?.seek(time: max(0, time) + startTime.seconds, generation: inputGeneration)
         }
         if previousState == .finished { read() }
         lifecycleLock.unlock()
+        resumedVideoTrack?.setDecodingPaused(false)
         wakeReadThread()
     }
 
     /// Moves playback forward inside the already buffered window without
     /// touching the demuxer or the network.
-    private func seekInBuffer(to targetAbs: TimeInterval) -> Bool {
-        for track in videoAudioTracks where !track.seekInBuffer(to: targetAbs) {
+    private func seekInBuffer(to targetAbs: TimeInterval, tracks: [PlayerItemTrackProtocol]) -> Bool {
+        for track in tracks where !track.seekInBuffer(to: targetAbs) {
             return false
         }
         let absoluteTime = CMTime(seconds: targetAbs, preferredTimescale: CMTimeScale(AV_TIME_BASE))
@@ -1022,7 +1087,7 @@ extension MEPlayerItem: CodecCapacityDelegate {
 
     func codecDidChangeCapacity() {
         guard [.reading, .paused, .finished].contains(state) else { return }
-        let computed = options.playable(capacitys: videoAudioTracks.map { $0 as CapacityProtocol },
+        let computed = options.playable(capacitys: activeCapacityTracks.map { $0 as CapacityProtocol },
                                         isFirst: isFirst, isSeek: isSeek)
         let loadedTime = max(0, bufferedEndTime - currentPlaybackTime)
         let progress = options.preferredForwardBufferDuration == 0
@@ -1053,7 +1118,7 @@ extension MEPlayerItem: CodecCapacityDelegate {
             isAudioStalled = true
             lifecycleLock.unlock()
         }
-        let allSatisfy = videoAudioTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
+        let allSatisfy = activeCapacityTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
         if allSatisfy {
             lifecycleLock.lock()
             let deferred = pendingDeferredReadError

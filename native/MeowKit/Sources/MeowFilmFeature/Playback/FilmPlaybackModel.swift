@@ -271,6 +271,7 @@ public final class FilmPlaybackModel: ObservableObject {
     var runtimeClosed = false
     var isRestoringPictureInPictureUI = false
     private var foregroundCheck: Task<Void, Never>?
+    @Published public private(set) var isBackgroundAudioOnlyActive = false
     var backgroundPaused = false
     var needsRecoveryOnResume = false
     var pendingPausedSeekPosition: Double?
@@ -282,7 +283,7 @@ public final class FilmPlaybackModel: ObservableObject {
     var closed = false
     var retained = false
     #if os(iOS)
-    private var pipTransitionBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundTransitionTask: UIBackgroundTaskIdentifier = .invalid
     #endif
     var released = false
     var hasSessionBeenOpened = false
@@ -340,6 +341,13 @@ public final class FilmPlaybackModel: ObservableObject {
             if previousPreferences.recognizesChapters != value.recognizesChapters {
                 self.updateChapters(enabled: value.recognizesChapters)
             }
+            if previousPreferences.backgroundPlayback, !value.backgroundPlayback,
+               self.isBackgroundAudioOnlyActive, self.isApplicationInBackground, !self.hasSystemOwner {
+                Task { [weak self] in
+                    guard let self, self.isBackgroundAudioOnlyActive, self.isApplicationInBackground, !self.hasSystemOwner else { return }
+                    await self.pauseForBackgroundTransition()
+                }
+            }
             previousPreferences = value
             self.mediaStore.notifyChange()
         }
@@ -364,6 +372,7 @@ public final class FilmPlaybackModel: ObservableObject {
     }
 
     private func schedulePurePrewarmIfNeeded() {
+        guard !isBackgroundAudioOnlyActive else { return }
         guard playbackPreferences?.preferences?.iosAutoPrepare == true,
               hasSessionBeenOpened, !suspended, !hasSystemOwner, !userInitiatedPlayback,
               liveResolution == nil, playbackTask == nil, restorePresentation == nil,
@@ -914,8 +923,9 @@ public final class FilmPlaybackModel: ObservableObject {
         if let playerExitTask { return playerExitTask }
         releaseBackgroundPause()
         cancelTemporaryRate()
-        endPiPTransitionBackgroundTask()
+        endBackgroundTransitionTask()
         let keepForSystemOwner = hasSystemOwner
+        if !keepForSystemOwner { clearBackgroundAudioOnly() }
         let priorPlayback: Task<FilmPlaybackSnapshot, Error>?
         if keepForSystemOwner {
             priorPlayback = nil
@@ -1015,9 +1025,10 @@ public final class FilmPlaybackModel: ObservableObject {
     }
 
     private func closeSession(allowSystemOwner: Bool = false) async {
+        if !allowSystemOwner || !hasSystemOwner { clearBackgroundAudioOnly() }
         pendingPausedSeekPosition = nil
         releaseBackgroundPause()
-        endPiPTransitionBackgroundTask()
+        endBackgroundTransitionTask()
         while let closingTask {
             await closingTask.value
             guard !Task.isCancelled else { return }
@@ -1166,7 +1177,7 @@ extension FilmPlaybackModel {
     public func navigateFromSystem(forward: Bool) -> Bool {
         guard hasActivePlaybackSession, let resolution = liveResolution,
               media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID) else { return false }
-        if isApplicationInBackground && hasSystemOwner { beginPiPTransitionBackgroundTask() }
+        if isApplicationInBackground && (hasSystemOwner || isBackgroundAudioOnlyActive) { beginBackgroundTransitionTask() }
         enqueueAction(forward ? "next" : "previous", parameters: [:], ui: false)
         return true
     }
@@ -1714,7 +1725,8 @@ extension FilmPlaybackModel {
                     }
                     throw error
                 }
-                let preservePosition = overrideStartPosition == nil && !paused && !needsRecoveryOnResume && preservesPosition(from: previousResolution, to: resolution)
+                let preservePosition = overrideStartPosition == nil && !paused && !needsRecoveryOnResume &&
+                    preservesPosition(from: previousResolution, to: resolution) && preservesPosition(from: liveResolution, to: resolution)
                 let receive: @MainActor (FilmMediaEvent) -> Void = { [weak self] event in
                     self?.receiveMedia(event, resolution: resolution)
                 }
@@ -1800,7 +1812,7 @@ extension FilmPlaybackModel {
                 }
                 backgroundPaused = false
                 needsRecoveryOnResume = false
-                endPiPTransitionBackgroundTask()
+                endBackgroundTransitionTask()
                 if snapshot?.player.shortVideo == true, !didPromoteWarmSlot {
                     try? await shortVideoPreloadCoordinator?.releaseOutsideWindow(keeping: [])
                 }
@@ -1840,9 +1852,9 @@ extension FilmPlaybackModel {
                 if activeVideoCacheEntityID != media.activeVideoCacheEntityID(for: self) || !donorStillPlaying {
                     clearActiveVideoCacheEntity()
                 }
+                endBackgroundTransitionTask()
                 if !donorStillPlaying {
-                    if let nativeMediaSessionID { media.deactivateAudioIfEnded(sessionID: nativeMediaSessionID) }
-                    endPiPTransitionBackgroundTask()
+                    if let nativeMediaSessionID { finishBackgroundPlayback(sessionID: nativeMediaSessionID) }
                     nativeStatus = finalError.code == "NO_MATCH" || finalError.code == "NO_VIDEO_SOURCES" ? nil : .failed
                 }
                 throw finalError
@@ -1886,10 +1898,22 @@ extension FilmPlaybackModel {
         catch { if !FilmPlaybackError.isCancelled(error), !FilmPlaybackError.isStaleSession(error) { actionError = FilmPlaybackError.from(error) } }
     }
 
-    func finishShortVideoAutoAdvance() {
-        endPiPTransitionBackgroundTask()
-        guard let sessionID = nativeMediaSessionID else { return }
+    private func clearBackgroundAudioOnly() {
+        if isBackgroundAudioOnlyActive {
+            isBackgroundAudioOnlyActive = false
+            media.clearBackgroundAudioOnlyPolicy()
+        }
+    }
+
+    private func finishBackgroundPlayback(sessionID: UUID) {
+        clearBackgroundAudioOnly()
+        endBackgroundTransitionTask()
         media.deactivateAudioIfEnded(sessionID: sessionID)
+    }
+
+    func finishShortVideoAutoAdvance() {
+        if let sessionID = nativeMediaSessionID { finishBackgroundPlayback(sessionID: sessionID) }
+        else { endBackgroundTransitionTask() }
     }
 
     private func receiveMedia(_ event: FilmMediaEvent, resolution: FilmPlayResolution) {
@@ -1929,6 +1953,30 @@ extension FilmPlaybackModel {
                 guard let self, self.reportsUserProgress else { return }
                 await self.reportProgressWithFeedback()
             }
+        case .externalIntentChanged(let occurrenceID, let playing):
+            guard occurrenceID == resolution.occurrenceID, matches(liveResolution) else { return }
+            desiredPlaying = playing
+            if !playing { endBackgroundTransitionTask() }
+        case .stopped(let occurrenceID):
+            guard occurrenceID == resolution.occurrenceID, matches(liveResolution),
+                  committingResolution == nil, stoppingMedia == nil else { return }
+            clearBackgroundAudioOnly()
+            endBackgroundTransitionTask()
+            desiredPlaying = false
+            backgroundPaused = false
+            liveResolution = nil
+            clearActiveVideoCacheEntity()
+            mediaState = FilmMediaState()
+            nativeStatus = nil
+            mediaStopped = true
+            hasCommittedMedia = false
+        case .pictureInPictureClosedInBackground(let occurrenceID):
+            guard occurrenceID == resolution.occurrenceID, !closed, !isRestoringPictureInPictureUI, isApplicationInBackground else { return }
+            Task { [weak self] in
+                guard let self, !self.closed, self.isApplicationInBackground,
+                      self.liveResolution?.occurrenceID == occurrenceID else { return }
+                await self.pauseForBackgroundTransition()
+            }
         case .failed(let occurrenceID, let error):
             guard occurrenceID == resolution.occurrenceID else { return }
             guard !FilmPlaybackError.isCancelled(error) else { return }
@@ -1945,6 +1993,7 @@ extension FilmPlaybackModel {
                 failureCode.hasPrefix("PICTURE_IN_PICTURE_") {
                 actionError = error
                 nativeStatus = .failed
+                finishBackgroundPlayback(sessionID: resolution.sessionID)
                 return
             }
             nativeStatus = .failed
@@ -1952,8 +2001,14 @@ extension FilmPlaybackModel {
                 guard let self, self.reportsUserProgress else { return }
                 await self.reportProgressWithFeedback()
             }
-            guard hasActivePlaybackSession, userInitiatedPlayback else { return }
-            retryCommittedPlayback(position: mediaState.position, paused: !desiredPlaying, error: error)
+            guard hasActivePlaybackSession, userInitiatedPlayback else {
+                finishBackgroundPlayback(sessionID: resolution.sessionID)
+                return
+            }
+            if isApplicationInBackground && (hasSystemOwner || isBackgroundAudioOnlyActive) { beginBackgroundTransitionTask() }
+            if !retryCommittedPlayback(position: mediaState.position, paused: !desiredPlaying, error: error), playbackTask == nil {
+                finishBackgroundPlayback(sessionID: resolution.sessionID)
+            }
 
         case .seekFailed(let occurrenceID, let error):
             guard occurrenceID == resolution.occurrenceID, matches(liveResolution),
@@ -1968,8 +2023,7 @@ extension FilmPlaybackModel {
             nativeStatus = .ended
             guard desiredPlaying else {
                 clearActiveVideoCacheEntity()
-                media.deactivateAudioIfEnded(sessionID: resolution.sessionID)
-                endPiPTransitionBackgroundTask()
+                finishBackgroundPlayback(sessionID: resolution.sessionID)
                 return
             }
             Task { [weak self] in
@@ -1978,17 +2032,15 @@ extension FilmPlaybackModel {
             }
             if snapshot?.player.canNext == true {
                 if snapshot?.player.shortVideo != true || onShortVideoAutoAdvanceRequested?() != true {
-                    if isApplicationInBackground && hasSystemOwner { beginPiPTransitionBackgroundTask() }
+                    if isApplicationInBackground && (hasSystemOwner || isBackgroundAudioOnlyActive) { beginBackgroundTransitionTask() }
                     if enqueueAction("next", parameters: [:], ui: false) == nil {
                         clearActiveVideoCacheEntity()
-                        media.deactivateAudioIfEnded(sessionID: resolution.sessionID)
-                        endPiPTransitionBackgroundTask()
+                        finishBackgroundPlayback(sessionID: resolution.sessionID)
                     }
                 }
             } else {
                 clearActiveVideoCacheEntity()
-                media.deactivateAudioIfEnded(sessionID: resolution.sessionID)
-                endPiPTransitionBackgroundTask()
+                finishBackgroundPlayback(sessionID: resolution.sessionID)
             }
         case .systemOwnerEnded:
             guard closed, retained, retainedMediaReleaseTask == nil else { return }
@@ -1999,7 +2051,7 @@ extension FilmPlaybackModel {
             recoveryTask?.cancel()
             cancelPlaybackAdmission()
             queuedCommands.removeAll { $0.mediaIntent }
-            endPiPTransitionBackgroundTask()
+            endBackgroundTransitionTask()
             retainedMediaReleaseTask = Task { [self] in
                 defer { retainedMediaReleaseTask = nil }
                 _ = await playbackTask?.result
@@ -2012,9 +2064,10 @@ extension FilmPlaybackModel {
     }
 
     func stopMedia(reportProgress: Bool) async throws {
+        clearBackgroundAudioOnly()
         pendingPausedSeekPosition = nil
         releaseBackgroundPause()
-        endPiPTransitionBackgroundTask()
+        endBackgroundTransitionTask()
         var failure: Error?
         if reportProgress && reportsUserProgress {
             do { try await flushProgress() } catch { failure = error }
@@ -2084,6 +2137,7 @@ extension FilmPlaybackModel {
     }
 
     public func pausePlayback() {
+        endBackgroundTransitionTask()
         desiredPlaying = false
         if let resolution = liveResolution ?? committingResolution,
            media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID) {
@@ -2109,15 +2163,16 @@ extension FilmPlaybackModel {
         }
     }
 
-    private func retryCommittedPlayback(position: Double, paused: Bool, error: Error? = nil) {
-        guard let resolution = liveResolution, playbackTask == nil else { return }
+    @discardableResult
+    private func retryCommittedPlayback(position: Double, paused: Bool, error: Error? = nil) -> Bool {
+        guard let resolution = liveResolution, playbackTask == nil else { return false }
         let target = position.isFinite ? max(0, position) : 0
         let runtimeRebind = resolution.sessionID != allocatedSessionID
         let recovery = CommittedRecoveryContext(original: resolution, position: target, paused: paused,
             runtimeRebind: runtimeRebind, triggerCode: error.map { FilmPlaybackError.from($0).code })
         let action = runtimeRebind ? "play" : "media.retry"
-        _ = launchMediaIntent(action, parameters: ["paused": .bool(paused)], ui: false,
-                              overrideStartPosition: target, recovery: recovery)
+        return launchMediaIntent(action, parameters: ["paused": .bool(paused)], ui: false,
+                                 overrideStartPosition: target, recovery: recovery) != nil
     }
 
     private func isSameCommittedFile(_ prior: FilmPlayResolution, _ refreshed: FilmPlayResolution,
@@ -2163,6 +2218,7 @@ extension FilmPlaybackModel {
     }
 
     private func considerShortVideoPrewarm(_ state: FilmMediaState, resolution: FilmPlayResolution) {
+        guard !isBackgroundAudioOnlyActive else { return }
         guard snapshot?.player.shortVideo == true, !suspended, !runtimeClosed, resolution.sessionID == allocatedSessionID,
               snapshot?.current?.occurrenceID == resolution.occurrenceID,
               liveResolution?.occurrenceID == resolution.occurrenceID,
@@ -2174,6 +2230,7 @@ extension FilmPlaybackModel {
     }
 
     private func scheduleShortVideoPrewarm(from resolution: FilmPlayResolution, payload: FilmPlayPayload?) {
+        guard !isBackgroundAudioOnlyActive else { return }
         cancelShortVideoPrewarm()
         shortVideoPrewarmTriggeredOccurrenceID = resolution.occurrenceID
         guard let coordinator = try? ensureShortVideoPreloadCoordinator(sessionID: resolution.sessionID) else { return }
@@ -2388,12 +2445,52 @@ extension FilmPlaybackModel {
     var nativeMediaSessionID: UUID? {
         liveResolution?.sessionID ?? committingResolution?.sessionID ?? mediaState.sessionID ?? allocatedSessionID
     }
-    public var preservesSystemPlaybackAcrossForeground: Bool {
+    private var hasPlayableAudioTrack: Bool {
+        mediaState.tracks.isEmpty || mediaState.tracks.contains { $0.kind == .audio }
+    }
+
+    private var canContinueAudioInBackground: Bool {
+        playerPreferences.backgroundPlayback && desiredPlaying && !closed && playerExitTask == nil &&
+            hasActivePlaybackSession &&
+            ((nativeStatus != .ended && nativeStatus != .failed && hasPlayableAudioTrack &&
+              liveResolution.map { media.isCurrent(sessionID: $0.sessionID, occurrenceID: $0.occurrenceID) } == true) ||
+             playbackTask != nil || committingResolution != nil)
+    }
+
+    private var retainsPlaybackForSystem: Bool {
         isRestoringPictureInPictureUI || hasSystemOwner || (retained && !released && (liveResolution != nil || playbackTask != nil || committingResolution != nil))
     }
+
+    public var preservesSystemPlaybackAcrossForeground: Bool {
+        retainsPlaybackForSystem || isBackgroundAudioOnlyActive
+    }
+
+    func pictureInPictureDidStart() { isBackgroundAudioOnlyActive = false }
+
     public func applicationDidEnterBackground() async {
         pendingPausedSeekPosition = nil
-        guard !preservesSystemPlaybackAcrossForeground else { return }
+        guard !retainsPlaybackForSystem, !isBackgroundAudioOnlyActive else { return }
+        guard canContinueAudioInBackground else {
+            await pauseForBackgroundTransition()
+            return
+        }
+        isBackgroundAudioOnlyActive = true
+        cancelTemporaryRate()
+        clearPurePrewarm()
+        onShortVideoTransitionReset?()
+        media.setBackgroundAudioOnly(true, sessionID: nativeMediaSessionID)
+        if playbackTask != nil || committingResolution != nil { beginBackgroundTransitionTask() }
+        let prewarm = shortVideoPrewarmTask
+        cancelShortVideoPrewarm()
+        if reportsUserProgress { await reportProgressWithFeedback() }
+        await drainWarmSlots(after: prewarm)
+        if !isBackgroundAudioOnlyActive || !isApplicationInBackground { endBackgroundTransitionTask() }
+    }
+
+    private func pauseForBackgroundTransition() async {
+        clearBackgroundAudioOnly()
+        endBackgroundTransitionTask()
+        pendingPausedSeekPosition = nil
         pendingOpenActionTask?.cancel()
         desiredPlaying = false
         onShortVideoTransitionReset?()
@@ -2416,6 +2513,12 @@ extension FilmPlaybackModel {
     }
 
     public func applicationWillEnterForeground(healthCheck: Task<Bool, Never>? = nil) {
+        endBackgroundTransitionTask()
+        if isBackgroundAudioOnlyActive {
+            isBackgroundAudioOnlyActive = false
+            media.setBackgroundAudioOnly(false, sessionID: nativeMediaSessionID)
+            mediaStore.notifyChange()
+        }
         suspended = false
         if backgroundPaused, let resolution = liveResolution {
             media.resumeFromBackgroundSuspend(sessionID: resolution.sessionID)
@@ -2454,22 +2557,34 @@ extension FilmPlaybackModel {
     #if os(iOS)
     private var isApplicationInBackground: Bool { UIApplication.shared.applicationState == .background }
 
-    private func beginPiPTransitionBackgroundTask() {
-        guard pipTransitionBackgroundTask == .invalid else { return }
-        pipTransitionBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "meowfilm.film.pip-transition") { [weak self] in
-            Task { @MainActor [weak self] in self?.endPiPTransitionBackgroundTask() }
+    private func beginBackgroundTransitionTask() {
+        let previous = backgroundTransitionTask
+        backgroundTransitionTask = UIApplication.shared.beginBackgroundTask(withName: "meowfilm.film.background-transition") { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.playbackTask?.cancel()
+                if self.nativeStatus == .playing, self.desiredPlaying, self.isBackgroundAudioOnlyActive {
+                    self.endBackgroundTransitionTask()
+                } else if let sessionID = self.nativeMediaSessionID {
+                    self.finishBackgroundPlayback(sessionID: sessionID)
+                } else {
+                    self.clearBackgroundAudioOnly()
+                    self.endBackgroundTransitionTask()
+                }
+            }
         }
+        if previous != .invalid { UIApplication.shared.endBackgroundTask(previous) }
     }
 
-    private func endPiPTransitionBackgroundTask() {
-        guard pipTransitionBackgroundTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(pipTransitionBackgroundTask)
-        pipTransitionBackgroundTask = .invalid
+    private func endBackgroundTransitionTask() {
+        guard backgroundTransitionTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTransitionTask)
+        backgroundTransitionTask = .invalid
     }
     #else
     private var isApplicationInBackground: Bool { false }
-    private func beginPiPTransitionBackgroundTask() {}
-    private func endPiPTransitionBackgroundTask() {}
+    private func beginBackgroundTransitionTask() {}
+    private func endBackgroundTransitionTask() {}
     #endif
 
     #if os(iOS)

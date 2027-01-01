@@ -655,3 +655,389 @@
          let item = AVPlayerItem(asset: asset)
          AudioRatePolicy.apply(to: item)
          // externalMetadata is unavailable on macOS (package builds there for tests/aetherctl).
+--- a/AetherEngine/AetherEngine.swift
++++ b/AetherEngine/AetherEngine.swift
+@@ -1042,6 +1042,7 @@
+ 
+     /// Master enable for background playback (iOS: PiP + background audio; tvOS: PiP keepalive). Default on.
+     public var backgroundPlaybackEnabled = true
++    var hostBackgroundAudioOnly = false
+ 
+     /// Whether renderer paths activate the shared audio session during load and interruption recovery.
+     /// Disable before loading when the host owns activation across several inline players.
+@@ -1062,6 +1063,13 @@
+             #endif
+             updatePictureFit()
+             nativeHost?.pictureInPictureActive = pictureInPictureActive
++            if hostManagedLifecycle, pictureInPictureActive {
++                nativeHost?.setBackgroundAudioOnly(false)
++                softwareHost?.exitBackgroundAudioOnly()
++            } else if hostManagedLifecycle, hostBackgroundAudioOnly {
++                nativeHost?.setBackgroundAudioOnly(true)
++                softwareHost?.enterBackgroundAudioOnly()
++            }
+             // SW-PiP Phase C: flip the frame compositor with the PiP state so subtitles appear in the
+             // window and never double-draw under the fullscreen host overlay.
+             softwareHost?.updateSubtitleCompositor(cues: subtitleCues + secondarySubtitleCues, enabled: pictureInPictureActive, delaySeconds: softwareSubtitleDelaySeconds)
+@@ -1309,6 +1317,24 @@
+         #endif
+         return nativeHost?.playerLayer
+     }
++    @MainActor
++    public func setHostBackgroundAudioOnly(_ enabled: Bool) {
++        guard hostManagedLifecycle, hostBackgroundAudioOnly != enabled else { return }
++        hostBackgroundAudioOnly = enabled
++        backgroundPlaybackEnabled = enabled
++        isBackgrounded = enabled
++        retainsVideoPipelineWhenBackgrounded = true
++        noteVideoPresentationToHost()
++        guard !pictureInPictureActive else { return }
++        if enabled {
++            nativeHost?.setBackgroundAudioOnly(true)
++            softwareHost?.enterBackgroundAudioOnly()
++        } else {
++            nativeHost?.setBackgroundAudioOnly(false)
++            softwareHost?.exitBackgroundAudioOnly()
++        }
++    }
++
+     /// True between didEnterBackground and didBecomeActive; gates the pause-while-backgrounded teardown
+     /// (iOS) and the PiP-closed-while-backgrounded teardown (tvOS). Never set on macOS.
+     private var isBackgrounded = false
+@@ -4556,7 +4582,7 @@
+     #endif
+     #endif
+ 
+-    private let hostManagedLifecycle: Bool
++    let hostManagedLifecycle: Bool
+     private var pendingHostDrains: [Task<Void, Never>] = []
+ 
+     public init(hostManagedLifecycle: Bool = false) throws {
+--- a/AetherEngine/AetherEngine+Loading.swift
++++ b/AetherEngine/AetherEngine+Loading.swift
+@@ -415,6 +415,7 @@
+         }
+         replayVideoNowPlayingInfo(to: host)
+         self.nativeHost = host
++        if hostManagedLifecycle && hostBackgroundAudioOnly && !pictureInPictureActive { host.setBackgroundAudioOnly(true) }
+         // A surface bound BEFORE load ran presentCurrentLayer() while nativeHost was still nil
+         // (no-op); without this re-present nothing ever attaches host.playerLayer and AVPlayer
+         // plays audio into a black view (#120). Mirrors loadNative's post-host call.
+@@ -1481,6 +1482,7 @@
+         }
+         replayVideoNowPlayingInfo(to: host)
+         self.nativeHost = host
++        if hostManagedLifecycle && hostBackgroundAudioOnly && !pictureInPictureActive { host.setBackgroundAudioOnly(true) }
+         startDualLayerOutputRoute(player: host.avPlayer)
+         // AE#446 round 5: an item's axis is stated by the playlist it loads, so the statement has to be
+         // keyed to the item that loaded it. Installed on the one funnel every attach passes through, so
+@@ -2161,6 +2163,7 @@
+         }
+         self.softwareHost = host
+         noteVideoPresentationToHost()
++        if hostManagedLifecycle && hostBackgroundAudioOnly && !pictureInPictureActive { host.enterBackgroundAudioOnly() }
+         startSoftwareNowPlaying()
+         armHeldPictureRelease(onSoftwareHost: host)
+         // #311: a load builds a new host and a new renderer, so an observer installed once by the
+--- a/AetherEngine/Native/NativeAVPlayerHost.swift
++++ b/AetherEngine/Native/NativeAVPlayerHost.swift
+@@ -336,8 +336,10 @@
+     private var loadedVideoObservation: NSKeyValueObservation?
+     private var videoHealthSummaryAt: Double?
+     var onVideoPresentationRecovery: ((VideoPresentationProgress.Action, Double) -> Void)?
++    private var backgroundAudioOnly = false
+     var pictureInPictureActive = false {
+         didSet {
++            if pictureInPictureActive, playerLayer.player !== avPlayer { playerLayer.player = avPlayer }
+             // Detach BEFORE AVKit takes the layer, not on the first background polling tick.
+             if pictureInPictureActive, let output = diagnosticVideoOutput {
+                 playerItem?.remove(output)
+@@ -351,6 +353,21 @@
+     private var didSampleSettledRoute = false
+     /// Latched transport intent; the readyToPlay observer re-asserts it if play() was swallowed during a replaceCurrentItem swap (keepNativeHost reload: AVPlayer drops rate to 0 and parks at readyToPlay+paused forever).
+     private var playIntent = false
++    func setBackgroundAudioOnly(_ enabled: Bool) {
++        guard backgroundAudioOnly != enabled else { return }
++        backgroundAudioOnly = enabled
++        if enabled && !pictureInPictureActive {
++            if let output = diagnosticVideoOutput {
++                playerItem?.remove(output)
++                diagnosticVideoOutput = nil
++                videoFrameProgress.reset()
++            }
++            playerLayer.player = nil
++        } else if !enabled, playerLayer.player !== avPlayer {
++            playerLayer.player = avPlayer
++        }
++    }
++
+     var onExternalPlaybackIntent: ((Bool) -> Void)?
+     private var rateObservation: NSKeyValueObservation?
+     private var timeControlObservation: NSKeyValueObservation?
+--- a/AetherEngine/Native/SoftwarePlaybackHost.swift
++++ b/AetherEngine/Native/SoftwarePlaybackHost.swift
+@@ -1508,6 +1508,9 @@
+             baseOnFrame, decoder: videoDecoder, frameRate: AetherEngine.detectFrameRate(stream: vStream))
+ 
+         if vStream.pointee.codecpar?.pointee.codec_id == AV_CODEC_ID_VP9 {
++            if backgroundAudioOnly, let hardware = videoDecoder as? HardwareVideoDecoder {
++                hardware.deferSessionCreation = true
++            }
+             let opened = try VideoDecoderOpener.openPreferredOrFallback(
+                 preferred: videoDecoder,
+                 makeFallback: {
+@@ -1518,6 +1521,9 @@
+                 stream: vStream,
+                 onFrame: onFrame)
+             videoDecoder = opened.decoder
++            if backgroundAudioOnly, videoDecoder is any VideoSessionRebuilding {
++                videoSessionRecoveryOwed = true
++            }
+             renderer.setReorderDepth(SampleBufferRenderer.reorderDepth(
+                 forHardwareDecoder: videoDecoder is HardwareVideoDecoder))
+             if let reason = opened.preferredFailureDescription {
+@@ -1525,7 +1531,13 @@
+                                category: .swPlayback)
+             }
+         } else {
++            if backgroundAudioOnly, let hardware = videoDecoder as? HardwareVideoDecoder {
++                hardware.deferSessionCreation = true
++            }
+             try videoDecoder.open(stream: vStream, onFrame: onFrame)
++            if backgroundAudioOnly, videoDecoder is any VideoSessionRebuilding {
++                videoSessionRecoveryOwed = true
++            }
+         }
+ 
+         videoDecoder.onFirstHDR10PlusDetected = { [weak self] in
+@@ -1956,11 +1968,11 @@
+         audioOutput?.setPlaybackEnabled(false)
+         pausedByHost = true
+         rate = 0
+-        let startsLoops = PausedFirstFrame.startsLoopsForFirstFrame(
++        let startsLoops = !backgroundAudioOnly && PausedFirstFrame.startsLoopsForFirstFrame(
+             loaded: isReady && failure == nil, loopsStarted: demuxLoopStarted)
+         if PausedFirstFrame.holdsForFirstFrame(loopsStarted: demuxLoopStarted, framesEnqueued: framesEnqueued)
+             || startsLoops,
+-           !stopRequested {
++           !backgroundAudioOnly, !stopRequested {
+             pausedBeforeFirstFrame = true
+             EngineLog.emit(
+                 "[SWHost] #104 paused before the first frame: the loops keep reading at a stopped clock until it presents"
+@@ -2065,13 +2077,17 @@
+     /// return, so a recovery owed from a loss seen outside audio-only mode (a PiP session, a refused
+     /// rebuild) is paid here as well.
+     func exitBackgroundAudioOnly() {
++        let wasAudioOnly = backgroundAudioOnly
+         // A foreground return is a new episode: the retries spent before it do not count against this one.
+         videoSessionRetry.reset()
+         if backgroundAudioOnly {
+             flushVideoForRecovery(removingDisplayedImage: true)
+             let rebuilt = (videoDecoder as? any VideoSessionRebuilding)?.rebuildSession()
+             if rebuilt == false { videoSessionRecoveryOwed = true }
+-            if rebuilt == true { videoSessionRetry.reset() }
++            if rebuilt == true {
++                videoSessionRetry.reset()
++                videoSessionRecoveryOwed = false
++            }
+             backgroundAudioOnly = false
+             EngineLog.emit(
+                 "[SWHost] background audio-only left, video resumes at the next keyframe"
+@@ -2085,7 +2101,14 @@
+         // the debt on purpose: that seek repositions the session anyway.
+         if videoQueueFlushOwed {
+             videoQueueFlushOwed = false
+-            if !repositioned { handleFlushTrigger(.videoQueueRequiresFlush) }
++            if !repositioned && !wasAudioOnly { handleFlushTrigger(.videoQueueRequiresFlush) }
++        }
++        if wasAudioOnly && !repositioned && !seekInFlight && !(isLive && dvrRing == nil) {
++            videoQueueFlushOwed = false
++            Task { @MainActor [weak self] in
++                guard let self, !self.stopRequested, !self.backgroundAudioOnly, !self.seekInFlight else { return }
++                await self.seek(to: self.recoveryPlayheadSeconds())
++            }
+         }
+     }
+ 
+@@ -2492,6 +2515,7 @@
+         didParkClockAtEnd = false
+         didEmitParkedDiag = false
+         let packetSource = vodPacketReadAhead
++        let wasAudioOnly = backgroundAudioOnly
+         // #107 round 2: `seconds` is the SESSION axis. The demuxer, the packet
+         // store, the decoder's skip threshold and the synchronizer clock all
+         // speak the source's own timestamps, so the target is carried back over
+@@ -2519,12 +2543,12 @@
+         // pre-seek clock. Keep that order if either step moves. (The clock sample is not atomic either,
+         // see where `setRenderClock` is called; a skewed sample corrects itself within one sweep.)
+         #endif
+-        videoDecoder.flush()
++        if !wasAudioOnly { videoDecoder.flush() }
+         audioDecoder?.flush()
+         // Hold the last frame through the seek (don't blank the display) so the viewer sees the previous
+         // frame until the post-seek frame decodes, instead of a black flash (issue #90). Stop/teardown and
+         // background-return still clear via the default.
+-        renderer.flush(removingDisplayedImage: false)
++        if !wasAudioOnly { renderer.flush(removingDisplayedImage: false) }
+         audioOutput?.flush()
+         // AE#479: the flush just emptied the queue the diag marker describes, and the pump learns of
+         // this seek only at its next iteration, which a paused landing reaches only for the landed
+@@ -2550,8 +2574,12 @@
+         // taken. It then owns the newest handed-over timestamp, and the first real post-seek frame
+         // reports the entire seek distance as one inter-frame interval.
+         let targetTime = CMTime(seconds: sourceSeconds, preferredTimescale: 90000)
+-        videoDecoder.skipUntilPTS = targetTime
+-        renderer.setSkipThreshold(targetTime)
++        if !wasAudioOnly {
++            videoDecoder.skipUntilPTS = targetTime
++            renderer.setSkipThreshold(targetTime)
++        } else {
++            videoQueueFlushOwed = true
++        }
+ 
+         var cacheHit = false
+         if let packetSource, let cacheGeneration {
+@@ -2623,8 +2651,12 @@
+         // Re-armed after the landing: a pre-seek frame PAST the target (a backward seek) clears the
+         // threshold on its way through, and the generation guard on the decoder callback is what
+         // stops it. Both stand, because neither alone covers both seek directions.
+-        videoDecoder.skipUntilPTS = targetTime
+-        renderer.setSkipThreshold(targetTime)
++        if !wasAudioOnly {
++            videoDecoder.skipUntilPTS = targetTime
++            renderer.setSkipThreshold(targetTime)
++        } else {
++            videoQueueFlushOwed = true
++        }
+ 
+         currentTime = seconds
+ 
+@@ -2640,7 +2672,7 @@
+             audioOutput?.seekClock(to: targetTime, rate: 0)
+             pausedByHost = true
+         }
+-        holdForLandedFrame(paused: !inFlightSeekResumeIntent)
++        if !wasAudioOnly { holdForLandedFrame(paused: !inFlightSeekResumeIntent) }
+         // Arm now so the demux loop doesn't re-arm at stale initialClockTime (a pre-first-audio seek snapped back to session start without this).
+         clockArmed = true
+         // The source stands at the target and the clock is anchored on it: everything the loop
+--- a/AetherEngine/Decoder/HardwareVideoDecoder.swift
++++ b/AetherEngine/Decoder/HardwareVideoDecoder.swift
+@@ -212,6 +212,7 @@
+     /// session; `awaitingKeyframe` drops packets after a rebuild until one the new session can start
+     /// from.
+     private var sessionLost = false
++    var deferSessionCreation = false
+     private var awaitingKeyframe = false
+     private var droppedAwaitingKeyframe = 0
+     private var decoderSpecification: NSDictionary?
+@@ -412,13 +413,21 @@
+         let unmanaged = Unmanaged.passRetained(box)
+         refConBox = unmanaged
+ 
+-        let created = makeSession(formatDescription: formatDesc, refCon: unmanaged)
+-        guard let createdSession = created.session else {
+-            unmanaged.release()
+-            refConBox = nil
+-            throw VideoDecoderError.sessionCreationFailed(status: created.status)
++        if deferSessionCreation {
++            lock.lock()
++            session = nil
++            sessionLost = true
++            awaitingKeyframe = true
++            lock.unlock()
++        } else {
++            let created = makeSession(formatDescription: formatDesc, refCon: unmanaged)
++            guard let createdSession = created.session else {
++                unmanaged.release()
++                refConBox = nil
++                throw VideoDecoderError.sessionCreationFailed(status: created.status)
++            }
++            session = createdSession
+         }
+-        session = createdSession
+ 
+         attachesAV1DolbyVisionRPU = Self.decodesAV1DolbyVision(stream: stream)
+         EngineLog.emit(
+--- a/AetherEngine/Native/NativeAVPlayerHost.swift
++++ b/AetherEngine/Native/NativeAVPlayerHost.swift
+@@ -337,6 +337,7 @@
+     private var videoHealthSummaryAt: Double?
+     var onVideoPresentationRecovery: ((VideoPresentationProgress.Action, Double) -> Void)?
+     private var backgroundAudioOnly = false
++    private var backgroundResumePending = false
+     var pictureInPictureActive = false {
+         didSet {
+             if pictureInPictureActive, playerLayer.player !== avPlayer { playerLayer.player = avPlayer }
+@@ -356,6 +357,7 @@
+     func setBackgroundAudioOnly(_ enabled: Bool) {
+         guard backgroundAudioOnly != enabled else { return }
+         backgroundAudioOnly = enabled
++        backgroundResumePending = false
+         if enabled && !pictureInPictureActive {
+             if let output = diagnosticVideoOutput {
+                 playerItem?.remove(output)
+@@ -363,9 +365,18 @@
+                 videoFrameProgress.reset()
+             }
+             playerLayer.player = nil
++            resumeBackgroundAudioIfNeeded()
+         } else if !enabled, playerLayer.player !== avPlayer {
+             playerLayer.player = avPlayer
+         }
++        if !enabled { resumeBackgroundAudioIfNeeded() }
++    }
++
++    private func resumeBackgroundAudioIfNeeded() {
++        guard sessionID != 0, playIntent, avPlayer.rate == 0, !backgroundResumePending,
++              playerItem?.status == .readyToPlay, !didReachEnd, failure == nil else { return }
++        backgroundResumePending = true
++        avPlayer.play()
+     }
+ 
+     var onExternalPlaybackIntent: ((Bool) -> Void)?
+@@ -1066,6 +1077,12 @@
+                     category: .engine
+                 )
+                 self.playIntent = intent
++                if rate != 0 { self.backgroundResumePending = false }
++                if reason == .appBackgrounded, self.backgroundAudioOnly,
++                   !self.pictureInPictureActive, intent, rate == 0 {
++                    if self.playerLayer.player != nil { self.playerLayer.player = nil }
++                    self.resumeBackgroundAudioIfNeeded()
++                }
+                 // Host commands set playIntent before writing rate; only an explicit
+                 // external AVKit command changes it here. Stalls and EOF keep the intent.
+                 if intent != old { self.onExternalPlaybackIntent?(intent) }
+@@ -2057,6 +2074,7 @@
+     }
+ 
+     func play() {
++        backgroundResumePending = false
+         // Set intent before play() so readyToPlay observer can re-assert if the replaceCurrentItem swap swallowed it.
+         playIntent = true
+         // Call play() immediately (no defer-until-ready): item.status never advances past .unknown until AVPlayer is told to play.
+@@ -2064,6 +2082,7 @@
+     }
+ 
+     func pause() {
++        backgroundResumePending = false
+         playIntent = false
+         avPlayer.pause()
+     }
+@@ -2386,6 +2405,7 @@
+     }
+ 
+     func setRate(_ value: Float) {
++        backgroundResumePending = false
+         // Non-zero rate counts as play intent (must survive replaceCurrentItem swap like play() does).
+         playIntent = (value != 0)
+         // #436: `play()` is rate 1.0 by definition, and it is re-issued from paths no client can see:
+@@ -2630,6 +2650,7 @@
+     }
+ 
+     private func unloadCurrentItem(inPlaceSwap: Bool = false) {
++        backgroundResumePending = false
+         videoFrameTask?.cancel(); videoFrameTask = nil
+         if let output = diagnosticVideoOutput { playerItem?.remove(output) }
+         diagnosticVideoOutput = nil

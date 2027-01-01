@@ -483,6 +483,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configureGradients()
         configureVideoGestures()
         view.bringSubviewToFront(seekPreview)
+        observeDistinct(model.$isBackgroundAudioOnlyActive.eraseToAnyPublisher()) { [weak self] audioOnly in
+            guard let self else { return }
+            self.danmaku.update(self.model, visible: self.isPageVisible && !self.dismissing && !audioOnly)
+        }
         observeDistinct(model.$switchingStatusTitle.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(model.$requestedShortVideoMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.syncModelState()
@@ -966,7 +970,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         updateInfoPanel()
         danmakuButton.isOn = model.preferencesStore.danmaku.preferences.enabled
-        danmaku.update(model, visible: isPageVisible && !dismissing)
+        danmaku.update(model, visible: isPageVisible && !dismissing && !model.isBackgroundAudioOnlyActive)
         let playing = model.canControlPlayback
         play.isEnabled = playing || model.canStartPlayback || (model.snapshot?.noSources != true && !model.closed)
         let paused = model.controlIdentity == nil ? !model.desiredPlaying : state.paused

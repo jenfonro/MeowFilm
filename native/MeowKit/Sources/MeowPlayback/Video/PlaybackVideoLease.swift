@@ -158,13 +158,16 @@ public final class PlaybackVideoLease {
             owner: owner, commands: commands,
             onPlayPause: { [weak self] attempt, command in
                 guard let self, self.currentAttempt == attempt else { return false }
+                let accepted: Bool
                 switch command {
-                case .play: return self.coordinator.resume(attempt: attempt)
-                case .pause: return self.coordinator.pause(attempt: attempt)
+                case .play: accepted = self.coordinator.resume(attempt: attempt)
+                case .pause: accepted = self.coordinator.pause(attempt: attempt)
                 case .toggle(let wantsPlayback):
-                    return wantsPlayback
+                    accepted = wantsPlayback
                         ? self.coordinator.pause(attempt: attempt) : self.coordinator.resume(attempt: attempt)
                 }
+                if accepted { self.coordinator.publishExternalPlaybackIntent(attempt: attempt, playing: self.coordinator.wantsPlayback) }
+                return accepted
             },
             onEvent: { [weak self] event in self?.receive(event) }
         )
@@ -230,6 +233,9 @@ public final class PlaybackVideoLease {
             decoderPipeline: while true {
                 do {
                     emit(.preparing, transport: candidate, wantsPlayback: !paused)
+                    if coordinator.isBackgroundAudioOnly, active?.hasActiveOrStartingPictureInPicture != true {
+                        candidate.kernel.setBackgroundAudioOnly(true)
+                    }
                     try await candidate.prepare()
                     try check(candidate: candidate)
                     emit(.prepared, transport: candidate, wantsPlayback: !paused)
@@ -249,7 +255,7 @@ public final class PlaybackVideoLease {
                         try checkDeadline(deadline)
                         guard canCommit() else { throw PlaybackVideoError.staleAttempt }
 
-                        let donorActive = preservePosition && currentAttempt != nil
+                        let donorActive = preservePosition && currentAttempt != nil && coordinator.hasActiveReplacementDonor
                         if donorActive {
                             try await candidate.kernel.align(to: coordinator.replacementPosition)
                             try check(candidate: candidate)
@@ -309,7 +315,7 @@ public final class PlaybackVideoLease {
                     guard !closed, binding?.isCancelled == false else {
                         throw PlaybackVideoError.staleAttempt
                     }
-                    let fallbackPosition = preservePosition && currentAttempt != nil
+                    let fallbackPosition = preservePosition && currentAttempt != nil && coordinator.hasActiveReplacementDonor
                         ? coordinator.replacementPosition : input.startPosition
                     let fallbackInput = try PlaybackVideoInput(
                         resourceID: input.resourceID, url: input.url, title: input.title, format: input.format,
@@ -321,6 +327,9 @@ public final class PlaybackVideoLease {
                         media: media, input: fallbackInput, decoder: fallbackDecoder, initialRate: initialRate,
                         showsNowPlaying: showsNowPlaying
                     )
+                    if coordinator.isBackgroundAudioOnly, active?.hasActiveOrStartingPictureInPicture != true {
+                        replacement.kernel.setBackgroundAudioOnly(true)
+                    }
                     coordinator.registerCandidate(replacement)
                     pending = replacement
                     candidate = replacement
@@ -328,7 +337,8 @@ public final class PlaybackVideoLease {
                 }
             }
 
-            let effectivePaused = preservePosition && currentAttempt != nil ? coordinator.replacementPaused : paused
+            let effectivePaused = preservePosition && currentAttempt != nil && coordinator.hasActiveReplacementDonor
+                ? coordinator.replacementPaused : paused
             let attempt = try await coordinator.commitVideo(candidate, lease: self, paused: effectivePaused)
             guard coordinator.isCurrent(attempt), active === candidate else { throw PlaybackVideoError.staleAttempt }
             pending = nil
@@ -443,14 +453,19 @@ public final class PlaybackVideoLease {
 
     func updatePictureInPicture(
         _ state: PlaybackVideoPictureInPictureState, transport: PlaybackVideoLease.OutputSession, attempt: PlayAttempt,
-        systemOwnerEnded: Bool = false
+        systemOwnerEnded: PlaybackVideoEvent.SystemOwnerEndReason? = nil
     ) {
         guard active === transport, currentAttempt == attempt else { return }
         pictureInPictureState = state
         emit(.pictureInPictureChanged, transport: transport, attempt: attempt)
-        if systemOwnerEnded, active === transport, currentAttempt == attempt {
-            emit(.systemOwnerEnded, transport: transport, attempt: attempt)
+        if let systemOwnerEnded, active === transport, currentAttempt == attempt {
+            emit(.systemOwnerEnded(systemOwnerEnded), transport: transport, attempt: attempt)
         }
+    }
+
+    func publishExternalPlaybackIntent(attempt: PlayAttempt, playing: Bool) {
+        guard let active, currentAttempt == attempt else { return }
+        emit(.externalIntentChanged, transport: active, attempt: attempt, wantsPlayback: playing)
     }
 
     func emitSeekFailed(_ error: PlaybackVideoError, transport: PlaybackVideoLease.OutputSession, attempt: PlayAttempt?) {
@@ -532,7 +547,7 @@ public final class PlaybackVideoLease {
         emit(kind, transport: transport, attempt: event.attempt, snapshot: event.snapshot,
              position: event.position, wantsPlayback: event.wantsPlayback, error: event.error.map(Self.error))
         if systemOwnerEnded {
-            emit(.systemOwnerEnded, transport: transport, attempt: event.attempt, snapshot: event.snapshot,
+            emit(.systemOwnerEnded(.released), transport: transport, attempt: event.attempt, snapshot: event.snapshot,
                  position: event.position, wantsPlayback: event.wantsPlayback)
         }
     }

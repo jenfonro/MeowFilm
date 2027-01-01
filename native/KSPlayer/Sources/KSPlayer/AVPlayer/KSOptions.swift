@@ -28,6 +28,8 @@ open class KSOptions {
     public var isAccurateSeek = KSOptions.isAccurateSeek
     /// Applies to short videos only
     public var isLoopPlay = KSOptions.isLoopPlay
+    public var startWithVideoDecodingPaused = false
+
     /// 区间无缝循环 [lowerBound, upperBound]，单位秒（相对 file 内播放时间，不含 startTime offset）。
     /// 非 nil 时 read thread 读到 PTS > upperBound 的 packet 即把 audio/video track 切到
     /// `isLoopModel = true`（后续 packet 进 `loopPacketQueue`），并 `av_seek_frame` 回 lowerBound。

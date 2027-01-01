@@ -381,6 +381,7 @@ struct PlaybackStateMachine {
         if isPlayable {
             wantsPlayback = mayResume
             updatePendingPhase()
+            if !mayResume { recordProgress(force: true) }
         }
     }
 

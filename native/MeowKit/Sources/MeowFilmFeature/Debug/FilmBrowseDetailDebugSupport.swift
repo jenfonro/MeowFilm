@@ -63,6 +63,8 @@ public extension FilmPlaybackModel {
             ?? mediaStopError?.code ?? sessionReleaseError?.code ?? snapshot?.error
         return .object([
             "state": .string(stateStr),
+            "backgroundPlaybackEnabled": .bool(playerPreferences.backgroundPlayback),
+            "backgroundAudioOnly": .bool(isBackgroundAudioOnlyActive),
             "shortVideo": .bool(requestedShortVideoMode || snapshot?.player.shortVideo == true),
             "holdSpeedActive": .bool(heldRate != nil),
             "seekPreview": seekPreview,
