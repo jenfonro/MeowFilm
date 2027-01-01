@@ -7,6 +7,19 @@ import { identity, fields, freeze, isIdentifier, normalizeWorkKey, object, requi
 const OWNER = 'film.playback.session';
 const parseURL = value => { try { return new URL(value); } catch { return null; } };
 const optional = value => value ?? null;
+const safePosterURL = value => {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) return '';
+  const url = parseURL(raw.startsWith('//') ? `https:${raw}` : raw);
+  if (raw.startsWith('/v1/douban/images/') || url &&
+      /^img[a-z0-9-]*\.(?:(?:doubanio|douban)\.com|doubanio\.(?:cmliussss\.(?:net|com)|ee))$/i.test(url.hostname)) {
+    try { return normalizeDoubanImageURL(raw); }
+    catch (error) { if (error?.code === 'UPSTREAM_FORMAT') return ''; throw error; }
+  }
+  return raw;
+};
+export function normalizeSafePoster(value) { return safePosterURL(value); }
+
 const detailKind = value => typeof value === 'number' ? 'integer' : value == null ? null : 'text';
 const detailText = value => value == null ? null : String(value);
 const detailValue = (kind, value) => {
@@ -242,6 +255,28 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
     return work;
   }
   function snapshot() { return freeze({ preferences: committed.preferences, manual: committed.manual, blocks: committed.blocks, previewTargets: committed.previewTargets }); }
+  async function readTargetMetadata(targetIds) {
+    await ready;
+    const ids = [...new Set(targetIds ?? [])].filter(value => typeof value === 'string' && value.length > 0);
+    const result = {};
+    for (const id of ids) {
+      const [historyRow] = await database.query('SELECT target_id,title,poster,content_kind,year,tmdb_kind,tmdb_id FROM film_history WHERE target_id=?', [id]);
+      const [favoriteRow] = await database.query('SELECT target_id,title,poster,content_kind,year,tmdb_kind,tmdb_id FROM film_favorites WHERE target_id=?', [id]);
+      const manual = committed.manual.find(value => value.targetId === id && text(value.title));
+      const row = historyRow ?? favoriteRow;
+      const title = text(historyRow?.title) || text(favoriteRow?.title) || text(manual?.title) || id.replace(/^work:/, '');
+      const meta = { targetId: id, title, poster: normalizeSafePoster(text(historyRow?.poster) || favoriteRow?.poster) };
+      const kind = historyRow?.content_kind ?? favoriteRow?.content_kind;
+      if (kind === 'movie' || kind === 'tv') meta.kind = kind;
+      const year = historyRow?.year ?? favoriteRow?.year;
+      if (Number.isSafeInteger(year) && year > 0) meta.year = year;
+      const tmdbKind = historyRow?.tmdb_kind ?? favoriteRow?.tmdb_kind;
+      const tmdbId = historyRow?.tmdb_id ?? favoriteRow?.tmdb_id;
+      if (['movie', 'tv'].includes(tmdbKind) && Number.isSafeInteger(tmdbId) && tmdbId > 0) meta.tmdb = { kind: tmdbKind, id: tmdbId };
+      result[id] = meta;
+    }
+    return result;
+  }
   function read(input = {}) {
     open();
     requireValue(object(input));
@@ -251,7 +286,13 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
       const rows = await database.query(
         'SELECT target_id,title FROM film_history ORDER BY updated_at_ms DESC,target_id DESC LIMIT ?',
         [input.historyTargetLimit]);
-      return { ...snapshot(), historyTargets: rows.map(row => ({ targetId: row.target_id, title: row.title })) };
+      const historyTargets = rows.map(row => ({ targetId: row.target_id, title: row.title }));
+      if (input.includeFavorites === true) {
+        const favorites = await database.query('SELECT target_id,title FROM film_favorites ORDER BY position');
+        const seen = new Set(historyTargets.map(row => row.targetId));
+        for (const row of favorites) if (!seen.has(row.target_id)) historyTargets.push({ targetId: row.target_id, title: row.title });
+      }
+      return { ...snapshot(), historyTargets };
     }).catch(error => { throw failure(error); });
   }
   function history(targetId) {
@@ -288,17 +329,13 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
       params: [id ?? identity(fields(block, ['targetId', 'sourceKey', 'detailId', 'lineId']))] }, ...preferencesOutboxStatements(nowMs)]);
   }
   return {
-    ready, read, history,
+    ready, read, history, readTargetMetadata,
     async reloadPreferences() { await reload(); },
     normalizeTargetId: targetId,
     saveHistory(value, syncOptions = {}) {
       return serialize(async () => {
         value = historyInput(value);
-        const posterURL = parseURL(value.poster.startsWith('//') ? 'https:' + value.poster : value.poster);
-        if (value.poster.startsWith('/v1/douban/images/') || posterURL &&
-            /^img[a-z0-9-]*\.(?:(?:doubanio|douban)\.com|doubanio\.(?:cmliussss\.(?:net|com)|ee))$/.test(posterURL.hostname)) {
-          value.poster = normalizeDoubanImageURL(value.poster);
-        }
+        value.poster = normalizeSafePoster(value.poster);
         validateHistory(value);
         const nowMs = value.updatedAt;
         const immediate = syncOptions.immediate === true || value.ended === true;
@@ -365,6 +402,12 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
       requireValue(['history', 'blocks'].includes(input.kind));
       const nowMs = Date.now();
       if (input.kind === 'blocks') {
+        const target = text(input.targetId) ? targetId(input.targetId) : '';
+        if (input.id == null && input.block == null && target) {
+          await mutate([{ sql: 'DELETE FROM film_blocked_sources WHERE target_id=?', params: [target] }, ...preferencesOutboxStatements(nowMs)]);
+          syncHooks?.onPreferencesOutboxReady?.();
+          return;
+        }
         let id = input.id ?? input.block?.id ?? null;
         const statement = id == null && input.block == null
           ? { sql: 'DELETE FROM film_blocked_sources' }
@@ -420,6 +463,7 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
     }); },
     upsertManual(item) { return serialize(async () => { validateManual(item); const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [item.id]); const value = manualRowValues(item, 0); const positionIndex = manualColumns.indexOf('position_order'); const placeholders = manualColumns.map((column, index) => index === positionIndex ? '(SELECT COALESCE(MAX(position_order),-1)+1 FROM film_manual_matches)' : '?'); await mutate([{ sql: `INSERT INTO film_manual_matches (${manualColumns.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT(match_id) DO UPDATE SET ${manualColumns.filter(column => column !== 'match_id' && column !== 'position_order').map(column => `${column}=excluded.${column}`).join(',')}`, params: value.filter((_, index) => index !== positionIndex) }, ...preferencesOutboxStatements(Date.now())]); syncHooks?.onPreferencesOutboxReady?.(); return { previous, updated: item }; }); },
     removeManual(id) { return serialize(async () => { const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [id]); await mutate([{ sql: 'DELETE FROM film_manual_matches WHERE match_id=?', params: [id] }, ...preferencesOutboxStatements(Date.now())]); syncHooks?.onPreferencesOutboxReady?.(); return { previous }; }); },
+    removeManualByTarget(value) { return serialize(async () => { const id = targetId(value); const previous = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE target_id=?`, [id]); await mutate([{ sql: 'DELETE FROM film_manual_matches WHERE target_id=?', params: [id] }, ...preferencesOutboxStatements(Date.now())]); syncHooks?.onPreferencesOutboxReady?.(); return previous; }); },
     recordManualOutcome(row, error) {
       if (error?.code === 'CANCELLED') return Promise.resolve();
       return serialize(async () => {

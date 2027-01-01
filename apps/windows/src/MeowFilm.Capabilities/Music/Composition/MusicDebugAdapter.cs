@@ -1080,6 +1080,17 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
                 rebindPlatform = accounts.LibrarySync.RebindPlatform,
                 status = accounts.LibrarySync.Status
             },
+            exclusions = new
+            {
+                groups = settingsController.ExcludedSongGroups.Select(group => new
+                {
+                    songId = group.SongId, title = group.Title, artist = group.Artist, cover = group.Cover,
+                    disabledCount = group.DisabledCount,
+                    items = group.Items.Select(row => new { provider = row.Provider, platform = row.Platform,
+                        sourceDisplay = row.SourceDisplayText, scope = row.ScopeBadgeText,
+                        recording = row.IsRecordingExclusion }).ToArray()
+                }).ToArray()
+            },
             sources = settingsController.Sources.Items.Select((s, idx) => new
             {
                 index = idx,
@@ -1156,6 +1167,42 @@ internal sealed partial class MusicDebugAdapter(MusicCapability capability) : ID
     private async Task<object> HandleSettingActionAsync(JsonElement? parameters, CancellationToken cancellationToken)
     {
         var cmd = (DebugParams.GetString(parameters, "command") ?? "").Trim().ToLowerInvariant();
+        if (cmd.StartsWith("exclusions.", StringComparison.Ordinal))
+        {
+            var settings = capability.Settings;
+            if (cmd == "exclusions.search")
+            {
+                var matches = await settings.SearchSongsForExclusionAsync(DebugParams.GetString(parameters, "query") ?? "",
+                    DebugParams.GetString(parameters, "tab") ?? "online", cancellationToken);
+                return new { results = matches.Select(song => new { song.SongId, song.Title, song.Artist, song.Cover }).ToArray() };
+            }
+            string songId = DebugParams.GetString(parameters, "songId") ?? "";
+            if (cmd == "exclusions.restore") { await settings.RestoreSongExclusionsAsync(songId); return new { songId, restored = true }; }
+            var choices = (await settings.BuildExclusionSourceChoicesAsync(songId)).ToArray();
+            if (cmd == "exclusions.choices") return choices.Select(choice => new { choice.Provider, choice.Platform, choice.DisplayName, choice.AlreadyExcluded }).ToArray();
+            if (cmd == "exclusions.add")
+            {
+                if (parameters is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("choices", out var selected) && selected.ValueKind == JsonValueKind.Array)
+                    foreach (var choice in choices)
+                        choice.IsSelected = selected.EnumerateArray().Any(value => value.ValueKind == JsonValueKind.Object &&
+                            value.TryGetProperty("provider", out var provider) && provider.GetString() == choice.Provider &&
+                            value.TryGetProperty("platform", out var platform) && platform.GetString() == choice.Platform);
+                var record = await capability.Application.Songs.ReadSongAsync(songId, cancellationToken);
+                if (record is null) throw DebugApiException.NotFound("Music song not found.");
+                var song = new MusicExclusionSearchSongItem(record.SongId, record.Title, record.Artist, record.Album, record.CoverUrl, record);
+                await settings.AddSongExclusionsAsync(song, choices);
+                return new { songId, added = choices.Count(choice => choice.IsSelected && !choice.AlreadyExcluded) };
+            }
+            if (cmd == "exclusions.restore_one")
+            {
+                var row = settings.SourceExclusions.FirstOrDefault(item => item.SongId == songId &&
+                    item.Provider == DebugParams.GetString(parameters, "provider") && item.Platform == DebugParams.GetString(parameters, "platform"));
+                if (row is null) throw DebugApiException.NotFound("Music exclusion not found.");
+                await settings.RestoreExclusionAsync(row);
+                return new { songId, restored = true };
+            }
+            throw DebugApiException.InvalidArgument($"Unknown exclusion command '{cmd}'.");
+        }
         if (cmd == "clear_cache")
         {
             await capability.ClearAllMusicCachesAsync(cancellationToken);
