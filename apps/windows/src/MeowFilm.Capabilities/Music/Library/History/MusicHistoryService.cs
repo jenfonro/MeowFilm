@@ -116,6 +116,17 @@ public sealed class MusicHistoryService
         playlists![archive.PlaylistId] = archive; pendingArchive = null;
     }
     internal void RollbackArchive() => pendingArchive = null;
+    public async Task ReloadFromDatabaseAsync(CancellationToken ct = default)
+    {
+        await database.ReadSnapshotAsync(db =>
+        {
+            playlists = null;
+            days = null;
+            Load(db);
+            return true;
+        }, ct).ConfigureAwait(false);
+        HistoryChanged?.Invoke();
+    }
     public Task FlushDurableStateAsync(CancellationToken token = default) => playlists is null && days is null
         ? Task.CompletedTask
         : database.WriteAsync(db =>

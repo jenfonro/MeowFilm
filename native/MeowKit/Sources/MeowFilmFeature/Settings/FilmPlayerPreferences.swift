@@ -27,6 +27,7 @@ public struct FilmPlayerPreferences: Codable, Equatable, Sendable {
     public var seekStep: Double = 15
     public var showsControlCenter = true
     public var autoPictureInPicture = false
+    public var backgroundPlayback = false
     public var recognizesChapters = true
     public var singleTapCenter: FilmPlayerTapAction = .toggleControls
     public var singleTapSides: FilmPlayerTapAction = .toggleControls
@@ -173,6 +174,7 @@ extension FilmPlayerPreferencesStore {
                     "seekStep": preferences.seekStep,
                     "showsControlCenter": preferences.showsControlCenter,
                     "autoPictureInPicture": preferences.autoPictureInPicture,
+                    "backgroundPlayback": preferences.backgroundPlayback,
                     "recognizesChapters": preferences.recognizesChapters,
                     "singleTapCenter": preferences.singleTapCenter.rawValue,
                     "singleTapSides": preferences.singleTapSides.rawValue,
@@ -216,6 +218,7 @@ extension FilmPlayerPreferencesStore {
             boolField("danmakuPersonMask", \.danmakuPersonMask)
             boolField("showsControlCenter", \.showsControlCenter)
             boolField("autoPictureInPicture", \.autoPictureInPicture)
+            boolField("backgroundPlayback", \.backgroundPlayback)
             boolField("recognizesChapters", \.recognizesChapters)
             boolField("swipeVolume", \.swipeVolume)
             boolField("swipeBrightness", \.swipeBrightness)

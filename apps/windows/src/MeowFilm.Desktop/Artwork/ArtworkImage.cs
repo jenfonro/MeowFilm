@@ -331,6 +331,11 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         if (!retainImage)
         {
             ClearOutgoingVisuals();
+            if (spriteVisual is not null)
+            {
+                spriteVisual.StopAnimation("Opacity");
+                spriteVisual.Opacity = 1f;
+            }
             lease = null;
             displayedIdentity = "";
             displayedAddress = "";
@@ -382,7 +387,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             if (retainedLease is not null)
             {
                 attempted = true;
-                Present(retainedLease, retainedAddress!);
+                Present(retainedLease, retainedAddress!, animateTransition: false);
                 displayedPrecedingCandidates = retainedPreceding;
                 return;
             }
@@ -391,7 +396,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             if (cachedLease is not null)
             {
                 attempted = true;
-                Present(cachedLease, candidates[0]);
+                Present(cachedLease, candidates[0], animateTransition: false);
                 displayedPrecedingCandidates = [];
                 return;
             }
@@ -429,6 +434,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         async Task ReadAsync()
         {
             IArtworkLease? acquired = null;
+            bool acquiredSynchronously = false;
             try
             {
                 Exception? failure = null;
@@ -447,6 +453,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
                             if (retained is not null)
                             {
                                 acquired = retained;
+                                acquiredSynchronously = true;
                                 loadedAddress = retainedAddress;
                                 int retainedIndex = Array.IndexOf(candidates, retainedAddress);
                                 precedingCandidates = candidates.Take(retainedIndex).ToArray();
@@ -454,7 +461,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
                             }
                         }
                         acquired = currentLoaderOwner.TryAcquireCached(candidate, ResolvePixelTier());
-                        if (acquired is null)
+                        acquiredSynchronously = acquired is not null;
+                        if (!acquiredSynchronously)
                             acquired = itemsBinding is { } activeBinding
                                 ? await activeBinding.AcquireAsync(currentLoaderOwner, candidate, DisplayIdentity, ResourceSlot, current.Token, ResolvePixelTier())
                                 : await currentLoaderOwner.AcquireAsync(candidate, current.Token, ResolvePixelTier());
@@ -467,7 +475,7 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
                 }
                 if (acquired is null) throw failure ?? new InvalidOperationException("No artwork candidate could be loaded.");
                 if (!ReferenceEquals(request, current) || current.IsCancellationRequested || !HasDemand()) return;
-                Present(acquired, loadedAddress!);
+                Present(acquired, loadedAddress!, animateTransition: !acquiredSynchronously);
                 displayedPrecedingCandidates = precedingCandidates;
                 itemsBinding?.Retain(currentLoaderOwner, acquired, loadedAddress!, precedingCandidates, DisplayIdentity, ResourceSlot, ResolvePixelTier());
                 acquired = null;
@@ -514,8 +522,18 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
         }
     }
 
-    private void Present(IArtworkLease acquired, string address)
+    private void Present(IArtworkLease acquired, string address, bool animateTransition = true)
     {
+        if (!animateTransition)
+        {
+            ClearOutgoingVisuals();
+            if (spriteVisual is not null)
+            {
+                spriteVisual.StopAnimation("Opacity");
+                spriteVisual.Opacity = 1f;
+            }
+        }
+
         var visual = ElementCompositionPreview.GetElementVisual(surfaceHost);
         var compositor = visual.Compositor;
         var levelSurface = acquired.Image.GetMipLevelSurface(
@@ -525,8 +543,8 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
             ActualHeight,
             XamlRoot?.RasterizationScale ?? 1d);
 
-        bool addressChanged = spriteVisual is not null && SmoothTransition &&
-            !string.Equals(displayedAddress, address, StringComparison.Ordinal);
+        bool addressChanged = animateTransition && spriteVisual is not null && SmoothTransition &&
+            !string.IsNullOrEmpty(displayedAddress) && !string.Equals(displayedAddress, address, StringComparison.Ordinal);
         if (addressChanged)
         {
             var outgoing = spriteVisual!;
@@ -604,13 +622,16 @@ public sealed class ArtworkImage : Grid, IDebugImageVisual
                 transitionHost.Size = Vector2.Zero;
                 ElementCompositionPreview.SetElementChildVisual(surfaceHost, transitionHost);
                 transitionHost.Children.InsertAtTop(spriteVisual);
+            }
+            else ElementCompositionPreview.SetElementChildVisual(surfaceHost, spriteVisual);
+            if (animateTransition && SmoothTransition)
+            {
                 spriteVisual.Opacity = 0;
                 var fade = compositor.CreateScalarKeyFrameAnimation();
                 fade.InsertKeyFrame(1f, 1f);
                 fade.Duration = TimeSpan.FromMilliseconds(240);
                 spriteVisual.StartAnimation("Opacity", fade);
             }
-            else ElementCompositionPreview.SetElementChildVisual(surfaceHost, spriteVisual);
         }
 
         var palettes = acquired.Image.Palettes;

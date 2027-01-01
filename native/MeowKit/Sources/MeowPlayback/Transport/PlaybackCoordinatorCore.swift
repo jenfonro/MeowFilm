@@ -42,6 +42,7 @@ final class PlaybackCoordinatorCore {
     var onResume: (@MainActor () -> Bool)!
     var onStop: (@MainActor () -> Void)!
     var onSeek: (@MainActor (Double) -> Bool)!
+    var onExternalPlaybackIntent: (@MainActor (PlayAttempt, Bool) -> Void)?
     var onInterrupt: (@MainActor () -> Void)!
     var rate: (@MainActor () -> Double)!
     var visible: @MainActor () -> Bool = { true }
@@ -58,7 +59,11 @@ final class PlaybackCoordinatorCore {
             onSystemEvent: { [weak self] in self?.handleSystemEvent($0, generation: $1) },
             onCommand: { [weak self] in self?.handleSystemCommand($0, generation: $1, route: $2) ?? false },
             onNavigation: { [weak self] in self?.owners.perform($0) ?? false },
-            onOutputUnavailable: { [weak self] in _ = self?.onPause(); self?.owners.outputUnavailable() }
+            onOutputUnavailable: { [weak self] in
+                guard let self else { return }
+                if self.onPause() { self.publishExternalPlaybackIntent() }
+                self.owners.outputUnavailable()
+            }
         )
     }
 
@@ -110,9 +115,14 @@ final class PlaybackCoordinatorCore {
             state.interruptionEnded(shouldResume: shouldResume)
             if state.shouldPlay { admitAudio(token: generation, activate: false, forceTimeSync: false) }
             else { publish() }
+            publishExternalPlaybackIntent()
         case .mediaServicesReset:
             onFailure(NativePlaybackError.mediaServicesReset, generation)
         }
+    }
+
+    func publishExternalPlaybackIntent() {
+        if let attempt = state.attempt { onExternalPlaybackIntent?(attempt, state.wantsPlayback) }
     }
 
     func handleSystemCommand(_ command: PlaybackTransportCommand, generation: UUID, route: PlaybackPlayPauseRoute?) -> Bool {
@@ -120,14 +130,19 @@ final class PlaybackCoordinatorCore {
         switch command {
         case .play:
             if let route { return owners.perform(.play, route: route) }
-            return onResume()
+            let accepted = onResume()
+            if accepted { publishExternalPlaybackIntent() }
+            return accepted
         case .pause:
             if let route { return owners.perform(.pause, route: route) }
-            return onPause()
+            let accepted = onPause()
+            if accepted { publishExternalPlaybackIntent() }
+            return accepted
         case .toggle:
             if let route { return owners.perform(.toggle(wantsPlayback: state.wantsPlayback), route: route) }
-            if state.wantsPlayback { return onPause() }
-            return onResume()
+            let accepted = state.wantsPlayback ? onPause() : onResume()
+            if accepted { publishExternalPlaybackIntent() }
+            return accepted
         case .stop: onStop(); return true
         case .seek(let target): return onSeek(target)
         }

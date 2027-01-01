@@ -22,12 +22,16 @@ final class PlaybackVideoPictureInPictureSource: NSObject {
         super.init()
     }
     var isCurrent: Bool { coordinator?.isCurrent(attempt) == true && lease?.currentAttempt == attempt }
+    var isBackgroundAudioOnly: Bool { coordinator?.isBackgroundAudioOnly == true }
+    func leaveBackgroundAudioOnly() { coordinator?.setBackgroundAudioOnly(false, attempt: attempt) }
     var allowsAutomaticStart: Bool { coordinator?.canStartAutomaticPictureInPicture == true }
     var isPaused: Bool { !isCurrent || coordinator?.wantsPlayback != true }
 
     func setPlaying(_ playing: Bool) {
         guard isCurrent, let coordinator else { return }
-        _ = coordinator.handleSystemCommand(playing ? .play : .pause, generation: attempt.id, route: nil)
+        if coordinator.handleSystemCommand(playing ? .play : .pause, generation: attempt.id, route: nil) {
+            lease?.publishExternalPlaybackIntent(attempt: attempt, playing: playing)
+        }
     }
     func skip(by interval: Double, completion: @escaping () -> Void) {
         guard isCurrent, let coordinator, let transport else { completion(); return }
@@ -52,6 +56,8 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
     private var stopRequested = false
     private var rebinding = false
     private var systemOwnerAttempt: PlayAttempt?
+    private var didStartActive = false
+    private var isRestoringUI = false
 
     init(
         transport: PlaybackVideoLease.OutputSession, lease: PlaybackVideoLease, coordinator: VideoPlaybackCoordinator,
@@ -126,11 +132,12 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
             self.controller?.contentSource = nil
             self.controller = nil; startRequested = false; stopRequested = false
             systemOwnerAttempt = nil
+            didStartActive = false; isRestoringUI = false
             Task { @MainActor [weak self] in
                 guard let self, self.isCurrent, let currentTransport = self.source.transport else { return }
                 self.source.lease?.updatePictureInPicture(
                     .unavailable,
-                    transport: currentTransport, attempt: self.source.attempt, systemOwnerEnded: owned
+                    transport: currentTransport, attempt: self.source.attempt, systemOwnerEnded: owned ? .released : nil
                 )
             }
             return
@@ -175,6 +182,7 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
 
     func close() async {
         invalidated = true
+        didStartActive = false; isRestoringUI = false
         observation?.invalidate()
         observation = nil
         if let controller, controller.isPictureInPictureActive {
@@ -198,12 +206,17 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         publish(state)
     }
 
-    private func publish(_ state: PlaybackVideoPictureInPictureState) {
+    private func publish(_ state: PlaybackVideoPictureInPictureState, endReason: PlaybackVideoEvent.SystemOwnerEndReason? = nil) {
         guard !rebinding, isCurrent, let transport = source.transport else { return }
         transport.output.setPictureInPictureActive(state == .active || state == .starting)
-        let ended = systemOwnerAttempt != nil && [.possible, .unavailable, .failed].contains(state)
-        if state == .active || state == .starting { systemOwnerAttempt = source.attempt }
-        else if ended { systemOwnerAttempt = nil }
+        let ended = systemOwnerAttempt == nil ? nil : endReason
+        if state == .active || state == .starting {
+            if source.isBackgroundAudioOnly {
+                source.leaveBackgroundAudioOnly()
+                transport.kernel.setBackgroundAudioOnly(false)
+            }
+            systemOwnerAttempt = source.attempt
+        } else if ended != nil || state == .possible || state == .unavailable { systemOwnerAttempt = nil }
         source.lease?.updatePictureInPicture(
             state,
             transport: transport, attempt: source.attempt, systemOwnerEnded: ended
@@ -221,6 +234,7 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
             "attemptId": .optional(source.transport?.media.attemptID)
         ]))
         guard isCurrent, !stopRequested else { controller.stopPictureInPicture(); return }
+        didStartActive = true
         publishActualState()
     }
     func pictureInPictureController(
@@ -230,7 +244,8 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         DebugRuntime.log(.filmPlayback, sub: "pip", event: "failed", level: .error, data: .object([
             "attemptId": .optional(source.transport?.media.attemptID), "reason": .string(error.localizedDescription)
         ]))
-        publish(.failed)
+        didStartActive = false; isRestoringUI = false
+        publish(.failed, endReason: .failed)
         finishClose()
     }
     func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
@@ -242,13 +257,16 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         DebugRuntime.log(.filmPlayback, sub: "pip", event: "stopped", level: .info, data: .object([
             "attemptId": .optional(source.transport?.media.attemptID)
         ]))
-        publishActualState()
+        let reason: PlaybackVideoEvent.SystemOwnerEndReason = didStartActive && !isRestoringUI ? .stopped : .released
+        didStartActive = false; isRestoringUI = false
+        publish(state, endReason: reason)
         finishClose()
     }
     func pictureInPictureController(
         _ controller: AVPictureInPictureController,
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
     ) {
+        isRestoringUI = true
         let source = source
         Task {
             guard source.isCurrent, let restore = source.lease?.restorePictureInPictureUI else {

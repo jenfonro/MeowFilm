@@ -9,6 +9,7 @@ public final class FilmHomeViewController: PosterHomeViewController {
     public var onSelectPlaybackItem: ((FilmItem, FilmCategory?) -> Void)?
     let model: FilmHomeModel
     private let images: ArtworkImages
+    private let listImages = ArtworkListImages()
     var sections: [FilmHomeSection] = []
 
     public init(model: FilmHomeModel, images: ArtworkImages, themeProvider: any PageThemeProviding) {
@@ -112,14 +113,14 @@ public final class FilmHomeViewController: PosterHomeViewController {
         onSelectPlaybackItem?(item, model.categoryModel(sectionID: sectionID)?.category)
     }
 
-    static func makePosterCard(_ item: FilmItem, images: ArtworkImages, textBadge: String = "", label: String = "") -> PosterCatalogCard {
+    static func makePosterCard(_ item: FilmItem, images: ArtworkImages, listImages: ArtworkListImages? = nil, textBadge: String = "", label: String = "") -> PosterCatalogCard {
         PosterCatalogCard(
             id: cardID(for: item),
             title: item.title,
             textBadge: textBadge,
             label: label,
             accessibilityIdentifier: "film.poster.\(item.sourceID).\(item.id)",
-            artwork: .urls(item.posterURLs, images: images)
+            artwork: .urls(item.posterURLs, images: images, listImages: listImages)
         )
     }
 
@@ -142,13 +143,14 @@ public final class FilmHomeViewController: PosterHomeViewController {
     private func render() {
         guard isViewLoaded else { return }
         sections = model.sections
+        listImages.retain(Set(sections.flatMap { $0.items }.flatMap(\.posterURLs)))
         let projected = sections.map { section in
             PosterCatalogSection(
                 id: section.id,
                 title: section.title,
                 hasMore: model.supportsCategory(sectionID: section.id),
                 statusText: "暂无影片",
-                items: section.items.map { Self.makePosterCard($0, images: images, textBadge: $0.entry?.textBadge ?? "") }
+                items: section.items.map { Self.makePosterCard($0, images: images, listImages: listImages, textBadge: $0.entry?.textBadge ?? "") }
             )
         }
         applyHomeState(

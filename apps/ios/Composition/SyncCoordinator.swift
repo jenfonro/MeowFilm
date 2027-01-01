@@ -901,20 +901,61 @@ final class SyncCoordinator: ObservableObject {
         }
     }
 
+    private func disconnectUnlocked() async throws -> SyncProfileDTO {
+        isBusy = true
+        lastError = nil
+        defer { isBusy = false }
+        throttledWakeTask?.cancel(); throttledWakeTask = nil
+        queueUploadTask?.cancel(); queueUploadTask = nil
+        queueHeartbeatTask?.cancel(); queueHeartbeatTask = nil
+        consumedHandoffKey = nil
+        try? await resources.music.officialAudio.clearSharedLeases()
+        let updated = try await client.disconnect()
+        profile = updated
+        return updated
+    }
+
     func disconnect() async throws -> SyncProfileDTO {
         try await runLifecycleSerialized { [self] in
-            self.isBusy = true
-            self.lastError = nil
-            defer { self.isBusy = false }
-            self.throttledWakeTask?.cancel(); self.throttledWakeTask = nil
-            self.queueUploadTask?.cancel(); self.queueUploadTask = nil
-            self.queueHeartbeatTask?.cancel(); self.queueHeartbeatTask = nil
-            self.consumedHandoffKey = nil
-            try? await self.resources.music.officialAudio.clearSharedLeases()
-            let updated = try await self.client.disconnect()
-            self.profile = updated
-            return updated
+            try await self.disconnectUnlocked()
         }
+    }
+
+    func prepareForImportedCloudSyncConfig() async throws {
+        try await runLifecycleSerialized { [self] in
+            do {
+                _ = try await self.resources.scriptSession.connection()
+            } catch {
+                try await self.prepareImportedCloudSyncConfigOffline()
+                return
+            }
+            let loaded = try await self.client.getProfile()
+            if loaded.enabled || loaded.pendingInitialConnection {
+                _ = try await self.disconnectUnlocked()
+            } else {
+                self.profile = loaded
+            }
+        }
+    }
+
+    private func prepareImportedCloudSyncConfigOffline() async throws {
+        let deviceID = "ios-" + UUID().uuidString.lowercased()
+        try await resources.database.transaction { db in
+            let enabled = try db.queryOne("SELECT enabled FROM sync_profile WHERE singleton = 1") { try $0.bool(0) } ?? false
+            guard enabled else { return }
+            try db.execute("UPDATE sync_profile SET enabled=0, device_id=?, cached_token='', last_server_seq=0, server_role='none', migration_paused=0, migration_status_text='', last_synced_at_ms=0, updated_at_ms=? WHERE singleton=1",
+                           [.text(deviceID), .integer(Int64(Date().timeIntervalSince1970 * 1000))])
+            try db.execute("DELETE FROM sync_outbox_events")
+            try db.execute("DELETE FROM sync_peer_cursors")
+            try db.execute("DELETE FROM sync_domain_cursors")
+            try db.execute("DELETE FROM sync_tombstones")
+        }
+    }
+
+    func reloadProfileAfterSettingsImport() async {
+        guard !closed else { return }
+        do { profile = try await client.getProfile() }
+        catch { DebugRuntime.logError(.runtimeBridge, sub: "sync.coordinator", event: "settings.import.profile.reload.failed", error: error) }
     }
 }
 #endif

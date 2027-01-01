@@ -66,7 +66,8 @@ final class MusicBrowseHeader: UICollectionReusableView {
 
 
     func configure(section: MusicPublicBrowseSection, isPlaying: Bool = false,
-                   theme: PageTheme, images: MusicArtworkImages, showsSectionPlayback: Bool = true, onPlay: @escaping () -> Void,
+                   theme: PageTheme, images: MusicArtworkImages, listImages: ArtworkListImages? = nil,
+                   showsSectionPlayback: Bool = true, onPlay: @escaping () -> Void,
                    onChannel: @escaping () -> Void, onChoice: @escaping (String) -> Void) {
         headingHeight = Self.headingHeight(for: section, showsSectionPlayback: showsSectionPlayback)
         setPlaying(isPlaying)
@@ -85,6 +86,7 @@ final class MusicBrowseHeader: UICollectionReusableView {
         channelArrow.tintColor = UIColor(theme.ink)
         title.isAccessibilityElement = channelButton.isHidden
         for (index, avatar) in avatars.enumerated() {
+            avatar.listImages = listImages
             avatar.isHidden = index >= section.avatars.count
             if !avatar.isHidden { avatar.load(section.avatars[index], images: images); avatar.layer.cornerRadius = 12.5 }
         }

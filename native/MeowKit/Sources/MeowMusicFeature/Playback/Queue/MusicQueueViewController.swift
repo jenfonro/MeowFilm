@@ -232,6 +232,13 @@ public final class MusicQueueViewController: MusicPageViewController,
 
     public override func pageDidBecomeActive() { reconcileAccess() }
     public override func pageDidBecomeVisible() { updateVisiblePlayback(); updateArtworkVisibility() }
+    public override func pageApplicationWillResignActive() {
+        reorder?.cancel()
+        sheet.cancelInteraction()
+        dragIntent = nil
+        updateVisiblePlayback()
+    }
+    public override func pageApplicationDidBecomeActive() { updateVisiblePlayback() }
     public override func pageDidBecomeHidden() { reorder?.cancel(); sheet.cancelInteraction(); dragIntent = nil; updateVisiblePlayback(); updateArtworkVisibility() }
     public override func pageDidBecomeInactive() {
         reorder?.cancel()
@@ -269,7 +276,7 @@ public final class MusicQueueViewController: MusicPageViewController,
     private func configure(_ cell: MusicQueueCell, row: IndexedQueueEntry) {
         cell.row.artwork.songList = queueImages
         let track = row.track, active = row.entry.id == queue.queueState.currentID
-        let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
+        let playing = isPageRendered && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
         cell.row.configure(track: track,
                            images: artworkImages, active: active, playing: playing,
                            favorite: library.isFavorite(track), removable: true, reorderable: true, theme: theme)
@@ -297,7 +304,7 @@ public final class MusicQueueViewController: MusicPageViewController,
         cell.row.artwork.songList = playedImages
         let track = row.song.track
         let active = row.song.displayIdentity?.matches(queue.currentDisplayIdentity) == true
-        let playing = isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
+        let playing = isPageRendered && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase)
         cell.row.configure(track: track,
                            images: artworkImages, active: active, playing: playing,
                            favorite: library.isFavorite(track), removable: false, reorderable: false, theme: theme)

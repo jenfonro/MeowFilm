@@ -16,11 +16,13 @@
 
 SSE 断流保留成功显示并报告错误，显式重试读取同 session snapshot 并重订阅。运行器就绪时，可见内容通过 `runtimeDidBecomeAvailable` 排空旧订阅后恢复；仅仍持有查询的可见消费者在会话丢失、来源或刮削配置失效时重开。更换会话身份前先解除旧订阅；旧停止和释放回执不重开。`retainingDisplay/retainingLoadingDisplay` 在加载中与 `sourcesPending` 期间保留已有展示，新执行不改变未变卡片身份；执行恢复见[读取恢复](../runtime/film-playback.md#读取恢复)。
 
+应用失活或进入后台不会因页面生命周期而取消搜索。后台配额到期时暂停本地 SSE 并结束结算等待；回前台后可见会话复用原 `allocatedID` 读取最新快照并重订阅，连接身份变化时同步替换附着连接，避免释放请求落在已退休连接上。
+
 ## UIKit 投影与资源
 
-`FilmSearchResultsContent` 以卡片 id 的精确 UTF-8 作为 UICollectionViewDiffableDataSource 身份。字段未变不提交 diff，身份顺序未变只 reconfigure 变化项，选择引用仍更新到最新完整卡片；状态快照不重映射内容。原始／聚合模式各自保留滚动位置。
+`FilmSearchResultsContent` 以卡片 id 的精确 UTF-8 作为 UICollectionViewDiffableDataSource 身份。字段未变不提交 diff，身份顺序未变只 reconfigure 变化项，选择引用仍更新到最新完整卡片；状态快照不重映射内容。原始／聚合模式各自保留独立的 `UICollectionView`、数据快照与滚动位置，切换时只显示当前模式。
 
-结果复用 `PosterCatalogCell`，UICollectionView 按有效宽度确定三列并回收 cell。海报首次可见读取，页面保存资源供滚回复用，隐藏停止新请求，在途自然完成；同卡换图保留原图直到新图解码完成。
+结果复用 `PosterCatalogCell`，UICollectionView 按有效宽度确定三列并回收 cell。两个模式共享页面级 `ArtworkListImages`，强保留两个结果集当前海报候选的已解码图像；切换模式或滚回时可同步复用。未命中的海报首次可见时读取，隐藏停止新请求，在途自然完成；同卡换图保留原图直到新图解码完成。
 
 搜索结果顶部分类 Tab 之间采用收紧间距。影视结果把「原始列表」标签与紧凑开关作为当前结果的随附控件挂在 Tab 行末尾，不再占用下方独立一行；切换 Tab 时随活跃结果内容显隐。分类高亮使用独立居中的 20×3 短横线。海报右上角橙色角标最大占宽 70%，下方来源／聚合／类型为浅底描边标签；长值单行省略，标题两行，搜索不显示评分。
 
@@ -32,4 +34,4 @@ SSE 断流保留成功显示并报告错误，显式重试读取同 session snap
 
 搜索结果通过 `paginationHeld` 限制自动分页：用户开始拖动后才允许在拖动或减速触底时追加一次；发起后重新锁定，首屏布局、切换原始列表或恢复滚动位置不触发翻页，不提供常驻“加载更多”按钮。无结果且 `noSources && sourcesPending` 时居中展示加载指示器与「正在加载视频源…」，无结果且普通加载中时居中显示转圈指示器；已有结果追加时只在网格的 `UICollectionView.elementKindSectionFooter` 显示随内容滚动的转圈；仅在 `noSources && !sourcesPending` 时居中呈现终态「暂无可用视频源」，无结果与失败同样居中呈现。
 
-作品 `groupKey` 规则见[影视搜索](../common/film/search.md)。流式回包改变排序时，稳定卡片身份通过动画增量 diff 更新，不重建整页或重置滚动位置。
+作品 `groupKey` 规则见[影视搜索](../common/film/search.md)。流式回包改变排序时，稳定卡片身份通过无动画增量 diff 更新，不重建整页或重置滚动位置。

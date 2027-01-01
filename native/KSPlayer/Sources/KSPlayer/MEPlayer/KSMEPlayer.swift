@@ -20,6 +20,8 @@ public class KSMEPlayer: NSObject {
     private var isShutdown = false
     private var hasFailed = false
     private var seekGeneration = UUID()
+    private var backgroundAudioOnlyRequested: Bool
+    private var foregroundResyncInProgress = false
     public private(set) var videoOutput: (VideoOutput & UIView)? {
         didSet {
             oldValue?.invalidate()
@@ -97,6 +99,7 @@ public class KSMEPlayer: NSObject {
             videoOutput = KSOptions.videoPlayerType.init(options: options)
         }
         self.options = options
+        backgroundAudioOnlyRequested = options.startWithVideoDecodingPaused
         super.init()
         playerItem.delegate = self
         audioOutput.onFailure = { [weak self] error in
@@ -126,7 +129,7 @@ private extension KSMEPlayer {
     func playOrPause() {
         runOnMainThread { [weak self] in
             guard let self, !self.isShutdown, !self.hasFailed else { return }
-            let isPaused = !(self.playbackState == .playing && self.loadState == .playable)
+            let isPaused = !(self.playbackState == .playing && self.loadState == .playable && !self.foregroundResyncInProgress)
             self.playerItem.setPlaybackRate(isPaused ? 0 : Double(self.playbackRate))
             if isPaused {
                 self.audioOutput.pause()
@@ -341,13 +344,89 @@ extension KSMEPlayer: MediaPlayerProtocol {
         playerItem.dynamicInfo
     }
 
+    @MainActor
+    public func setVideoOutputPaused(_ paused: Bool) {
+        backgroundAudioOnlyRequested = paused
+        if paused {
+            foregroundResyncInProgress = false
+            videoOutput?.setVideoOutputPaused(true)
+            playerItem.setVideoDecodingPaused(true)
+            playOrPause()
+        } else {
+            playerItem.setVideoDecodingPaused(false)
+            videoOutput?.setVideoOutputPaused(false)
+        }
+    }
+
+    @MainActor
+    public func waitForFirstAudioReady(timeout: Duration = .seconds(15)) async throws {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while true {
+            try Task.checkCancellation()
+            guard !isShutdown, backgroundAudioOnlyRequested else { throw FrameOutputError.cancelled }
+            guard !hasFailed, playerItem.hasAudioTrack else { throw FrameOutputError.failed }
+            if playerItem.hasPlayableAudioFrame {
+                playerItem.codecDidChangeCapacity()
+                return
+            }
+            if playerItem.isAudioTrackExhausted || playbackState == .finished { throw FrameOutputError.finished }
+            guard ContinuousClock.now < deadline else { throw FrameOutputError.timedOut }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+    }
+
+    @MainActor
+    public func resyncVideoForForeground() async {
+        backgroundAudioOnlyRequested = false
+        guard !isShutdown, !hasFailed, isReadyToPlay else {
+            setVideoOutputPaused(false)
+            return
+        }
+        videoOutput?.recoverDisplayLayerIfNeeded()
+        if seekable {
+            let generation = UUID()
+            seekGeneration = generation
+            let target = max(0, currentPlaybackTime)
+            foregroundResyncInProgress = true
+            audioOutput.pause()
+            let result = await withCheckedContinuation { continuation in
+                playerItem.seek(time: target, resumeVideoDecoding: true) { continuation.resume(returning: $0) }
+            }
+            guard generation == seekGeneration, !isShutdown, !hasFailed, !backgroundAudioOnlyRequested else { return }
+            foregroundResyncInProgress = false
+            if result {
+                videoOutput?.setVideoOutputPaused(false)
+                videoOutput?.flush(removingImage: false)
+                audioOutput.flush()
+                if let controlTimebase = videoOutput?.displayLayer.controlTimebase {
+                    CMTimebaseSetTime(controlTimebase, time: CMTime(seconds: target, preferredTimescale: 600))
+                }
+            } else {
+                playerItem.resumeReadingAfterFailedForegroundResync()
+                videoOutput?.setVideoOutputPaused(false)
+            }
+        } else {
+            setVideoOutputPaused(false)
+        }
+        playOrPause()
+        if playbackState == .paused {
+            await videoOutput?.waitAndRenderSeekFrame(timeout: .seconds(5))
+        }
+    }
+
     public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
+        seek(time: time, resumeVideoDecoding: false, completion: completion)
+    }
+
+    public func seek(time: TimeInterval, resumeVideoDecoding: Bool, completion: @escaping ((Bool) -> Void)) {
         guard !isShutdown, !hasFailed, time.isFinite else {
             runOnMainThread { completion(false) }
             return
         }
         let generation = UUID()
         seekGeneration = generation
+        foregroundResyncInProgress = false
+        if resumeVideoDecoding { backgroundAudioOnlyRequested = false }
         let time = max(time, 0)
         playbackState = .seeking
         if time > playerItem.bufferedEndTime {
@@ -363,10 +442,17 @@ extension KSMEPlayer: MediaPlayerProtocol {
         }
         audioOutput.flush()
         videoOutput?.flush(removingImage: false)
-        playerItem.seek(time: seekTime) { [weak self] result in
+        playerItem.seek(time: seekTime, resumeVideoDecoding: resumeVideoDecoding) { [weak self] result in
             guard let self, generation == self.seekGeneration else {
                 completion(false)
                 return
+            }
+            if resumeVideoDecoding, !self.backgroundAudioOnlyRequested {
+                if !result { self.playerItem.resumeReadingAfterFailedForegroundResync() }
+                MainActor.assumeIsolated {
+                    self.videoOutput?.recoverDisplayLayerIfNeeded()
+                    self.videoOutput?.setVideoOutputPaused(false)
+                }
             }
             // Decoder callbacks from before the seek cannot be a new witness.
             self.videoOutput?.flush(removingImage: false)

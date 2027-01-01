@@ -29,6 +29,7 @@ public final class NovelPersonalLibraryViewController: PosterHomeViewController 
     public var onSelectSection: ((NovelPersonalSectionKind) -> Void)?
 
     public let feature: NovelFeature
+    private let retainedCovers = RetainedImageStore<NovelImageStore.Key>()
     var renderedFavorites: [NovelLibraryEntry] = []
     var renderedHistory: [NovelLibraryEntry] = []
     public override var usesPageHeader: Bool { false }
@@ -139,7 +140,8 @@ public final class NovelPersonalLibraryViewController: PosterHomeViewController 
         _ entry: NovelLibraryEntry,
         isHistory: Bool,
         sourceNames: [String: String],
-        feature: NovelFeature
+        feature: NovelFeature,
+        retainedCovers: RetainedImageStore<NovelImageStore.Key>? = nil
     ) -> PosterCatalogCard {
         let badge: String
         if isHistory {
@@ -154,6 +156,7 @@ public final class NovelPersonalLibraryViewController: PosterHomeViewController 
         return NovelHomeViewController.makePosterCard(
             entry.book,
             feature: feature,
+            retainedCovers: retainedCovers,
             textBadge: badge,
             label: label
         )
@@ -164,13 +167,17 @@ public final class NovelPersonalLibraryViewController: PosterHomeViewController 
         renderedFavorites = Self.orderedShelfEntries(allEntries)
         renderedHistory = Self.orderedHistoryEntries(allEntries)
         let sourceNames = Dictionary(uniqueKeysWithValues: feature.sources.map { ($0.id, $0.name) })
+        retainedCovers.retain(Set((renderedFavorites + renderedHistory).compactMap { entry in
+            guard let source = try? feature.source(for: entry.book), !entry.book.coverUrl.isEmpty else { return nil }
+            return NovelImageStore.Key(source: source, bookUrl: entry.book.bookUrl, url: entry.book.coverUrl, kind: "cover")
+        }))
         return (renderedFavorites.isEmpty ? [] : [
             PosterCatalogSection(
                 id: NovelPersonalSectionKind.favorites.rawValue,
                 title: NovelPersonalSectionKind.favorites.title,
                 hasMore: true,
                 statusText: NovelPersonalSectionKind.favorites.emptyText,
-                items: renderedFavorites.map { Self.makeEntryCard($0, isHistory: false, sourceNames: sourceNames, feature: feature) }
+                items: renderedFavorites.map { Self.makeEntryCard($0, isHistory: false, sourceNames: sourceNames, feature: feature, retainedCovers: retainedCovers) }
             )
         ]) + [
             PosterCatalogSection(
@@ -179,7 +186,7 @@ public final class NovelPersonalLibraryViewController: PosterHomeViewController 
                 hasMore: true,
                 actionTitle: renderedHistory.isEmpty ? nil : "清空",
                 statusText: NovelPersonalSectionKind.history.emptyText,
-                items: renderedHistory.map { Self.makeEntryCard($0, isHistory: true, sourceNames: sourceNames, feature: feature) }
+                items: renderedHistory.map { Self.makeEntryCard($0, isHistory: true, sourceNames: sourceNames, feature: feature, retainedCovers: retainedCovers) }
             )
         ]
     }

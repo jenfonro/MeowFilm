@@ -13,6 +13,11 @@ import MeowRuntime
 import MeowStorage
 import MeowUI
 
+struct SettingsExportOptions: Sendable, Equatable {
+    var includePersonalData: Bool = true
+    var includeMusicAccounts: Bool = false
+}
+
 enum MeowfilmSettingsTransferError: LocalizedError {
     case unavailable
     case busy
@@ -67,7 +72,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         self.assembly = assembly
     }
 
-    func exportData(includeMusicAccounts: Bool = true) async throws -> Data {
+    func exportData(options: SettingsExportOptions = .init()) async throws -> Data {
         guard !isBusy else { throw MeowfilmSettingsTransferError.busy }
         guard let assembly, !assembly.closed, let resources = assembly.resources else {
             throw MeowfilmSettingsTransferError.unavailable
@@ -75,7 +80,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         isBusy = true
         defer { isBusy = false }
 
-        let root = try await buildExportDocument(assembly: assembly, resources: resources, includeMusicAccounts: includeMusicAccounts)
+        let root = try await buildExportDocument(assembly: assembly, resources: resources, options: options)
         return try JSONObject.encode(root)
     }
 
@@ -176,10 +181,10 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         if activeImportTask != nil { activeImportTask = nil }
     }
 
-    func exportToFile(path: String, includeMusicAccounts: Bool = true) async throws -> URL {
+    func exportToFile(path: String, options: SettingsExportOptions = .init()) async throws -> URL {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw MeowfilmSettingsTransferError.invalidFile }
-        let bytes = try await exportData(includeMusicAccounts: includeMusicAccounts)
+        let bytes = try await exportData(options: options)
         let url = URL(fileURLWithPath: trimmed).standardizedFileURL
         try AtomicFileWriter.write(bytes, to: url)
         return url
@@ -203,12 +208,12 @@ final class MeowfilmSettingsTransfer: ObservableObject {
 
     private func validateImportRoot(_ root: JSONObject.Fields) throws {
         func isAbsent(_ value: Any?) -> Bool { value == nil || value is NSNull }
-        for key in ["general", "ios", "pan", "film", "music", "novel"] {
+        for key in ["general", "ios", "pan", "film", "music", "novel", "personalData"] {
             guard isAbsent(root[key]) || root[key] is JSONObject.Fields else { throw MeowfilmSettingsTransferError.invalidFormat }
         }
     }
 
-    private func buildExportDocument(assembly: MeowfilmAssembly, resources: MeowfilmResources, includeMusicAccounts: Bool) async throws -> [String: Any] {
+    private func buildExportDocument(assembly: MeowfilmAssembly, resources: MeowfilmResources, options: SettingsExportOptions) async throws -> [String: Any] {
         let appearance = assembly.appearance.exportTransferFields()
         let search = try await resources.music.preferences.exportSearchTransferFields()
         let playback = try await resources.music.preferences.exportPlaybackTransferFields()
@@ -225,7 +230,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             "sync": try await resources.music.sync.exportTransferFields(),
             "scripts": try await resources.music.scripts.exportTransferFields(),
         ]
-        if includeMusicAccounts {
+        if options.includeMusicAccounts {
             musicSection["accounts"] = try await resources.music.accountTransfers.exportTransferJSON()
         }
         var general: [String: Any] = ["imageCacheLimitMb": assembly.cachePreferences.imageCacheLimitMb,
@@ -236,7 +241,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         if assembly.cachePreferences.explicitFilmVideoMemoryBufferMb != nil {
             general["filmVideoMemoryBufferMb"] = assembly.cachePreferences.filmVideoMemoryBufferMb
         }
-        return [
+        var root: [String: Any] = [
             "format": "meowfilm.settings", "version": 1,
             "general": general,
             "ios": ["musicAppearanceExtras": appearance.extras, "musicSearchPlaylists": search.searchPlaylists,
@@ -252,6 +257,21 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             "music": musicSection,
             "novel": novel,
         ]
+        if options.includePersonalData {
+            var personalData: [String: Any] = [
+                "music": try await MusicPersonalDataTransfer.exportPersonalData(database: resources.database, scope: "device"),
+                "film": try await FilmPersonalDataTransfer.exportPersonalData(database: resources.database),
+                "novel": try await NovelPersonalDataTransfer.exportPersonalData(database: resources.database),
+                "searchHistory": (try await resources.database.read { db in try SearchHistoryRepository.exportTransferFields(db) }).map {
+                    ["query": $0.query, "usedAtMs": $0.usedAtMs] as [String: Any]
+                },
+            ]
+            if let cloudSync = try await CloudSyncSettingsTransfer.exportCloudSyncFields(database: resources.database) {
+                personalData["cloudSync"] = cloudSync
+            }
+            root["personalData"] = personalData
+        }
+        return root
     }
 
     private func applyImportRoot(_ root: JSONObject.Fields, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws -> SettingsTransferReceipt {
@@ -273,6 +293,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         malformed(root.fields("film"), objects: ["danmaku", "tmdb", "douban", "preferences", "rules"], arrays: [], domain: "film")
         malformed(root.fields("music"), objects: ["playback", "online", "search", "feedback", "sync"], arrays: [], domain: "music")
         malformed(root.fields("novel"), objects: ["reading"], arrays: ["sources", "cookies"], domain: "novel")
+        malformed(root.fields("personalData"), objects: ["music", "film", "novel", "cloudSync"], arrays: ["searchHistory"], domain: "personalData")
 
         func refreshTouched(throwing: Bool) async throws {
             var firstError: Error?
@@ -303,7 +324,19 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             if throwing, let firstError { throw firstError }
         }
 
+        var cloudSyncDraft: CloudSyncTransferDraft?
         do {
+            let personalData = root.fields("personalData")
+            if let fields = personalData?.fields("cloudSync") {
+                switch CloudSyncSettingsTransfer.validateAndDecode(fields) {
+                case .valid(let draft): cloudSyncDraft = draft
+                case .invalid:
+                    groups.append(SettingsTransferGroupResult(domain: "personalData", group: "cloudSync", unadopted: 1))
+                }
+            }
+            if let cloudSyncDraft {
+                try await assembly.sync?.prepareForImportedCloudSyncConfig()
+            }
             let general = root.fields("general"), ios = root.fields("ios")
             if general?.fields("musicAppearance") != nil || ios?.fields("musicAppearanceExtras") != nil { touchedDomains.insert("appearance") }
             groups.append(try await assembly.appearance.importTransferFields(general?.fields("musicAppearance"), extras: ios?.fields("musicAppearanceExtras")))
@@ -442,6 +475,59 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 if receipt.groups.contains(where: \.touched) { touchedDomains.insert("novel") }
             }
             if touchedDomains.contains("novel") { await assembly.novel?.preloadLocal() }
+
+            var queueChanged = false
+            var musicLibraryChanged = false
+            var filmChanged = false
+            var novelChanged = false
+            var searchHistoryChanged = false
+            if let personalData = root.fields("personalData") {
+                if let fields = personalData.fields("music") {
+                    let outcome = try await MusicPersonalDataTransfer.importPersonalData(fields, database: resources.database,
+                        songs: resources.music.songs, history: resources.music.history, scope: "device")
+                    groups.append(contentsOf: outcome.groups)
+                    queueChanged = outcome.queueChanged
+                    musicLibraryChanged = outcome.collectionsChanged || outcome.historyChanged
+                }
+                if let fields = personalData.fields("film") {
+                    let outcome = try await FilmPersonalDataTransfer.importPersonalData(fields, database: resources.database)
+                    groups.append(contentsOf: outcome.groups)
+                    filmChanged = outcome.favoritesChanged || outcome.historyChanged || outcome.preferencesChanged
+                    if outcome.preferencesChanged {
+                        await resources.scriptSession.notifySettingsChanged(.filmPreferences())
+                    }
+                }
+                if let fields = personalData.fields("novel") {
+                    let outcome = try await NovelPersonalDataTransfer.importPersonalData(fields, database: resources.database)
+                    groups.append(contentsOf: outcome.groups)
+                    novelChanged = outcome.booksChanged
+                }
+                if let rows = personalData["searchHistory"] as? [Any] {
+                    let batch = SearchHistoryRepository.parseTransferFields(rows)
+                    let result = try await resources.database.transaction { db in
+                        try SearchHistoryRepository.importTransferBatch(batch, db)
+                    }
+                    groups.append(result)
+                    searchHistoryChanged = result.touched
+                }
+            }
+
+            if let cloudSyncDraft {
+                try await CloudSyncSettingsTransfer.applyDraft(cloudSyncDraft, database: resources.database)
+                groups.append(SettingsTransferGroupResult(domain: "personalData", group: "cloudSync", applied: 1, touched: true))
+            }
+            if queueChanged {
+                try await resources.music.queue.reloadFromDatabase()
+                try await assembly.music?.queue.refresh()
+            }
+            if musicLibraryChanged { try await assembly.music?.reloadAfterSettingsImport(modeChanged: false) }
+            if filmChanged {
+                try await assembly.filmLibrary.reloadFromDatabase()
+                assembly.filmHistory?.reload()
+            }
+            if novelChanged { try await assembly.novel?.reloadLocal() }
+            if searchHistoryChanged { await assembly.music?.searchHistory.reload() }
+            if cloudSyncDraft != nil { await assembly.sync?.reloadProfileAfterSettingsImport() }
             return SettingsTransferReceipt(groups: groups)
         } catch {
             do { try await refreshTouched(throwing: false) }

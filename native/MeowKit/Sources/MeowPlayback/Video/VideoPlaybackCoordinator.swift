@@ -32,6 +32,24 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     private var temporaryVideoRate: Double?
     private var controlsVolume: Double = 1
     private var nowPlayingVisible = true
+    private(set) var isBackgroundAudioOnly = false
+
+    public func setBackgroundAudioOnly(_ enabled: Bool, attempt: PlayAttempt? = nil) {
+        if let attempt, !isCurrent(attempt) { return }
+        isBackgroundAudioOnly = enabled
+        if let activeTransport, !activeTransport.hasActiveOrStartingPictureInPicture {
+            activeTransport.kernel.setBackgroundAudioOnly(enabled)
+        }
+        if let candidateTransport, !candidateTransport.hasActiveOrStartingPictureInPicture {
+            candidateTransport.kernel.setBackgroundAudioOnly(enabled)
+        }
+    }
+
+    public func clearBackgroundAudioOnlyPolicy() { isBackgroundAudioOnly = false }
+
+    func publishExternalPlaybackIntent(attempt: PlayAttempt, playing: Bool) {
+        activeLease?.publishExternalPlaybackIntent(attempt: attempt, playing: playing)
+    }
 
     private var activeTransport: PlaybackVideoLease.OutputSession?
     private weak var activeLease: PlaybackVideoLease?
@@ -58,6 +76,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         core.onDrive = { [weak self] in self?.drivePlayback(token: $0) }
         core.onFailure = { [weak self] in self?.handleFailure($0, token: $1) }
         core.onTeardown = { [weak self] in await self?.teardownFromOwnership(expectedAttempt: $0) }
+        core.onExternalPlaybackIntent = { [weak self] in self?.activeLease?.publishExternalPlaybackIntent(attempt: $0, playing: $1) }
         core.onPause = { [weak self] in self?.pause() ?? false }
         core.onResume = { [weak self] in self?.resume() ?? false }
         core.onStop = { [weak self] in self?.stop() }
@@ -165,6 +184,10 @@ public final class VideoPlaybackCoordinator: ObservableObject {
 
     var replacementPaused: Bool {
         !core.state.wantsPlayback
+    }
+
+    var hasActiveReplacementDonor: Bool {
+        core.state.snapshot.phase != .ended && core.state.snapshot.phase != .failed
     }
 
     func prepareAudioAdmission(for owner: String, paused: Bool) async throws {
@@ -276,6 +299,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         temporaryVideoRate = nil
         try? activeTransport?.kernel.setRate(0)
         publish(forceTimeSync: true)
+        if let currentAttempt { activeLease?.publishExternalPlaybackIntent(attempt: currentAttempt, playing: false) }
         return true
     }
 
@@ -363,6 +387,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
 
     public func stop(attempt: PlayAttempt? = nil) {
         if let attempt, !isCurrent(attempt) { return }
+        clearBackgroundAudioOnlyPolicy()
         let stoppedAttempt = core.state.attempt
         core.activeToken = nil; temporaryVideoRate = nil
         seekTask?.cancel(); seekTask = nil
@@ -395,6 +420,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     }
 
     public func close() async throws {
+        clearBackgroundAudioOnlyPolicy()
         isClosed = true
         let attempt = core.state.attempt
         core.activeToken = nil; temporaryVideoRate = nil
@@ -438,7 +464,10 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         }
         transport.kernel.onPlaybackIntent = { [weak self, weak transport] playing in
             guard let self, let transport, self.activeTransport === transport, self.core.activeToken == token else { return }
-            _ = self.handleSystemCommand(playing ? .play : .pause, generation: token, route: nil)
+            if self.handleSystemCommand(playing ? .play : .pause, generation: token, route: nil),
+               let attempt = self.core.state.attempt {
+                lease.publishExternalPlaybackIntent(attempt: attempt, playing: playing)
+            }
         }
         transport.kernel.onEnd = { [weak self, weak transport] in
             guard let self, let transport, self.activeTransport === transport, self.core.state.end(generation: token) else { return }
@@ -520,6 +549,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
 
     private func teardownFromOwnership(expectedAttempt: PlayAttempt) async {
         guard core.state.attempt == expectedAttempt else { return }
+        clearBackgroundAudioOnlyPolicy()
         core.activeToken = nil; temporaryVideoRate = nil
         seekTask?.cancel(); seekTask = nil
         core.state.stop()

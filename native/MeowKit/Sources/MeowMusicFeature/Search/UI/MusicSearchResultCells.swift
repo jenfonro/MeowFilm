@@ -107,7 +107,6 @@ final class MusicSearchTableController: UIViewController {
     }
     var projection = MeowUI.IndexedDiffableProjection<Int, MusicSearchResultRowID, RowProjection>()
     var playlistRows: [Data: [MusicPublicBrowseCollection]] = [:]
-    var skeletons: [Int: MeowUI.LoadingSkeletonView] = [:]
     var columns = 1
     override func loadView() { view = table }
 }

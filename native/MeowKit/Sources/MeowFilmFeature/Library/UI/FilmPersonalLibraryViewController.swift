@@ -32,6 +32,7 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
     public let library: FilmLibrary
     public let history: FilmHistoryModel
     private let images: ArtworkImages
+    private let listImages = ArtworkListImages()
     var renderedFavorites: [FilmItem] = []
     var renderedHistory: [FilmItem] = []
     public override var usesPageHeader: Bool { false }
@@ -122,28 +123,29 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
         )
     }
 
-    static func makeFavoriteCard(_ item: FilmItem, images: ArtworkImages) -> PosterCatalogCard {
+    static func makeFavoriteCard(_ item: FilmItem, images: ArtworkImages, listImages: ArtworkListImages? = nil) -> PosterCatalogCard {
         let badge = item.score.isEmpty ? (item.entry?.textBadge ?? "") : item.score
-        return FilmHomeViewController.makePosterCard(item, images: images, textBadge: badge, label: item.subtitle)
+        return FilmHomeViewController.makePosterCard(item, images: images, listImages: listImages, textBadge: badge, label: item.subtitle)
     }
 
-    static func makeHistoryCard(_ item: FilmItem, images: ArtworkImages) -> PosterCatalogCard {
+    static func makeHistoryCard(_ item: FilmItem, images: ArtworkImages, listImages: ArtworkListImages? = nil) -> PosterCatalogCard {
         let badge = item.entry?.textBadge ?? ""
         let label = item.entry?.siteLabel ?? item.subtitle
-        return FilmHomeViewController.makePosterCard(item, images: images, textBadge: badge, label: label)
+        return FilmHomeViewController.makePosterCard(item, images: images, listImages: listImages, textBadge: badge, label: label)
     }
 
     private func render() {
         guard isViewLoaded else { return }
         renderedFavorites = library.favoriteItems
         renderedHistory = history.items
+        listImages.retain(Set((renderedFavorites + renderedHistory).flatMap(\.posterURLs)))
         let sections = (renderedFavorites.isEmpty ? [] : [
             PosterCatalogSection(
                 id: PersonalLibrarySectionKind.favorites.rawValue,
                 title: PersonalLibrarySectionKind.favorites.title,
                 hasMore: true,
                 statusText: PersonalLibrarySectionKind.favorites.emptyText,
-                items: renderedFavorites.map { Self.makeFavoriteCard($0, images: images) }
+                items: renderedFavorites.map { Self.makeFavoriteCard($0, images: images, listImages: listImages) }
             )
         ]) + [
             PosterCatalogSection(
@@ -152,7 +154,7 @@ public final class FilmPersonalLibraryViewController: PosterHomeViewController {
                 hasMore: true,
                 actionTitle: renderedHistory.isEmpty ? nil : "清空",
                 statusText: PersonalLibrarySectionKind.history.emptyText,
-                items: renderedHistory.map { Self.makeHistoryCard($0, images: images) }
+                items: renderedHistory.map { Self.makeHistoryCard($0, images: images, listImages: listImages) }
             )
         ]
         applyHomeState(
@@ -177,6 +179,7 @@ public final class FilmPersonalCategoryViewController: PosterCategoryViewControl
     public let library: FilmLibrary
     public let history: FilmHistoryModel
     private let images: ArtworkImages
+    private let listImages = ArtworkListImages()
     private lazy var clearButton = PageHeaderTextButton(title: "清空") { [weak self] in
         self?.requestClearHistory()
     }
@@ -284,10 +287,11 @@ public final class FilmPersonalCategoryViewController: PosterCategoryViewControl
         switch sectionKind {
         case .favorites:
             renderedItems = library.favoriteItems
+            listImages.retain(Set(renderedItems.flatMap(\.posterURLs)))
             pageHeader.setTrailing([])
             applyCategoryState(
                 filterRows: [],
-                cards: renderedItems.map { FilmPersonalLibraryViewController.makeFavoriteCard($0, images: images) },
+                cards: renderedItems.map { FilmPersonalLibraryViewController.makeFavoriteCard($0, images: images, listImages: listImages) },
                 isLoading: false,
                 hasMore: false,
                 hasError: library.loadError != nil
@@ -296,10 +300,11 @@ public final class FilmPersonalCategoryViewController: PosterCategoryViewControl
 
         case .history:
             renderedItems = history.items
+            listImages.retain(Set(renderedItems.flatMap(\.posterURLs)))
             pageHeader.setTrailing(renderedItems.isEmpty ? [] : [clearButton])
             applyCategoryState(
                 filterRows: [],
-                cards: renderedItems.map { FilmPersonalLibraryViewController.makeHistoryCard($0, images: images) },
+                cards: renderedItems.map { FilmPersonalLibraryViewController.makeHistoryCard($0, images: images, listImages: listImages) },
                 isLoading: history.isLoading,
                 hasMore: history.hasMore,
                 hasError: history.error != nil

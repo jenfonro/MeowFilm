@@ -458,24 +458,59 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
 
     public async Task<SyncProfileSnapshot> DisconnectAsync(CancellationToken token = default)
     {
-        SetBusy(true);
         await pullGate.WaitAsync(token).ConfigureAwait(false);
+        SetBusy(true);
+        try { return await DisconnectLockedAsync(token).ConfigureAwait(false); }
+        finally { pullGate.Release(); SetBusy(false); }
+    }
+
+    private async Task<SyncProfileSnapshot> DisconnectLockedAsync(CancellationToken token)
+    {
+        ClearConsumedHandoff();
+        ClearSharedVipPool();
+        StopQueueTimers();
+        await music.WaitSharedRevocationSettledAsync(CancellationToken.None).ConfigureAwait(false);
+        var next = await client.DisconnectAsync(token).ConfigureAwait(false);
+        PublishProfile(next);
+        return next;
+    }
+
+    public async Task PrepareForImportedProfileAsync(CancellationToken token = default)
+    {
+        await pullGate.WaitAsync(token).ConfigureAwait(false);
+        SetBusy(true);
         try
         {
-            ClearConsumedHandoff();
-            ClearSharedVipPool();
-            StopQueueTimers();
-            await music.WaitSharedRevocationSettledAsync(CancellationToken.None).ConfigureAwait(false);
-            var next = await client.DisconnectAsync(token).ConfigureAwait(false);
-            PublishProfile(next);
-            return next;
+            SyncProfileSnapshot? loaded = null;
+            bool offline = false;
+            try { loaded = await client.GetProfileAsync(token).ConfigureAwait(false); }
+            catch (BridgeException error) when (error.Code is "CLOSED" or "DISCONNECTED" or "RUNTIME_NOT_STARTED") { offline = true; }
+            if (!offline && loaded is not null)
+            {
+                if (loaded.Enabled || loaded.PendingInitialConnection)
+                    await DisconnectLockedAsync(token).ConfigureAwait(false);
+                else
+                    PublishProfile(loaded);
+                return;
+            }
+            await dataStorage.WriteAsync(db =>
+            {
+                long enabled = db.Query("SELECT enabled FROM sync_profile WHERE singleton=1", row => row.GetInt64(0)).FirstOrDefault();
+                if (enabled == 1)
+                {
+                    db.Execute("UPDATE sync_profile SET enabled=0, device_id=$device, cached_token='', server_role='none', last_server_seq=0, migration_paused=0, migration_status_text='', last_synced_at_ms=0, updated_at_ms=$now WHERE singleton=1",
+                        ("$device", "win-" + Guid.NewGuid().ToString("D")), ("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+                    db.Execute("DELETE FROM sync_outbox_events"); db.Execute("DELETE FROM sync_peer_cursors");
+                    db.Execute("DELETE FROM sync_domain_cursors"); db.Execute("DELETE FROM sync_tombstones");
+                }
+                return true;
+            }, token).ConfigureAwait(false);
         }
-        finally
-        {
-            pullGate.Release();
-            SetBusy(false);
-        }
+        finally { pullGate.Release(); SetBusy(false); }
     }
+
+    public Task ReloadProfileAfterImportAsync(CancellationToken token = default) =>
+        disposed ? Task.CompletedTask : LoadProfileAsync(token);
 
     public Task NotifyAppForegroundAsync(bool foreground, CancellationToken token = default) =>
         client.NotifyAppForegroundAsync(foreground, token);

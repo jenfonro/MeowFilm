@@ -59,6 +59,7 @@ struct FilmEpisodeListItem {
 final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UICollectionViewDelegateFlowLayout {
     private let images: ArtworkImages
     private let focalCache: FilmEpisodeFocalCache?
+    private let listImages = ArtworkListImages()
     private let layout = UICollectionViewFlowLayout()
     let collectionView: UICollectionView
     private var projection = IndexedDiffableProjection<Int, String, FilmEpisodeListItem>()
@@ -124,7 +125,7 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) { [weak self] cv, indexPath, id in
             let cell = cv.dequeueReusableCell(withReuseIdentifier: FilmEpisodeCell.reuseIdentifier, for: indexPath) as! FilmEpisodeCell
             if let self, let item = self.projection[id] {
-                cell.configure(item: item, images: self.images, theme: self.theme, focalCache: self.focalCache)
+                cell.configure(item: item, images: self.images, theme: self.theme, focalCache: self.focalCache, listImages: self.listImages)
             }
             return cell
         }
@@ -137,6 +138,7 @@ final class FilmEpisodeCollectionView: UIView, UICollectionViewDelegate, UIColle
     func apply(items: [FilmEpisodeListItem], viewportWidth: CGFloat, theme: PageTheme, mode: String = "episodes") {
         self.theme = theme
         self.mode = mode
+        listImages.retain(Set(items.flatMap(\.artworkCandidates)))
         self.viewportWidth = viewportWidth
         collectionView.accessibilityIdentifier = "film.detail.episode-cards"
         layout.scrollDirection = .horizontal
@@ -348,9 +350,11 @@ private final class FilmEpisodeCell: UICollectionViewCell {
         return created
     }
 
-    func configure(item: FilmEpisodeListItem, images: ArtworkImages, theme: PageTheme, focalCache: FilmEpisodeFocalCache?) {
+    func configure(item: FilmEpisodeListItem, images: ArtworkImages, theme: PageTheme, focalCache: FilmEpisodeFocalCache?, listImages: ArtworkListImages) {
         let art = ensureArtwork(images: images)
         let episode = item.episode
+        art.listImages = listImages
+        art.defersLoadUntilListVisible = false
         art.load(candidates: item.artworkCandidates, displayIdentity: item.stableID,
                  focalCache: focalCache)
 

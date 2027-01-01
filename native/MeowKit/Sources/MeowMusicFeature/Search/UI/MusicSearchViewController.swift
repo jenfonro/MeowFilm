@@ -24,6 +24,7 @@ public final class MusicSearchViewController: SearchPageViewController,
     let sourceSession: MusicSourceSessionController
     let artworkImages: MusicArtworkImages
     let cache: MusicSearchResultsCache.Storage
+    let searchActivity: MusicSearchActivityTracker?
     let preferences: MusicSearchPreferencesStore
     let appearance: MusicAppearancePreferencesStore
     weak var router: (any MusicUIRouting)?
@@ -63,7 +64,8 @@ public final class MusicSearchViewController: SearchPageViewController,
                 appearance: MusicAppearancePreferencesStore, themeProvider: any PageThemeProviding,
                 router: any MusicUIRouting, query: String = "",
                 primaryTarget: SearchTargetOption = .init(id: "music", title: "音乐", placeholder: "搜索歌曲、歌手、歌单"),
-                additionalCategories: [SearchResultCategory] = [], initialTargetID: String? = nil) {
+                additionalCategories: [SearchResultCategory] = [], initialTargetID: String? = nil,
+         searchActivity: MusicSearchActivityTracker? = nil) {
         self.catalog = catalog
         self.songs = songs
         self.matcher = matcher
@@ -76,6 +78,7 @@ public final class MusicSearchViewController: SearchPageViewController,
         self.sourceSession = sourceSession
         self.artworkImages = artworkImages
         self.cache = cache
+        self.searchActivity = searchActivity
         self.preferences = preferences
         self.history = history
         self.appearance = appearance
@@ -227,7 +230,7 @@ public final class MusicSearchViewController: SearchPageViewController,
             sourceSession: sourceSession, artworkImages: artworkImages, preferences: preferences, cache: cache,
             query: keyword, appearance: appearance, themeProvider: themeProvider, router: router, history: history,
             primaryTarget: primaryTarget, additionalCategories: additionalCategories,
-            initialTargetID: additional?.target.id ?? primaryTarget.id
+            initialTargetID: additional?.target.id ?? primaryTarget.id, searchActivity: searchActivity
         ), animated: animated)
     }
 

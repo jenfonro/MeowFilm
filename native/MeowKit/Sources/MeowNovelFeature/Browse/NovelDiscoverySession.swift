@@ -92,6 +92,14 @@ public final class NovelDiscoverySession: ObservableObject {
     private var kindsTasks: [SourceTarget: Task<Void, Never>] = [:]
     private var sectionTasks: [SectionTarget: Task<Void, Never>] = [:]
     private var sourceObservation: AnyCancellable?
+    private var settlementWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    public var isActivelyLoading: Bool { !closed && active && loading }
+    public func waitForBackgroundWorkSettlement() async {
+        guard isActivelyLoading else { return }; let id = UUID()
+        await withTaskCancellationHandler { await withCheckedContinuation { continuation in if !isActivelyLoading { continuation.resume() } else { settlementWaiters[id] = continuation } } } onCancel: { Task { @MainActor [weak self] in self?.settlementWaiters.removeValue(forKey: id)?.resume() } }
+    }
+    private func wakeSettlementWaiters() { guard !isActivelyLoading else { return }; let values = settlementWaiters.values; settlementWaiters.removeAll(); for value in values { value.resume() } }
+    deinit { for value in settlementWaiters.values { value.resume() } }
 
     init() {}
     func attach(feature: NovelFeature) {
@@ -121,6 +129,7 @@ public final class NovelDiscoverySession: ObservableObject {
 
     public func deactivate() {
         active = false
+        wakeSettlementWaiters()
         feature.web.setActive(false, owner: webOwner)
         webOwner = UUID()
     }
@@ -234,7 +243,33 @@ public final class NovelDiscoverySession: ObservableObject {
         let target = selectedSource.map { SourceTarget(id: $0.id, revision: $0.revision) }
         let next = preparation != nil || target.map { kindsTasks[$0] != nil } == true ||
             sectionTasks.keys.contains { $0.source == target }
-        if loading != next { loading = next }
+        if loading != next { loading = next; wakeSettlementWaiters() }
+    }
+
+    private static func mergeSections(_ fresh: [NovelHomeSection], preserving previous: [NovelHomeSection]) -> [NovelHomeSection] {
+        guard !previous.isEmpty else { return fresh }
+        var used = Set<Int>()
+        return fresh.map { next in
+            let firstURL = next.options.first?.url
+            let exact = previous.indices.first { index in
+                !used.contains(index) && previous[index].id == next.id && previous[index].options.first?.url == firstURL
+            }
+            let shifted: Int?
+            if let firstURL {
+                let candidates = previous.indices.filter { index in
+                    !used.contains(index) && previous[index].options.first?.url == firstURL
+                }
+                shifted = candidates.first { previous[$0].title == next.title } ?? candidates.first
+            } else {
+                shifted = nil
+            }
+            guard let index = exact ?? shifted else { return next }
+            used.insert(index)
+            var merged = next
+            merged.books = previous[index].books
+            merged.state = .pending
+            return merged
+        }
     }
 
     private func beginKindsLoad() {
@@ -270,23 +305,30 @@ public final class NovelDiscoverySession: ObservableObject {
         guard kindsTasks[target] == nil else { syncLoadingFlag(); return }
         kindsFailed = false
         error = nil
+        let requestOwner = webOwner
         kindsTasks[target] = Task { [weak self] in
             guard let self else { return }
-            defer { self.kindsTasks[target] = nil; self.syncLoadingFlag() }
+            defer {
+                self.kindsTasks[target] = nil
+                self.syncLoadingFlag()
+                if self.active && self.needsKindsReload && !self.kindsFailed && self.webOwner != requestOwner {
+                    self.beginKindsLoad()
+                }
+            }
             do {
                 guard self.active, self.isCurrent(source: source) else { return }
-                let rawKinds = try await NovelWebBroker.$currentOwner.withValue(self.webOwner) {
+                let rawKinds = try await NovelWebBroker.$currentOwner.withValue(requestOwner) {
                     try await self.feature.sourcesClient.kinds(source)
                 }
-                guard self.isCurrent(source: source) else { return }
-                self.sections = NovelHomeSection.make(rawKinds)
+                guard self.webOwner == requestOwner, self.isCurrent(source: source) else { return }
+                self.sections = Self.mergeSections(NovelHomeSection.make(rawKinds), preserving: self.sections)
                 self.needsKindsReload = false
                 self.scheduleSections()
             } catch {
-                guard self.isCurrent(source: source) else { return }
+                guard self.webOwner == requestOwner, self.isCurrent(source: source) else { return }
                 if NovelError.isCancelled(error) { return }
                 self.kindsFailed = true
-                if !NovelError.isCancelled(error) { self.error = Self.errorText(error) }
+                self.error = Self.errorText(error)
             }
         }
         syncLoadingFlag()
@@ -306,6 +348,7 @@ public final class NovelDiscoverySession: ObservableObject {
             let target = SectionTarget(source: sourceTarget, id: section.id, url: option.url)
             sections[index].state = .loading
             guard sectionTasks[target] == nil else { continue }
+            let requestOwner = webOwner
             sectionTasks[target] = Task { [weak self] in
                 guard let self else { return }
                 defer {
@@ -319,18 +362,31 @@ public final class NovelDiscoverySession: ObservableObject {
                         if let index = self.sections.firstIndex(where: { $0.id == target.id }) { self.sections[index].state = .pending }
                         return
                     }
-                    let incoming = try await NovelWebBroker.$currentOwner.withValue(self.webOwner) {
+                    let incoming = try await NovelWebBroker.$currentOwner.withValue(requestOwner) {
                         try await self.feature.sourcesClient.explore(source, url: target.url, page: 1)
                     }
                     guard self.isCurrent(source: source),
                           let index = self.sections.firstIndex(where: { $0.id == target.id && $0.options.first?.url == target.url }) else { return }
+                    guard self.webOwner == requestOwner else {
+                        if self.sections[index].state == .loading { self.sections[index].state = .pending }
+                        return
+                    }
                     var seen = Set<String>()
                     self.sections[index].books = incoming.filter { seen.insert($0.installationId + "\n" + $0.bookUrl).inserted }
                     self.sections[index].state = .ready
                 } catch {
                     guard self.isCurrent(source: source),
                           let index = self.sections.firstIndex(where: { $0.id == target.id && $0.options.first?.url == target.url }) else { return }
-                    if NovelError.isCancelled(error) { return }
+                    if NovelError.isCancelled(error) {
+                        if !self.active || self.webOwner != requestOwner {
+                            if self.sections[index].state == .loading { self.sections[index].state = .pending }
+                        }
+                        return
+                    }
+                    guard self.webOwner == requestOwner else {
+                        if self.sections[index].state == .loading { self.sections[index].state = .pending }
+                        return
+                    }
                     let message = Self.errorText(error)
                     self.sections[index].state = .failed(message)
                     if self.error == nil { self.error = message }
@@ -365,7 +421,7 @@ public final class NovelDiscoverySession: ObservableObject {
 
     public func close() async {
         closed = true
-        active = false
+        active = false; wakeSettlementWaiters()
         sourceObservation = nil
         invalidate()
         let tasks = Array(kindsTasks.values) + Array(sectionTasks.values) + (preparation.map { [$0] } ?? [])

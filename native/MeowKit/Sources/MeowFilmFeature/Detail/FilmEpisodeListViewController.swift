@@ -16,6 +16,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     private let resolvedPosterURL: URL?
     private let posterFallbackCandidates: [URL]
     private let focalCache: FilmEpisodeFocalCache?
+    private let listImages = ArtworkListImages()
     private let presentationOwner = UUID()
     private let table = UITableView(frame: .zero, style: .plain)
     private var projection = IndexedDiffableProjection<Int, String, FilmDirectoryItem>()
@@ -155,6 +156,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
                     posterFallbackCandidates: self.posterFallbackCandidates,
                     resolvedPosterURL: self.resolvedPosterURL,
                     focalCache: self.focalCache,
+                    listImages: self.listImages,
                     isActive: item.active,
                     isPlaying: self.filmPlaybackModel?.playbackStatus == .playing
                 )
@@ -195,6 +197,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
             mode: snapshot.directory.mode,
             fallbackArtworkURL: nil
         )
+        listImages.retain(Set(episodes.compactMap(\.artworkURL) + [resolvedPosterURL].compactMap { $0 } + posterFallbackCandidates))
         episodesByID = Dictionary(zip(items.map(\.id), episodes), uniquingKeysWith: { first, _ in first })
         let update = projection.update(section: 0, items: rows, id: \.id)
         dataSource.applyIfNeeded(update)
@@ -447,10 +450,12 @@ private final class FilmEpisodeListTableCell: UITableViewCell {
 
     func resumePendingLoad() { artwork.resumePendingLoad() }
 
-    func configure(_ item: FilmDirectoryItem, episode: FilmEpisode, images: ArtworkImages, theme: PageTheme, posterFallbackCandidates: [URL], resolvedPosterURL: URL?, focalCache: FilmEpisodeFocalCache?, isActive: Bool, isPlaying: Bool) {
+    func configure(_ item: FilmDirectoryItem, episode: FilmEpisode, images: ArtworkImages, theme: PageTheme, posterFallbackCandidates: [URL], resolvedPosterURL: URL?, focalCache: FilmEpisodeFocalCache?, listImages: ArtworkListImages, isActive: Bool, isPlaying: Bool) {
         self.isActive = isActive
         self.isPlaying = isPlaying
         artwork.attachImages(images)
+        artwork.listImages = listImages
+        artwork.defersLoadUntilListVisible = false
         let candidates = ([episode.artworkURL, resolvedPosterURL].compactMap { $0 } + posterFallbackCandidates)
             .reduce(into: [URL]()) { if !$0.contains($1) { $0.append($1) } }
         artwork.load(candidates: candidates, displayIdentity: item.id, focalCache: focalCache)

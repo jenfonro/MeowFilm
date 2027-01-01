@@ -218,6 +218,7 @@ final class MusicArtworkView: ArtworkView {
             guard oldValue !== songList else { return }
             oldValue?.setVisible(self, false)
             listImages = songList?.images
+            defersLoadUntilListVisible = songList != nil
             if isListVisible { songList?.setVisible(self, true) }
         }
     }
@@ -296,7 +297,10 @@ final class MusicArtworkView: ArtworkView {
     }
     func load(_ url: URL?, displayIdentity: String?, images: MusicArtworkImages? = nil) {
         if let images { bind(images: images) }
-        if representedSongID == nil, representedDisplayIdentity == displayIdentity, inputURL == url { return }
+        if representedSongID == nil, representedDisplayIdentity == displayIdentity, inputURL == url {
+            super.load(url, displayIdentity: displayIdentity)
+            return
+        }
         sharedImages?.unregisterFailed(self)
         representedSongID = nil; representedDisplayIdentity = displayIdentity; inputURL = url; requestedURL = url; selectionOriginURL = url; attempted.removeAll()
         super.load(url, displayIdentity: displayIdentity)
