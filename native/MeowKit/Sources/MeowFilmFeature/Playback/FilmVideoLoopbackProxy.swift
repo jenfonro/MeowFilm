@@ -41,12 +41,26 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
     private let lock = NSLock()
     private var listener: NWListener?
     private var startTask: Task<URL, Error>?
+    private var foregroundHealthTask: Task<ForegroundHealthResult, Never>?
+    private var foregroundHealthID: UUID?
     private var startID: UUID?
     private var sources: [String: Source] = [:]
     private var activeConnections: [UUID: ActiveConnection] = [:]
     private var stopped = false
     private let drainGroup = DispatchGroup()
+    public enum ForegroundHealthResult: Sendable, Equatable {
+        case notStarted, healthy, reboundSamePort, reboundNewPort(URL), failed
+    }
+
     public private(set) var baseURL: URL?
+    private let healthSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.timeoutIntervalForRequest = 1
+        return URLSession(configuration: configuration)
+    }()
     private var boundPort: NWEndpoint.Port?
     private var listenerAlive = false
     private var hasStarted = false
@@ -62,6 +76,8 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
 
     /// Starts on 127.0.0.1 and returns its ephemeral port URL.
     @discardableResult public func start() async throws -> URL {
+        let pendingHealth = lock.withLock { foregroundHealthTask }
+        if let pendingHealth { _ = await pendingHealth.value }
         let candidateID = UUID()
         let task = try lock.withLock { () throws -> (Task<URL, Error>, Bool) in
             if stopped { throw ProxyError.closed }
@@ -88,6 +104,12 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
                                 self.baseURL = url; self.boundPort = port; self.listenerAlive = true; self.hasStarted = true
                             }
                             continuation.resume(returning: url)
+                        case .waiting(let error):
+                            self?.lock.withLock {
+                                guard let self, self.listener === listener else { return }
+                                listener.cancel(); self.listener = nil; self.baseURL = nil; self.listenerAlive = false
+                            }
+                            if claim() { continuation.resume(throwing: error) }
                         case .failed(let error):
                             self?.lock.withLock {
                                 guard let self, self.listener === listener else { return }
@@ -129,12 +151,79 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
         try await cache.updatePlaybackWindow(for: entity, positionBytes: positionBytes)
     }
 
-    public func rebindIfNeeded() async throws {
-        let state = lock.withLock { (stopped, hasStarted, listenerAlive, boundPort) }
-        guard !state.0, state.1, !state.2 else { return }
-        let preferred = state.3
-        do { try await bindListener(port: preferred ?? .any) }
-        catch { if preferred != nil { try await bindListener(port: .any) } else { throw error } }
+    public func currentURL(forEntityID entityID: String) -> URL? {
+        lock.withLock { baseURL?.appendingPathComponent(entityID) }
+    }
+
+    public func ensureHealthyOnForeground() async -> ForegroundHealthResult {
+        let (task, id): (Task<ForegroundHealthResult, Never>, UUID) = lock.withLock {
+            if let foregroundHealthTask, let foregroundHealthID { return (foregroundHealthTask, foregroundHealthID) }
+            let id = UUID()
+            let task = Task { [weak self] in await self?.checkForegroundHealth() ?? .failed }
+            foregroundHealthTask = task
+            foregroundHealthID = id
+            return (task, id)
+        }
+        let result = await task.value
+        lock.withLock { if foregroundHealthID == id { foregroundHealthTask = nil; foregroundHealthID = nil } }
+        return result
+    }
+
+    private func checkForegroundHealth() async -> ForegroundHealthResult {
+        let initial = lock.withLock { (stopped, hasStarted, listenerAlive, boundPort, baseURL, startTask) }
+        guard !initial.0 else { return .failed }
+        guard initial.1 || initial.5 != nil else { return .notStarted }
+        if let starting = initial.5 { _ = try? await starting.value }
+        let current = lock.withLock { (stopped, listenerAlive, boundPort, baseURL) }
+        guard !current.0 else { return .failed }
+        if current.1, let base = current.3, await probe(base) {
+            return .healthy
+        }
+
+        let snapshot = lock.withLock { () -> (NWListener?, [UUID], Bool, NWEndpoint.Port?) in
+            let oldListener = listener
+            listener = nil
+            listenerAlive = false
+            baseURL = nil
+            return (oldListener, Array(activeConnections.keys), stopped, boundPort)
+        }
+        snapshot.0?.cancel()
+        for id in snapshot.1 { finish(id) }
+        guard !snapshot.2 else { return .failed }
+        do {
+            if let preferred = snapshot.3 {
+                do { try await bindListener(port: preferred) }
+                catch {
+                    guard !lock.withLock({ stopped }) else { return .failed }
+                    try await bindListener(port: .any)
+                }
+            } else {
+                try await bindListener(port: .any)
+            }
+            let stoppedAfterBind = lock.withLock { stopped }
+            guard !stoppedAfterBind else {
+                let listener = lock.withLock { () -> NWListener? in
+                    let value = self.listener
+                    self.listener = nil; self.listenerAlive = false; self.baseURL = nil
+                    return value
+                }
+                listener?.cancel()
+                return .failed
+            }
+            guard let rebound = lock.withLock({ baseURL }), let bound = lock.withLock({ boundPort }) else { return .failed }
+            if let priorPort = snapshot.3, priorPort == bound { return .reboundSamePort }
+            return .reboundNewPort(rebound)
+        } catch { return .failed }
+    }
+
+    private func probe(_ baseURL: URL) async -> Bool {
+        var request = URLRequest(url: baseURL.appendingPathComponent("__health"))
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 1
+        do {
+            let (_, response) = try await healthSession.data(for: request)
+            return (response as? HTTPURLResponse)?.statusCode == 204
+        } catch { return false }
     }
 
     private func bindListener(port: NWEndpoint.Port) async throws {
@@ -152,6 +241,12 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
                     guard shouldResume, let bound = fresh.port else { return }
                     self?.lock.withLock { self?.listenerAlive = true; self?.boundPort = bound; self?.baseURL = URL(string: "http://127.0.0.1:\(bound.rawValue)") }
                     continuation.resume()
+                case .waiting(let error):
+                    self?.lock.withLock {
+                        guard let self, self.listener === fresh else { return }
+                        fresh.cancel(); self.listener = nil; self.baseURL = nil; self.listenerAlive = false
+                    }
+                    if shouldResume { continuation.resume(throwing: error) }
                 case .failed(let error):
                     self?.lock.withLock {
                         guard let self, self.listener === fresh else { return }
@@ -197,24 +292,31 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
 
     /// Stops accepting requests and waits for already accepted reads to finish.
     public func close() async {
-        let snapshot = lock.withLock { () -> (NWListener?, [UUID]) in
+        let pendingHealth = lock.withLock { () -> Task<ForegroundHealthResult, Never>? in
             stopped = true
+            return foregroundHealthTask
+        }
+        if let pendingHealth { _ = await pendingHealth.value }
+        let snapshot = lock.withLock { () -> (NWListener?, [UUID], Task<URL, Error>?) in
             listenerAlive = false
-            startTask?.cancel()
+            let pendingStart = startTask
+            pendingStart?.cancel()
             startTask = nil
             startID = nil
             baseURL = nil
             let active = Array(activeConnections.keys)
             let current = listener
             listener = nil
-            return (current, active)
+            return (current, active, pendingStart)
         }
         snapshot.0?.cancel()
+        _ = try? await snapshot.2?.value
         for id in snapshot.1 { finish(id) }
         await withCheckedContinuation { continuation in
             drainGroup.notify(queue: .global(qos: .utility)) { continuation.resume() }
         }
         await cache.close()
+        healthSession.invalidateAndCancel()
     }
 
     private func serve(_ connection: NWConnection) {
@@ -230,7 +332,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
         connection.stateUpdateHandler = { [weak self, weak entry] state in
             guard let self, let entry else { return }
             switch state {
-            case .failed, .cancelled:
+            case .waiting, .failed, .cancelled:
                 let state = self.lock.withLock { () -> (Task<Void, Never>?, SendWaiter?, Bool) in
                     guard self.activeConnections[entry.id] === entry else { return (nil, nil, true) }
                     entry.dead = true
@@ -247,10 +349,16 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
             guard let self, let entry else { return }
             guard error == nil, let data, let request = String(data: data, encoding: .utf8),
                   let path = request.components(separatedBy: " ").dropFirst().first,
-                  let id = path.split(separator: "?").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
-                  let source = self.source(id), !self.isConnectionDead(entry.id) else { self.finish(entry.id); return }
+                  !self.isConnectionDead(entry.id) else { self.finish(entry.id); return }
             let lines = request.components(separatedBy: "\r\n")
             let method = lines[0].components(separatedBy: " ").first ?? ""
+            if path.split(separator: "?").first == "/__health" {
+                let response = Data("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+                Task { defer { self.finish(entry.id) }; try? await self.send(response, on: connection, id: entry.id) }
+                return
+            }
+            guard let id = path.split(separator: "?").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+                  let source = self.source(id) else { self.finish(entry.id); return }
             let rangeHeader = lines.first(where: { $0.lowercased().hasPrefix("range:") })
             let range = rangeHeader.map { String($0.dropFirst("range:".count)).trimmingCharacters(in: .whitespaces).lowercased() }
             var start: Int64 = 0

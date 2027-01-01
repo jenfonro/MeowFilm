@@ -310,6 +310,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     private var hasAudioReadyForBackgroundCommit = false
     private var needsForegroundVideoResync = false
     private var foregroundResyncTask: Task<Void, Never>?
+    private var resumeAfterForegroundResync = false
     private var backgroundSuspended = false
     private var isSeeking = false
     private var committed = false
@@ -542,14 +543,17 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     }
 
     private func scheduleForegroundVideoResync() {
-        guard let player, needsForegroundVideoResync else { return }
+        guard let player, needsForegroundVideoResync, foregroundResyncTask == nil else { return }
         foregroundResyncTask = Task { @MainActor [weak self] in
             await player.resyncVideoForForeground()
             guard let self, !Task.isCancelled, !self.cancelled, !self.backgroundAudioOnly else { return }
+            let shouldResume = self.resumeAfterForegroundResync
+            self.resumeAfterForegroundResync = false
             self.foregroundResyncTask = nil
             self.needsForegroundVideoResync = false
             self.updateSubtitleOverlay()
-            if player.isPlaying { self.startClockLoop() }
+            if shouldResume && !player.isPlaying { player.play() }
+            if player.isPlaying { self.startClockLoop(); self.publishRateIfChanged() }
         }
     }
 
@@ -558,8 +562,16 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         if !suspended, !cancelled, committed { player?.restorePausedFrameIfNeeded() }
         (player?.view as? MetalPlayView)?.setBackgroundSuspended(suspended)
         guard suspended else { return }
-        foregroundResyncTask?.cancel()
-        foregroundResyncTask = nil
+        if suspended && committed {
+            needsForegroundVideoResync = true
+            resumeAfterForegroundResync = false
+            player?.markVideoDecoderForBackgroundRebuild()
+        }
+        if foregroundResyncTask != nil {
+            foregroundResyncTask?.cancel()
+            foregroundResyncTask = nil
+            player?.cancelSeek()
+        }
         stopClockLoop()
         player?.cancelPendingFrame()
         player?.pause()
@@ -578,6 +590,12 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         guard !cancelled, !backgroundSuspended, let player else { return }
         guard rate.isFinite else { throw PlaybackVideoError.invalidInput }
         if rate <= 0 {
+            resumeAfterForegroundResync = false
+            if foregroundResyncTask != nil {
+                foregroundResyncTask?.cancel()
+                foregroundResyncTask = nil
+                player.cancelSeek()
+            }
             player.pause()
             stopClockLoop()
             publishRateIfChanged()
@@ -586,10 +604,15 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         guard (0.5...Float(engine.maximumRate)).contains(rate) else {
             throw PlaybackVideoError.invalidInput
         }
-        player.playbackRate = rate
-        if !player.isPlaying {
-            player.play()
+        if committed && !backgroundAudioOnly && (needsForegroundVideoResync || foregroundResyncTask != nil) {
+            player.playbackRate = rate
+            resumeAfterForegroundResync = true
+            if foregroundResyncTask == nil { scheduleForegroundVideoResync() }
+            publishRateIfChanged()
+            return
         }
+        player.playbackRate = rate
+        if !player.isPlaying { player.play() }
         if committed { startClockLoop() }
         publishRateIfChanged()
     }
@@ -599,8 +622,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         guard seekable, position.isFinite, position >= 0, let player else {
             throw PlaybackVideoError.seekFailed
         }
-        foregroundResyncTask?.cancel()
-        foregroundResyncTask = nil
+        if foregroundResyncTask != nil { foregroundResyncTask?.cancel(); foregroundResyncTask = nil; player.cancelSeek() }
         let restoresVideo = !backgroundAudioOnly && needsForegroundVideoResync
         if restoresVideo { needsForegroundVideoResync = false }
         if let previous = seekOperation {

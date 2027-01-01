@@ -4,6 +4,34 @@ import Darwin
 import MeowStorage
 import os
 
+private final class InflightOperation<Value: Sendable> {
+    var task: Task<Void, Never>?
+    private var waiters: [UUID: CheckedContinuation<Value, Error>] = [:]
+    private var finished = false
+
+    func addWaiter(_ id: UUID, continuation: CheckedContinuation<Value, Error>) {
+        if finished { continuation.resume(throwing: CancellationError()); return }
+        waiters[id] = continuation
+    }
+
+    func finish(with result: Result<Value, Error>) {
+        guard !finished else { return }
+        finished = true
+        let pending = Array(waiters.values)
+        waiters.removeAll()
+        for continuation in pending { continuation.resume(with: result) }
+    }
+
+    func cancelWaiter(_ id: UUID) -> Bool {
+        guard let continuation = waiters.removeValue(forKey: id) else { return false }
+        continuation.resume(throwing: CancellationError())
+        if !finished && waiters.isEmpty { finished = true; task?.cancel(); return true }
+        return false
+    }
+}
+
+private enum InflightKey: Hashable { case block(String, Int), refresh(String) }
+
 /// A process-owned, SQLite-indexed cache for range-addressable film files.
 /// It is deliberately independent of the runtime and can outlive a runtime session.
 public actor FilmVideoDiskCache {
@@ -26,7 +54,10 @@ public actor FilmVideoDiskCache {
         public let blocks: Int
     }
     public struct UpstreamExpiredError: Error, Sendable {}
-    public typealias UpstreamRefreshHandler = @Sendable () async -> (URL, [String: String])?
+    public enum UpstreamRefreshOutcome: Sendable, Equatable {
+        case refreshed(URL, [String: String]), expired, transientFailure
+    }
+    public typealias UpstreamRefreshHandler = @Sendable () async -> UpstreamRefreshOutcome
     private struct CoverageState: Sendable { var blocks: [String: Set<Int>] = [:]; var tails: [String: Int] = [:]; var totals: [String: Int64] = [:]; var enabled = false; var expired: Set<String> = []; var observer: (@Sendable (String) -> Void)? }
     nonisolated private let coverageByEntity = OSAllocatedUnfairLock(initialState: CoverageState())
     public struct UpstreamStatusError: Error, Sendable {
@@ -45,6 +76,7 @@ public actor FilmVideoDiskCache {
     private let database: SQLiteDatabase
     private let directory: URL
     private let session: URLSession
+    private let ownsSession: Bool
     private var limitBytes: Int64
     private var closed = false
     private var clearing = false
@@ -55,6 +87,7 @@ public actor FilmVideoDiskCache {
     private var activePosition: Int64 = 0
     private var activeCenterBlock: Int?
     private var prefetchTask: Task<Void, Never>?
+    private var prefetchTaskID: UUID?
     private var upstreamFailureStatuses: [String: Int] = [:]
     private var warmedEntities: Set<String> = []
     private var warmingEntities: [String: Task<Void, Error>] = [:]
@@ -64,15 +97,24 @@ public actor FilmVideoDiskCache {
     private var loadingStoredBytes: Task<Void, Error>?
     private var evicting = false
     private var blockRemoval: (key: BlockKey, task: Task<Void, Error>)?
-    private var inflightBlocks: [BlockKey: Task<Void, Error>] = [:]
-    private var inflightRefreshes: [String: Task<Bool, Never>] = [:]
+    private var inflightBlocks: [BlockKey: InflightOperation<Void>] = [:]
+    private var inflightRefreshes: [String: InflightOperation<UpstreamRefreshOutcome>] = [:]
     private var refreshHandlers: [String: UpstreamRefreshHandler] = [:]
-    private var upstreamGeneration: [String: Int] = [:]
     private var onUpstreamSwapped: (@Sendable (Entity, URL, [String: String]) -> Void)?
 
-    public init(database: SQLiteDatabase, directory: URL, limitMb: Int = 1024, session: URLSession = .shared) throws {
+    public init(database: SQLiteDatabase, directory: URL, limitMb: Int = 1024, session: URLSession? = nil) throws {
         guard (0...1_048_576).contains(limitMb) else { throw CacheError.invalidLimit }
-        self.database = database; self.directory = directory; self.session = session
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 120
+        self.database = database; self.directory = directory
+        self.session = session ?? URLSession(configuration: configuration)
+        self.ownsSession = session == nil
         self.limitBytes = Int64(limitMb) * 1_048_576
         coverageByEntity.withLock { $0.enabled = limitMb > 0 }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -242,7 +284,10 @@ public actor FilmVideoDiskCache {
         if restart { prefetchTask = nil }
         if !shouldKeepWholePrefetch, restart, let (url, headers) = prefetchSources[entity.id] {
             let indices = whole ? Array(center...tail) + Array((0..<center).reversed()) : Array(center...last)
+            let taskID = UUID()
+            prefetchTaskID = taskID
             prefetchTask = Task { [weak self] in
+                defer { Task { await self?.finishPrefetch(taskID) } }
                 for index in indices {
                     guard !Task.isCancelled, (try? await self?.prefetch(entity, index: index, center: center, whole: whole)) == true else { return }
                 }
@@ -268,6 +313,26 @@ public actor FilmVideoDiskCache {
         return true
     }
 
+    private func finishPrefetch(_ taskID: UUID) {
+        guard prefetchTaskID == taskID else { return }
+        prefetchTask = nil
+        prefetchTaskID = nil
+    }
+
+    public func pausePrefetch(entityID: String) async {
+        guard activeEntity?.id == entityID else { return }
+        let task = prefetchTask
+        let taskID = prefetchTaskID
+        task?.cancel()
+        await task?.value
+        if let taskID { finishPrefetch(taskID) }
+    }
+
+    public func resumePrefetchIfNeeded(entityID: String) async {
+        guard let entity = activeEntity, entity.id == entityID else { return }
+        try? await updatePlaybackWindow(for: entity, positionBytes: activePosition)
+    }
+
     public func endPlayback(entityID: String? = nil) async throws {
         guard !closed, !clearing else { return }
         if let entityID, activeEntity?.id != entityID { return }
@@ -278,6 +343,7 @@ public actor FilmVideoDiskCache {
         activeCenterBlock = nil
         windowBounds = nil
         prefetchTask = nil
+        prefetchTaskID = nil
         await previous?.value
         guard !closed, !clearing, activeEntity == nil else { return }
         try await database.transaction { db in
@@ -292,7 +358,7 @@ public actor FilmVideoDiskCache {
         limitBytes = Int64(megabytes) * 1_048_576
         let enabled = limitBytes > 0
         coverageByEntity.withLock { $0.enabled = enabled }
-        if limitBytes == 0 { prefetchTask?.cancel(); await prefetchTask?.value; prefetchTask = nil }
+        if limitBytes == 0 { prefetchTask?.cancel(); await prefetchTask?.value; prefetchTask = nil; prefetchTaskID = nil }
         activeCenterBlock = nil
         if let entity = activeEntity {
             try await updatePlaybackWindow(for: entity, positionBytes: activePosition)
@@ -307,18 +373,14 @@ public actor FilmVideoDiskCache {
         guard !closed else { throw CacheError.closed }
         clearing = true
         prefetchTask?.cancel()
-        let blockTasks = Array(inflightBlocks.values)
-        let refreshTasks = Array(inflightRefreshes.values)
-        blockTasks.forEach { $0.cancel() }
-        refreshTasks.forEach { $0.cancel() }
+        let operationTasks = cancelInflightOperations()
         activeEntity = nil
         activeCenterBlock = nil
         windowBounds = nil
         await prefetchTask?.value
         prefetchTask = nil
-        for task in blockTasks { _ = try? await task.value }
-        for task in refreshTasks { _ = await task.value }
-        inflightBlocks.removeAll(); inflightRefreshes.removeAll()
+        prefetchTaskID = nil
+        for task in operationTasks { await task.value }
         await waitForReads()
         for task in Array(warmingEntities.values) { _ = try? await task.value }
         defer { clearing = false }
@@ -347,15 +409,12 @@ public actor FilmVideoDiskCache {
     public func close() async {
         closed = true
         prefetchTask?.cancel()
-        let blockTasks = Array(inflightBlocks.values)
-        let refreshTasks = Array(inflightRefreshes.values)
-        blockTasks.forEach { $0.cancel() }; refreshTasks.forEach { $0.cancel() }
+        let operationTasks = cancelInflightOperations()
         await prefetchTask?.value
-        for task in blockTasks { _ = try? await task.value }
-        for task in refreshTasks { _ = await task.value }
-        inflightBlocks.removeAll(); inflightRefreshes.removeAll()
+        for task in operationTasks { await task.value }
         await waitForReads()
         for task in Array(warmingEntities.values) { _ = try? await task.value }
+        if ownsSession { session.invalidateAndCancel() }
     }
     private func waitForReads() async {
         if activeReads > 0 {
@@ -368,37 +427,121 @@ public actor FilmVideoDiskCache {
     }
 
     private func ensureBlock(_ entity: Entity, url: URL, headers: [String: String], index: Int) async throws {
+        try Task.checkCancellation()
+        guard !closed, !clearing else { throw CacheError.closed }
         let key = BlockKey(entityID: entity.id, index: index)
-        if let removal = blockRemoval, removal.key == key { try await removal.task.value }
+        if let removal = blockRemoval, removal.key == key {
+            try await removal.task.value
+            try Task.checkCancellation()
+        }
         guard !closed, !clearing else { throw CacheError.closed }
         if hasBlock(entityID: entity.id, index: index) { return }
         if isUpstreamExpired(entityID: entity.id) { throw UpstreamExpiredError() }
-        if let existing = inflightBlocks[key] { try await existing.value; return }
-        let task = Task { try await self.downloadBlock(entity, url: url, headers: headers, index: index) }
-        inflightBlocks[key] = task
-        defer { inflightBlocks.removeValue(forKey: key) }
-        try await task.value
+        let operation: InflightOperation<Void>
+        if let existing = inflightBlocks[key] {
+            operation = existing
+        } else {
+            operation = InflightOperation<Void>()
+            inflightBlocks[key] = operation
+            operation.task = Task { [weak self, weak operation] in
+                guard let self, let operation else { return }
+                do {
+                    try await self.downloadBlock(entity, url: url, headers: headers, index: index)
+                    await self.finishBlockOperation(key, operation: operation, result: .success(()))
+                } catch {
+                    await self.finishBlockOperation(key, operation: operation, result: .failure(error))
+                }
+            }
+        }
+        try await awaitOperation(operation, key: .block(entity.id, index))
     }
+
+    private func finishBlockOperation(_ key: BlockKey, operation: InflightOperation<Void>, result: Result<Void, Error>) {
+        operation.finish(with: result)
+        if inflightBlocks[key] === operation { inflightBlocks.removeValue(forKey: key) }
+    }
+
+    private func finishRefreshOperation(_ entityID: String, operation: InflightOperation<UpstreamRefreshOutcome>, result: Result<UpstreamRefreshOutcome, Error>) {
+        operation.finish(with: result)
+        if inflightRefreshes[entityID] === operation { inflightRefreshes.removeValue(forKey: entityID) }
+    }
+
+    private func awaitOperation<Value: Sendable>(_ operation: InflightOperation<Value>, key: InflightKey) async throws -> Value {
+        try Task.checkCancellation()
+        guard !closed, !clearing else { throw CacheError.closed }
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in operation.addWaiter(waiterID, continuation: continuation) }
+        } onCancel: {
+            Task { await self.cancelWaiter(waiterID, operation: operation, key: key) }
+        }
+    }
+
+    private func cancelWaiter<Value: Sendable>(_ id: UUID, operation: InflightOperation<Value>, key: InflightKey) {
+        guard operation.cancelWaiter(id) else { return }
+        switch key {
+        case .block(let entityID, let index):
+            let block = BlockKey(entityID: entityID, index: index)
+            if inflightBlocks[block] === operation { inflightBlocks.removeValue(forKey: block) }
+        case .refresh(let entityID):
+            if inflightRefreshes[entityID] === operation { inflightRefreshes.removeValue(forKey: entityID) }
+        }
+    }
+
+    private func cancelInflightOperations() -> [Task<Void, Never>] {
+        let blockOperations = Array(inflightBlocks.values)
+        let refreshOperations = Array(inflightRefreshes.values)
+        inflightBlocks.removeAll()
+        inflightRefreshes.removeAll()
+        for operation in blockOperations {
+            operation.task?.cancel()
+            operation.finish(with: Result<Void, Error>.failure(CancellationError()))
+        }
+        for operation in refreshOperations {
+            operation.task?.cancel()
+            operation.finish(with: Result<UpstreamRefreshOutcome, Error>.failure(CancellationError()))
+        }
+        return blockOperations.compactMap { $0.task } + refreshOperations.compactMap { $0.task }
+    }
+
     private func downloadBlock(_ entity: Entity, url: URL, headers: [String: String], index: Int) async throws {
         let name = "\(entity.id)-\(index).block"
         let target = directory.appendingPathComponent(name)
         let start = Int64(index * Self.blockSize), end = min(entity.totalBytes - 1, start + Int64(Self.blockSize) - 1)
         let response: RangeResult
-        do { response = try await Self.range(url, start, end, headers, session) }
-        catch {
-            if isCancellationError(error) { throw error }
-            let refreshed = await refreshUpstream(entity, failedURL: url, failedHeaders: headers)
-            if Task.isCancelled { throw CancellationError() }
-            guard refreshed else {
-                coverageByEntity.withLock { $0.expired.insert(entity.id) }
-                throw UpstreamExpiredError()
-            }
-            guard let source = prefetchSources[entity.id] else { throw UpstreamExpiredError() }
-            do { response = try await Self.range(source.0, start, end, source.1, session) }
-            catch {
-                if isCancellationError(error) { throw error }
-                coverageByEntity.withLock { $0.expired.insert(entity.id) }
-                throw UpstreamExpiredError()
+        do {
+            response = try await Self.range(url, start, end, headers, session)
+        } catch {
+            guard let status = error as? UpstreamStatusError else { throw error }
+            if let replacement = prefetchSources[entity.id], (replacement.0 != url || replacement.1 != headers) {
+                do { response = try await Self.range(replacement.0, start, end, replacement.1, session) }
+                catch is UpstreamStatusError {
+                    switch await refreshUpstream(entity) {
+                    case .transientFailure: throw status
+                    case .expired:
+                        coverageByEntity.withLock { $0.expired.insert(entity.id) }
+                        throw UpstreamExpiredError()
+                    case .refreshed(let refreshedURL, let refreshedHeaders):
+                        do { response = try await Self.range(refreshedURL, start, end, refreshedHeaders, session) }
+                        catch is UpstreamStatusError {
+                            coverageByEntity.withLock { $0.expired.insert(entity.id) }
+                            throw UpstreamExpiredError()
+                        }
+                    }
+                }
+            } else {
+                switch await refreshUpstream(entity) {
+                case .transientFailure: throw status
+                case .expired:
+                    coverageByEntity.withLock { $0.expired.insert(entity.id) }
+                    throw UpstreamExpiredError()
+                case .refreshed(let refreshedURL, let refreshedHeaders):
+                    do { response = try await Self.range(refreshedURL, start, end, refreshedHeaders, session) }
+                    catch is UpstreamStatusError {
+                        coverageByEntity.withLock { $0.expired.insert(entity.id) }
+                        throw UpstreamExpiredError()
+                    }
+                }
             }
         }
         try Task.checkCancellation()
@@ -430,27 +573,41 @@ public actor FilmVideoDiskCache {
         let nsError = error as NSError
         return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
     }
-    private func refreshUpstream(_ entity: Entity, failedURL: URL, failedHeaders: [String: String]) async -> Bool {
-        if let running = inflightRefreshes[entity.id] { return await running.value }
-        guard let handler = refreshHandlers[entity.id] else { return false }
-        let generation = upstreamGeneration[entity.id, default: 0]
-        let task = Task { () -> Bool in
-            guard let replacement = await handler(), !Task.isCancelled else { return false }
+    private func performRefresh(_ entity: Entity, handler: UpstreamRefreshHandler) async -> UpstreamRefreshOutcome {
+        switch await handler() {
+        case .expired: return .expired
+        case .transientFailure: return .transientFailure
+        case .refreshed(let replacementURL, let replacementHeaders):
             do {
-                let identified = try await self.identify(replacement.0, headers: replacement.1)
-                guard identified.id == entity.id, identified.totalBytes == entity.totalBytes else { return false }
-                self.prefetchSources[entity.id] = replacement
-                self.upstreamGeneration[entity.id, default: 0] = generation + 1
-                self.coverageByEntity.withLock { $0.expired.remove(entity.id) }
-                self.onUpstreamSwapped?(entity, replacement.0, replacement.1)
-                return true
-            } catch { return false }
+                let identified = try await identify(replacementURL, headers: replacementHeaders)
+                guard identified.id == entity.id, identified.totalBytes == entity.totalBytes else { return .expired }
+                prefetchSources[entity.id] = (replacementURL, replacementHeaders)
+                coverageByEntity.withLock { $0.expired.remove(entity.id) }
+                onUpstreamSwapped?(entity, replacementURL, replacementHeaders)
+                return .refreshed(replacementURL, replacementHeaders)
+            } catch is UpstreamStatusError { return .expired }
+            catch { return .transientFailure }
         }
-        inflightRefreshes[entity.id] = task
-        let result = await task.value
-        inflightRefreshes.removeValue(forKey: entity.id)
-        if !result, !closed, !clearing { coverageByEntity.withLock { $0.expired.insert(entity.id) } }
-        return result
+    }
+
+    private func refreshUpstream(_ entity: Entity) async -> UpstreamRefreshOutcome {
+        if Task.isCancelled { return .transientFailure }
+        guard !closed, !clearing else { return .transientFailure }
+        let operation: InflightOperation<UpstreamRefreshOutcome>
+        if let existing = inflightRefreshes[entity.id] {
+            operation = existing
+        } else {
+            guard let handler = refreshHandlers[entity.id] else { return .expired }
+            operation = InflightOperation<UpstreamRefreshOutcome>()
+            inflightRefreshes[entity.id] = operation
+            operation.task = Task { [weak self, weak operation] in
+                guard let self, let operation else { return }
+                let outcome = await self.performRefresh(entity, handler: handler)
+                await self.finishRefreshOperation(entity.id, operation: operation, result: .success(outcome))
+            }
+        }
+        do { return try await awaitOperation(operation, key: .refresh(entity.id)) }
+        catch { return .transientFailure }
     }
     private func touch(_ key: BlockKey) async throws {
         let instant = ContinuousClock.now

@@ -22,6 +22,7 @@ public class KSMEPlayer: NSObject {
     private var seekGeneration = UUID()
     private var backgroundAudioOnlyRequested: Bool
     private var foregroundResyncInProgress = false
+    private var pendingAudioStartCount = 0
     public private(set) var videoOutput: (VideoOutput & UIView)? {
         didSet {
             oldValue?.invalidate()
@@ -63,8 +64,10 @@ public class KSMEPlayer: NSObject {
                 }
             }
             videoOutput?.playbackRate = playbackRate
-            playerItem.setPlaybackRate(isPlaying && loadState == .playable && !isShutdown && !hasFailed
-                                       ? Double(playbackRate) : 0)
+            if pendingAudioStartCount == 0 {
+                playerItem.setPlaybackRate(isPlaying && loadState == .playable && !isShutdown && !hasFailed
+                                           ? Double(playbackRate) : 0)
+            }
         }
     }
 
@@ -130,16 +133,30 @@ private extension KSMEPlayer {
         runOnMainThread { [weak self] in
             guard let self, !self.isShutdown, !self.hasFailed else { return }
             let isPaused = !(self.playbackState == .playing && self.loadState == .playable && !self.foregroundResyncInProgress)
-            self.playerItem.setPlaybackRate(isPaused ? 0 : Double(self.playbackRate))
             if isPaused {
                 self.audioOutput.pause()
+                self.playerItem.setPlaybackRate(0)
                 self.videoOutput?.pause()
-            } else {
-                self.audioOutput.play()
-                guard self.playbackState == .playing, !self.hasFailed else { return }
+            } else if !self.playerItem.hasAudioTrack {
+                self.playerItem.setPlaybackRate(Double(self.playbackRate))
                 self.videoOutput?.play()
+                self.delegate?.changeLoadState(player: self)
+            } else {
+                self.pendingAudioStartCount += 1
+                self.audioOutput.startPlayback { [weak self] started in
+                    runOnMainThread {
+                        guard let self else { return }
+                        self.pendingAudioStartCount -= 1
+                        guard started, self.pendingAudioStartCount == 0, self.playbackState == .playing,
+                              self.loadState == .playable, !self.isShutdown, !self.hasFailed,
+                              !self.foregroundResyncInProgress else { return }
+                        self.playerItem.setPlaybackRate(Double(self.playbackRate))
+                        self.videoOutput?.play()
+                        self.delegate?.changeLoadState(player: self)
+                    }
+                }
             }
-            self.delegate?.changeLoadState(player: self)
+            if self.playerItem.hasAudioTrack { self.delegate?.changeLoadState(player: self) }
         }
     }
 
@@ -217,8 +234,13 @@ extension KSMEPlayer: MEPlayerDelegate {
             if self.options.isLoopPlay {
                 self.loopCount += 1
                 self.delegate?.playBack(player: self, loopCount: self.loopCount)
-                self.audioOutput.play()
-                self.videoOutput?.play()
+                self.audioOutput.startPlayback { [weak self] started in
+                    DispatchQueue.main.async {
+                        guard let self, started, !self.isShutdown, !self.hasFailed else { return }
+                        self.playerItem.setPlaybackRate(Double(self.playbackRate))
+                        self.videoOutput?.play()
+                    }
+                }
             } else {
                 self.playbackState = .finished
             }
@@ -471,6 +493,10 @@ extension KSMEPlayer: MediaPlayerProtocol {
 
     /// Interrupts this item's pending native seek, without closing the session.
     /// Its original completion runs only after the native operation exits.
+    public func markVideoDecoderForBackgroundRebuild() {
+        playerItem.markVideoDecoderForBackgroundRebuild()
+    }
+
     public func cancelSeek() {
         seekGeneration = UUID()
         playerItem.cancelSeek()
@@ -498,8 +524,8 @@ extension KSMEPlayer: MediaPlayerProtocol {
 
     public func shutdown() {
         isShutdown = true
-        playerItem.setPlaybackRate(0)
         audioOutput.pause()
+        playerItem.setPlaybackRate(0)
         videoOutput?.pause()
         KSLog("shutdown \(self)")
         playbackState = .stopped

@@ -156,13 +156,25 @@ public final class MetalPlayView: UIView, VideoOutput {
 
     public func play() {
         guard !backgroundSuspended, !videoOutputPaused else { return }
-        if let timebase = displayLayer.controlTimebase { CMTimebaseSetRate(timebase, rate: Double(playbackRate)) }
+        let rate = Double(playbackRate)
+        if let timebase = displayLayer.controlTimebase {
+            let anchor = lastAcceptedFrame ?? lastTimebaseTime
+            if let anchor { CMTimebaseSetTime(timebase, time: anchor) }
+            CMTimebaseSetRate(timebase, rate: rate)
+        }
+        lastTimebaseRate = rate
+        if let lastAcceptedFrame { lastTimebaseTime = lastAcceptedFrame }
         displayLink.isPaused = false
     }
 
     public func pause() {
         displayLink.isPaused = true
-        if let timebase = displayLayer.controlTimebase { CMTimebaseSetRate(timebase, rate: 0) }
+        if let timebase = displayLayer.controlTimebase {
+            let time = CMTimebaseGetTime(timebase)
+            if time.isValid { lastTimebaseTime = time }
+            CMTimebaseSetRate(timebase, rate: 0)
+        }
+        lastTimebaseRate = 0
     }
 
     @available(*, unavailable)
