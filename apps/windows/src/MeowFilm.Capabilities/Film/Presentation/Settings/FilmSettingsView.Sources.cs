@@ -145,7 +145,7 @@ public partial class FilmSettingsView
             new("状态", new(1, GridUnitType.Star), 76),
             new("修改时间", new(1, GridUnitType.Star), 128),
             new("更新状态", new(1, GridUnitType.Star), 76),
-            new("操作", new(1, GridUnitType.Star), 196)];
+            new("操作", new(1, GridUnitType.Star), 232)];
         private static readonly ManagementColumn[] VideoColumns = [
             new("站源名称", new(1, GridUnitType.Star), 80, Alignment: HorizontalAlignment.Left),
             new("检测状态", new(1, GridUnitType.Star), 76),
@@ -156,6 +156,20 @@ public partial class FilmSettingsView
 
         private readonly HashSet<Grid> catRowGrids = [];
         private readonly HashSet<Grid> videoRowGrids = [];
+        private async void ConfigureCat_Click(object sender, RoutedEventArgs e)
+        {
+            if (!Active || section != "cats" || !CanEditSources || sender is not MenuFlyoutItem { Tag: string installationId }) return;
+            try
+            {
+                var result = await FilmCatConfigLauncher.OpenAsync(sources, installationId);
+                if (!result.Launched) Notify(result.ErrorMessage ?? "无法打开配置页");
+            }
+            catch (Exception ex)
+            {
+                Notify(FilmPlaybackError.Message(ex, "无法打开配置页"));
+            }
+        }
+
         private void CatRow_Loaded(object sender, RoutedEventArgs e) { if (CatsList is null) return; if (sender is Grid grid) { grid.Unloaded -= CatRow_Unloaded; grid.Unloaded += CatRow_Unloaded; catRowGrids.Add(grid); SyncRow(grid, CatsList, CatColumns); } }
         private void VideoRow_Loaded(object sender, RoutedEventArgs e) { if (VideosList is null) return; if (sender is Grid grid) { grid.Unloaded -= VideoRow_Unloaded; grid.Unloaded += VideoRow_Unloaded; videoRowGrids.Add(grid); SyncRow(grid, VideosList, VideoColumns); } }
         private void CatRow_Unloaded(object sender, RoutedEventArgs e) { if (sender is Grid grid && !grid.IsLoaded) catRowGrids.Remove(grid); }

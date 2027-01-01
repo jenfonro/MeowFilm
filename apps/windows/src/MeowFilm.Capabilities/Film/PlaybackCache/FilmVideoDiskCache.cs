@@ -1,4 +1,5 @@
 using MeowFilm.Core.Debug;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -7,6 +8,7 @@ using System.Text;
 namespace MeowFilm.Capabilities.Film.PlaybackCache;
 
 internal sealed record FilmVideoSource(Uri Url, IReadOnlyDictionary<string, string> Headers, string RouteKey);
+internal sealed class FilmVideoUpstreamExpiredException : IOException { }
 internal sealed record FilmVideoIdentity(string EntityId, long TotalBytes, string ContentType, string HeadSha256, string TailSha256);
 
 /// <summary>Range-based disk cache, independent of the script runtime lifetime.</summary>
@@ -19,7 +21,14 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
     private readonly FilmVideoLoopbackProxy proxy;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly SemaphoreSlim blockWriteGate = new(1, 1);
-    private readonly Dictionary<string, (FilmVideoCacheEntity Entity, FilmVideoSource Source)> sources = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (FilmVideoCacheEntity Entity, FilmVideoSource Source, bool AssociateRoute)> sources = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string EntityId, long Index), Lazy<Task<byte[]>>> inflightBlocks = new();
+    private readonly ConcurrentDictionary<string, Lazy<Task<FilmVideoSource?>>> inflightRefreshes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<long>> coverageByEntity = new(StringComparer.Ordinal);
+    private readonly object coverageGate = new();
+    private readonly Dictionary<string, Func<FilmVideoIdentity, FilmVideoSource, int?, CancellationToken, Task<FilmVideoSource?>>> refreshHandlers = new(StringComparer.Ordinal);
+    private readonly HashSet<string> expiredEntities = new(StringComparer.Ordinal);
+    private long upstreamGeneration;
     private readonly Dictionary<string, int> failureStatuses = new(StringComparer.Ordinal);
     private long limitBytes;
     private readonly CancellationTokenSource disposeCts = new();
@@ -63,7 +72,15 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
                 await store.SaveEntityAsync(entity, token);
                 if (associateRoute) await store.SaveRouteEntityAsync(source.RouteKey, id, token);
             }
-            lock (sources) sources[id] = (entity, source);
+            lock (expiredEntities) expiredEntities.Remove(id);
+            bool routeAssociated = associateRoute;
+            lock (sources)
+            {
+                if (sources.TryGetValue(id, out var prior)) routeAssociated |= prior.AssociateRoute;
+                sources[id] = (entity, source, routeAssociated);
+            }
+            var cachedBlocks = await store.ReadBlocksAsync(id, token);
+            lock (coverageGate) coverageByEntity[id] = cachedBlocks.Select(block => block.BlockIndex).ToHashSet();
         }
         finally { blockWriteGate.Release(); }
         return new(id, total, head.ContentType, headHash, tailHash);
@@ -72,8 +89,141 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
     internal Task<Uri> OpenAsync(FilmVideoIdentity identity, FilmVideoSource source, CancellationToken token) =>
         proxy.OpenAsync(identity, source, token);
 
-    internal Task HotSwapUpstreamAsync(FilmVideoIdentity identity, FilmVideoSource source, CancellationToken token) =>
-        proxy.HotSwapUpstreamAsync(identity.EntityId, source, token);
+    internal async Task HotSwapUpstreamAsync(FilmVideoIdentity identity, FilmVideoSource source, CancellationToken token)
+    {
+        bool associate;
+        lock (sources)
+        {
+            var prior = sources[identity.EntityId];
+            associate = prior.AssociateRoute;
+            sources[identity.EntityId] = (prior.Entity, source, associate);
+            Interlocked.Increment(ref upstreamGeneration);
+            lock (expiredEntities) expiredEntities.Remove(identity.EntityId);
+        }
+        await proxy.HotSwapUpstreamAsync(identity.EntityId, source, token);
+    }
+
+    internal void SetUpstreamRefreshHandler(string entityId, Func<FilmVideoIdentity, FilmVideoSource, int?, CancellationToken, Task<FilmVideoSource?>>? handler)
+    {
+        lock (refreshHandlers)
+        {
+            if (handler is null) refreshHandlers.Remove(entityId);
+            else refreshHandlers[entityId] = handler;
+        }
+    }
+
+    internal bool IsUpstreamExpired(string? entityId)
+    {
+        if (entityId is null) return false;
+        lock (expiredEntities) return expiredEntities.Contains(entityId);
+    }
+
+    private void MarkUpstreamExpired(string entityId)
+    {
+        lock (expiredEntities) expiredEntities.Add(entityId);
+    }
+
+    private async Task<byte[]> FetchBlockAsync(FilmVideoCacheEntity entity, long index, CancellationToken token)
+    {
+        if (IsUpstreamExpired(entity.EntityId)) throw new FilmVideoUpstreamExpiredException();
+        FilmVideoSource source;
+        lock (sources) source = sources[entity.EntityId].Source;
+        long start = index * entity.BlockSizeBytes;
+        long end = Math.Min(entity.TotalBytes - 1, start + entity.BlockSizeBytes - 1);
+        try { return (await FetchRangeAsync(source, start, end, token)).Bytes; }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception)
+        {
+            var status = TakeFailureStatus(source.RouteKey);
+            Func<FilmVideoIdentity, FilmVideoSource, int?, CancellationToken, Task<FilmVideoSource?>>? refresh;
+            lock (refreshHandlers) refreshHandlers.TryGetValue(entity.EntityId, out refresh);
+            FilmVideoSource? refreshed = null;
+            if (refresh is not null)
+            {
+                var flight = inflightRefreshes.GetOrAdd(entity.EntityId, _ => new Lazy<Task<FilmVideoSource?>>(() => RefreshAsync(), LazyThreadSafetyMode.ExecutionAndPublication));
+                try { refreshed = await flight.Value; }
+                finally
+                {
+                    if (inflightRefreshes.TryGetValue(entity.EntityId, out var current) && ReferenceEquals(current, flight))
+                        inflightRefreshes.TryRemove(entity.EntityId, out _);
+                }
+                async Task<FilmVideoSource?> RefreshAsync()
+                {
+                    try
+                    {
+                        var identity = new FilmVideoIdentity(entity.EntityId, entity.TotalBytes, entity.ContentType, entity.HeadSha256, entity.TailSha256);
+                        var next = await refresh(identity, source, status, token);
+                        if (next is null) return null;
+                        var verified = await IdentifyAsync(next, token, associateRoute: false);
+                        if (verified.EntityId != identity.EntityId || verified.TotalBytes != identity.TotalBytes) return null;
+                        await HotSwapUpstreamAsync(verified, next, token);
+                        return next;
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch { return null; }
+                }
+            }
+            if (refreshed is not null)
+            {
+                long generation = Volatile.Read(ref upstreamGeneration);
+                try { return (await FetchRangeAsync(refreshed, start, end, token)).Bytes; }
+                catch (OperationCanceledException) { throw; }
+                catch
+                {
+                    if (generation == Volatile.Read(ref upstreamGeneration)) MarkUpstreamExpired(entity.EntityId);
+                    throw new FilmVideoUpstreamExpiredException();
+                }
+            }
+            MarkUpstreamExpired(entity.EntityId);
+            throw new FilmVideoUpstreamExpiredException();
+        }
+    }
+
+    private async Task<byte[]> FetchSingleFlightAsync(FilmVideoCacheEntity entity, long index, CancellationToken token)
+    {
+        var key = (entity.EntityId, index);
+        var flight = inflightBlocks.GetOrAdd(key, _ => new Lazy<Task<byte[]>>(() => FetchBlockAsync(entity, index, disposeCts.Token), LazyThreadSafetyMode.ExecutionAndPublication));
+        try { return await flight.Value.WaitAsync(token); }
+        finally { if (flight.IsValueCreated && flight.Value.IsCompleted) RemoveBlockFlight(key, flight); }
+    }
+
+    private void RemoveBlockFlight((string EntityId, long Index) key, Lazy<Task<byte[]>> flight)
+    {
+        if (inflightBlocks.TryGetValue(key, out var current) && ReferenceEquals(current, flight))
+            inflightBlocks.TryRemove(key, out _);
+    }
+
+    internal bool HasBlock(string entityId, long index)
+    {
+        lock (coverageGate) return coverageByEntity.TryGetValue(entityId, out var blocks) && blocks.Contains(index);
+    }
+
+    internal bool IsTailCached(string entityId)
+    {
+        FilmVideoCacheEntity entity;
+        lock (sources) if (!sources.TryGetValue(entityId, out var item)) return false; else entity = item.Entity;
+        return HasBlock(entityId, (entity.TotalBytes - 1) / entity.BlockSizeBytes);
+    }
+
+    internal double? GetContiguousBufferedSeconds(string entityId, double positionSeconds, double durationSeconds)
+    {
+        if (durationSeconds <= 0 || !double.IsFinite(durationSeconds) || !double.IsFinite(positionSeconds)) return null;
+        FilmVideoCacheEntity entity;
+        lock (sources) if (!sources.TryGetValue(entityId, out var item)) return null; else entity = item.Entity;
+        double pos = Math.Clamp(positionSeconds, 0, durationSeconds);
+        long posBytes = Math.Min(entity.TotalBytes - 1, Math.Max(0, (long)(entity.TotalBytes * pos / durationSeconds)));
+        long start = posBytes / entity.BlockSizeBytes, last = (entity.TotalBytes - 1) / entity.BlockSizeBytes, end = start;
+        lock (coverageGate)
+        {
+            if (!coverageByEntity.TryGetValue(entityId, out var blocks) || !blocks.Contains(start)) return null;
+            while (end < last && blocks.Contains(end + 1)) end++;
+        }
+        if (end == last) return durationSeconds;
+        long bytesEnd = Math.Min(entity.TotalBytes, (end + 1) * entity.BlockSizeBytes);
+        return Math.Min(durationSeconds, Math.Max(pos, durationSeconds * bytesEnd / entity.TotalBytes));
+    }
+
+    internal event Action<string>? CoverageChanged;
 
     internal int? TakeFailureStatus(string? routeKey)
     {
@@ -92,6 +242,7 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(disposed != 0, this);
             await DrainPrefetchAsync();
+            await DrainInflightAsync();
             await blockWriteGate.WaitAsync(token);
             try
             {
@@ -119,6 +270,7 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
     private async Task ClearCoreAsync(CancellationToken token)
     {
         await DrainPrefetchAsync();
+        await DrainInflightAsync();
         await blockWriteGate.WaitAsync(token);
         try { await DeleteCacheAsync(token); }
         finally { blockWriteGate.Release(); }
@@ -127,8 +279,12 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
     private async Task DeleteCacheAsync(CancellationToken token)
     {
         window = null;
+        string[] affected;
+        lock (coverageGate) { affected = coverageByEntity.Keys.ToArray(); coverageByEntity.Clear(); }
         await store.ClearAsync(token);
+        foreach (string entityId in affected) CoverageChanged?.Invoke(entityId);
         foreach (var path in Directory.EnumerateFiles(root)) File.Delete(path);
+        lock (expiredEntities) expiredEntities.Clear();
     }
 
     internal Task<FilmVideoCacheStats> GetStatsAsync(CancellationToken token = default) => store.ReadStatsAsync(Volatile.Read(ref limitBytes), token);
@@ -149,10 +305,7 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
             var bytes = await ReadBlockAsync(entityId, index, token);
             if (bytes is null)
             {
-                FilmVideoSource source;
-                lock (sources) source = sources[entityId].Source;
-                var fetched = await FetchRangeAsync(source, blockStart, blockEnd, token);
-                bytes = fetched.Bytes;
+                bytes = await FetchSingleFlightAsync(entity, index, token);
                 if (Enabled) await SaveBlockAsync(entity, index, bytes, token);
             }
             int offset = checked((int)(cursor - blockStart));
@@ -160,6 +313,15 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
             await destination.WriteAsync(bytes.AsMemory(offset, count), token);
             cursor += count;
         }
+    }
+
+    internal async Task EnsureBlockForReadAsync(string entityId, long index, CancellationToken token)
+    {
+        if (await ReadBlockAsync(entityId, index, token) is not null) return;
+        FilmVideoCacheEntity entity;
+        lock (sources) entity = sources[entityId].Entity;
+        var bytes = await FetchSingleFlightAsync(entity, index, token);
+        if (Enabled) await SaveBlockAsync(entity, index, bytes, token);
     }
 
     private async Task<byte[]?> ReadBlockAsync(string entityId, long index, CancellationToken token)
@@ -173,6 +335,8 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
             if (!File.Exists(path))
             {
                 await store.DeleteBlockAsync(block, token);
+                lock (coverageGate) if (coverageByEntity.TryGetValue(entityId, out var blocks)) blocks.Remove(index);
+                CoverageChanged?.Invoke(entityId);
                 return null;
             }
             var bytes = await File.ReadAllBytesAsync(path, token);
@@ -186,23 +350,36 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
     {
         try
         {
-            for (long index = first; index <= last; index++)
+            long tail = (entity.TotalBytes - 1) / entity.BlockSizeBytes;
+            for (long index = first; index <= last; index++) await PrefetchBlockAsync(entity, index, token);
+            if (entity.TotalBytes <= limitBytes && first > 0)
+                for (long index = 0; index < first; index++) await PrefetchBlockAsync(entity, index, token);
+
+            async Task PrefetchBlockAsync(FilmVideoCacheEntity item, long index, CancellationToken ct)
             {
-                token.ThrowIfCancellationRequested();
-                var blocks = await store.ReadBlocksAsync(entity.EntityId, token);
-                if (blocks.Any(b => b.BlockIndex == index)) continue;
-                FilmVideoSource source;
-                lock (sources) source = sources[entity.EntityId].Source;
-                long start = index * entity.BlockSizeBytes;
-                var fetched = await FetchRangeAsync(source, start, Math.Min(entity.TotalBytes - 1, start + entity.BlockSizeBytes - 1), token);
-                await SaveBlockAsync(entity, index, fetched.Bytes, token);
+                ct.ThrowIfCancellationRequested();
+                var blocks = await store.ReadBlocksAsync(item.EntityId, ct);
+                if (blocks.Any(b => b.BlockIndex == index)) return;
+                var fetched = await FetchSingleFlightAsync(item, index, ct);
+                await SaveBlockAsync(item, index, fetched, ct);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (FilmVideoUpstreamExpiredException) { }
         catch (Exception error)
         {
             DebugLog.Warn(DebugCategories.FilmPlayback, "cache", "prefetch.failed", error: error);
         }
+    }
+
+    private async Task DrainInflightAsync()
+    {
+        var tasks = inflightBlocks.Values.Where(value => value.IsValueCreated).Select(value => (Task)value.Value)
+            .Concat(inflightRefreshes.Values.Where(value => value.IsValueCreated).Select(value => (Task)value.Value)).ToArray();
+        if (tasks.Length > 0)
+            try { await Task.WhenAll(tasks); } catch (Exception) { }
+        inflightBlocks.Clear();
+        inflightRefreshes.Clear();
     }
 
     private async Task DrainPrefetchAsync()
@@ -235,10 +412,20 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
                 if (entity is null)
                 {
                     // The previous input could still own the full budget during native handoff.
-                    FilmVideoSource source;
-                    lock (sources) (entity, source) = sources[entityId];
+                    bool associateRoute;
+                    lock (sources)
+                    {
+                        var sourceInfo = sources[entityId];
+                        entity = sourceInfo.Entity;
+                        associateRoute = sourceInfo.AssociateRoute;
+                    }
                     await store.SaveEntityAsync(entity, token);
-                    await store.SaveRouteEntityAsync(source.RouteKey, entityId, token);
+                    if (associateRoute)
+                    {
+                        FilmVideoSource source;
+                        lock (sources) source = sources[entityId].Source;
+                        await store.SaveRouteEntityAsync(source.RouteKey, entityId, token);
+                    }
                 }
                 await PublishWindowAsync(entity, center, token);
             }
@@ -260,17 +447,17 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
         long interior = budget - 2;
         long back = Math.Min(interior, budget / 4);
         bool whole = entity.TotalBytes <= limitBytes;
-        long last = whole ? tail : Math.Min(center, tail - 1);
-        long first = whole ? 0 : Math.Max(Math.Max(1, center - back), last - interior + 1);
+        long first = whole ? 0 : Math.Max(1, center - back);
+        long last = whole ? tail : Math.Min(tail - 1, center + interior - back);
+        if (!whole && last - first + 1 < interior) first = Math.Max(1, last - interior + 1);
         var next = new Window(entity, center, first, last, tail, playback);
         await store.SetWindowPinsAsync(entity.EntityId, first, last, tail, playback);
         window = next;
         await EvictAsync(CancellationToken.None);
         if (playback.IsCancellationRequested) return;
-        long forward = interior - Math.Max(0, last - first + 1);
-        long end = whole ? tail : Math.Min(tail, center + forward);
+        long end = whole ? tail : last;
         prefetchCts = CancellationTokenSource.CreateLinkedTokenSource(disposeCts.Token, playback);
-        prefetchTask = PrefetchAsync(entity, whole ? 0 : center, end, prefetchCts.Token);
+        prefetchTask = PrefetchAsync(entity, whole ? center : first, end, prefetchCts.Token);
     }
 
     internal async Task EndPlaybackAsync()
@@ -307,6 +494,8 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
             await File.WriteAllBytesAsync(temp, bytes);
             File.Move(temp, path, true);
             await store.SaveBlockAsync(new(entity.EntityId, index, file, bytes.LongLength, pinned, Now()));
+            lock (coverageGate) { if (!coverageByEntity.TryGetValue(entity.EntityId, out var blocks)) coverageByEntity[entity.EntityId] = blocks = []; blocks.Add(index); }
+            CoverageChanged?.Invoke(entity.EntityId);
             await EvictAsync(CancellationToken.None);
         }
         finally { blockWriteGate.Release(); }
@@ -323,6 +512,8 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
             var path = Path.Combine(root, block.Filename);
             if (File.Exists(path)) File.Delete(path);
             await store.DeleteBlockAsync(block, token);
+            lock (coverageGate) if (coverageByEntity.TryGetValue(block.EntityId, out var blocks)) blocks.Remove(block.BlockIndex);
+            CoverageChanged?.Invoke(block.EntityId);
             excess -= block.ByteLength;
         }
     }
@@ -359,6 +550,7 @@ internal sealed class FilmVideoDiskCache : IAsyncDisposable
         try
         {
             await DrainPrefetchAsync();
+            await DrainInflightAsync();
             await proxy.DisposeAsync();
             await store.ReleasePinsAsync();
         }

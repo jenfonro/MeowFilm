@@ -47,11 +47,20 @@ public struct PosterCategoryConfiguration: Sendable {
 @MainActor
 open class PosterCategoryViewController: PageViewController, UICollectionViewDelegate {
     private let configuration: PosterCategoryConfiguration
+    private let filtersSection = FilterSectionView()
+    private let filtersClipContainer = UIView()
+    private lazy var filtersClipHeight = filtersClipContainer.heightAnchor.constraint(equalToConstant: 0)
     private let filters = UIStackView()
-    private lazy var emptyFiltersHeight = filters.heightAnchor.constraint(equalToConstant: 0)
+    private let collapseToggle = FilterCollapseToggleButton(type: .system)
+    private lazy var collapseToggleHeight = collapseToggle.heightAnchor.constraint(equalToConstant: 0)
+    private let filtersFadeMask = CAGradientLayer()
     private var filterLayoutWidth: CGFloat = -1
     private var filterViews: [String: PosterCategoryFilterRow] = [:]
     private var filterHeights: [String: NSLayoutConstraint] = [:]
+    private var isFiltersExpanded = false
+    private var visibleFilterRowIDs: [String] = []
+    private var currentLabelColumnWidth = PosterCategoryFilterRow.minimumColumnWidth
+    private var collapseAnimator: UIViewPropertyAnimator?
     private let empty = UILabel()
 
     private var renderedFilterRows: [PosterCategoryFilterRowModel] = []
@@ -73,6 +82,16 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
         super.viewDidLoad()
         view.accessibilityIdentifier = configuration.pageAccessibilityID
         filters.axis = .vertical
+        filtersClipContainer.clipsToBounds = true
+        filtersFadeMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+        filtersFadeMask.startPoint = CGPoint(x: 0.5, y: 0)
+        filtersFadeMask.endPoint = CGPoint(x: 0.5, y: 1)
+        collapseToggle.setImage(PageIcon.image(.down, size: 16), for: .normal)
+        collapseToggle.tintColor = UIColor(theme.muted)
+        collapseToggle.accessibilityIdentifier = "\(configuration.filterIdentifierPrefix).filters.toggle"
+        collapseToggle.isHidden = true
+        collapseToggle.addAction(UIAction { [weak self] _ in self?.toggleFiltersExpanded() }, for: .touchUpInside)
+        filtersSection.toggle = collapseToggle
         collection.backgroundColor = .clear
         collection.alwaysBounceVertical = true
         collection.delaysContentTouches = false
@@ -121,15 +140,32 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
         empty.text = configuration.emptyText
         collection.backgroundView = empty
 
-        for child in [filters, collection] {
-            view.addSubview(child)
+        view.addSubview(collection)
+        view.addSubview(filtersSection)
+        filtersSection.addSubview(filtersClipContainer)
+        filtersSection.addSubview(collapseToggle)
+        filtersClipContainer.addSubview(filters)
+        for child in [collection, filtersSection, filtersClipContainer, collapseToggle, filters] {
             child.translatesAutoresizingMaskIntoConstraints = false
         }
         NSLayoutConstraint.activate([
-            filters.topAnchor.constraint(equalTo: contentTopAnchor),
-            filters.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            filters.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            collection.topAnchor.constraint(equalTo: filters.bottomAnchor),
+            filtersSection.topAnchor.constraint(equalTo: contentTopAnchor),
+            filtersSection.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            filtersSection.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            filtersClipContainer.topAnchor.constraint(equalTo: filtersSection.topAnchor),
+            filtersClipContainer.leadingAnchor.constraint(equalTo: filtersSection.leadingAnchor),
+            filtersClipContainer.trailingAnchor.constraint(equalTo: filtersSection.trailingAnchor),
+            filtersClipHeight,
+            filters.widthAnchor.constraint(equalTo: filtersClipContainer.widthAnchor),
+            filters.topAnchor.constraint(equalTo: filtersClipContainer.topAnchor),
+            filters.leadingAnchor.constraint(equalTo: filtersClipContainer.leadingAnchor),
+            filters.trailingAnchor.constraint(equalTo: filtersClipContainer.trailingAnchor),
+            collapseToggle.topAnchor.constraint(equalTo: filtersClipContainer.bottomAnchor),
+            collapseToggle.bottomAnchor.constraint(equalTo: filtersSection.bottomAnchor),
+            collapseToggle.centerXAnchor.constraint(equalTo: filtersSection.centerXAnchor),
+            collapseToggle.widthAnchor.constraint(equalToConstant: 64),
+            collapseToggleHeight,
+            collection.topAnchor.constraint(equalTo: filtersSection.bottomAnchor),
             collection.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             collection.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             collection.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -143,10 +179,9 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
 
     open override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let width = filters.bounds.width
-        guard filterLayoutWidth != width else { return }
-        filterLayoutWidth = width
-        updateFilterHeights()
+        if filterLayoutWidth != filtersClipContainer.bounds.width {
+            updateFilterLayout(animated: false)
+        }
     }
 
     open override func pageDidBecomeHidden() {
@@ -158,7 +193,7 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
     open override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         coordinator.animate(alongsideTransition: { _ in
-            self.updateFilterHeights()
+            self.updateFilterLayout(animated: false)
         })
     }
 
@@ -167,17 +202,14 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
         guard isViewLoaded, dataSource != nil else { return }
         empty.textColor = UIColor(theme.muted)
         collection.refreshControl?.tintColor = UIColor(theme.accent)
+        collapseToggle.tintColor = UIColor(theme.muted)
         themeables.apply(theme)
-        for (_, row) in filterViews {
-            let selectedID = renderedFilterRows.first(where: { row.tags.accessibilityIdentifier == "\(configuration.filterIdentifierPrefix).\($0.id)" })?.selectedID
-            if let model = renderedFilterRows.first(where: { filterViews[$0.id] === row }) {
-                row.tags.configure(filters: model.options, selectedID: selectedID ?? model.selectedID, theme: theme) { [weak self] value in
-                    guard let self else { return }
-                    self.didSelectFilter(rowID: model.id, value: value)
-                    self.collection.setContentOffset(.zero, animated: false)
-                }
+        for model in renderedFilterRows {
+            if let rowView = filterViews[model.id] {
+                configureFilter(rowView, model: model)
             }
         }
+        updateFilterLayout(animated: false)
     }
 
     public func applyCategoryState(
@@ -189,11 +221,13 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
         errorText: String? = nil
     ) {
         guard isViewLoaded, dataSource != nil else { return }
-        renderedFilterRows = filterRows
         isCategoryLoading = isLoading
         categoryHasMore = hasMore
         categoryHasError = hasError
-        renderFilters(rows: filterRows)
+        if renderedFilterRows != filterRows {
+            renderedFilterRows = filterRows
+            renderFilters(rows: filterRows)
+        }
         if projection.items != cards || dataSource.snapshot().sectionIdentifiers.isEmpty {
             let reset = !projection.items.isEmpty && cards.isEmpty
             let update = projection.update(section: 0, items: cards, id: { $0.id })
@@ -236,7 +270,6 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
     }
 
     private func renderFilters(rows: [PosterCategoryFilterRowModel]) {
-        emptyFiltersHeight.isActive = rows.isEmpty
         for id in Array(filterViews.keys) where !rows.contains(where: { $0.id == id }) {
             filterViews.removeValue(forKey: id)?.removeFromSuperview()
             filterHeights.removeValue(forKey: id)
@@ -245,6 +278,14 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
             let rowView: PosterCategoryFilterRow
             if let existing = filterViews[row.id] {
                 rowView = existing
+                if rowView.label.text != row.title {
+                    rowView.label.text = row.title
+                    rowView.setNeedsLayout()
+                }
+                if filters.arrangedSubviews[index] !== rowView {
+                    filters.removeArrangedSubview(rowView)
+                    filters.insertArrangedSubview(rowView, at: index)
+                }
             } else {
                 rowView = PosterCategoryFilterRow(
                     title: row.title,
@@ -252,32 +293,124 @@ open class PosterCategoryViewController: PageViewController, UICollectionViewDel
                     themeProvider: themeProvider
                 )
                 filterViews[row.id] = rowView
+                rowView.applyTheme(theme)
                 themeables.register(rowView)
                 filters.insertArrangedSubview(rowView, at: index)
                 let height = rowView.heightAnchor.constraint(equalToConstant: rowView.tags.collapsedHeight)
                 height.isActive = true
                 filterHeights[row.id] = height
-                rowView.tags.onExpansionChanged = { [weak self] in self?.updateFilterHeights() }
+                rowView.tags.onExpansionChanged = { [weak self] in self?.updateFilterLayout(animated: false) }
             }
-            rowView.label.textColor = UIColor(theme.muted)
-            rowView.tags.configure(filters: row.options, selectedID: row.selectedID, theme: theme) { [weak self] value in
-                guard let self else { return }
-                self.didSelectFilter(rowID: row.id, value: value)
-                self.collection.setContentOffset(.zero, animated: false)
-            }
+            configureFilter(rowView, model: row)
         }
-        updateFilterHeights()
+        updateFilterLayout(animated: false)
     }
 
-    private func updateFilterHeights() {
-        for (id, row) in filterViews {
-            let width = max(0, filters.bounds.width - PosterCategoryFilterRow.labelWidth)
-            row.tags.updateLayout(width: width)
-            let height = row.tags.preferredHeight(for: width)
-            if filterHeights[id]?.constant != height {
-                filterHeights[id]?.constant = height
-            }
+    private func configureFilter(_ rowView: PosterCategoryFilterRow, model: PosterCategoryFilterRowModel) {
+        rowView.tags.configure(filters: model.options, selectedID: model.selectedID, theme: theme) { [weak self] value in
+            guard let self else { return }
+            self.didSelectFilter(rowID: model.id, value: value)
+            self.collection.setContentOffset(.zero, animated: false)
         }
+    }
+
+    private func toggleFiltersExpanded() {
+        view.layoutIfNeeded()
+        isFiltersExpanded.toggle()
+        updateFilterLayout(animated: true)
+    }
+
+    private func computeLabelColumnWidth(
+        for visibleRows: [PosterCategoryFilterRowModel], availableWidth: CGFloat
+    ) -> CGFloat {
+        let font = UIFont.systemFont(ofSize: 13)
+        let textWidth = ceil(visibleRows.map { ($0.title as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0)
+        let raw = PosterCategoryFilterRow.leadingInset + textWidth + PosterCategoryFilterRow.labelTrailingGap
+        let maximum = PosterCategoryFilterRow.maximumColumnWidth
+        let cap = availableWidth > 0 ? min(maximum, floor(availableWidth * PosterCategoryFilterRow.maximumWidthRatio)) : maximum
+        return max(PosterCategoryFilterRow.minimumColumnWidth, min(cap, raw))
+    }
+
+    private func updateFilterLayout(animated: Bool) {
+        let visibleRows = renderedFilterRows.filter { $0.options.count > 1 }
+        let rowIDs = visibleRows.map(\.id)
+        let structureChanged = visibleFilterRowIDs != rowIDs
+        if structureChanged {
+            visibleFilterRowIDs = rowIDs
+            isFiltersExpanded = false
+        }
+
+        let width = filtersClipContainer.bounds.width
+        if width <= 0 {
+            filtersSection.setNeedsLayout()
+            return
+        }
+
+        let showsToggle = visibleRows.count > 3
+        let isCollapsed = showsToggle && !isFiltersExpanded
+        let clippedRows = isCollapsed ? Set(rowIDs.dropFirst(3)) : []
+        filterLayoutWidth = width
+        currentLabelColumnWidth = computeLabelColumnWidth(for: visibleRows, availableWidth: width)
+        let tagWidth = max(0, width - currentLabelColumnWidth)
+        for (id, row) in filterViews {
+            let clipped = clippedRows.contains(id)
+            if clipped { row.tags.collapse(notify: false) }
+            row.isUserInteractionEnabled = !clipped
+            row.accessibilityElementsHidden = clipped
+            row.columnWidth = currentLabelColumnWidth
+            row.tags.updateLayout(width: tagWidth)
+            let height = row.tags.preferredHeight(for: tagWidth)
+            if filterHeights[id]?.constant != height { filterHeights[id]?.constant = height }
+        }
+
+        let displayedRows = isCollapsed ? visibleRows.prefix(3) : visibleRows[...]
+        let rowsHeight = displayedRows.reduce(CGFloat.zero) { $0 + filterHeights[$1.id]!.constant }
+        let peek = isCollapsed ? ceil(filterViews[visibleRows[3].id]!.tags.collapsedHeight * 0.5) : 0
+        let targetClipHeight = rowsHeight + peek
+        let toggleHeight: CGFloat = showsToggle ? 28 : 0
+        let transform = isFiltersExpanded ? CGAffineTransform(rotationAngle: .pi) : .identity
+
+        collapseToggle.isHidden = !showsToggle
+        collapseToggle.accessibilityLabel = isFiltersExpanded ? "收起筛选" : "展开更多筛选"
+        collapseToggle.accessibilityValue = isFiltersExpanded ? "已展开" : "已收起"
+
+        if !isCollapsed { filtersClipContainer.layer.mask = nil }
+        collapseAnimator?.stopAnimation(true)
+        collapseAnimator = nil
+        if collapseToggleHeight.constant != toggleHeight { collapseToggleHeight.constant = toggleHeight }
+        if filtersClipHeight.constant != targetClipHeight { filtersClipHeight.constant = targetClipHeight }
+
+        guard animated, !structureChanged, !UIAccessibility.isReduceMotionEnabled, view.window != nil else {
+            collapseToggle.transform = transform
+            if isCollapsed && targetClipHeight > 0 { updateFiltersFadeMask(clipHeight: targetClipHeight, peekHeight: peek) }
+            return
+        }
+
+        filtersClipContainer.layer.mask = nil
+        let animator = UIViewPropertyAnimator(duration: 0.28, dampingRatio: 0.92) { [weak self] in
+            guard let self else { return }
+            self.collapseToggle.transform = transform
+            self.view.layoutIfNeeded()
+        }
+        animator.addCompletion { [weak self, weak animator] position in
+            guard let self, self.collapseAnimator === animator else { return }
+            self.collapseAnimator = nil
+            guard position == .end, !self.isFiltersExpanded, self.visibleFilterRowIDs.count > 3 else { return }
+            self.updateFiltersFadeMask(clipHeight: targetClipHeight, peekHeight: peek)
+        }
+        collapseAnimator = animator
+        animator.startAnimation()
+    }
+
+    private func updateFiltersFadeMask(clipHeight: CGFloat, peekHeight: CGFloat) {
+        let fadeHeight = max(peekHeight * 1.15, 22)
+        let solidEnd = max(0, (clipHeight - fadeHeight) / clipHeight)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        filtersFadeMask.frame = CGRect(x: 0, y: 0, width: filtersClipContainer.bounds.width, height: clipHeight)
+        filtersFadeMask.locations = [0, NSNumber(value: Double(solidEnd)), 1]
+        filtersClipContainer.layer.mask = filtersFadeMask
     }
 
     private func makeLayout() -> UICollectionViewLayout {
@@ -423,20 +556,52 @@ private final class PosterCategoryFooterView: UICollectionReusableView, PageThem
 }
 
 @MainActor
+private final class FilterSectionView: UIView {
+    weak var toggle: FilterCollapseToggleButton?
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if super.point(inside: point, with: event) { return true }
+        // The toggle's 44pt touch target extends below the section into the grid.
+        guard let toggle, !toggle.isHidden else { return false }
+        return toggle.point(inside: convert(point, to: toggle), with: event)
+    }
+}
+
+@MainActor
+private final class FilterCollapseToggleButton: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let vertical = max(0, (PageIconMetrics.hitTarget - bounds.height) / 2)
+        return bounds.insetBy(dx: 0, dy: -vertical).contains(point)
+    }
+}
+
+@MainActor
 private final class PosterCategoryFilterRow: UIView, PageThemeable {
-    static let labelWidth: CGFloat = 52
+    static let leadingInset: CGFloat = 16
+    static let labelTrailingGap: CGFloat = 10
+    static let minimumColumnWidth: CGFloat = 52
+    static let maximumColumnWidth: CGFloat = 120
+    static let maximumWidthRatio: CGFloat = 0.34
     let label = UILabel()
     let tags: FilterTagsView
+    var columnWidth = minimumColumnWidth {
+        didSet { if columnWidth != oldValue { setNeedsLayout() } }
+    }
 
     func applyTheme(_ theme: PageTheme) {
         label.textColor = UIColor(theme.muted)
     }
 
     init(title: String, identifier: String, themeProvider: any PageThemeProviding) {
-        tags = FilterTagsView(themeProvider: themeProvider, identifier: identifier)
+        tags = FilterTagsView(
+            themeProvider: themeProvider, identifier: identifier,
+            compact: true, showsExpandedBackground: true, leadingInset: 0
+        )
         super.init(frame: .zero)
         label.text = title
         label.font = .systemFont(ofSize: 13)
+        label.lineBreakMode = .byTruncatingTail
+        label.numberOfLines = 1
         addSubview(label)
         addSubview(tags)
     }
@@ -451,8 +616,9 @@ private final class PosterCategoryFilterRow: UIView, PageThemeable {
             tags.frame = .zero
             return
         }
-        label.frame = CGRect(x: 16, y: 4, width: Self.labelWidth - 16, height: 30)
-        tags.frame = CGRect(x: Self.labelWidth, y: 0, width: max(0, bounds.width - Self.labelWidth), height: bounds.height)
+        label.frame = CGRect(x: Self.leadingInset, y: 4,
+                             width: max(0, columnWidth - Self.leadingInset - Self.labelTrailingGap), height: 30)
+        tags.frame = CGRect(x: columnWidth, y: 0, width: max(0, bounds.width - columnWidth), height: bounds.height)
     }
 }
 #endif

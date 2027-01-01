@@ -101,7 +101,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             clearHold()
             if let token { model.endTemporaryRate(token) }
             interaction.controls = .visible
-        case .openPanel(let panel): interaction.panel = panel
+        case .openPanel(let panel):
+            if panel == .settings { PagePopupMenu.dismissActive(animated: false) }
+            interaction.panel = panel
         case .closePanel: interaction.panel = .none
         case .setInfo(let visible): interaction.showsInfo = visible
         case .lockToggle:
@@ -150,6 +152,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         holdToken = nil
         holdLocked = false
         holdBadge.isHidden = true
+        holdLockHint.isHidden = true
         interaction.hold = .idle
     }
 
@@ -213,7 +216,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     let shortVideoPager = FilmShortVideoPagerView()
     let top = UIStackView(), bottom = UIStackView()
     private let topGradientView = UIView(), bottomGradientView = UIView()
-    private var topLeading: NSLayoutConstraint!, topTrailing: NSLayoutConstraint!, topTop: NSLayoutConstraint!, bottomLeading: NSLayoutConstraint!, bottomTrailing: NSLayoutConstraint!, bottomBottom: NSLayoutConstraint!
+    private var topLeading: NSLayoutConstraint!, topTrailing: NSLayoutConstraint!, topTop: NSLayoutConstraint!, topHeight: NSLayoutConstraint!, bottomLeading: NSLayoutConstraint!, bottomTrailing: NSLayoutConstraint!, bottomBottom: NSLayoutConstraint!
     private let rotateButton = FilmPlayerButton(type: .system), lockButton = FilmPlayerButton(type: .system)
     private var lockFadeTask: Task<Void, Never>?
     private var edgeLeading: CGFloat = 16
@@ -228,8 +231,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let titleLabel = UILabel(), sourceLabel = UILabel(), stateLabel = UILabel()
     private let activity = FilmBufferRingView()
     private let centerPlayButton = UIButton(type: .system)
-    let holdBadge = FilmHoldSpeedBadgeView()
-    private var holdBadgeTopConstraint: NSLayoutConstraint!
+    let holdBadge = FilmHoldSpeedCapsuleView()
+    let holdLockHint = FilmHoldLockHintCapsuleView()
+    var holdAnchorX: CGFloat = 0
     private let seekPreview = FilmSeekPreviewCardView()
     var panStartBrightness: CGFloat?
     var hasExitedCancelZone = false
@@ -305,10 +309,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private static let pauseIcon = PageIcon.image(.pause, size: 14)
     private static let standardSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .regular, scale: .medium)
     private static let wideSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .regular, scale: .medium)
-    private static let wideSymbols: Set<PageIcon.SystemSymbol> = [.infoCircle, .pip, .speakerWave2Fill, .speakerSlashFill]
+    private static let wideSymbols: Set<PageIcon.SystemSymbol> = [.infoCircle, .speakerWave2Fill, .speakerSlashFill]
     /// Player-scoped dark menu theme seeded from the shared accent so
     /// `PagePopupMenu` never falls back to a light page palette over black video.
-    private static let playerMenuTheme = PageTheme(colors: .custom(PageBrandTokens.defaultAccentRGB), dark: true)
+    private static let playerMenuTheme = PageTheme.neutralBlackDark
     private static let bottomContentInset: CGFloat = 10
 
     public init(model: FilmPlaybackModel, themeProvider: any PageThemeProviding) {
@@ -443,8 +447,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             centerPlayButton.heightAnchor.constraint(equalToConstant: 62),
             seekPreview.centerYAnchor.constraint(equalTo: view.centerYAnchor),
         ])
-        holdBadgeTopConstraint = holdBadge.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12)
-        holdBadgeTopConstraint.isActive = true
+        holdBadge.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4).isActive = true
         stateLabel.font = .systemFont(ofSize: 15, weight: .regular)
         stateLabel.textColor = UIColor(red: 248/255, green: 250/255, blue: 252/255, alpha: 245/255)
         stateLabel.textAlignment = .center; stateLabel.numberOfLines = 0
@@ -462,6 +465,12 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configureTop()
         configureTransport()
         configureBottom()
+        holdLockHint.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(holdLockHint)
+        NSLayoutConstraint.activate([
+            holdLockHint.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            holdLockHint.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -20),
+        ])
         configureSettings()
         configureInfoPanel()
         let owner = model.preferencesStore.danmaku
@@ -514,7 +523,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             self.dispatch(.openPanel(.settings))
         }
         configureFramelessButton(settings)
+        configure(pip, title: "画中画", id: "pip", image: Self.pictureInPictureIcon) { [weak model] in
+            guard let model else { return }
+            if model.mediaState.pictureInPicture { model.stopPictureInPicture() }
+            else { model.startPictureInPicture() }
+        }
+        configureFramelessButton(pip)
         top.addArrangedSubview(exitShortVideoButton)
+        top.addArrangedSubview(pip)
         top.addArrangedSubview(settings)
         top.spacing = 8
         top.alignment = .center; top.isLayoutMarginsRelativeArrangement = true
@@ -526,11 +542,20 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         topTrailing = top.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
         topTop = top.topAnchor.constraint(equalTo: view.topAnchor)
         view.addSubview(top)
-        NSLayoutConstraint.activate([
-            topLeading, topTrailing, topTop,
-            top.heightAnchor.constraint(equalToConstant: 50),
-        ])
+        topHeight = top.heightAnchor.constraint(equalToConstant: 50)
+        NSLayoutConstraint.activate([topLeading, topTrailing, topTop, topHeight])
     }
+
+    private static let pictureInPictureIcon: UIImage = {
+        let symbol = PageIcon.system(.pip)
+        // Match the adjacent top-bar icons' canvas and outline without UIButton rescaling the symbol.
+        let canvas = CGSize(width: 22, height: 22)
+        let width = symbol.size.width, height = symbol.size.height
+        return UIGraphicsImageRenderer(size: canvas).image { _ in
+            symbol.draw(in: CGRect(x: (canvas.width - width) / 2, y: (canvas.height - height) / 2,
+                                   width: width, height: height))
+        }.withRenderingMode(.alwaysTemplate)
+    }()
 
     private func configureFramelessButton(_ button: UIButton) {
         button.configuration?.background.backgroundColor = .clear
@@ -618,9 +643,11 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         func update(_ c: NSLayoutConstraint, _ next: CGFloat) {
             if abs(c.constant - next) > 0.5 { c.constant = next }
         }
-        update(topLeading, edgeLeading); update(bottomLeading, edgeLeading)
-        update(topTrailing, -edgeTrailing); update(bottomTrailing, -edgeTrailing)
-        update(topTop, inset.top)
+        update(topLeading, landscape ? max(18, inset.left) : 8); update(bottomLeading, edgeLeading)
+        update(topTrailing, -(landscape ? max(18, inset.right) : 8)); update(bottomTrailing, -edgeTrailing)
+        update(topTop, landscape ? inset.top : inset.top + 6)
+        update(topHeight, landscape ? 50 : 44)
+        top.directionalLayoutMargins = landscape ? .init(top: 8, leading: 10, bottom: 8, trailing: 10) : .zero
         update(bottomBottom, -(landscape ? max(0, inset.bottom - 10) : inset.bottom))
         if rotateLeading != nil {
             update(rotateLeading, edgeLeading)
@@ -769,12 +796,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configure(change, title: "换源", id: "switch", symbol: nil) { [weak model] in model?.send("switch") }
         configure(skipChapter, title: "跳过片头", id: "skip-chapter", symbol: nil) { [weak model] in model?.skipChapter() }
         skipChapter.isHidden = true
-        configure(pip, title: "画中画", id: "pip", symbol: .pip) { [weak model] in
-            guard let model else { return }
-            if model.mediaState.pictureInPicture { model.stopPictureInPicture() }
-            else { model.startPictureInPicture() }
-        }
-        for child in [pan, quality, change, rateButton, pip] { sourceControls.addArrangedSubview(child) }
+        for child in [pan, quality, change, rateButton] { sourceControls.addArrangedSubview(child) }
                 sourceControls.backgroundColor = .clear; sourceControls.layer.cornerRadius = 0
         sourceControls.alignment = .center; sourceControls.spacing = 4
         sourceControls.accessibilityIdentifier = "film.player.source-controls"
@@ -843,11 +865,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         topGradientLayer.frame = topGradientView.bounds
         bottomGradientLayer.frame = bottomGradientView.bounds
         settingsDrawerGradient.frame = settingsDrawerContainer.bounds
+        let topInset = max(top.frame.maxY, view.safeAreaInsets.top + 48) + 8
+        let bottomInset = max(0, view.bounds.height - bottom.frame.minY) + 8
+        danmaku.contentInsets = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
         CATransaction.commit()
     }
 
     private func measureControlGroups() {
-        let buttons: [UIButton] = [previous, play, nextButton, danmakuButton, pan, quality, change, rateButton, pip]
+        let buttons: [UIButton] = [previous, play, nextButton, danmakuButton, pan, quality, change, rateButton]
         let titles: [String?] = buttons.map { $0.isHidden ? nil : ($0.configuration?.title ?? "") }
         guard titles != measuredButtonTitles else { return }
         measuredButtonTitles = titles
@@ -918,7 +943,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             controlGroups.isHidden = short
             top.backgroundColor = .clear
             bottom.backgroundColor = .clear
-            holdBadgeTopConstraint.constant = short ? 8 : 12
             bottom.directionalLayoutMargins = .init(top: short ? 2 : 8, leading: 10, bottom: short ? 2 : 8, trailing: 10)
         }
         let title = model.presentation?.work.title ?? snapshot?.work.title ?? ""
@@ -1088,7 +1112,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         centerPlayButton.setImage(PageIcon.image(showPausedControl ? .play : .pause, size: 26), for: .normal)
         centerPlayButton.accessibilityLabel = showPausedControl ? "播放" : "暂停"
         centerPlayButton.isHidden = isInteractionLocked || (!model.hasVideoOutput && model.liveResolution == nil) || !showPausedControl ||
-            !centralStatus.isHidden || hasOpenOverlayPanel || !openMenus.isEmpty || presentedViewController != nil ||
+            !centralStatus.isHidden || interaction.showsInfo || presentedViewController != nil ||
             interaction.seek != .idle || holdToken != nil
         let drawerOpen = interaction.panel == .settings
         for overlay in [top, bottom, topGradientView, bottomGradientView] {
@@ -1225,13 +1249,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             guard var configuration = button.configuration else { return }
             let selected = button.isSelected
             let highlighted = button.isHighlighted
-            let accentSurface = UIColor(PageBrandTokens.darkOverlayAccentSurface)
             configuration.background.backgroundColor = selected
-                ? accentSurface
-                : UIColor(white: highlighted ? 0.24 : 0.13, alpha: 1)
-            configuration.baseForegroundColor = selected
-                ? UIColor(PageBrandTokens.darkOverlayAccentText)
-                : UIColor.white.withAlphaComponent(0.92)
+                ? UIColor(PageTheme.neutralBlackDark.chip)
+                : UIColor(PageColor(rgb: highlighted ? 0x242424 : 0x121212))
+            configuration.baseForegroundColor = UIColor.white.withAlphaComponent(0.92)
             button.configuration = configuration
         }
         button.updateConfiguration()
@@ -1390,14 +1411,12 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             var configuration = button.configuration!
             let selected = button.isSelected
             let emphasized = button.isHighlighted || selected
-            configuration.baseForegroundColor = selected
-                ? UIColor(PageBrandTokens.darkOverlayAccentText)
-                : UIColor.white.withAlphaComponent(button.isEnabled ? 0.92 : 0.38)
+            configuration.baseForegroundColor = UIColor.white.withAlphaComponent(button.isEnabled ? 0.92 : 0.38)
             configuration.background.backgroundColor = selected
-                ? UIColor(PageBrandTokens.darkOverlayAccentSurface)
-                : UIColor.white.withAlphaComponent(emphasized ? 0.24 : 0.06)
+                ? UIColor(PageTheme.neutralBlackDark.chip)
+                : UIColor(white: emphasized ? 0.14 : 0.07, alpha: 1)
             configuration.background.strokeColor = selected
-                ? UIColor(PageBrandTokens.darkOverlayAccentBorder)
+                ? UIColor(PageTheme.neutralBlackDark.border)
                 : UIColor.white.withAlphaComponent(emphasized ? 0.28 : (isIconOnly ? 0.08 : 0.12))
             if configuration.background.strokeWidth == 0 {
                 configuration.background.backgroundColor = .clear
@@ -1429,7 +1448,7 @@ private final class FilmSeekPreviewCardView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isHidden = true; isUserInteractionEnabled = false
-        layer.cornerRadius = 16; backgroundColor = UIColor.black.withAlphaComponent(0.72)
+        layer.cornerRadius = 12; backgroundColor = UIColor(PageTheme.neutralBlackDark.surface)
         hint.font = .systemFont(ofSize: 14)
         clock.font = .monospacedDigitSystemFont(ofSize: 18, weight: .regular)
         for label in [hint, clock] { label.textColor = .white; label.textAlignment = .center }
@@ -1438,8 +1457,10 @@ private final class FilmSeekPreviewCardView: UIView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 216), heightAnchor.constraint(equalToConstant: 88),
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor), stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -1450,7 +1471,7 @@ private final class FilmSeekPreviewCardView: UIView {
     }
 }
 
-final class FilmHoldSpeedBadgeView: UIView {
+final class FilmHoldSpeedCapsuleView: UIView {
     private let hint = UILabel(), rates = UIStackView()
     private var arrows: [UIImageView] = []
     private var labels: [UILabel] = []
@@ -1468,7 +1489,10 @@ final class FilmHoldSpeedBadgeView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isHidden = true; isUserInteractionEnabled = false
-        backgroundColor = .black.withAlphaComponent(0.75); layer.cornerRadius = 14
+        backgroundColor = UIColor(PageColor(rgb: 0x121212, alpha: 224)); layer.cornerRadius = 20
+        layer.borderWidth = 1; layer.borderColor = UIColor(PageColor(rgb: 0x2E2E2E)).cgColor
+        heightAnchor.constraint(equalToConstant: 40).isActive = true
+        hint.isHidden = true
         hint.font = .systemFont(ofSize: 13); hint.textColor = .white; hint.textAlignment = .center
         rates.distribution = .fillEqually; rates.spacing = 8
         for value in ["1.5倍", "2倍", "3倍"] {
@@ -1484,7 +1508,9 @@ final class FilmHoldSpeedBadgeView: UIView {
             content.alignment = .center
             content.spacing = 5
             let pill = UIView()
-            pill.layer.cornerRadius = 16
+            pill.layer.cornerRadius = 15
+            pill.widthAnchor.constraint(equalToConstant: 68).isActive = true
+            pill.heightAnchor.constraint(equalToConstant: 30).isActive = true
             content.translatesAutoresizingMaskIntoConstraints = false
             pill.addSubview(content)
             NSLayoutConstraint.activate([
@@ -1498,20 +1524,23 @@ final class FilmHoldSpeedBadgeView: UIView {
         let content = UIStackView(arrangedSubviews: [rates, hint])
         content.axis = .vertical; content.spacing = 5
         addSubview(content); content.translatesAutoresizingMaskIntoConstraints = false
-        let rateHeight = rates.heightAnchor.constraint(equalToConstant: 32)
+        let rateHeight = rates.heightAnchor.constraint(equalToConstant: 30)
         rateHeight.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 270), rateHeight,
+            rateHeight,
             content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            content.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+            content.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
     func show(_ choices: [Double], selected: Double, text: String) {
         dismissal?.cancel()
-        isHidden = false; rates.isHidden = choices.isEmpty; hint.text = text
+        isHidden = false
+        rates.isHidden = choices.isEmpty
+        hint.isHidden = !choices.isEmpty
+        hint.text = text
         for (i, item) in rates.arrangedSubviews.enumerated() {
             item.isHidden = !choices.indices.contains(i)
             let active = choices.indices.contains(i) && choices[i] == selected
@@ -1532,6 +1561,40 @@ final class FilmHoldSpeedBadgeView: UIView {
                 self?.isHidden = true
             }
         }
+    }
+}
+
+final class FilmHoldLockHintCapsuleView: UIView {
+    private let icon = UIImageView(image: PageIcon.system(.lockOpen, pointSize: 13))
+    private let label = UILabel()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor(PageColor(rgb: 0x121212, alpha: 224))
+        layer.cornerRadius = 18
+        layer.borderWidth = 1; layer.borderColor = UIColor(PageColor(rgb: 0x2E2E2E)).cgColor
+        heightAnchor.constraint(equalToConstant: 36).isActive = true
+        icon.tintColor = .white
+        label.font = .systemFont(ofSize: 13, weight: .regular)
+        label.textColor = .white
+        let content = UIStackView(arrangedSubviews: [icon, label])
+        content.axis = .horizontal; content.spacing = 6; content.alignment = .center
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            content.topAnchor.constraint(equalTo: topAnchor, constant: 7), content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func show(locked: Bool, willToggle: Bool) {
+        isHidden = false
+        let nextLocked = willToggle ? !locked : locked
+        icon.image = PageIcon.system(nextLocked ? .lockFill : .lockOpen, pointSize: 13)
+        label.text = locked
+            ? (willToggle ? "松手取消锁定" : "下滑取消锁定")
+            : (willToggle ? "松手锁定倍速" : "上滑锁定倍速")
     }
 }
 

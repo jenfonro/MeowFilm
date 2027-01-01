@@ -1,6 +1,7 @@
 #if os(iOS)
 import UIKit
 import CoreText
+import MeowUI
 
 extension NovelContent {
     var hasImageBlocks: Bool { blocks.contains { $0.type == "image" } }
@@ -81,7 +82,7 @@ public enum NovelReaderLayout {
             }
             let text = isTitle ? rawText : nsRaw.substring(with: trimmedRange)
             let style = NSMutableParagraphStyle()
-            style.alignment = isTitle ? .center : .natural
+            style.alignment = isTitle ? .left : .natural
             style.firstLineHeadIndent = isTitle ? 0 : CGFloat(settings.fontSize) * 2
             let value = NSAttributedString(string: text, attributes: [
                 .font: font,
@@ -101,7 +102,7 @@ public enum NovelReaderLayout {
                 let ink = ceil(max(font.lineHeight, ascent + descent + leading))
                 if !scrolling, !elements.isEmpty, y + ink > height { finish() }
                 let lineStride = max(ink, ceil(CGFloat(settings.fontSize) * CGFloat(settings.lineSpacing)))
-                let gap = start + length == value.length ? settings.paragraphSpacing : 0
+                let gap = start + length == value.length ? (isTitle ? 24 : settings.paragraphSpacing) : 0
                 let frame = CGRect(x: left + indent, y: y, width: availableWidth, height: lineStride + CGFloat(gap))
                 elements.append(.init(blockIndex: index, range: NSRange(location: trimmedRange.location + start, length: length), frame: frame,
                     imageOffset: 0, imageHeight: 0, inkHeight: ink, chapterStart: consumed, chapterWeight: weight,
@@ -109,7 +110,10 @@ public enum NovelReaderLayout {
                 start += length; y = frame.maxY
             }
         }
-        appendText(content.title, index: -1, font: .systemFont(ofSize: CGFloat(settings.fontSize) + 6), weight: 0)
+        if !content.title.isEmpty {
+            y = 12
+            appendText(content.title, index: -1, font: .systemFont(ofSize: CGFloat(settings.fontSize) + 5), weight: 0)
+        }
         for (index, block) in content.blocks.enumerated() {
             let weight = weights[index]
             if block.type == "image" {
@@ -356,12 +360,17 @@ final class NovelReaderTileView: UIView {
     }
 }
 
-extension UIColor {
-    convenience init(novelHex: String) {
+extension PageColor {
+    init(novelHex: String) {
         let text = novelHex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
         let value = UInt64(text, radix: 16) ?? 0
-        self.init(red: CGFloat((value >> 16) & 255) / 255, green: CGFloat((value >> 8) & 255) / 255,
-                  blue: CGFloat(value & 255) / 255, alpha: 1)
+        self.init(rgb: UInt32(truncatingIfNeeded: value))
+    }
+}
+
+extension UIColor {
+    convenience init(novelHex: String) {
+        self.init(PageColor(novelHex: novelHex))
     }
 }
 #endif

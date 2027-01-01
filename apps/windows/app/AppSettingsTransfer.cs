@@ -180,17 +180,19 @@ internal sealed class AppSettingsTransfer(
         var (musicAppearance, musicCatalogSource, musicVolume, desktopLyrics, musicJson) = await music.ExportTransferAsync(ct);
         if (!includeMusicAccounts)
             musicJson.Remove("accounts");
+        var general = new JsonObject
+        {
+            ["imageCacheLimitMb"] = await cachePreferences.ExportTransferImageCacheLimitMbAsync(),
+            ["filmVideoCacheLimitMb"] = await cachePreferences.ExportTransferFilmVideoCacheLimitMbAsync(),
+            ["musicAppearance"] = musicAppearance,
+            ["musicCatalogSource"] = musicCatalogSource,
+            ["playbackVolumes"] = new JsonObject { ["music"] = musicVolume, ["film"] = await film.ExportPlaybackVolumeTransferAsync(ct) }
+        };
+        if (await cachePreferences.ExportTransferFilmVideoMemoryBufferMbAsync() is int bufferMb) general["filmVideoMemoryBufferMb"] = bufferMb;
         return new JsonObject
         {
             ["format"] = "meowfilm.settings", ["version"] = 1,
-            ["general"] = new JsonObject
-            {
-                ["imageCacheLimitMb"] = await cachePreferences.ExportTransferImageCacheLimitMbAsync(),
-                ["filmVideoCacheLimitMb"] = await cachePreferences.ExportTransferFilmVideoCacheLimitMbAsync(),
-                ["musicAppearance"] = musicAppearance,
-                ["musicCatalogSource"] = musicCatalogSource,
-                ["playbackVolumes"] = new JsonObject { ["music"] = musicVolume, ["film"] = await film.ExportPlaybackVolumeTransferAsync(ct) }
-            },
+            ["general"] = general,
             ["windows"] = new JsonObject
             {
                 ["themeColor"] = await appearance.ExportTransferThemeColorAsync(),

@@ -31,6 +31,12 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
         pageHeader.setTrailing([addButton])
     }
 
+    @discardableResult
+    func openConfigWeb(for cat: FilmCatSource) -> Bool {
+        guard isPageActive, isPageVisible, !busy else { return false }
+        return FilmCatConfigWebViewController.present(from: self, cat: cat, themeProvider: themeProvider)
+    }
+
     override func render() {
         guard isViewLoaded else { return }
         let cats = snapshot?.cats ?? []
@@ -56,6 +62,9 @@ final class FilmCatSourcesViewController: FilmSourceManagementController {
                     perform({ [service] in _ = try await service.enableCat(cat.installationId, enabled: enabled) })
                 }, menu: PageMenu(items: [
                     PageMenuItem(title: "更新") { [weak self] in self?.update([cat]) },
+                    PageMenuItem(title: "配置", isEnabled: cat.canConfigure) { [weak self] in
+                        self?.openConfigWeb(for: cat)
+                    },
                     PageMenuItem(title: "重启", isEnabled: cat.canRestart) { [weak self] in
                         guard let self else { return }
                         perform({ [service] in _ = try await service.restartCat(cat.installationId) }, success: "已重启")
@@ -261,6 +270,7 @@ final class FilmCatDetailController: FilmSourcePageController {
                         if cat.sourceType == "local" { editor(.updateLocal(cat)) }
                         else { perform({ [service] in _ = try await service.updateCat(cat.installationId, source: nil) }, success: "更新完成", busyRowID: "film.cat.update") }
                     }),
+                SettingsListRow(id: "film.cat.configure", title: "配置", enabled: !busy && cat.canConfigure, action: { [weak self] in guard let self else { return }; _ = FilmCatConfigWebViewController.present(from: self, cat: cat, themeProvider: themeProvider) }),
                 SettingsListRow(id: "film.cat.restart", title: "重启",
                     accessory: busyAccessory("film.cat.restart"),
                     enabled: !busy && cat.canRestart, action: { [weak self] in

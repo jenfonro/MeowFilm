@@ -33,7 +33,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         internal CancellationTokenSource? AttemptLifetime;
         internal readonly object SeekGate = new();
         internal SeekCompletion? Seek;
-        internal bool DisplayHdr;
+        internal bool DisplayHdr, EofReached;
         internal bool EventLoopStarted, EventDisposed, Loaded, VideoConfigured, HasPresentedFrame;
         internal int Width, Height;
     }
@@ -56,6 +56,8 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     private int volume = 100, videoWidth, videoHeight;
     private double videoFps;
     private double position, lastConfirmedPosition, duration, bufferedUntil, rate = 1;
+    private volatile bool diskCacheEnabled = true;
+    private int memoryBufferMb = 512;
     private volatile string? aspect, lastError;
     private volatile FilmMediaTracks? tracks;
     private volatile IReadOnlyList<FilmMediaChapter> chapters = [];
@@ -74,6 +76,38 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     }
 
     public void AttachTarget(IFilmVideoTarget? videoTarget) => Volatile.Write(ref target, videoTarget);
+
+    public void UpdateBufferPolicy(bool diskCacheEnabled, int memoryBufferMb)
+    {
+        this.diskCacheEnabled = diskCacheEnabled;
+        this.memoryBufferMb = Math.Clamp(memoryBufferMb, 32, 4096);
+        var active = Volatile.Read(ref current);
+        if (active is null || active.Handle == 0 || disposed) return;
+        _ = Task.Run(async () =>
+        {
+            await commands.WaitAsync();
+            try { if (ReferenceEquals(active, Volatile.Read(ref current)) && active.Handle != 0) ApplyBufferOptions(active.Handle, false); }
+            finally { commands.Release(); }
+        });
+    }
+
+    private void ApplyBufferOptions(nint handle, bool isPrebuffer)
+    {
+        SetProperty(handle, "cache", "yes");
+        if (isPrebuffer)
+        {
+            SetProperty(handle, "cache-secs", "10");
+            SetProperty(handle, "demuxer-max-bytes", "16777216");
+            SetProperty(handle, "demuxer-max-back-bytes", "4194304");
+            return;
+        }
+        SetProperty(handle, "cache-secs", diskCacheEnabled ? "20" : "36000");
+        long total = (long)Math.Clamp(memoryBufferMb, 32, 4096) * 1024 * 1024;
+        long forward = diskCacheEnabled ? 32L * 1024 * 1024 : total * 4 / 5;
+        long back = diskCacheEnabled ? 16L * 1024 * 1024 : total - forward;
+        SetProperty(handle, "demuxer-max-bytes", forward.ToString(CultureInfo.InvariantCulture));
+        SetProperty(handle, "demuxer-max-back-bytes", back.ToString(CultureInfo.InvariantCulture));
+    }
 
     public string? Identity => identity;
     public bool HasOutput => hasOutput;
@@ -249,6 +283,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 else await RetireAsync(oldCurrent);
             }
             session ??= CreateSession(occurrenceId, activeTarget, CancellationToken.None);
+            if (session.Loaded && session.Handle != 0) ApplyBufferOptions(session.Handle, false);
             using var attemptCancel = token.Register(() => { session.Lifetime.Cancel(); if (session.Handle != 0) MpvNative.mpv_wakeup(session.Handle); session.Wakeup.Set(); });
             pending = session;
             ClearOutput();
@@ -367,7 +402,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     }
 
     private async Task InitializeSessionAsync(Session session, IFilmVideoTarget activeTarget,
-        FilmPlaybackCandidate candidate, double startPosition)
+        FilmPlaybackCandidate candidate, double startPosition, bool isPrebuffer = false)
     {
         lock (sessionsGate) session.Handle = MpvNative.mpv_create();
         if (session.Handle == 0) throw new PlaybackException(PlaybackError.NativeUnavailable);
@@ -377,7 +412,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         bool initialHdr = MpvD3D11Renderer.QueryDisplayHdr(targetDesc.Window);
         session.DisplayHdr = initialHdr;
 
-        Configure(session.Handle, candidate, startPosition, initialHdr, Volatile.Read(ref rate), aspect);
+        Configure(session.Handle, candidate, startPosition, initialHdr, Volatile.Read(ref rate), aspect, isPrebuffer);
         MpvNative.Check(MpvNative.mpv_initialize(session.Handle));
         engineVersion = NormalizeEngineVersion(ReadString(session.Handle, "mpv-version"));
         session.Renderer = new MpvD3D11Renderer(session.Handle, activeTarget,
@@ -388,6 +423,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         Observe(session.Handle, "time-pos", MpvNative.FormatDouble);
         Observe(session.Handle, "duration", MpvNative.FormatDouble);
         Observe(session.Handle, "demuxer-cache-time", MpvNative.FormatDouble);
+        Observe(session.Handle, "eof-reached", MpvNative.FormatFlag);
         Observe(session.Handle, "pause", MpvNative.FormatFlag);
         Observe(session.Handle, "paused-for-cache", MpvNative.FormatFlag);
         Observe(session.Handle, "seekable", MpvNative.FormatFlag);
@@ -420,6 +456,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
             !pair.Key.Equals("referer", StringComparison.OrdinalIgnoreCase)).Select(pair => $"'{pair.Key}: {EscapeListValue(pair.Value)}'")));
         SetProperty(handle, "user-agent", headers.TryGetValue("user-agent", out var agent) ? agent : "");
         SetProperty(handle, "referrer", headers.TryGetValue("referer", out var referer) ? referer : "");
+        ApplyBufferOptions(handle, false);
     }
 
     private async Task<IDisposable?> AcquireOutputAsync(Session session)
@@ -528,8 +565,8 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         });
     }
 
-    private static void Configure(nint handle, FilmPlaybackCandidate candidate, double position, bool displayHdr,
-        double rate, string? aspect)
+    private void Configure(nint handle, FilmPlaybackCandidate candidate, double position, bool displayHdr,
+        double rate, string? aspect, bool isPrebuffer)
     {
         var normalized = NativeHttpMediaPolicy.ValidateRequest(candidate.Address, candidate.Headers, allowAdaptive: true);
         SetOption(handle, "vo", "libmpv"); SetOption(handle, "ao", "wasapi");
@@ -554,6 +591,14 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         if (position > 0) SetOption(handle, "start", position.ToString(CultureInfo.InvariantCulture));
         SetOption(handle, "pause", "yes");
         SetOption(handle, "mute", "yes");
+        SetOption(handle, "cache", "yes");
+        long total = (long)Math.Clamp(memoryBufferMb, 32, 4096) * 1024 * 1024;
+        bool disk = diskCacheEnabled && !isPrebuffer;
+        SetOption(handle, "cache-secs", isPrebuffer ? "10" : disk ? "20" : "36000");
+        long forward = isPrebuffer ? 16L * 1024 * 1024 : disk ? 32L * 1024 * 1024 : total * 4 / 5;
+        long back = isPrebuffer ? 4L * 1024 * 1024 : disk ? 16L * 1024 * 1024 : total - forward;
+        SetOption(handle, "demuxer-max-bytes", forward.ToString(CultureInfo.InvariantCulture));
+        SetOption(handle, "demuxer-max-back-bytes", back.ToString(CultureInfo.InvariantCulture));
     }
 
     private void StartEventLoop(Session session)
@@ -691,6 +736,14 @@ public sealed partial class FilmPlayback : IAsyncDisposable
             return;
         if (property.Name == 0 || Marshal.PtrToStringUTF8(property.Name) is not { } name) return;
 
+        if (name == "eof-reached")
+        {
+            if (property.Format != MpvNative.FormatFlag || property.Data == 0) return;
+            session.EofReached = Marshal.PtrToStructure<int>(property.Data) != 0;
+            if (session.EofReached && Volatile.Read(ref duration) > 0) Volatile.Write(ref bufferedUntil, Volatile.Read(ref duration));
+            ProgressChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         if (name is "time-pos" or "duration" or "demuxer-cache-time")
         {
             if (property.Format != MpvNative.FormatDouble || property.Data == 0) return;
@@ -705,7 +758,12 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 if (session.HasPresentedFrame) Volatile.Write(ref lastConfirmedPosition, value);
             }
             else if (name == "duration") Volatile.Write(ref duration, value);
-            else Volatile.Write(ref bufferedUntil, Math.Max(Volatile.Read(ref position), value));
+            else
+            {
+                double totalDuration = Volatile.Read(ref duration);
+                Volatile.Write(ref bufferedUntil, totalDuration > 0 && (session.EofReached || value >= totalDuration - 0.5)
+                    ? totalDuration : Math.Max(Volatile.Read(ref position), value));
+            }
             ProgressChanged?.Invoke(this, EventArgs.Empty);
             return;
         }

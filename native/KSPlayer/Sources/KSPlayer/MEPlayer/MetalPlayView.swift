@@ -113,13 +113,17 @@ public final class MetalPlayView: UIView, VideoOutput {
     }
 
     private var backgroundSuspended = false
+    private var needsForegroundRestore = false
 
     @MainActor
     public func setBackgroundSuspended(_ suspended: Bool) {
         backgroundSuspended = suspended
         if suspended {
+            needsForegroundRestore = true
             pause()
             cancelPendingFrame()
+        } else {
+            restorePausedFrameIfNeeded()
         }
     }
 
@@ -210,6 +214,8 @@ public final class MetalPlayView: UIView, VideoOutput {
         }
         if removingImage {
             displayView.displayLayer.flushAndRemoveImage()
+            pixelBuffer = nil
+            needsForegroundRestore = false
             metalView?.clear()
         } else {
             displayView.displayLayer.flush()
@@ -299,16 +305,61 @@ public final class MetalPlayView: UIView, VideoOutput {
     /// Renders the frame at the current position without starting playback.
     /// Used after a paused-state seek so the destination picture appears at once.
     @MainActor
-    public func waitAndRenderSeekFrame(timeout: Duration = .milliseconds(800)) async {
+    public func waitAndRenderSeekFrame(timeout: Duration = .seconds(5)) async {
         let gen = outputGeneration
+        let wait = waitGeneration
         let deadline = ContinuousClock.now.advanced(by: timeout)
-        while !invalidated, gen == outputGeneration, !failed, ContinuousClock.now < deadline {
+        while !invalidated, gen == outputGeneration, !failed, !finished, !Task.isCancelled, wait == waitGeneration, ContinuousClock.now < deadline {
             readNextFrame()
             if lastAcceptedFrame != nil || lastPresentedFrame != nil {
                 return
             }
-            try? await Task.sleep(for: .milliseconds(16))
+            do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
         }
+    }
+
+    @MainActor
+    public func restorePausedFrameIfNeeded() {
+        guard !invalidated, !failed, !finished else { return }
+        let missing: Bool
+        if #available(iOS 17.4, macOS 14.4, tvOS 17.4, visionOS 1.1, *) {
+            missing = displayLayer.sampleBufferRenderer.displayedPixelBuffer() == nil
+        } else {
+            missing = false
+        }
+        guard needsForegroundRestore || displayLayer.requiresFlushToResumeDecoding || displayLayer.status == .failed || missing else { return }
+        if displayLayer.status == .failed { rebuildDisplayView() } else { displayLayer.flush() }
+        needsForegroundRestore = false
+        guard let pixelBuffer else { return }
+        let time = lastAcceptedFrame ?? .zero
+        if let imageBuffer = pixelBuffer.cvPixelBuffer, options.isUseDisplayLayer() {
+            displayView.isHidden = false
+            metalView?.isHidden = true
+            checkFormatDescription(pixelBuffer: pixelBuffer)
+            _ = set(pixelBuffer: imageBuffer, time: time)
+        } else if let metalView = prepareMetalView() {
+            displayView.isHidden = true
+            metalView.isHidden = false
+            let size = options.display == .plane ? pixelBuffer.size : KSOptions.sceneSize
+            let generation = outputGeneration
+            _ = metalView.draw(pixelBuffer: pixelBuffer, display: options.display, size: size, onPresented: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, generation == self.outputGeneration else { return }
+                    self.lastPresentedFrame = time
+                }
+            })
+        }
+    }
+
+    private func rebuildDisplayView() {
+        let contentMode = self.contentMode
+        let timebase = displayLayer.controlTimebase
+        displayView.removeFromSuperview()
+        displayView = AVSampleBufferDisplayView()
+        displayView.frame = bounds
+        self.contentMode = contentMode
+        if let timebase { displayLayer.controlTimebase = timebase }
+        addSubview(displayView)
     }
 
     private func sameStorage(_ displayed: CVPixelBuffer, _ accepted: CVPixelBuffer) -> Bool {
@@ -511,36 +562,23 @@ class AVSampleBufferDisplayView: UIView {
     }
 
     func enqueue(imageBuffer: CVPixelBuffer, formatDescription: CMVideoFormatDescription, time: CMTime) -> Bool {
+        if displayLayer.status == .failed {
+            displayLayer.flushAndRemoveImage()
+            if displayLayer.status == .failed { return false }
+        }
+        if #available(macOS 11.0, iOS 14, tvOS 14, *), displayLayer.requiresFlushToResumeDecoding {
+            displayLayer.flush()
+        }
         let timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
-        //        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: time, decodeTimeStamp: .invalid)
         var sampleBuffer: CMSampleBuffer?
         CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescription: formatDescription, sampleTiming: [timing], sampleBufferOut: &sampleBuffer)
-        if let sampleBuffer {
-            if let attachmentsArray = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) as? [NSMutableDictionary], let dic = attachmentsArray.first {
-                dic[kCMSampleAttachmentKey_DisplayImmediately] = true
-            }
-            if displayLayer.isReadyForMoreMediaData {
-                displayLayer.enqueue(sampleBuffer)
-                return displayLayer.status != .failed
-            } else {
-                KSLog("[video] AVSampleBufferDisplayLayer not readyForMoreMediaData. video time \(time), controlTime \(displayLayer.timebase.time) ")
-                displayLayer.enqueue(sampleBuffer)
-            }
-            if #available(macOS 11.0, iOS 14, tvOS 14, *) {
-                if displayLayer.requiresFlushToResumeDecoding {
-                    KSLog("[video] AVSampleBufferDisplayLayer requiresFlushToResumeDecoding so flush")
-                    displayLayer.flush()
-                }
-            }
-            if displayLayer.status == .failed {
-                KSLog("[video] AVSampleBufferDisplayLayer status failed so flush")
-                displayLayer.flush()
-                //                    if let error = displayLayer.error as NSError?, error.code == -11847 {
-                //                        displayLayer.stopRequestingMediaData()
-                //                    }
-            }
+        guard let sampleBuffer else { return false }
+        if let attachmentsArray = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) as? [NSMutableDictionary], let dictionary = attachmentsArray.first {
+            dictionary[kCMSampleAttachmentKey_DisplayImmediately] = true
         }
-        return false
+        if !displayLayer.isReadyForMoreMediaData { displayLayer.flush() }
+        displayLayer.enqueue(sampleBuffer)
+        return displayLayer.status != .failed
     }
 }
 

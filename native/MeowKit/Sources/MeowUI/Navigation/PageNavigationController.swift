@@ -46,6 +46,7 @@ public final class PageNavigationController: UINavigationController,
 
     /// The bar stays hidden, so the visible page decides the status bar style.
     public override var childForStatusBarStyle: UIViewController? { topViewController }
+    public override var childForStatusBarHidden: UIViewController? { topViewController }
 
     public override func pushViewController(_ viewController: UIViewController, animated: Bool) {
         guard transitionCoordinator == nil else { return }

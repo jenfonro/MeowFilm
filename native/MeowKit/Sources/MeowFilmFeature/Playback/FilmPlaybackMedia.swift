@@ -76,7 +76,11 @@ public final class FilmPlaybackMedia {
     var preferredRate: Double { playback.preferredRate }
     private let playback: VideoPlaybackCoordinator
     private let preferences: FilmPlayerPreferencesStore
+    private let videoCache: FilmVideoDiskCache
+    private let videoProxy: FilmVideoLoopbackProxy
     #if os(iOS)
+    let detailPresentationCache = FilmDetailPresentationCache()
+    let episodeFocalCache = FilmEpisodeFocalCache()
     private let surface = PlaybackVideoSurface()
     private var stagedWarmOutputs: [ObjectIdentifier: any PlaybackVideoOutput] = [:]
     #endif
@@ -89,6 +93,8 @@ public final class FilmPlaybackMedia {
     // Keep it addressable until physical release, or transfer to its model's warm slots.
     private var outputs: [ObjectIdentifier: Media] = [:]
     private var warmRecords: [ObjectIdentifier: Media] = [:]
+    private var cachedEntities: [String: FilmVideoDiskCache.Entity] = [:]
+    private var lastCoverageEmission: TimeInterval = 0
 
     public func debugSnapshot() -> DebugJSONValue {
         .object([
@@ -109,6 +115,10 @@ public final class FilmPlaybackMedia {
         var nativeAttempt: PlayAttempt?
         var drainWaiters: [CheckedContinuation<Void, Never>] = []
         var state = FilmMediaState()
+        var cachedEntityID: String?
+        var memoryBufferedPosition: Double = 0
+        var lastCacheBlock: Int?
+        var terminatedWithURLExpired = false
 
         init(sessionID: UUID, occurrenceID: String, playIdentity: String, model: FilmPlaybackModel,
              receive: @escaping @MainActor (FilmMediaEvent) -> Void) {
@@ -120,7 +130,13 @@ public final class FilmPlaybackMedia {
 
     private func makeLease(for record: Media, input: PlaybackVideoInput) throws -> PlaybackVideoMediaLease {
         try PlaybackVideoMediaLease(attemptID: record.playIdentity, input: input) { [weak self, weak record] in
-            guard let record, let released = self?.outputs.removeValue(forKey: ObjectIdentifier(record)) else { return }
+            guard let record, let owner = self, let released = owner.outputs.removeValue(forKey: ObjectIdentifier(record)) else { return }
+            if let entityID = released.cachedEntityID {
+                Task { [videoCache = owner.videoCache] in
+                    await videoCache.removeUpstreamRefreshHandler(entityID: entityID)
+                    try? await videoCache.endPlayback(entityID: entityID)
+                }
+            }
             let waiters = released.drainWaiters
             released.drainWaiters.removeAll()
             for waiter in waiters { waiter.resume() }
@@ -128,10 +144,9 @@ public final class FilmPlaybackMedia {
     }
 
     private static func loopbackEntityID(from url: URL) -> String? {
-        guard url.scheme == "http", url.host == "127.0.0.1" else { return nil }
-        let parts = url.path.split(separator: "/")
-        guard parts.count == 1, parts[0].count == 64 else { return nil }
-        return String(parts[0])
+        guard url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
+              url.path.range(of: #"^/[0-9a-fA-F]{64}$"#, options: .regularExpression) != nil else { return nil }
+        return String(url.path.dropFirst())
     }
 
     func activeVideoCacheEntityID(for model: FilmPlaybackModel) -> String? {
@@ -195,13 +210,18 @@ public final class FilmPlaybackMedia {
     #endif
 
     public init(playback: VideoPlaybackCoordinator, preferences: FilmPlayerPreferencesStore,
+                videoCache: FilmVideoDiskCache, videoProxy: FilmVideoLoopbackProxy,
                 willCommit: @escaping @MainActor () -> (@MainActor () -> Void)?) throws {
         self.playback = playback; self.preferences = preferences
+        self.videoCache = videoCache; self.videoProxy = videoProxy
         lease = try playback.bindVideo(owner: "film", commands: .init(
             previous: { [weak self] attempt in self?.navigate(attempt, forward: false) ?? false },
             next: { [weak self] attempt in self?.navigate(attempt, forward: true) ?? false }
         ), willCommit: willCommit, onEvent: { [weak self] event in self?.receive(event) })
         #if os(iOS)
+        videoCache.setCoverageObserver { [weak self] entityID in
+            Task { @MainActor [weak self] in self?.refreshDiskCoverage(entityID: entityID) }
+        }
         lease.onStageOutput = { [weak self] output in self?.surface.stage(output) }
         lease.onCommitOutput = { [weak self] output in self?.surface.commit(output) }
         lease.onCommitWarmOutput = { [weak self] output in
@@ -258,10 +278,18 @@ public final class FilmPlaybackMedia {
         var lastError: Error = FilmPlaybackError(code: "MEDIA_UNAVAILABLE")
         for (index, input) in inputs.enumerated() {
             let identity = "\(resolution.occurrenceID):\(index)"
+            let cachedInput: PlaybackVideoInput
+            do { cachedInput = try await self.cachedInput(input, resolution: resolution, model: model) }
+            catch let error as FilmVideoDiskCache.UpstreamStatusError { throw error }
+            catch { lastError = error; continue }
             let record = Media(sessionID: sessionID, occurrenceID: resolution.occurrenceID,
                                playIdentity: identity, model: model, receive: receive)
-            record.state.activeURL = input.url
-            let media = try makeLease(for: record, input: input)
+            record.state.activeURL = cachedInput.url
+            record.cachedEntityID = Self.loopbackEntityID(from: cachedInput.url)
+            if let entityID = record.cachedEntityID {
+                await registerUpstreamRefresh(entityID: entityID, resolution: resolution, input: input, model: model)
+            }
+            let media = try makeLease(for: record, input: cachedInput)
             pending = record
             do {
                 _ = try await lease.play(media, paused: paused,
@@ -273,6 +301,9 @@ public final class FilmPlaybackMedia {
                 model.hasCommittedMedia = true
                 return
             } catch {
+                if let entityID = record.cachedEntityID {
+                    await videoCache.removeUpstreamRefreshHandler(entityID: entityID)
+                }
                 lastError = error
                 if pending === record { pending = nil }
                 if FilmPlaybackError.from(error, defaultCode: "MEDIA_INPUT_INVALID").code == "CANCELLED" { throw error }
@@ -283,9 +314,10 @@ public final class FilmPlaybackMedia {
 
     func prewarmSlot(input: PlaybackVideoInput, sessionID: UUID, occurrenceID: String, direction: Int,
                      model: FilmPlaybackModel, receive: @escaping @MainActor (FilmMediaEvent) -> Void) async throws -> PlaybackVideoLease.WarmSlot {
+        let cached = try await prewarmedCachedInput(input)
         let record = Media(sessionID: sessionID, occurrenceID: occurrenceID, playIdentity: input.resourceID, model: model, receive: receive)
-        record.state.activeURL = input.url
-        let media = try makeLease(for: record, input: input)
+        record.state.activeURL = cached.url
+        let media = try makeLease(for: record, input: cached)
         let slot = try await lease.prewarmSlot(media) { output in
             #if os(iOS)
             self.stageWarmOutput(output, model: model, direction: direction)
@@ -328,8 +360,118 @@ public final class FilmPlaybackMedia {
     }
 
     func releaseWarmSlot(_ slot: PlaybackVideoLease.WarmSlot) async throws {
+        let record = warmRecords[ObjectIdentifier(slot)]
         defer { warmRecords.removeValue(forKey: ObjectIdentifier(slot)) }
         try await lease.releaseWarmSlot(slot)
+        if let record, let url = record.state.activeURL,
+           let entityID = Self.loopbackEntityID(from: url), current?.cachedEntityID != entityID,
+           !warmRecords.filter({ $0.key != ObjectIdentifier(slot) }).values.contains(where: { record in
+               guard let url = record.state.activeURL else { return false }
+               return Self.loopbackEntityID(from: url) == entityID
+           }) {
+            cachedEntities.removeValue(forKey: entityID)
+        }
+    }
+
+    private func prewarmedCachedInput(_ input: PlaybackVideoInput) async throws -> PlaybackVideoInput {
+        guard Self.loopbackEntityID(from: input.url) == nil, input.format != .hls, input.format != .dash,
+              input.decryption == nil, videoCache.isEnabledSnapshot else { return input }
+        let isLocalCENC = input.url.host == "127.0.0.1" && input.url.port != nil &&
+            input.url.path.range(of: #"^/cenc/[A-Za-z0-9_-]{32}/[A-Za-z0-9_-]{32}/stream\.mp4$"#, options: .regularExpression) != nil
+        let isRemoteDirect = input.url.scheme == "http" || input.url.scheme == "https"
+        guard isLocalCENC || isRemoteDirect, let entity = try? await videoCache.identify(input.url, headers: input.requestContext.headers) else { return input }
+        cachedEntities[entity.id] = entity
+        let localURL = try await videoProxy.open(entity, upstream: input.url, headers: input.requestContext.headers)
+        return try PlaybackVideoInput(resourceID: input.resourceID, url: localURL, title: input.title,
+            format: input.format == .automatic ? .progressive : input.format, startPosition: input.startPosition,
+            decryption: input.decryption, requestContext: input.requestContext)
+    }
+
+    private func registerUpstreamRefresh(entityID: String, resolution: FilmPlayResolution, input: PlaybackVideoInput, model: FilmPlaybackModel) async {
+        guard let payload = try? FilmPlayPayload(value: resolution.play, occurrenceID: resolution.occurrenceID,
+                title: input.title, position: input.startPosition, paused: true),
+              payload.addresses.contains(where: { address in
+                  (address.input.resourceID == input.resourceID || payload.addresses.count == 1)
+                      && address.input.decryption == nil && address.input.format != .hls && address.input.format != .dash
+                      && !Self.isLocalCENCURL(address.url)
+              }) || payload.addresses.contains(where: {
+                  $0.input.decryption == nil && $0.input.format != .hls && $0.input.format != .dash && !Self.isLocalCENCURL($0.url)
+              }) else {
+            await videoCache.removeUpstreamRefreshHandler(entityID: entityID)
+            return
+        }
+        await videoCache.setUpstreamRefreshHandler(forEntityID: entityID) { [weak model] in
+            guard let model else { return nil }
+            let task = Task { @MainActor [weak model] () -> (URL, [String: String])? in
+                guard let model, model.hasActivePlaybackSession, model.sessionID == resolution.sessionID else { return nil }
+                do {
+                    let refreshed = try await model.transport.call("play.resolve", parameters: .object([
+                        "sessionId": .string(resolution.sessionID.uuidString.lowercased()),
+                        "action": .string("refresh_upstream"), "candidateId": .string(resolution.candidateID)
+                    ]))
+                    guard let fields = refreshed.filmObject,
+                          fields["candidateId"]?.filmText == resolution.candidateID,
+                          let value = fields["play"] else { return nil }
+                    let refreshedPayload = try FilmPlayPayload(value: value, occurrenceID: resolution.occurrenceID,
+                        title: input.title, position: input.startPosition, paused: true)
+                    guard let address = refreshedPayload.addresses.first(where: {
+                        $0.input.decryption == nil && $0.input.format != .hls && $0.input.format != .dash
+                            && !Self.isLocalCENCURL($0.url) && Self.loopbackEntityID(from: $0.url) == nil
+                    }) else { return nil }
+                    return (address.url, address.input.requestContext.headers)
+                } catch { return nil }
+            }
+            return await task.value
+        }
+    }
+
+    private static func isLocalCENCURL(_ url: URL) -> Bool {
+        url.scheme == "http" && url.host == "127.0.0.1" && url.port != nil
+            && url.path.range(of: #"^/cenc/[A-Za-z0-9_-]{32}/[A-Za-z0-9_-]{32}/stream\.mp4$"#, options: .regularExpression) != nil
+    }
+
+    private func cachedInput(_ input: PlaybackVideoInput, resolution: FilmPlayResolution, model: FilmPlaybackModel) async throws -> PlaybackVideoInput {
+        guard Self.loopbackEntityID(from: input.url) == nil, input.format != .hls, input.format != .dash,
+              input.decryption == nil, videoCache.isEnabledSnapshot else { return input }
+        let isLocalCENC = Self.isLocalCENCURL(input.url)
+        guard isLocalCENC || (resolution.probeMeta == nil && (input.url.scheme == "http" || input.url.scheme == "https")) else { return input }
+        let entity: FilmVideoDiskCache.Entity
+        do { entity = try await videoCache.identify(input.url, headers: input.requestContext.headers) }
+        catch let error as FilmVideoDiskCache.UpstreamStatusError { throw error }
+        catch { return input }
+        cachedEntities[entity.id] = entity
+        let localURL = try await videoProxy.open(entity, upstream: input.url, headers: input.requestContext.headers)
+        return try PlaybackVideoInput(resourceID: input.resourceID, url: localURL, title: input.title,
+            format: input.format == .automatic ? .progressive : input.format, startPosition: input.startPosition,
+            decryption: input.decryption, requestContext: input.requestContext)
+    }
+
+    private func combinedBufferedPosition(_ record: Media, duration: Double) -> Double {
+        let disk = record.cachedEntityID.flatMap { videoCache.contiguousBufferedTime(entityID: $0, position: record.state.position, duration: duration) } ?? 0
+        let value = max(record.memoryBufferedPosition, disk)
+        return duration > 0 ? min(duration, value) : value
+    }
+
+    private func terminateURLExpired(_ record: Media) {
+        guard !record.terminatedWithURLExpired, let attempt = record.nativeAttempt, let entityID = record.cachedEntityID else { return }
+        record.terminatedWithURLExpired = true
+        playback.stop(attempt: attempt)
+        playback.deactivateAudioIfEnded(attempt: attempt)
+        Task { [videoCache] in
+            await videoCache.removeUpstreamRefreshHandler(entityID: entityID)
+            try? await videoCache.endPlayback(entityID: entityID)
+        }
+        record.model.nativeStatus = .failed
+        record.model.actionError = FilmPlaybackError(code: "MEDIA_URL_EXPIRED", detail: "影片地址失效")
+    }
+
+    private func refreshDiskCoverage(entityID: String) {
+        guard let record = current, record.cachedEntityID == entityID, !record.terminatedWithURLExpired else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastCoverageEmission >= 0.25 else { return }
+        lastCoverageEmission = now
+        record.state.bufferedPosition = combinedBufferedPosition(record, duration: record.state.duration)
+        record.receive(.state(record.state))
     }
 
     private func receive(_ event: PlaybackVideoEvent) {
@@ -340,11 +482,12 @@ public final class FilmPlaybackMedia {
         } else {
             record = current?.playIdentity == event.attemptID ? current : nil
         }
-        guard let record else { return }
+        guard let record, !record.terminatedWithURLExpired else { return }
         let occurrenceID = record.occurrenceID
         record.state.position = event.position
         record.state.duration = event.snapshot.duration ?? 0
-        record.state.bufferedPosition = event.bufferedPosition
+        record.memoryBufferedPosition = event.bufferedPosition
+        record.state.bufferedPosition = combinedBufferedPosition(record, duration: event.snapshot.duration ?? 0)
         record.state.videoWidth = Int(event.videoSize.width); record.state.videoHeight = Int(event.videoSize.height)
         record.state.canSeek = event.canSeek; record.state.paused = event.snapshot.phase == .paused || !event.wantsPlayback
         record.state.buffering = event.isBuffering || event.snapshot.phase == .preparing || event.snapshot.phase == .buffering
@@ -356,13 +499,33 @@ public final class FilmPlaybackMedia {
         record.state.pictureInPictureState = event.pictureInPicture.rawValue
         record.state.pictureInPicture = event.pictureInPicture == .active
         record.state.pictureInPictureAvailable = [.possible, .active].contains(event.pictureInPicture)
+        if let entityID = record.cachedEntityID, event.kind == .failed,
+           event.error == .urlExpired || videoCache.isUpstreamExpired(entityID: entityID) {
+            terminateURLExpired(record)
+            return
+        }
+        if let entityID = record.cachedEntityID, event.kind == .ended,
+           videoCache.isUpstreamExpired(entityID: entityID), !videoCache.isTailCached(entityID: entityID),
+           record.state.duration > 0, record.state.position + 2.0 < record.state.duration {
+            terminateURLExpired(record)
+            return
+        }
         record.receive(.state(record.state))
+        if let entityID = record.cachedEntityID, let entity = cachedEntities[entityID], record.state.duration > 0 {
+            let bytePosition = min(entity.totalBytes - 1, max(0, Int64(Double(entity.totalBytes) * min(1, max(0, record.state.position / record.state.duration)))))
+            let block = Int(bytePosition / Int64(FilmVideoDiskCache.blockSize))
+            if block != record.lastCacheBlock {
+                record.lastCacheBlock = block
+                Task { [videoProxy] in try? await videoProxy.activate(entity: entity, positionBytes: bytePosition) }
+            }
+        }
         switch event.kind {
         case .preparing, .prepared: break
         case .started:
             outputs[ObjectIdentifier(record)] = record
             record.nativeAttempt = event.nativeAttempt ?? record.nativeAttempt
             current = record; pending = nil; lastAttempt = record.nativeAttempt
+            record.cachedEntityID = Self.loopbackEntityID(from: record.state.activeURL ?? URL(fileURLWithPath: "/"))
             record.receive(.state(record.state)); record.receive(.started(occurrenceID: occurrenceID))
         case .progress, .paused: break
         case .stopped:
@@ -474,9 +637,14 @@ public final class FilmPlaybackMedia {
     }
     #endif
     public func close() async throws {
+        videoCache.setCoverageObserver(nil)
         try await lease.close()
         warmRecords.removeAll()
         pending = nil; current = nil; lastAttempt = nil
+        #if os(iOS)
+        detailPresentationCache.clear()
+        episodeFocalCache.clear()
+        #endif
     }
 
 }

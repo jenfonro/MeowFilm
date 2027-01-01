@@ -109,6 +109,8 @@ public class AudioEnginePlayer: AudioOutput {
     public let engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
     private var sourceNodeAudioFormat: AVAudioFormat?
+    private var configurationObserver: NSObjectProtocol?
+    private var isPlayingIntent = false
 
 //    private let reverb = AVAudioUnitReverb()
 //    private let nbandEQ = AVAudioUnitEQ()
@@ -162,6 +164,17 @@ public class AudioEnginePlayer: AudioOutput {
         #if !os(macOS)
         outputLatency = AVAudioSession.sharedInstance().outputLatency
         #endif
+        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            guard let self, let format = self.sourceNodeAudioFormat, !self.renderActivity.isClosed else { return }
+            let shouldResume = self.isPlayingIntent
+            self.sourceNodeAudioFormat = nil
+            self.prepare(audioFormat: format)
+            if shouldResume { self.play() }
+        }
+    }
+
+    deinit {
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
     }
 
     public func prepare(audioFormat: AVAudioFormat) {
@@ -175,8 +188,11 @@ public class AudioEnginePlayer: AudioOutput {
             KSLog("[audio] outputFormat channelLayout \(channelLayout.channelDescriptions)")
         }
         let isRunning = engine.isRunning
+        let playbackRate = timePitch.rate
         engine.stop()
         engine.reset()
+        if let sourceNode { engine.detach(sourceNode) }
+        sourceNode = nil
         sourceNode = AVAudioSourceNode(format: audioFormat) { [weak self] _, timestamp, frameCount, audioBufferList in
             guard let self, self.renderActivity.begin() else {
                 for buffer in UnsafeMutableAudioBufferListPointer(audioBufferList) {
@@ -186,6 +202,9 @@ public class AudioEnginePlayer: AudioOutput {
             }
             defer { self.renderActivity.end() }
             if timestamp.pointee.mSampleTime == 0 {
+                for buffer in UnsafeMutableAudioBufferListPointer(audioBufferList) {
+                    if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+                }
                 return noErr
             }
             self.audioPlayerShouldInputData(ioData: UnsafeMutableAudioBufferListPointer(audioBufferList), numberOfFrames: frameCount)
@@ -204,6 +223,8 @@ public class AudioEnginePlayer: AudioOutput {
         }
         // 一定要传入format，这样多音轨音响才不会有问题。
         engine.connect(nodes: nodes, format: audioFormat)
+        timePitch.rate = playbackRate
+        configureMaximumFramesPerSlice(nodes: [engine.outputNode, engine.mainMixerNode] + nodes, outputFrames: 4096, upstreamFrames: 16384)
         engine.prepare()
         if isRunning {
             play()
@@ -218,17 +239,34 @@ public class AudioEnginePlayer: AudioOutput {
         [timePitch, engine.mainMixerNode]
     }
 
+    private func configureMaximumFramesPerSlice(nodes: [AVAudioNode], outputFrames: UInt32, upstreamFrames: UInt32) {
+        for node in nodes {
+            let requested = (node === engine.outputNode || node === engine.mainMixerNode) ? outputFrames : upstreamFrames
+            var frames = requested
+            if let unit = (node as? AVAudioUnit)?.audioUnit ?? (node as? AVAudioIONode)?.audioUnit {
+                let status = AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &frames, UInt32(MemoryLayout<UInt32>.size))
+                if status != noErr && requested > outputFrames {
+                    frames = outputFrames
+                    AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &frames, UInt32(MemoryLayout<UInt32>.size))
+                }
+            }
+            node.auAudioUnit.maximumFramesToRender = frames
+        }
+    }
+
     func startEngine() throws {
         try engine.start()
     }
 
     public func play() {
         guard !renderActivity.isClosed, !failed else { return }
+        isPlayingIntent = true
         if !engine.isRunning {
             do {
                 try startEngine()
             } catch {
                 failed = true
+                isPlayingIntent = false
                 engine.stop()
                 onFailure?(NSError(errorCode: .audioOutputStart))
             }
@@ -236,6 +274,7 @@ public class AudioEnginePlayer: AudioOutput {
     }
 
     public func pause() {
+        isPlayingIntent = false
         if engine.isRunning {
             engine.pause()
         }
@@ -250,7 +289,12 @@ public class AudioEnginePlayer: AudioOutput {
     }
 
     public func shutdown(completion: @escaping () -> Void) {
+        isPlayingIntent = false
         renderActivity.close()
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+            self.configurationObserver = nil
+        }
         engine.stop()
         engine.reset()
         if let audioUnit = engine.outputNode.audioUnit {
@@ -319,6 +363,7 @@ public class AudioEnginePlayer: AudioOutput {
                 continue
             }
             if sourceNodeAudioFormat != currentRender.audioFormat {
+                for buffer in ioData where buffer.mData != nil { memset(buffer.mData!, 0, Int(buffer.mDataByteSize)) }
                 runOnMainThread { [weak self] in
                     guard let self else {
                         return
@@ -341,7 +386,7 @@ public class AudioEnginePlayer: AudioOutput {
         }
         let sizeCopied = (numberOfFrames - numberOfSamples) * sampleSize
         for i in 0 ..< ioData.count {
-            let sizeLeft = Int(ioData[i].mDataByteSize - sizeCopied)
+            let sizeLeft = Int(ioData[i].mDataByteSize) - Int(sizeCopied)
             if sizeLeft > 0 {
                 memset(ioData[i].mData! + Int(sizeCopied), 0, sizeLeft)
             }

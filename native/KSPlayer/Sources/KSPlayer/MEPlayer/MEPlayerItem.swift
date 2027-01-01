@@ -42,6 +42,9 @@ public final class MEPlayerItem: @unchecked Sendable {
     private var pendingSeek: SeekRequest?
     private var activeSeek: SeekRequest?
     private var interruptRequested = false
+    private var pendingDeferredReadError: NSError?
+    private var runtimeMaxBufferDuration: TimeInterval
+    private var runtimeMaxBufferBytes: Int64
     private var inputGeneration: UInt64 = 0
     // 没有音频数据可以渲染
     private var isAudioStalled = true
@@ -66,12 +69,60 @@ public final class MEPlayerItem: @unchecked Sendable {
 
     /// Truthful upper bound of the media time already buffered in memory across
     /// the active video/audio tracks, clamped to `[currentPlaybackTime, duration]`.
+    public var bufferedPacketBytes: Int64 {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        return videoAudioTracks.reduce(Int64(0)) { $0 + $1.packetBytes }
+    }
+
+    public func updateBufferLimits(maxDuration: TimeInterval, maxBytes: Int64) {
+        lifecycleLock.lock()
+        runtimeMaxBufferDuration = maxDuration
+        runtimeMaxBufferBytes = maxBytes
+        let computed = options.playable(capacitys: videoAudioTracks.map { $0 as CapacityProtocol },
+                                        isFirst: isFirst, isSeek: isSeek)
+        let loadedTime = max(0, bufferedEndTime - currentPlaybackTime)
+        let progress = options.preferredForwardBufferDuration == 0
+            ? 100 : loadedTime * 100.0 / options.preferredForwardBufferDuration
+        let loadingState = LoadingState(loadedTime: loadedTime, progress: progress,
+                                        packetCount: computed.packetCount, frameCount: computed.frameCount,
+                                        isEndOfFile: computed.isEndOfFile, isPlayable: computed.isPlayable,
+                                        isFirst: computed.isFirst, isSeek: computed.isSeek)
+        let shouldPause = shouldPauseReading()
+        let shouldResume = shouldResumeReading(loadingState: loadingState)
+        lifecycleLock.unlock()
+        if shouldPause { pause() } else if shouldResume { resume() }
+    }
+
+    private func shouldPauseReading() -> Bool {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        let byteLimit = runtimeMaxBufferBytes > 0 && bufferedPacketBytes >= runtimeMaxBufferBytes
+        let durationLimit = runtimeMaxBufferDuration > 0 && !videoAudioTracks.isEmpty && videoAudioTracks.allSatisfy { $0.loadedTime > runtimeMaxBufferDuration }
+        return byteLimit || durationLimit
+    }
+
+    private func shouldResumeReading(loadingState: LoadingState) -> Bool {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        guard loadingState.isPlayable else { return true }
+        let bytesAllowed = runtimeMaxBufferBytes <= 0 || bufferedPacketBytes < (runtimeMaxBufferBytes * 3) / 4
+        let durationAllowed = runtimeMaxBufferDuration <= 0 || loadingState.loadedTime < runtimeMaxBufferDuration / 2
+        return bytesAllowed && durationAllowed
+    }
+
     public var bufferedEndTime: TimeInterval {
         let playbackTime = currentPlaybackTime
+        lifecycleLock.lock()
+        let deferredErrorPending = pendingDeferredReadError != nil
+        lifecycleLock.unlock()
         guard !videoAudioTracks.isEmpty else { return playbackTime }
         let minimum = videoAudioTracks
             .map { track in
-                (track.bufferedEndTime ?? (playbackTime + startTime.seconds)) - startTime.seconds
+                if track.isEndOfFile && duration > 0 && !deferredErrorPending {
+                    return duration
+                }
+                return (track.bufferedEndTime ?? (playbackTime + startTime.seconds)) - startTime.seconds
             }
             .min() ?? playbackTime
         let clamped = max(playbackTime, minimum)
@@ -163,6 +214,8 @@ public final class MEPlayerItem: @unchecked Sendable {
     public init(url: URL, options: KSOptions) {
         self.url = url
         self.options = options
+        runtimeMaxBufferDuration = options.maxBufferDuration
+        runtimeMaxBufferBytes = options.maxBufferBytes
         timer.fireDate = Date.distantFuture
         operationQueue.name = "KSPlayer_" + String(describing: self).components(separatedBy: ".").last!
         operationQueue.maxConcurrentOperationCount = 1
@@ -541,8 +594,7 @@ extension MEPlayerItem {
                 // Enforce the bound on the input executor, not only on the
                 // main-thread timer: fast HTTP can otherwise read a whole film
                 // before the next capacity notification.
-                if !videoAudioTracks.isEmpty,
-                   videoAudioTracks.allSatisfy({ $0.loadedTime > options.maxBufferDuration }) {
+                if shouldPauseReading() {
                     pause()
                 }
             }
@@ -601,6 +653,10 @@ extension MEPlayerItem {
         activeSeek = nil
         if success {
             isSeek = true
+            pendingDeferredReadError = nil
+            videoClock.time = CMTime(seconds: request.time + startTime.seconds, preferredTimescale: 1000)
+            audioClock.time = CMTime(seconds: request.time + startTime.seconds, preferredTimescale: 1000)
+            isAudioStalled = true
             allPlayerItemTracks.forEach { $0.seek(time: request.time + startTime.seconds, generation: inputGeneration) }
         }
         if pendingSeek == nil {
@@ -702,7 +758,17 @@ extension MEPlayerItem {
                 }
             } else {
                 //                        if IS_AVERROR_INVALIDDATA(readResult)
-                error = .init(errorCode: .readFrame, avErrorCode: readResult)
+                let readError = NSError(errorCode: .readFrame, avErrorCode: readResult)
+                lifecycleLock.lock()
+                let canDrain = !isFirst && videoAudioTracks.contains { $0.packetCount > 0 || $0.frameCount > 0 }
+                if canDrain {
+                    pendingDeferredReadError = readError
+                    videoAudioTracks.forEach { $0.isEndOfFile = true }
+                    state = .finished
+                } else {
+                    error = readError
+                }
+                lifecycleLock.unlock()
             }
         }
         return readResult
@@ -865,7 +931,8 @@ extension MEPlayerItem: MediaPlayback {
         if target > currentPlaybackTime, !videoAudioTracks.isEmpty, pendingSeek == nil, activeSeek == nil,
            videoAudioTracks.allSatisfy({ $0.canSeekInBuffer(to: targetAbs) }) {
             if seekInBuffer(to: targetAbs) {
-                let shouldResume = !videoAudioTracks.allSatisfy { $0.loadedTime > options.maxBufferDuration }
+                pendingDeferredReadError = nil
+                let shouldResume = !shouldPauseReading()
                 lifecycleLock.unlock()
                 if shouldResume { resume() }
                 DispatchQueue.main.async { completion(true) }
@@ -968,10 +1035,10 @@ extension MEPlayerItem: CodecCapacityDelegate {
         if loadingState.isPlayable {
             isFirst = false
             isSeek = false
-            if loadingState.loadedTime > options.maxBufferDuration {
+            if shouldPauseReading() {
                 adaptableVideo(loadingState: loadingState)
                 pause()
-            } else if loadingState.loadedTime < options.maxBufferDuration / 2 {
+            } else if shouldResumeReading(loadingState: loadingState) {
                 resume()
             }
         } else {
@@ -988,6 +1055,13 @@ extension MEPlayerItem: CodecCapacityDelegate {
         }
         let allSatisfy = videoAudioTracks.allSatisfy { $0.isEndOfFile && $0.frameCount == 0 && $0.packetCount == 0 }
         if allSatisfy {
+            lifecycleLock.lock()
+            let deferred = pendingDeferredReadError
+            lifecycleLock.unlock()
+            if let deferred {
+                error = deferred
+                return
+            }
             // 区间循环 swap：当前 iteration 的 packet/frame 全播完，把 loopPacketQueue 切换为活动 queue。
             // 与 isLoopPlay 整文件循环的差异：
             // 1. 不调 delegate?.sourceDidFinished()——避免上层把 playbackState 翻成 .finished

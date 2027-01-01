@@ -10,8 +10,10 @@ extension FilmPlayerViewController {
             let stack = UIStackView(arrangedSubviews: [view])
             stack.isLayoutMarginsRelativeArrangement = true
             stack.directionalLayoutMargins = .init(top: 4, leading: 10, bottom: 4, trailing: 10)
-            stack.backgroundColor = UIColor(white: 0.14, alpha: 0.62)
+            stack.backgroundColor = UIColor(PageTheme.neutralBlackDark.surface)
             stack.layer.cornerRadius = 14; stack.layer.cornerCurve = .continuous
+            stack.layer.borderWidth = 1
+            stack.layer.borderColor = UIColor(PageTheme.neutralBlackDark.border).cgColor
             return stack
         }
         func button(_ title: String, _ action: @escaping () -> Void) -> UIButton {
@@ -42,14 +44,25 @@ extension FilmPlayerViewController {
         scaleGrid.distribution = .fillEqually; scaleGrid.spacing = 1
         scaleGrid.backgroundColor = UIColor.white.withAlphaComponent(0.18)
         scaleGrid.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        let accent = UIColor(PageBrandTokens.darkOverlayAccent)
+        let accent = UIColor(red: 0x4A/255, green: 0x4A/255, blue: 0x4A/255, alpha: 1)
         infoSwitch.onTintColor = accent
         infoSwitch.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             dispatch(.setInfo(infoSwitch.isOn))
         }, for: .valueChanged)
-        defaultRateButton.tintColor = .white
-        defaultRateButton.showsMenuAsPrimaryAction = true
+        defaultRateButton.tintColor = UIColor(PageTheme.neutralBlackDark.ink)
+        defaultRateButton.setPageMenu(options: {
+            PagePopupMenu.PresentationOptions(themeOverride: PageTheme.neutralBlackDark)
+        }) { [weak self] in
+            guard let self else { return nil }
+            let prefs = self.model.playerPreferences
+            let playbackModel = self.model
+            return PageMenu(title: "默认倍速", items: FilmPlayerPreferences.defaultRates(for: prefs.engine).map { rate in
+                PageMenuItem(title: "\(rate)x", isSelected: rate == prefs.defaultRate) {
+                    Task { await playbackModel.preferencesStore.set(\.defaultRate, rate) }
+                }
+            })
+        }
         updateDrawerValues.append { [weak self] in
             guard let self else { return }
             infoSwitch.isOn = interaction.showsInfo
@@ -57,11 +70,7 @@ extension FilmPlayerViewController {
             let title = "\(prefs.defaultRate)x"
             if defaultRateButton.currentTitle != title {
                 defaultRateButton.setTitle(title, for: .normal)
-                defaultRateButton.menu = UIMenu(children: FilmPlayerPreferences.defaultRates(for: prefs.engine).map { rate in
-                    UIAction(title: "\(rate)x", state: rate == prefs.defaultRate ? .on : .off) { [weak model = self.model] _ in
-                        Task { await model?.preferencesStore.set(\.defaultRate, rate) }
-                    }
-                })
+
             }
         }
         let settings = button("弹幕设置  ›") { [weak self] in self?.showDanmakuPage(true) }
@@ -70,36 +79,115 @@ extension FilmPlayerViewController {
             drawerMain.addArrangedSubview(card(row))
         }
         drawerDanmaku.addArrangedSubview(back)
-        for (_, title, path) in FilmDanmakuPreferencesStore.flags {
-            let toggle = UISwitch()
-            toggle.onTintColor = accent
-            toggle.addAction(UIAction { [weak toggle] _ in
-                guard let value = toggle?.isOn else { return }
-                owner.change { $0[keyPath: path] = value }
-            }, for: .valueChanged)
-            updateDrawerValues.append { toggle.isOn = owner.preferences[keyPath: path] }
-            drawerDanmaku.addArrangedSubview(card(settingRow(title, toggle)))
+        func choiceRow(title: String, values: [Int], selected: @escaping () -> Int,
+                       change: @escaping (Int) -> Void) -> UIView {
+            let label = UILabel(); label.text = title; label.textColor = .white
+            label.font = .systemFont(ofSize: 14, weight: .regular)
+            let current = UILabel(); current.textColor = UIColor(PageTheme.neutralBlackDark.muted)
+            current.font = .systemFont(ofSize: 13, weight: .regular); current.textAlignment = .right
+            let heading = UIStackView(arrangedSubviews: [label, current]); heading.axis = .horizontal
+            heading.alignment = .center; heading.distribution = .equalSpacing
+            let choices = UIStackView(); choices.axis = .horizontal; choices.distribution = .fillEqually; choices.spacing = 6
+            for value in values {
+                let item = UIButton(type: .system); item.setTitle("\(value)%", for: .normal)
+                item.setTitleColor(UIColor(PageTheme.neutralBlackDark.ink), for: .normal)
+                item.tintColor = UIColor(PageTheme.neutralBlackDark.ink)
+                item.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
+                item.layer.cornerRadius = 10
+                item.addAction(UIAction { _ in change(value) }, for: .touchUpInside)
+                updateDrawerValues.append {
+                    let active = selected() == value
+                    item.backgroundColor = UIColor(active ? PageTheme.neutralBlackDark.chip : PageTheme.neutralBlackDark.surface)
+                    item.layer.borderColor = UIColor(PageTheme.neutralBlackDark.border).cgColor
+                    item.layer.borderWidth = 1
+                    current.text = "\(selected())%"
+                }
+                choices.addArrangedSubview(item)
+            }
+            let stack = UIStackView(arrangedSubviews: [heading, choices]); stack.axis = .vertical; stack.spacing = 8
+            return stack
         }
-        let mask = UISwitch()
-        mask.onTintColor = accent
+        let enabled = UISwitch(); enabled.onTintColor = accent
+        enabled.addAction(UIAction { [weak enabled] _ in if let enabled { owner.change { $0.enabled = enabled.isOn } } }, for: .valueChanged)
+        updateDrawerValues.append { enabled.isOn = owner.preferences.enabled }
+        drawerDanmaku.addArrangedSubview(card(settingRow("开启弹幕", enabled)))
+        drawerDanmaku.addArrangedSubview(card(choiceRow(title: "显示区域", values: [25, 50, 75, 100],
+            selected: { owner.preferences.displayArea }, change: { value in owner.change { $0.displayArea = value } })))
+        let opacityRow = UIStackView(); opacityRow.axis = .vertical; opacityRow.spacing = 6
+        let opacityLabel = UILabel(); opacityLabel.textColor = .white; opacityLabel.font = .systemFont(ofSize: 14, weight: .regular)
+        let opacity = UISlider(); opacity.minimumValue = 10; opacity.maximumValue = 100; opacity.minimumTrackTintColor = UIColor(PageTheme.neutralBlackDark.ink)
+        var opacityPending = owner.preferences.opacity
+        var opacitySaved = owner.preferences.opacity
+        func commitOpacity() {
+            guard opacityPending != opacitySaved else { return }
+            opacitySaved = opacityPending
+            let value = opacityPending
+            owner.change { $0.opacity = value }
+        }
+        opacity.addAction(UIAction { [weak opacity] _ in
+            guard let opacity else { return }
+            opacityPending = max(10, min(100, Int((opacity.value / 5).rounded()) * 5))
+            opacity.setValue(Float(opacityPending), animated: false)
+            opacityLabel.text = "不透明度  \(opacityPending)%"
+        }, for: .valueChanged)
+        for event in [UIControl.Event.touchUpInside, .touchUpOutside, .touchCancel] {
+            opacity.addAction(UIAction { _ in commitOpacity() }, for: event)
+        }
+        updateDrawerValues.append {
+            if !opacity.isTracking {
+                opacityPending = owner.preferences.opacity; opacitySaved = owner.preferences.opacity
+                opacity.value = Float(owner.preferences.opacity)
+            }
+            opacityLabel.text = "不透明度  \(opacityPending)%"
+        }
+        opacityRow.addArrangedSubview(opacityLabel); opacityRow.addArrangedSubview(opacity)
+        drawerDanmaku.addArrangedSubview(card(opacityRow))
+        drawerDanmaku.addArrangedSubview(card(choiceRow(title: "字号", values: [75, 85, 100, 115, 130],
+            selected: { owner.preferences.fontScale }, change: { value in owner.change { $0.fontScale = value } })))
+        let blocked = UIStackView(); blocked.axis = .horizontal; blocked.distribution = .fillEqually; blocked.spacing = 6
+        let types: [(String, String, WritableKeyPath<FilmDanmakuPreferences, Bool>)] = [
+            ("固定", "pin", \.blockFixed), ("滚动", "arrow.left.arrow.right", \.blockScroll),
+            ("彩色", "paintpalette", \.blockColor), ("高级", "sparkles", \.blockAdvanced),
+            ("计数", "number", \.blockRepeatCount),
+        ]
+        for (title, symbol, path) in types {
+            let button = UIButton(type: .system); button.tintColor = UIColor(PageColor(rgb: 0xA0A0A0))
+            button.layer.cornerRadius = 10
+            let image = UIImageView(image: UIImage(systemName: symbol)); image.tintColor = button.tintColor; image.contentMode = .scaleAspectFit
+            let slash = UIView(); slash.backgroundColor = .white; slash.isUserInteractionEnabled = false
+            slash.transform = CGAffineTransform(rotationAngle: -.pi / 4)
+            image.addSubview(slash); slash.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([slash.centerXAnchor.constraint(equalTo: image.centerXAnchor), slash.centerYAnchor.constraint(equalTo: image.centerYAnchor), slash.widthAnchor.constraint(equalTo: image.widthAnchor, multiplier: 0.9), slash.heightAnchor.constraint(equalToConstant: 1.5)])
+            button.addSubview(image); image.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([image.centerXAnchor.constraint(equalTo: button.centerXAnchor), image.topAnchor.constraint(equalTo: button.topAnchor, constant: 8), image.widthAnchor.constraint(equalToConstant: 20), image.heightAnchor.constraint(equalToConstant: 20)])
+            let text = UILabel(); text.text = title; text.textColor = UIColor(PageColor(rgb: 0xA0A0A0)); text.font = .systemFont(ofSize: 11, weight: .regular); text.textAlignment = .center
+            button.addSubview(text); text.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([text.leadingAnchor.constraint(equalTo: button.leadingAnchor), text.trailingAnchor.constraint(equalTo: button.trailingAnchor), text.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -5)])
+            button.heightAnchor.constraint(equalToConstant: 54).isActive = true
+            button.accessibilityLabel = title
+            button.addAction(UIAction { _ in owner.change { $0[keyPath: path].toggle() } }, for: .touchUpInside)
+            updateDrawerValues.append {
+                let isBlocked = owner.preferences[keyPath: path]
+                button.backgroundColor = UIColor(PageColor(rgb: isBlocked ? 0x2E2E2E : 0x1C1C1C))
+                button.layer.borderWidth = isBlocked ? 1 : 0
+                button.layer.borderColor = UIColor(PageColor(rgb: 0x5A5A5A)).cgColor
+                image.tintColor = isBlocked ? .white : UIColor(PageColor(rgb: 0xA0A0A0))
+                text.textColor = isBlocked ? .white : UIColor(PageColor(rgb: 0xA0A0A0))
+                slash.isHidden = !isBlocked
+                button.accessibilityValue = isBlocked ? "已屏蔽" : "未屏蔽"
+            }
+            blocked.addArrangedSubview(button)
+        }
+        let blockTitle = UILabel(); blockTitle.text = "按弹幕类型屏蔽"
+        blockTitle.textColor = UIColor(PageTheme.neutralBlackDark.ink)
+        blockTitle.font = .systemFont(ofSize: 14, weight: .regular)
+        let blockedSection = UIStackView(arrangedSubviews: [blockTitle, blocked])
+        blockedSection.axis = .vertical; blockedSection.spacing = 8
+        drawerDanmaku.addArrangedSubview(card(blockedSection))
+        let mask = UISwitch(); mask.onTintColor = accent
         mask.addAction(UIAction { [weak mask] _ in if let mask { owner.setPersonMask(mask.isOn) } }, for: .valueChanged)
         updateDrawerValues.append { mask.isOn = owner.personMask }
-        drawerDanmaku.addArrangedSubview(card(settingRow("智能防挡人像", mask)))
-        for (_, title, path, options) in FilmDanmakuPreferencesStore.choices {
-            let choice = UIButton(type: .system)
-            choice.tintColor = .white; choice.showsMenuAsPrimaryAction = true
-            updateDrawerValues.append {
-                let value = owner.preferences[keyPath: path]
-                guard choice.currentTitle != "\(value)%" else { return }
-                choice.setTitle("\(value)%", for: .normal)
-                choice.menu = UIMenu(children: options.map { option in
-                    UIAction(title: "\(option)%", state: option == value ? .on : .off) { _ in
-                        owner.change { $0[keyPath: path] = option }
-                    }
-                })
-            }
-            drawerDanmaku.addArrangedSubview(card(settingRow(title, choice)))
-        }
+        drawerDanmaku.addArrangedSubview(card(settingRow("人物防挡", mask)))
         let content = UIStackView(arrangedSubviews: [drawerMain, drawerDanmaku])
         for stack in [drawerMain, drawerDanmaku, content] { stack.axis = .vertical; stack.spacing = 8 }
         content.translatesAutoresizingMaskIntoConstraints = false

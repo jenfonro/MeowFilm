@@ -5,6 +5,7 @@ import CoreImage
 import KSPlayer
 import MeowContracts
 import MeowPlayback
+import MeowDebug
 #if os(iOS)
 import UIKit
 #else
@@ -253,11 +254,23 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
 
     private let containerView = KSPlayerContainerView(frame: .zero)
     private var player: KSMEPlayer?
+    private var bufferPolicy: PlaybackVideoBufferPolicy
+    private var effectiveMaxDuration: TimeInterval = 20
+    private var effectiveMaxBytes: Int64 = 64 * 1_048_576
+    private var isLoopbackDiskCacheURL = false
+    #if os(iOS)
+    nonisolated(unsafe) private var memoryWarningObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var foregroundObserver: NSObjectProtocol?
+    #endif
     private var options: KSOptions?
     private var activeSubtitleTrack: KSSubtitleProtocol?
     private var preparingContinuation: CheckedContinuation<Void, Error>?
     private var prepareDeadlineTask: Task<Void, Never>?
-    private var seekContinuation: CheckedContinuation<Double, Error>?
+    @MainActor private final class SeekOperation {
+        var continuation: CheckedContinuation<Double, Error>?
+        var pausedSeekFrameTask: Task<Void, Never>?
+    }
+    private var seekOperation: SeekOperation?
     #if os(iOS)
     private var displayLink: CADisplayLink?
     private var displayLinkProxy: DisplayLinkProxy?
@@ -265,6 +278,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     private var progressTimer: Timer?
     #endif
     private var lastProgressEmitUptime: TimeInterval = 0
+    private var lastPausedProgressEmitUptime: TimeInterval = 0
     private var confirmedPosition: Double = 0
     private var lastPublishedRate: Float = 0
     private var backgroundSuspended = false
@@ -275,12 +289,28 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     private var failure: PlaybackVideoError?
     private var closingTask: Task<Void, Never>?
 
-    public override init() {
+    public init(bufferPolicy: PlaybackVideoBufferPolicy = .defaultDiskCached) {
+        self.bufferPolicy = bufferPolicy
         super.init()
+        applyBufferPolicy(bufferPolicy)
+    }
+
+    public func setBufferPolicy(_ policy: PlaybackVideoBufferPolicy) {
+        bufferPolicy = policy
+        applyBufferPolicy(policy)
+        player?.updateBufferLimits(maxDuration: effectiveMaxDuration, maxBytes: effectiveMaxBytes)
+    }
+
+    private func applyBufferPolicy(_ policy: PlaybackVideoBufferPolicy) {
+        if policy.isPrewarm { effectiveMaxDuration = 10; effectiveMaxBytes = 16 * 1_048_576 }
+        else if policy.diskCacheEnabled { effectiveMaxDuration = 20; effectiveMaxBytes = 64 * 1_048_576 }
+        else { effectiveMaxDuration = 0; effectiveMaxBytes = policy.memoryBufferBytes }
     }
 
     nonisolated deinit {
         #if os(iOS)
+        if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver) }
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
         displayLink?.invalidate()
         #else
         progressTimer?.invalidate()
@@ -311,11 +341,28 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         guard player == nil else { throw PlaybackVideoError.inputFailed }
         confirmedPosition = max(0, position)
 
+        #if os(iOS)
+        memoryWarningObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.player != nil, !self.cancelled else { return }
+                let nextBytes = max(32 * 1_048_576, min(self.effectiveMaxBytes / 2, 128 * 1_048_576))
+                guard nextBytes < self.effectiveMaxBytes else { return }
+                self.effectiveMaxBytes = nextBytes
+                self.player?.updateBufferLimits(maxDuration: self.effectiveMaxDuration, maxBytes: nextBytes)
+                DebugRuntime.log(.filmPlayback, sub: "ksplayer", event: "memory_warning.tighten", data: .object(["maxBytes": .int(Int(nextBytes))]))
+            }
+        }
+        foregroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in guard let self, !self.cancelled, !self.backgroundSuspended, self.committed else { return }; self.player?.restorePausedFrameIfNeeded() }
+        }
+        #endif
         let opts = KSOptions()
         self.options = opts
         opts.isAccurateSeek = true
         opts.inputFormat = format
-        opts.maxBufferDuration = 20
+        opts.maxBufferDuration = effectiveMaxDuration
+        opts.maxBufferBytes = effectiveMaxBytes
+        isLoopbackDiskCacheURL = url.host == "127.0.0.1" && url.path.range(of: "^/[0-9a-fA-F]{64}$", options: .regularExpression) != nil
         opts.startPlayTime = confirmedPosition
         let userAgent = headers.first { $0.key.lowercased() == "user-agent" }?.value.trimmingCharacters(in: .whitespacesAndNewlines)
         if let userAgent, !userAgent.isEmpty {
@@ -346,6 +393,20 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         core.isMuted = true
         core.pause()
         core.delegate = self
+        core.onPlayableTimeChanged = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.committed, !self.cancelled, !self.backgroundSuspended else { return }
+                #if os(iOS)
+                guard self.displayLink == nil else { return }
+                #else
+                guard self.progressTimer == nil else { return }
+                #endif
+                let now = ProcessInfo.processInfo.systemUptime
+                guard now - self.lastPausedProgressEmitUptime >= 0.25 else { return }
+                self.lastPausedProgressEmitUptime = now
+                self.onProgress?(self.position)
+            }
+        }
         core.onDisplayLayerChanged = { [weak self] _ in
             self?.onDisplayLayerChanged?()
         }
@@ -419,15 +480,21 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
 
     public func setBackgroundSuspended(_ suspended: Bool) {
         backgroundSuspended = suspended
+        if !suspended, !cancelled, committed { player?.restorePausedFrameIfNeeded() }
         (player?.view as? MetalPlayView)?.setBackgroundSuspended(suspended)
         guard suspended else { return }
         stopClockLoop()
         player?.cancelPendingFrame()
         player?.pause()
-        if let continuation = seekContinuation {
-            seekContinuation = nil
-            continuation.resume(throwing: PlaybackVideoError.cancelled)
+        if let operation = seekOperation {
+            seekOperation = nil
+            operation.pausedSeekFrameTask?.cancel(); operation.pausedSeekFrameTask = nil
+            if let continuation = operation.continuation {
+                operation.continuation = nil
+                continuation.resume(throwing: PlaybackVideoError.cancelled)
+            }
         }
+        isSeeking = false
     }
 
     public func setRate(_ rate: Float) throws {
@@ -455,6 +522,16 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         guard seekable, position.isFinite, position >= 0, let player else {
             throw PlaybackVideoError.seekFailed
         }
+        if let previous = seekOperation {
+            previous.pausedSeekFrameTask?.cancel()
+            previous.pausedSeekFrameTask = nil
+            if let continuation = previous.continuation {
+                previous.continuation = nil
+                continuation.resume(throwing: PlaybackVideoError.cancelled)
+            }
+        }
+        let operation = SeekOperation()
+        seekOperation = operation
         let previousConfirmed = confirmedPosition
         let wasPlaying = player.isPlaying
         let activeRate = player.playbackRate > 0 ? player.playbackRate : 1.0
@@ -464,14 +541,25 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         do {
             let landed: Double = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    seekContinuation = continuation
+                    operation.continuation = continuation
                     player.seek(time: position) { [weak self] finished in
                         Task { @MainActor [weak self] in
-                            guard let self, let cont = self.seekContinuation else { return }
-                            self.seekContinuation = nil
+                            guard let self, self.seekOperation === operation, let cont = operation.continuation else { return }
                             if !finished || self.cancelled || self.failure != nil {
+                                operation.continuation = nil
                                 cont.resume(throwing: PlaybackVideoError.seekFailed)
+                            } else if !wasPlaying {
+                                operation.pausedSeekFrameTask = Task { @MainActor [weak self] in
+                                    await player.presentCurrentFrameIfPaused()
+                                    guard let self, self.seekOperation === operation, !Task.isCancelled, !self.cancelled, self.failure == nil else { return }
+                                    player.pause()
+                                    operation.continuation = nil
+                                    operation.pausedSeekFrameTask = nil
+                                    let actual = player.currentPlaybackTime
+                                    cont.resume(returning: actual.isFinite ? max(0, actual) : position)
+                                }
                             } else {
+                                operation.continuation = nil
                                 let actual = player.currentPlaybackTime
                                 cont.resume(returning: actual.isFinite ? max(0, actual) : position)
                             }
@@ -480,26 +568,33 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
                 }
             } onCancel: {
                 Task { @MainActor [weak self] in
-                    guard let self, let cont = self.seekContinuation else { return }
-                    self.seekContinuation = nil
+                    guard let self else { return }
+                    operation.pausedSeekFrameTask?.cancel(); operation.pausedSeekFrameTask = nil
+                    guard self.seekOperation === operation else { return }
+                    self.seekOperation = nil
+                    self.isSeeking = false
+                    guard let cont = operation.continuation else { return }
+                    operation.continuation = nil
                     cont.resume(throwing: PlaybackVideoError.cancelled)
                 }
             }
+            guard seekOperation === operation else { throw PlaybackVideoError.cancelled }
+            seekOperation = nil
             isSeeking = false
             try check()
             confirmedPosition = landed
             if committed, wasPlaying {
                 try? setRate(activeRate)
-            } else if !wasPlaying {
-                await player.presentCurrentFrameIfPaused()
             }
             updateSubtitleOverlay()
             return landed
         } catch {
             // Decision 4: preserve confirmedPosition and hold paused on seek failure/cancellation.
+            guard seekOperation === operation else { throw error }
+            seekOperation = nil
             isSeeking = false
             confirmedPosition = previousConfirmed
-            player.pause()
+            if (error as? PlaybackVideoError) != .cancelled { player.pause() }
             publishRateIfChanged()
             throw error
         }
@@ -540,10 +635,12 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         committed = false
         stopClockLoop()
         finishPreparation(.failure(PlaybackVideoError.cancelled))
-        if let cont = seekContinuation {
-            seekContinuation = nil
-            cont.resume(throwing: PlaybackVideoError.cancelled)
+        if let operation = seekOperation {
+            seekOperation = nil
+            operation.pausedSeekFrameTask?.cancel(); operation.pausedSeekFrameTask = nil
+            if let cont = operation.continuation { operation.continuation = nil; cont.resume(throwing: PlaybackVideoError.cancelled) }
         }
+        isSeeking = false
         player?.cancelPendingFrame()
         player?.pause()
     }
@@ -554,10 +651,15 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             return
         }
         cancel()
+        #if os(iOS)
+        if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver); self.memoryWarningObserver = nil }
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver); self.foregroundObserver = nil }
+        #endif
         let activePlayer = player
         let activeOptions = options
         player = nil
         options = nil
+        isLoopbackDiskCacheURL = false
         activeSubtitleTrack = nil
         let task = Task { @MainActor [self] in
             // Scrub transient ClearKey material from local options before releasing.
@@ -598,16 +700,26 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
 
     public func finish(player: some MediaPlayerProtocol, error: Error?) {
         if let error {
+            let mapped = classify(error)
+            if isSeeking, committed, mapped == .urlExpired {
+                if let operation = seekOperation {
+                    seekOperation = nil
+                    operation.pausedSeekFrameTask?.cancel(); operation.pausedSeekFrameTask = nil
+                    if let cont = operation.continuation { operation.continuation = nil; cont.resume(throwing: PlaybackVideoError.cancelled) }
+                }
+                isSeeking = false; failure = PlaybackVideoError.urlExpired; stopClockLoop(); player.pause(); onFailure?(PlaybackVideoError.urlExpired)
+                return
+            }
             // Decision 4: if an upstream HTTP 403/416/disconnect occurs during post-commit seek,
             // hold confirmedPosition and fail only the seek rather than tearing down as open failure.
-            if isSeeking, committed, let cont = seekContinuation {
-                seekContinuation = nil
+            if isSeeking, committed, let operation = seekOperation, let cont = operation.continuation {
+                operation.continuation = nil
+                operation.pausedSeekFrameTask?.cancel(); operation.pausedSeekFrameTask = nil
                 isSeeking = false
                 player.pause()
                 cont.resume(throwing: PlaybackVideoError.seekFailed)
                 return
             }
-            let mapped = Self.classify(error)
             failure = mapped
             finishPreparation(.failure(mapped))
             stopClockLoop()
@@ -711,8 +823,9 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         if let failure { throw failure }
     }
 
-    private static func classify(_ error: Error) -> PlaybackVideoError {
+    private func classify(_ error: Error) -> PlaybackVideoError {
         if error is CancellationError { return .cancelled }
+        if isLoopbackDiskCacheURL, (error as NSError).userInfo[NSUnderlyingErrorKey] as? KSPlayer.AVError == .httpOther4xx { return .urlExpired }
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {
             if ns.code == NSURLErrorTimedOut { return .timedOut }

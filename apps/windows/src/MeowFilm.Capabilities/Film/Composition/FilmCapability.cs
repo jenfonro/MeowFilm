@@ -129,6 +129,9 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         get => registerTrustedWindow;
         set { registerTrustedWindow = value; view.PlaybackViewControl.SetTrustedWindowRegistrar(value); }
     }
+    internal Task<FilmCatConfigLauncher.OpenResult> OpenCatConfigAsync(string installationId) =>
+        FilmCatConfigLauncher.OpenAsync(sources, installationId);
+
     public FilmCatalogController Catalog { get; }
     public FilmLibrary Library => library;
     public FilmSearchService Search => search;

@@ -27,6 +27,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
 
     private let core: PlaybackCoordinatorCore
     private let decoderFactory: PlaybackVideoDecoderFactory?
+    public private(set) var videoBufferPolicy: PlaybackVideoBufferPolicy
     private var controlsRate: Double = 1
     private var temporaryVideoRate: Double?
     private var controlsVolume: Double = 1
@@ -41,10 +42,11 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     private var isClosed = false
 
     public init(
-        ownership: PlaybackOwnershipCoordinator, decoderFactory: PlaybackVideoDecoderFactory? = nil
+        ownership: PlaybackOwnershipCoordinator, initialBufferPolicy: PlaybackVideoBufferPolicy = .defaultDiskCached, decoderFactory: PlaybackVideoDecoderFactory? = nil
     ) {
         self.core = PlaybackCoordinatorCore(ownership: ownership, volumeOwner: .film)
         self.decoderFactory = decoderFactory
+        self.videoBufferPolicy = initialBufferPolicy
         core.onPublish = { [weak self] in
             guard let self else { return }
             self.syncAutomaticPictureInPicture()
@@ -133,9 +135,14 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         try core.owners.bind(owner: owner, commands: commands, onPlayPause: onPlayPause, onEvent: onEvent)
     }
 
-    func makeVideoDecoder(engine: PlaybackVideoEngine? = nil) throws -> any PlaybackVideoDecoding {
+    func makeVideoDecoder(engine: PlaybackVideoEngine? = nil, bufferPolicy: PlaybackVideoBufferPolicy? = nil) throws -> any PlaybackVideoDecoding {
         guard let decoderFactory else { throw PlaybackVideoError.unsupportedFormat }
-        return try decoderFactory(engine)
+        return try decoderFactory(engine, bufferPolicy ?? videoBufferPolicy)
+    }
+
+    public func updateVideoBufferPolicy(_ policy: PlaybackVideoBufferPolicy) {
+        videoBufferPolicy = policy
+        activeTransport?.kernel.setBufferPolicy(policy)
     }
 
     func registerCandidate(_ transport: PlaybackVideoLease.OutputSession) {

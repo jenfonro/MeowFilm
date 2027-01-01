@@ -71,7 +71,7 @@ public final class PlaybackVideoLease {
     ) async throws -> WarmSlot {
         guard !closed, let input = media.takeInput() else { throw PlaybackVideoError.staleAttempt }
         func prepare(_ engine: PlaybackVideoEngine?) async throws -> OutputSession {
-            let session = OutputSession(media: media, input: input, decoder: try coordinator.makeVideoDecoder(engine: engine),
+            let session = OutputSession(media: media, input: input, decoder: try coordinator.makeVideoDecoder(engine: engine, bufferPolicy: .lightweightPrewarm),
                                         initialRate: initialRate, showsNowPlaying: showsNowPlaying)
             do {
                 try await session.prepare()
@@ -119,8 +119,10 @@ public final class PlaybackVideoLease {
             removeWarmOutput(slot.session.output)
             throw error
         }
+        try slot.session.kernel.setBufferPolicy(coordinator.videoBufferPolicy)
         var retained: PlaybackVideoLease.WarmSlot?
         if let session = result.retained {
+            try? session.kernel.setBufferPolicy(.lightweightPrewarm)
             try? session.kernel.setRate(0); session.output.volume = 0
             if session.kernel.seekable && session.kernel.position > 0.25 {
                 Task { @MainActor [weak session] in
@@ -202,7 +204,7 @@ public final class PlaybackVideoLease {
 
         var candidate: PlaybackVideoLease.OutputSession
         do {
-            let decoder = try coordinator.makeVideoDecoder(engine: nil)
+            let decoder = try coordinator.makeVideoDecoder(engine: nil, bufferPolicy: coordinator.videoBufferPolicy)
             candidate = PlaybackVideoLease.OutputSession(
                 media: media, input: input, decoder: decoder, initialRate: initialRate, showsNowPlaying: showsNowPlaying
             )
@@ -314,7 +316,7 @@ public final class PlaybackVideoLease {
                         startPosition: fallbackPosition.isFinite && fallbackPosition >= 0 ? fallbackPosition : 0,
                         decryption: input.decryption, requestContext: input.requestContext
                     )
-                    let fallbackDecoder = try coordinator.makeVideoDecoder(engine: .ksplayer)
+                    let fallbackDecoder = try coordinator.makeVideoDecoder(engine: .ksplayer, bufferPolicy: coordinator.videoBufferPolicy)
                     let replacement = PlaybackVideoLease.OutputSession(
                         media: media, input: fallbackInput, decoder: fallbackDecoder, initialRate: initialRate,
                         showsNowPlaying: showsNowPlaying

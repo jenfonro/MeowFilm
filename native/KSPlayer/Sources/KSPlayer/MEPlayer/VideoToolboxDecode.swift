@@ -5,6 +5,7 @@
 //  Created by kintan on 2018/3/10.
 //
 
+import AVFoundation
 import FFmpegKit
 import Foundation
 import Libavcodec
@@ -27,6 +28,10 @@ class VideoToolboxDecode: DecodeProtocol {
     }
 
     func decodeFrame(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void) {
+        decodeFrame(from: packet, allowRecovery: true, completionHandler: completionHandler)
+    }
+
+    private func decodeFrame(from packet: Packet, allowRecovery: Bool, completionHandler: @escaping (Result<MEFrame, Error>) -> Void) {
         if let sessionError {
             completionHandler(.failure(sessionError))
             return
@@ -83,7 +88,17 @@ class VideoToolboxDecode: DecodeProtocol {
                 completionHandler(.success(frame))
             }
         } catch {
-            completionHandler(.failure(error))
+            let nativeError = error as NSError
+            let nativeStatus = (nativeError.userInfo[NSUnderlyingErrorKey] as? AVError)?.code ?? Int32(truncatingIfNeeded: nativeError.code)
+            if allowRecovery && (nativeStatus == kVTInvalidSessionErr || nativeStatus == kVTVideoDecoderMalfunctionErr),
+               let replacement = DecompressionSession(assetTrack: session.assetTrack, options: options) {
+                VTDecompressionSessionWaitForAsynchronousFrames(session.decompressionSession)
+                VTDecompressionSessionInvalidate(session.decompressionSession)
+                session = replacement
+                decodeFrame(from: packet, allowRecovery: false, completionHandler: completionHandler)
+            } else {
+                completionHandler(.failure(error))
+            }
         }
     }
 

@@ -1,6 +1,42 @@
 import Foundation
 import MeowContracts
 
+enum FilmCatConfigSiteClassifier {
+    private static let strong: Set<String> = ["baseset", "base_set", "base-set", "wexconfig", "wex_config", "wex-config", "configcenter", "config_center", "config-center", "siteconfig", "site_config", "site-config"]
+    private static let generic: Set<String> = ["config", "setting", "settings", "website"]
+
+    static func isConfigSite(siteKey: String, api: String, actions: [String]) -> Bool {
+        let raw = api.trimmingCharacters(in: .whitespacesAndNewlines)
+        let withoutFragment = String(raw.prefix { $0 != "?" && $0 != "#" })
+        let path: String
+        if withoutFragment.lowercased().hasPrefix("http://") || withoutFragment.lowercased().hasPrefix("https://") {
+            path = URL(string: withoutFragment)?.path ?? ""
+        } else { path = withoutFragment }
+        let segments = path.split(separator: "/").map { $0.lowercased() }
+        let apiSlug: String
+        if segments.count >= 2 && (segments[0] == "spider" || segments[0] == "api") { apiSlug = segments[1] }
+        else if segments.count == 1 || (segments.count == 2 && !segments[1].isEmpty && segments[1].allSatisfy(\.isASCII) && segments[1].allSatisfy(\.isNumber)) { apiSlug = segments.first ?? "" }
+        else { apiSlug = "" }
+        var keySlug = siteKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for prefix in ["nodejs", "node", "cat", "catvod", "csp", "js", "py", "spider"] {
+            guard keySlug.hasPrefix(prefix) else { continue }
+            let suffix = keySlug.dropFirst(prefix.count)
+            guard suffix.first == "_" || suffix.first == "-" else { continue }
+            keySlug = String(suffix.drop(while: { $0 == "_" || $0 == "-" }))
+            break
+        }
+        if strong.contains(apiSlug) || strong.contains(keySlug) { return true }
+        return (generic.contains(apiSlug) || generic.contains(keySlug)) && !actions.contains("play") && !actions.contains("search")
+    }
+
+    static func validatedManagementURL(_ raw: String?) -> URL? {
+        guard let raw, !raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }),
+              let url = URL(string: raw), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              url.host == "127.0.0.1", let port = url.port, (1...65535).contains(port) else { return nil }
+        return url
+    }
+}
+
 public struct FilmSourceKey: Codable, Hashable, Sendable {
     public let installationId: String
     public let siteKey: String
@@ -39,6 +75,8 @@ public struct FilmSourceSite: Codable, Equatable, Sendable {
         self.key = key; self.name = name; self.api = api; self.actions = actions; self.methods = methods
     }
 
+    public var isConfigSite: Bool { FilmCatConfigSiteClassifier.isConfigSite(siteKey: key, api: api, actions: actions) }
+
     func identity(installationId: String) -> FilmSourceKey {
         FilmSourceKey(installationId: installationId, siteKey: key)
     }
@@ -69,13 +107,16 @@ public struct FilmCatSource: Codable, Equatable, Sendable {
                 enabled: Bool = true, importedAt: Int64? = nil, updatedAt: Int64? = nil,
                 updateState: String = "idle", updateError: String? = nil, generation: Int64 = 0,
                 state: String = "stopped", sourceHash: String? = nil, error: String? = nil,
-                sites: [FilmSourceSite] = [], inputRevision: Int64 = 0) {
+                sites: [FilmSourceSite] = [], inputRevision: Int64 = 0, managementUrl: String? = nil) {
         self.installationId = installationId; self.name = name; self.sourceType = sourceType
         self.sourceUrl = sourceUrl; self.enabled = enabled; self.importedAt = importedAt
         self.updatedAt = updatedAt; self.updateState = updateState; self.updateError = updateError
         self.generation = generation; self.state = state; self.sourceHash = sourceHash
-        self.error = error; self.sites = sites; self.inputRevision = inputRevision
+        self.error = error; self.sites = sites; self.inputRevision = inputRevision; self.managementUrl = managementUrl
     }
+    public var managementUrl: String?
+    public var validatedManagementURL: URL? { FilmCatConfigSiteClassifier.validatedManagementURL(managementUrl) }
+    public var canConfigure: Bool { enabled && state == "ready" && generation > 0 && validatedManagementURL != nil }
     public var modifiedAt: Int64? { updatedAt ?? importedAt }
     public var canRestart: Bool { enabled }
     public var canDetect: Bool { enabled && state == "ready" && generation > 0 }
@@ -132,6 +173,7 @@ public struct FilmSourceDetection: Codable, Equatable, Sendable {
 public struct FilmVideoSource: Codable, Equatable, Sendable {
     public static let builtinDoubanKey = FilmSourceKey(installationId: "builtin", siteKey: "douban")
     public var isBuiltin: Bool { key == Self.builtinDoubanKey }
+    public var isConfigSite: Bool { !isBuiltin && FilmCatConfigSiteClassifier.isConfigSite(siteKey: key.siteKey, api: api, actions: actions) }
 
     public static func builtinDouban() -> Self {
         .init(key: builtinDoubanKey, name: "豆瓣首页", api: "builtin:douban",

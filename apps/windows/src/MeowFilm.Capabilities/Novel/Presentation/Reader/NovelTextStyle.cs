@@ -62,6 +62,26 @@ internal static class NovelTextStyle
             ? Windows.UI.Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)
             : Windows.UI.Color.FromArgb(0x2E, 0x78, 0x68, 0x4B);
 
+    internal static Color HairlineColor(NovelAppearance value) =>
+        IsDark(value) ? Windows.UI.Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF)
+            : Windows.UI.Color.FromArgb(0x1A, 0x2E, 0x26, 0x1D);
+
+    internal static Color SideButtonBackground(NovelAppearance value) => IsDark(value)
+        ? Windows.UI.Color.FromArgb(255, 0x2C, 0x2F, 0x36)
+        : MixPaperInk(value, 0.13);
+
+    internal static Color SideButtonBorder(NovelAppearance value) => IsDark(value)
+        ? Windows.UI.Color.FromArgb(255, 0x49, 0x4D, 0x55)
+        : MixPaperInk(value, 0.26);
+
+    private static Color MixPaperInk(NovelAppearance value, double amount)
+    {
+        var paper = BodyColor(value);
+        var ink = TextColor(value);
+        byte Mix(byte from, byte to) => (byte)Math.Round(from + (to - from) * amount);
+        return Windows.UI.Color.FromArgb(255, Mix(paper.R, ink.R), Mix(paper.G, ink.G), Mix(paper.B, ink.B));
+    }
+
     internal static Color AccentColor(NovelAppearance value) => NovelReaderPalette.Resolve("MeowFilm.Brush.Accent", Windows.UI.Color.FromArgb(255, 37, 99, 235));
     internal static Color AccentSoftColor(NovelAppearance value) => NovelReaderPalette.Resolve("MeowFilm.Brush.AccentSoft", Windows.UI.Color.FromArgb(51, 37, 99, 235));
     internal static Color DangerColor => NovelReaderPalette.Resolve("MeowFilm.Brush.Error", Windows.UI.Color.FromArgb(255, 182, 37, 53));

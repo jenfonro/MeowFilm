@@ -4,128 +4,150 @@
  xmlns:local="using:MeowFilm.Desktop"
  UseLayoutRounding="True"
  Foreground="{ThemeResource MeowFilm.Brush.Text}"
+ FontWeight="Normal"
  Loaded="View_Loaded"
  Unloaded="View_Unloaded">
- <StackPanel MaxWidth="720" HorizontalAlignment="Left">
-  <Border x:Name="MigrationBanner" Style="{StaticResource MeowFilm.SettingsSection}" Visibility="Collapsed">
-   <StackPanel Spacing="6">
-    <TextBlock Text="目录迁移状态" Style="{StaticResource MeowFilm.SettingsSectionTitle}"/>
-    <TextBlock x:Name="MigrationStatusTextBlock" TextWrapping="Wrap" Foreground="{ThemeResource MeowFilm.Brush.Error}"/>
+ <UserControl.Resources>
+  <ResourceDictionary>
+   <ResourceDictionary.ThemeDictionaries>
+    <ResourceDictionary x:Key="Light">
+     <SolidColorBrush x:Key="SyncConnectedOuterFill" Color="#101F7046"/>
+     <SolidColorBrush x:Key="SyncConnectedInnerFill" Color="#E8F5EE"/>
+     <SolidColorBrush x:Key="SyncConnectedBorder" Color="#521F7046"/>
+     <SolidColorBrush x:Key="SyncConnectedForeground" Color="#1F7046"/>
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Dark">
+     <SolidColorBrush x:Key="SyncConnectedOuterFill" Color="#167FD6A4"/>
+     <SolidColorBrush x:Key="SyncConnectedInnerFill" Color="#1D3328"/>
+     <SolidColorBrush x:Key="SyncConnectedBorder" Color="#737FD6A4"/>
+     <SolidColorBrush x:Key="SyncConnectedForeground" Color="#7FD6A4"/>
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="Default">
+     <SolidColorBrush x:Key="SyncConnectedOuterFill" Color="#101F7046"/>
+     <SolidColorBrush x:Key="SyncConnectedInnerFill" Color="#E8F5EE"/>
+     <SolidColorBrush x:Key="SyncConnectedBorder" Color="#521F7046"/>
+     <SolidColorBrush x:Key="SyncConnectedForeground" Color="#1F7046"/>
+    </ResourceDictionary>
+    <ResourceDictionary x:Key="HighContrast">
+     <SolidColorBrush x:Key="SyncConnectedOuterFill" Color="Transparent"/>
+     <SolidColorBrush x:Key="SyncConnectedInnerFill" Color="{ThemeResource SystemColorWindowColor}"/>
+     <SolidColorBrush x:Key="SyncConnectedBorder" Color="{ThemeResource SystemColorHighlightColor}"/>
+     <SolidColorBrush x:Key="SyncConnectedForeground" Color="{ThemeResource SystemColorWindowTextColor}"/>
+    </ResourceDictionary>
+   </ResourceDictionary.ThemeDictionaries>
+  </ResourceDictionary>
+ </UserControl.Resources>
+ <Grid HorizontalAlignment="Stretch">
+  <Grid x:Name="UnconnectedSection" HorizontalAlignment="Stretch">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="*" MaxWidth="720"/></Grid.ColumnDefinitions>
+   <Border Style="{StaticResource MeowFilm.SettingsSection}">
+    <StackPanel Spacing="12">
+     <TextBlock Text="云同步" Style="{StaticResource MeowFilm.SettingsSectionTitle}" FontWeight="Normal"/>
+     <Grid ColumnSpacing="16">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <StackPanel Grid.Column="0" Spacing="6">
+       <TextBlock Text="同步后端" Style="{StaticResource MeowFilm.FormFieldLabel}" FontWeight="Normal"/>
+       <ComboBox x:Name="ProviderCombo" HorizontalAlignment="Stretch" Style="{StaticResource MeowFilm.SettingsComboBox}" SelectionChanged="Provider_Changed" AutomationProperties.Name="同步后端">
+        <ComboBoxItem Content="HTTP 服务" Tag="http" AutomationProperties.Name="HTTP 服务" FontWeight="Normal"/>
+        <ComboBoxItem Content="OpenList" Tag="openlist" AutomationProperties.Name="OpenList" FontWeight="Normal"/>
+        <ComboBoxItem Content="WebDAV" Tag="webdav" AutomationProperties.Name="WebDAV" FontWeight="Normal"/>
+       </ComboBox>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Spacing="6">
+       <TextBlock Text="同步模式" Style="{StaticResource MeowFilm.FormFieldLabel}" FontWeight="Normal"/>
+       <ComboBox x:Name="ModeCombo" HorizontalAlignment="Stretch" Style="{StaticResource MeowFilm.SettingsComboBox}" SelectionChanged="Mode_Changed" AutomationProperties.Name="同步模式">
+        <ComboBoxItem Content="单人模式" Tag="single" AutomationProperties.Name="单人模式" FontWeight="Normal"/>
+        <ComboBoxItem Content="服务器模式" Tag="server" AutomationProperties.Name="服务器模式" FontWeight="Normal"/>
+       </ComboBox>
+      </StackPanel>
+     </Grid>
+     <TextBlock x:Name="HiddenCredentialsNotice" Text="WebDAV 地址与访问凭据已加密隐藏" Style="{StaticResource MeowFilm.MutedText}" FontWeight="Normal" Visibility="Collapsed"/>
+     <StackPanel x:Name="EndpointField" Spacing="6">
+      <TextBlock x:Name="EndpointLabel" Text="服务地址" Style="{StaticResource MeowFilm.FormFieldLabel}" FontWeight="Normal"/>
+      <TextBox x:Name="EndpointBox" PlaceholderText="https://example.com" Style="{StaticResource MeowFilm.TextBox}" AutomationProperties.Name="服务地址"/>
+     </StackPanel>
+     <StackPanel x:Name="BasePathField" Spacing="6" Visibility="Collapsed">
+      <TextBlock Text="同步子目录" Style="{StaticResource MeowFilm.FormFieldLabel}" FontWeight="Normal"/>
+      <TextBox x:Name="BasePathBox" PlaceholderText="可选，如 /sync" Style="{StaticResource MeowFilm.TextBox}" AutomationProperties.Name="同步子目录"/>
+     </StackPanel>
+     <Grid x:Name="AccountCredentialsRow" ColumnSpacing="16">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <StackPanel Grid.Column="0" Spacing="6">
+       <TextBlock x:Name="UsernameLabel" Text="用户名" Style="{StaticResource MeowFilm.FormFieldLabel}" FontWeight="Normal"/>
+       <TextBox x:Name="UsernameBox" Style="{StaticResource MeowFilm.TextBox}" AutomationProperties.Name="用户名"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Spacing="6">
+       <TextBlock x:Name="PasswordLabel" Text="密码" Style="{StaticResource MeowFilm.FormFieldLabel}" FontWeight="Normal"/>
+       <PasswordBox x:Name="AccountPasswordBox" AutomationProperties.Name="密码"/>
+      </StackPanel>
+     </Grid>
+     <Grid x:Name="WebDavServerCredentialsRow" ColumnSpacing="16" Visibility="Collapsed">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <StackPanel Grid.Column="0" Spacing="6">
+       <TextBlock Text="服务器用户名" Style="{StaticResource MeowFilm.FormFieldLabel}" FontWeight="Normal"/>
+       <TextBox x:Name="ServerUsernameBox" Style="{StaticResource MeowFilm.TextBox}" AutomationProperties.Name="服务器用户名"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Spacing="6">
+       <TextBlock Text="服务器密码" Style="{StaticResource MeowFilm.FormFieldLabel}" FontWeight="Normal"/>
+       <PasswordBox x:Name="ServerPasswordBox" AutomationProperties.Name="服务器密码"/>
+      </StackPanel>
+     </Grid>
+     <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+      <Button x:Name="SaveConnectButton" Content="保存并连接" Style="{StaticResource MeowFilm.PrimaryButton}" Click="SaveConnect_Click" AutomationProperties.Name="保存并连接"/>
+      <Button x:Name="QuickImportButton" Content="快速导入" Style="{StaticResource MeowFilm.Button}" Click="QuickImport_Click" AutomationProperties.Name="快速导入"/>
+     </StackPanel>
+    </StackPanel>
+   </Border>
+  </Grid>
+
+  <StackPanel x:Name="ConnectedSection" MaxWidth="520" HorizontalAlignment="Stretch" Padding="0,24,0,20" Spacing="20" Visibility="Collapsed">
+   <StackPanel x:Name="ConnectedHeroPanel" HorizontalAlignment="Stretch" Spacing="12">
+    <Grid HorizontalAlignment="Center" Width="136" Height="136">
+     <Border x:Name="ConnectedStatusCircle" AutomationProperties.Name="云同步已连接" Width="136" Height="136" CornerRadius="68" Background="{ThemeResource SyncConnectedOuterFill}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     <Border Width="120" Height="120" CornerRadius="60" Background="{ThemeResource SyncConnectedInnerFill}" BorderBrush="{ThemeResource SyncConnectedBorder}" BorderThickness="1.5" HorizontalAlignment="Center" VerticalAlignment="Center">
+      <TextBlock x:Name="ConnectedStatusText" Text="已连接" FontSize="22" FontWeight="Normal" Foreground="{ThemeResource SyncConnectedForeground}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+    </Grid>
+    <StackPanel HorizontalAlignment="Center" Spacing="4">
+    <TextBlock x:Name="ConnectedProviderText" FontSize="15" FontWeight="Normal" Foreground="{ThemeResource MeowFilm.Brush.Text}" HorizontalAlignment="Center" AutomationProperties.Name="同步后端"/>
+    <TextBlock x:Name="ConnectedModeText" FontSize="13" FontWeight="Normal" Foreground="{ThemeResource MeowFilm.Brush.Muted}" HorizontalAlignment="Center" AutomationProperties.Name="同步模式"/>
    </StackPanel>
-  </Border>
-
-  <Border Style="{StaticResource MeowFilm.SettingsSection}">
-   <StackPanel Spacing="12">
-    <Grid>
-     <Grid.ColumnDefinitions>
-      <ColumnDefinition Width="*"/>
-      <ColumnDefinition Width="Auto"/>
-     </Grid.ColumnDefinitions>
-     <TextBlock Text="云同步" Style="{StaticResource MeowFilm.SettingsSectionTitle}" VerticalAlignment="Center"/>
-     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
-      <Button x:Name="QuickImportButton" Content="快速导入" Style="{StaticResource MeowFilm.Button}" Click="QuickImport_Click" AutomationProperties.Name="快速导入连接信息"/>
-      <Button x:Name="SyncNowButton" Content="立即同步" Style="{StaticResource MeowFilm.Button}" Click="SyncNow_Click" Visibility="Collapsed" AutomationProperties.Name="立即同步"/>
-      <Button x:Name="DisconnectButton" Content="断开连接" Style="{StaticResource MeowFilm.GhostButton}" Click="Disconnect_Click" Visibility="Collapsed" AutomationProperties.Name="断开同步连接"/>
-     </StackPanel>
-    </Grid>
-
-    <TextBlock x:Name="ConnectionStatusText" Style="{StaticResource MeowFilm.MutedText}"/>
-
-    <Grid ColumnSpacing="16">
-     <Grid.ColumnDefinitions>
-      <ColumnDefinition Width="*"/>
-      <ColumnDefinition Width="*"/>
-     </Grid.ColumnDefinitions>
-     <StackPanel Grid.Column="0" Spacing="6">
-      <TextBlock Text="存储后端" Style="{StaticResource MeowFilm.FormFieldLabel}"/>
-      <ComboBox x:Name="ProviderCombo" HorizontalAlignment="Stretch" Style="{StaticResource MeowFilm.SettingsComboBox}"
-                SelectionChanged="Provider_Changed" AutomationProperties.Name="存储后端">
-       <ComboBoxItem Content="HTTP 服务" Tag="http" AutomationProperties.Name="HTTP 服务"/>
-       <ComboBoxItem Content="OpenList" Tag="openlist" AutomationProperties.Name="OpenList"/>
-       <ComboBoxItem Content="WebDAV" Tag="webdav" AutomationProperties.Name="WebDAV"/>
-      </ComboBox>
-     </StackPanel>
-     <StackPanel Grid.Column="1" Spacing="6">
-      <TextBlock Text="同步模式" Style="{StaticResource MeowFilm.FormFieldLabel}"/>
-      <ComboBox x:Name="ModeCombo" HorizontalAlignment="Stretch" Style="{StaticResource MeowFilm.SettingsComboBox}"
-                SelectionChanged="Mode_Changed" AutomationProperties.Name="同步模式">
-       <ComboBoxItem Content="单人模式" Tag="single" AutomationProperties.Name="单人模式"/>
-       <ComboBoxItem Content="服务器模式" Tag="server" AutomationProperties.Name="服务器模式"/>
-      </ComboBox>
-     </StackPanel>
-    </Grid>
-
-    <TextBlock x:Name="HiddenCredentialsNotice" Text="WebDAV 地址与访问凭据已加密隐藏" Style="{StaticResource MeowFilm.MutedText}" Visibility="Collapsed"/>
-
-    <StackPanel x:Name="EndpointField" Spacing="6">
-     <TextBlock x:Name="EndpointLabel" Text="服务地址" Style="{StaticResource MeowFilm.FormFieldLabel}"/>
-     <TextBox x:Name="EndpointBox" PlaceholderText="https://example.com" Style="{StaticResource MeowFilm.TextBox}" AutomationProperties.Name="服务地址"/>
-    </StackPanel>
-
-    <StackPanel x:Name="BasePathField" Spacing="6" Visibility="Collapsed">
-     <TextBlock Text="同步子目录" Style="{StaticResource MeowFilm.FormFieldLabel}"/>
-     <TextBox x:Name="BasePathBox" PlaceholderText="可选，如 /sync" Style="{StaticResource MeowFilm.TextBox}" AutomationProperties.Name="同步子目录"/>
-    </StackPanel>
-
-    <Grid x:Name="AccountCredentialsRow" ColumnSpacing="16">
-     <Grid.ColumnDefinitions>
-      <ColumnDefinition Width="*"/>
-      <ColumnDefinition Width="*"/>
-     </Grid.ColumnDefinitions>
-     <StackPanel Grid.Column="0" Spacing="6">
-      <TextBlock x:Name="UsernameLabel" Text="用户名" Style="{StaticResource MeowFilm.FormFieldLabel}"/>
-      <TextBox x:Name="UsernameBox" Style="{StaticResource MeowFilm.TextBox}" AutomationProperties.Name="用户名"/>
-     </StackPanel>
-     <StackPanel Grid.Column="1" Spacing="6">
-      <TextBlock x:Name="PasswordLabel" Text="密码" Style="{StaticResource MeowFilm.FormFieldLabel}"/>
-      <PasswordBox x:Name="AccountPasswordBox" AutomationProperties.Name="密码"/>
-     </StackPanel>
-    </Grid>
-
-    <Grid x:Name="WebDavServerCredentialsRow" ColumnSpacing="16" Visibility="Collapsed">
-     <Grid.ColumnDefinitions>
-      <ColumnDefinition Width="*"/>
-      <ColumnDefinition Width="*"/>
-     </Grid.ColumnDefinitions>
-     <StackPanel Grid.Column="0" Spacing="6">
-      <TextBlock Text="服务器用户名" Style="{StaticResource MeowFilm.FormFieldLabel}"/>
-      <TextBox x:Name="ServerUsernameBox" Style="{StaticResource MeowFilm.TextBox}" AutomationProperties.Name="服务器用户名"/>
-     </StackPanel>
-     <StackPanel Grid.Column="1" Spacing="6">
-      <TextBlock Text="服务器密码" Style="{StaticResource MeowFilm.FormFieldLabel}"/>
-      <PasswordBox x:Name="ServerPasswordBox" AutomationProperties.Name="服务器密码"/>
-     </StackPanel>
-    </Grid>
-
-    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
-     <Button x:Name="SaveConnectButton" Content="保存并连接" Style="{StaticResource MeowFilm.PrimaryButton}" Click="SaveConnect_Click" AutomationProperties.Name="保存并连接"/>
-     <Button x:Name="ChangePasswordButton" Content="修改密码" Style="{StaticResource MeowFilm.Button}" Click="ChangePassword_Click" Visibility="Collapsed" AutomationProperties.Name="修改密码"/>
-     <Button x:Name="ManageUsersButton" Content="用户管理" Style="{StaticResource MeowFilm.Button}" Click="ManageUsers_Click" Visibility="Collapsed" AutomationProperties.Name="用户管理"/>
-     <Button x:Name="MigrateSubdirButton" Content="修改服务器子目录" Style="{StaticResource MeowFilm.Button}" Click="MigrateSubdir_Click" Visibility="Collapsed" AutomationProperties.Name="修改服务器子目录"/>
-    </StackPanel>
    </StackPanel>
-  </Border>
-
-  <Border x:Name="ServerOptionsSection" Style="{StaticResource MeowFilm.SettingsSection}" Visibility="Collapsed">
-   <StackPanel Spacing="12">
-    <TextBlock Text="服务器模式选项" Style="{StaticResource MeowFilm.SettingsSectionTitle}"/>
-
+   <Border x:Name="MigrationBanner" Style="{StaticResource MeowFilm.SettingsSection}" Visibility="Collapsed">
     <StackPanel Spacing="6">
-     <TextBlock Text="音乐模式" Style="{StaticResource MeowFilm.FormFieldLabel}"/>
-     <ComboBox x:Name="MusicSyncModeCombo" Width="220" HorizontalAlignment="Left"
-               Style="{StaticResource MeowFilm.SettingsComboBox}"
-               SelectionChanged="ServerOption_Changed" AutomationProperties.Name="音乐同步模式">
-      <ComboBoxItem Content="服务器模式" Tag="server" AutomationProperties.Name="服务器模式"/>
-      <ComboBoxItem Content="共享模式" Tag="shared" AutomationProperties.Name="共享模式"/>
-     </ComboBox>
+     <TextBlock Text="目录迁移状态" Style="{StaticResource MeowFilm.SettingsSectionTitle}" FontWeight="Normal"/>
+     <TextBlock x:Name="MigrationStatusTextBlock" TextWrapping="Wrap" Foreground="{ThemeResource MeowFilm.Brush.Error}" FontWeight="Normal"/>
     </StackPanel>
-
-    <StackPanel Orientation="Horizontal" Spacing="12">
-     <TextBlock Text="小说书源跟随服务器" VerticalAlignment="Center"/>
-     <CheckBox x:Name="NovelFollowServerCheck" Style="{StaticResource MeowFilm.Switch}"
-               Click="NovelFollowServer_Click" AutomationProperties.Name="小说书源跟随服务器"/>
+   </Border>
+   <StackPanel x:Name="ConnectedControlsPanel" Spacing="16">
+    <Button x:Name="SyncNowButton" Content="立即同步" Style="{StaticResource MeowFilm.PrimaryButton}" Click="SyncNow_Click" HorizontalAlignment="Stretch" AutomationProperties.Name="立即同步"/>
+    <Border x:Name="ServerOptionsSection" Style="{StaticResource MeowFilm.Surface}" Padding="16" Visibility="Collapsed">
+     <StackPanel Spacing="12">
+      <Grid ColumnSpacing="12">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="160"/></Grid.ColumnDefinitions>
+       <TextBlock Text="音乐模式" FontWeight="Normal" VerticalAlignment="Center"/>
+       <ComboBox x:Name="MusicSyncModeCombo" Grid.Column="1" Width="160" HorizontalAlignment="Right" Style="{StaticResource MeowFilm.SettingsComboBox}" SelectionChanged="ServerOption_Changed" AutomationProperties.Name="音乐同步模式">
+        <ComboBoxItem Content="服务器模式" Tag="server" AutomationProperties.Name="服务器模式" FontWeight="Normal"/>
+        <ComboBoxItem Content="共享模式" Tag="shared" AutomationProperties.Name="共享模式" FontWeight="Normal"/>
+       </ComboBox>
+      </Grid>
+      <Grid ColumnSpacing="12">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <TextBlock Text="书源跟随服务器" FontWeight="Normal" VerticalAlignment="Center"/>
+       <CheckBox x:Name="NovelFollowServerCheck" Grid.Column="1" Style="{StaticResource MeowFilm.Switch}" Click="NovelFollowServer_Click" AutomationProperties.Name="书源跟随服务器"/>
+      </Grid>
+     </StackPanel>
+    </Border>
+    <StackPanel x:Name="ServerActionButtonsPanel" Spacing="8">
+     <Button x:Name="ChangePasswordButton" Content="修改密码" Style="{StaticResource MeowFilm.Button}" HorizontalAlignment="Stretch" Click="ChangePassword_Click" Visibility="Collapsed" AutomationProperties.Name="修改密码"/>
+     <Button x:Name="ManageUsersButton" Content="用户管理" Style="{StaticResource MeowFilm.Button}" HorizontalAlignment="Stretch" Click="ManageUsers_Click" Visibility="Collapsed" AutomationProperties.Name="用户管理"/>
+     <Button x:Name="MigrateSubdirButton" Content="修改服务器子目录" Style="{StaticResource MeowFilm.Button}" HorizontalAlignment="Stretch" Click="MigrateSubdir_Click" Visibility="Collapsed" AutomationProperties.Name="修改服务器子目录"/>
     </StackPanel>
    </StackPanel>
-  </Border>
- </StackPanel>
+   <StackPanel VerticalAlignment="Bottom" Spacing="16">
+    <Border Height="1" Background="{ThemeResource MeowFilm.Brush.Border}"/>
+    <Button x:Name="DisconnectButton" Content="退出" Style="{StaticResource MeowFilm.GhostButton}" Click="Disconnect_Click" Background="{ThemeResource MeowFilm.Brush.ErrorSurface}" Foreground="{ThemeResource MeowFilm.Brush.Error}" BorderBrush="{ThemeResource MeowFilm.Brush.Error}" BorderThickness="1" CornerRadius="10" HorizontalAlignment="Stretch" AutomationProperties.Name="退出云同步"/>
+   </StackPanel>
+  </StackPanel>
+ </Grid>
 </UserControl>

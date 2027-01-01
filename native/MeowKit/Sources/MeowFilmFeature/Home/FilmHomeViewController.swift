@@ -48,15 +48,27 @@ public final class FilmHomeViewController: PosterHomeViewController {
         for video in model.homeVideos {
             let id = FilmHomeModel.sourceID(for: video.key)
             items.append(PageReorderableMenuItem(
-                id: id, title: video.name, isSelected: model.selectedSourceID == id,
+                id: id, title: video.name, isSelected: !video.isConfigSite && model.selectedSourceID == id,
                 isReorderable: true, accessibilityIdentifier: "film.source.\(video.key.siteKey)"
             ))
         }
         PagePopupMenu.showReorderable(
             title: "视频源", items: items, from: anchor, theme: theme, maxHeight: 380,
-            onSelect: { [weak self] id in self?.model.selectSource(id: id) },
+            onSelect: { [weak self] id in _ = self?.openSourceSelection(id: id) },
             onReorder: { [weak self] ids in self?.handleSourceReorder(ids) }
         )
+    }
+
+
+    @discardableResult
+    func openSourceSelection(id: String) -> Bool {
+        guard let video = model.videoSource(forSourceID: id) else { return false }
+        if video.isConfigSite {
+            let cat = model.catSource(for: video.key.installationId)
+            return FilmCatConfigWebViewController.present(from: self, cat: cat, title: cat?.name ?? video.name, themeProvider: themeProvider)
+        }
+        _ = model.selectSource(id: id)
+        return true
     }
 
     private func handleSourceReorder(_ ids: [String]) {

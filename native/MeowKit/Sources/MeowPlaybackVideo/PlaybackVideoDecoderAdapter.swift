@@ -9,7 +9,8 @@ import MeowAetherKernel
 @MainActor
 public func makePlaybackVideoDecoder(
     engine: PlaybackVideoEngine = .ksplayer,
-    aetherLogHandler: (@Sendable (_ category: String, _ message: String) -> Void)? = nil
+    aetherLogHandler: (@Sendable (_ category: String, _ message: String) -> Void)? = nil,
+    bufferPolicy: PlaybackVideoBufferPolicy = .defaultDiskCached
 ) throws -> any PlaybackVideoDecoding {
     if let aetherLogHandler {
         AetherVideoSession.setLogHandler(aetherLogHandler)
@@ -19,8 +20,8 @@ public func makePlaybackVideoDecoder(
     ]))
     switch engine {
     case .ksplayer:
-        return KSPlayerVideoSession()
+        return KSPlayerVideoSession(bufferPolicy: bufferPolicy)
     case .aether:
-        return try AetherPlaybackVideoDecoderAdapter()
+        return try AetherPlaybackVideoDecoderAdapter(bufferPolicy: bufferPolicy)
     }
 }

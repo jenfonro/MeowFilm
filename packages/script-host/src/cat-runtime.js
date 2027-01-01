@@ -19,6 +19,7 @@ import { isLoopbackHost } from './network-boundary.js';
 import { closeResource } from './resource-close.js';
 import { listenCatServer, resolveCatProxyTarget, sweepCatProxies } from './cat-server.js';
 import { clearProxyManifests } from './cat-media-proxy.js';
+import { isCatConfigSite } from './cat-config-site.js';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const same = isDeepStrictEqual;
@@ -1381,10 +1382,12 @@ export class CatRuntime {
       error: status === 'starting' ? null
         : (failure ?? state?.lastFailure ?? accountSync?.find(record => record.status === 'failed')?.errorCode ?? null),
       ...(accountSync ? { accountSync } : {}),
-      sites: cloneJSONValue(status === 'ready' ? this.hostSites(installationId) : spec?.sites ?? []),
+      sites: cloneJSONValue((status === 'ready' ? this.hostSites(installationId) : spec?.sites ?? [])
+        .map(site => ({ ...site, isConfigSite: isCatConfigSite(site) }))),
       ...(this.nativeConfiguration ? { inputRevision: spec?.inputRevision ?? 0 } : {}),
       ...(status === 'ready' && snapshot ? {
-        ...(snapshot.endpoint ? { managementUrl: snapshot.endpoint.managementUrl } : {}),
+        ...(typeof snapshot.endpoint?.managementUrl === 'string' && snapshot.endpoint.managementUrl
+          ? { managementUrl: snapshot.endpoint.managementUrl } : {}),
         endpoints: snapshot.endpoints.map(({ proxyId, ...endpoint }) => endpoint) } : {}) };
   }
   getSession(installationId, generation) {

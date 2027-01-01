@@ -210,8 +210,10 @@ extension FilmCatSourcesViewController: DebugManagementPageConfigurable {
                 title: cat.name,
                 subtitle: "\(filmSourceState(cat.state)) · \(filmSourceState(cat.updateState))",
                 state: cat.enabled ? "on" : "off",
-                actions: ["open"],
+                actions: cat.canConfigure ? ["open", "configure"] : ["open"],
                 meta: [
+                    "managementUrl": .optional(cat.managementUrl),
+                    "canConfigure": .bool(cat.canConfigure),
                     "enabled": .bool(cat.enabled),
                     "sourceType": .string(cat.sourceType),
                     "state": .string(cat.state),
@@ -236,6 +238,23 @@ extension FilmCatSourcesViewController: DebugManagementPageConfigurable {
         switch request.action {
         case "setting.action":
             let command = request.params["command"]?.stringValue ?? ""
+            if command == "cat.configure" {
+                let cats = snapshot?.cats ?? []
+                let cat: FilmCatSource
+                if let id = request.params["installationId"]?.stringValue ?? request.params["id"]?.stringValue {
+                    guard let found = cats.first(where: { $0.installationId == id }) else {
+                        throw DebugAPIError.notFound("Cat source not found: \(id)")
+                    }
+                    cat = found
+                } else {
+                    let index = request.params["index"]?.intValue ?? 0
+                    guard cats.indices.contains(index) else {
+                        throw DebugAPIError.invalidArgument("Cat source index \(index) out of range")
+                    }
+                    cat = cats[index]
+                }
+                return .object(["opened": .bool(openConfigWeb(for: cat))])
+            }
             if command == "import_network" {
                 importSource(local: false)
                 return .object(["opened": .string("network_import")])
@@ -254,11 +273,14 @@ extension FilmCatSourcesViewController: DebugManagementPageConfigurable {
                 }
                 cat = found
             } else {
-                let idx = request.params["index"]?.intValue ?? 0
-                guard cats.indices.contains(idx) else {
-                    throw DebugAPIError.invalidArgument("Cat source index \(idx) out of range (0..<\(cats.count))")
+                let index = request.params["index"]?.intValue ?? 0
+                guard cats.indices.contains(index) else {
+                    throw DebugAPIError.invalidArgument("Cat source index \(index) out of range (0..<\(cats.count))")
                 }
-                cat = cats[idx]
+                cat = cats[index]
+            }
+            if request.params["action"]?.stringValue == "configure" || request.params["verb"]?.stringValue == "configure" {
+                return .object(["opened": .bool(openConfigWeb(for: cat))])
             }
             navigationController?.pushViewController(
                 FilmCatDetailController(service: service, initialSnapshot: snapshot, installationId: cat.installationId, themeProvider: themeProvider),

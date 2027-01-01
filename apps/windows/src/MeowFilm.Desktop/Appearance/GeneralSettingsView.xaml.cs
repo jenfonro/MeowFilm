@@ -20,7 +20,8 @@ public partial class GeneralSettingsView : UserControl
     private readonly Action? resetUserData;
     private ComboBoxItem? customImageCacheLimitItem;
     private ComboBoxItem? customFilmVideoCacheLimitItem;
-    private bool restoringImageCacheLimit, restoringFilmVideoCacheLimit, restoringCloseBehavior;
+    private ComboBoxItem? customFilmVideoMemoryBufferItem;
+    private bool restoringImageCacheLimit, restoringFilmVideoCacheLimit, restoringFilmVideoMemoryBuffer, restoringCloseBehavior;
     private string currentArea = "appearance";
     internal string CurrentArea => currentArea;
     internal IDesktopDataManagement? DataManagement => dataManagement;
@@ -83,6 +84,7 @@ public partial class GeneralSettingsView : UserControl
                 cachePreferences.PropertyChanged += CachePreferenceChanged;
                 RestoreImageCacheLimit();
                 RestoreFilmVideoCacheLimit();
+                RestoreFilmVideoMemoryBuffer();
             };
         }
         DataContext = appearance;
@@ -116,7 +118,13 @@ public partial class GeneralSettingsView : UserControl
         if (args.PropertyName is null or "" or nameof(IDesktopCachePreferences.ImageCacheLimitMb))
             RestoreImageCacheLimit();
         if (args.PropertyName is null or "" or nameof(IDesktopCachePreferences.FilmVideoCacheLimitMb))
+        {
             RestoreFilmVideoCacheLimit();
+            FilmVideoMemoryBufferPanel.Visibility = cachePreferences.FilmVideoCacheLimitMb == 0 ? Visibility.Visible : Visibility.Collapsed;
+            RestoreFilmVideoMemoryBuffer();
+        }
+        if (args.PropertyName is null or "" or nameof(IDesktopCachePreferences.FilmVideoMemoryBufferMb))
+            RestoreFilmVideoMemoryBuffer();
     }
     private void RestoreCloseBehavior()
     {
@@ -171,9 +179,41 @@ public partial class GeneralSettingsView : UserControl
                 match = customFilmVideoCacheLimitItem;
             }
             FilmVideoCacheLimitSelection.SelectedItem = match;
+            FilmVideoMemoryBufferPanel.Visibility = limit == 0 ? Visibility.Visible : Visibility.Collapsed;
+            RestoreFilmVideoMemoryBuffer();
         }
         finally { restoringFilmVideoCacheLimit = false; }
     }
+    private void RestoreFilmVideoMemoryBuffer()
+    {
+        if (cachePreferences is null || restoringFilmVideoMemoryBuffer) return;
+        restoringFilmVideoMemoryBuffer = true;
+        try
+        {
+            int limit = cachePreferences.FilmVideoMemoryBufferMb;
+            if (customFilmVideoMemoryBufferItem is not null) { FilmVideoMemoryBufferSelection.Items.Remove(customFilmVideoMemoryBufferItem); customFilmVideoMemoryBufferItem = null; }
+            string tag = limit.ToString(CultureInfo.InvariantCulture);
+            var match = FilmVideoMemoryBufferSelection.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, tag));
+            if (match is null)
+            {
+                string label = limit >= 1024 && limit % 1024 == 0 ? $"{limit / 1024} GB" : $"{limit} MB";
+                customFilmVideoMemoryBufferItem = new ComboBoxItem { Content = label, Tag = tag };
+                AutomationProperties.SetName(customFilmVideoMemoryBufferItem, label);
+                FilmVideoMemoryBufferSelection.Items.Add(customFilmVideoMemoryBufferItem);
+                match = customFilmVideoMemoryBufferItem;
+            }
+            FilmVideoMemoryBufferSelection.SelectedItem = match;
+        }
+        finally { restoringFilmVideoMemoryBuffer = false; }
+    }
+    private void FilmVideoMemoryBuffer_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (restoringFilmVideoMemoryBuffer || cachePreferences is null ||
+            FilmVideoMemoryBufferSelection.SelectedItem is not ComboBoxItem { Tag: string tag } ||
+            !int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out int limitMb) || limitMb == cachePreferences.FilmVideoMemoryBufferMb) return;
+        _ = RunPersistentAsync(async () => { try { await cachePreferences.SaveFilmVideoMemoryBufferAsync(limitMb); } finally { RestoreFilmVideoMemoryBuffer(); } }, cachePreferences, "内存缓冲设置保存失败");
+    }
+
     private void Area_Checked(object sender, RoutedEventArgs e)
     {
         if (AppearancePage is null || sender is not RadioButton { Tag: string area }) return;
@@ -236,6 +276,8 @@ public partial class GeneralSettingsView : UserControl
             {
                 imageCacheLimitMb = cachePreferences.ImageCacheLimitMb,
                 filmVideoCacheLimitMb = cachePreferences.FilmVideoCacheLimitMb,
+                filmVideoMemoryBufferMb = cachePreferences.FilmVideoMemoryBufferMb,
+                filmVideoMemoryBufferVisible = cachePreferences.FilmVideoCacheLimitMb == 0,
                 canEdit = cachePreferences.CanEdit,
                 hasLoadError = cachePreferences.HasLoadError
             },
@@ -293,6 +335,12 @@ public partial class GeneralSettingsView : UserControl
                 await cachePreferences.SaveImageCacheLimitAsync(limitMb);
                 RestoreImageCacheLimit();
                 return cachePreferences.ImageCacheLimitMb == limitMb;
+            case "filmvideomemorybuffermb" or "film_video_memory_buffer_mb":
+                if (cachePreferences is null || value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int memoryLimitMb) || memoryLimitMb is < 32 or > 4096) return false;
+                if (!cachePreferences.CanEdit) await cachePreferences.LoadAsync();
+                await cachePreferences.SaveFilmVideoMemoryBufferAsync(memoryLimitMb);
+                RestoreFilmVideoMemoryBuffer();
+                return cachePreferences.FilmVideoMemoryBufferMb == memoryLimitMb;
             case "filmvideocachelimitmb" or "film_video_cache_limit_mb":
                 if (cachePreferences is null || value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int videoLimitMb) || videoLimitMb is < 0 or > 1048576) return false;
                 if (!cachePreferences.CanEdit) await cachePreferences.LoadAsync();

@@ -70,13 +70,7 @@ extension FilmDetailViewController {
     func updateHeroMaskLocations() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if heroIsPortrait {
-            heroMask.locations = [0, 0.42, 0.94]
-        } else if !logoContainer.isHidden {
-            heroMask.locations = [0, 0.55, 1]
-        } else {
-            heroMask.locations = [0, 0.50, 0.98]
-        }
+        heroMask.locations = heroIsPortrait ? [0, 0.44, 0.94] : [0, 0.52, 0.98]
         CATransaction.commit()
     }
 
@@ -103,11 +97,72 @@ extension FilmDetailViewController {
             pageHeader.title = headerAlpha > 0.75 ? detail.title : nil
             back.tintColor = lightChrome ? .white : UIColor(theme.ink)
             more.tintColor = lightChrome ? .white : UIColor(theme.ink)
+            favorite.setOverHero(lightChrome)
+            updateMoreBackdrop(overHero: lightChrome)
         }
         if usesLightChrome != lightChrome {
             usesLightChrome = lightChrome
             setNeedsStatusBarAppearanceUpdate()
         }
     }
+}
+
+@MainActor
+final class FilmDetailHeaderActionButton: UIButton, PageThemeable {
+    private let backdropView = UIView()
+    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private var currentTheme = PageTheme.light
+    private var overHero = false
+    private var isFavorited = false
+    var hasBackdrop: Bool { backdropView.superview != nil && !backdropView.isHidden }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let size: CGFloat = 36
+        backdropView.frame = CGRect(x: (bounds.width - size) * 0.5, y: (bounds.height - size) * 0.5, width: size, height: size)
+        backdropView.layer.cornerRadius = size / 2
+        backdropView.clipsToBounds = true
+        backdropView.isUserInteractionEnabled = false
+        insertSubview(backdropView, at: 0)
+        blurView.frame = backdropView.bounds
+        blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backdropView.addSubview(blurView)
+        isUserInteractionEnabled = true
+        refreshAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: CGSize { CGSize(width: 44, height: 44) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        backdropView.frame = CGRect(x: (bounds.width - 36) * 0.5, y: (bounds.height - 36) * 0.5,
+                                    width: 36, height: 36)
+        sendSubviewToBack(backdropView)
+    }
+
+    func setOverHero(_ value: Bool) { guard overHero != value else { return }; overHero = value; refreshAppearance() }
+    func setFavorited(_ value: Bool) { guard isFavorited != value else { return }; isFavorited = value; refreshAppearance() }
+    func applyTheme(_ theme: PageTheme) { guard currentTheme != theme else { return }; currentTheme = theme; refreshAppearance() }
+
+    private func refreshAppearance() {
+        let dark = overHero || currentTheme.dark
+        blurView.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+        backdropView.backgroundColor = overHero ? UIColor.black.withAlphaComponent(0.28)
+            : (dark ? UIColor.white.withAlphaComponent(0.10) : UIColor.black.withAlphaComponent(0.06))
+        backdropView.layer.borderWidth = 0.5
+        backdropView.layer.borderColor = (overHero ? UIColor.white.withAlphaComponent(0.22)
+            : (dark ? UIColor.white.withAlphaComponent(0.14) : UIColor.black.withAlphaComponent(0.08))).cgColor
+        if isFavorited { tintColor = UIColor(red: 252/255, green: 61/255, blue: 73/255, alpha: 1) }
+        else { tintColor = overHero ? .white : UIColor(currentTheme.ink) }
+    }
+}
+
+func fitLogoSize(imageSize: CGSize, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
+    let ratio = imageSize.width / max(1, imageSize.height)
+    let width = min(maxWidth, maxHeight * ratio)
+    return CGSize(width: width, height: width / ratio)
 }
 #endif

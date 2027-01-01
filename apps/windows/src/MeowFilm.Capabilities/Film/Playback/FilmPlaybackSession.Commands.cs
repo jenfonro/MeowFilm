@@ -30,21 +30,22 @@ public sealed partial class FilmPlaybackSession
                     string nextOccurrenceId = FilmJson.RequiredText(raw, "occurrenceId");
                     var candidates = PlayPayloadResolver.Read(FilmJson.Member(raw, "play"));
                     string routeKey = FilmJson.Text(raw, "routeKey");
-                    if (routeKey.Length > 0 && CanCache(IsDirectPlay(raw, candidates), FilmJson.Member(raw, "probeMeta")))
+                    if (routeKey.Length > 0 && candidates.Count > 0 && CanCache(IsDirectPlay(raw, candidates), FilmJson.Member(raw, "probeMeta"), candidates[0].Address))
                     {
                         var cached = new List<FilmPlaybackCandidate>(candidates.Count);
                         for (int index = 0; index < candidates.Count; index++)
                         {
                             ct.ThrowIfCancellationRequested();
                             var candidate = candidates[index];
-                            var source = new CacheSource(candidate.Address, candidate.Headers, routeKey);
-                            var identity = await TryIdentifyAsync(source, activeConnection.Revoked, index == 0, allowFailover: false);
+                            bool localCenc = IsLocalProgressiveCenc(candidate.Address);
+                            var source = new CacheSource(candidate.Address, candidate.Headers, localCenc ? "" : routeKey);
+                            var identity = await TryIdentifyAsync(source, activeConnection.Revoked, index == 0 && !localCenc, allowFailover: false);
                             ct.ThrowIfCancellationRequested();
                             if (identity is null) { cached.Add(candidate); continue; }
                             cached.Add(candidate with { Address = await videoCache.OpenAsync(identity, source, ct) });
                             if (index == 0)
                             {
-                                await rpc!.CallAsync("play.resolve", new Dictionary<string, object?>
+                                if (!localCenc) await rpc!.CallAsync("play.resolve", new Dictionary<string, object?>
                                 {
                                     ["sessionId"] = sessionId.ToString(), ["mode"] = "smart", ["action"] = "route.identity",
                                     ["routeKey"] = routeKey, ["entityId"] = identity.EntityId,

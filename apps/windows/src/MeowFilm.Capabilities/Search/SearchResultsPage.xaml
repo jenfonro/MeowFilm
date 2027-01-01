@@ -11,7 +11,7 @@
   </Grid>
   <ContentControl x:Name="MusicHost" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
   <Grid x:Name="NovelBody" Grid.Row="1" Visibility="Collapsed">
-   <local:MeasuredGridView x:Name="NovelBooks" ItemsSource="{x:Bind Page.NovelCards, Mode=OneWay}" SelectionMode="None" UseLayoutRounding="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Padding="40,0,16,16" AutomationProperties.Name="小说搜索结果" >
+   <local:MeasuredGridView x:Name="NovelBooks" ItemsSource="{x:Bind Page.NovelCards, Mode=OneWay}" SelectionMode="None" UseLayoutRounding="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Padding="40,0,16,16" AutomationProperties.Name="小说搜索结果" desktop:DesktopVisual.DisableContainerTransitions="True" ContainerContentChanging="NovelBooks_ContainerContentChanging">
     <GridView.ItemContainerStyle><Style TargetType="GridViewItem" BasedOn="{StaticResource MeowFilm.BareGridViewItem}"><Setter Property="Padding" Value="0,0,16,16"/></Style></GridView.ItemContainerStyle>
     <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" CacheLength="1.0"/></ItemsPanelTemplate></GridView.ItemsPanel>
     <GridView.ItemTemplate><DataTemplate x:DataType="local:NovelSearchDisplay"><local:CatalogCard CardActivated="NovelCard_Activated"/></DataTemplate></GridView.ItemTemplate>

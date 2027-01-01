@@ -5,21 +5,21 @@ import MeowUI
 enum NovelReaderPanel: String {
     case none, catalog, sources = "switch_source", settings
     case font = "settings:font", background = "settings:background", spacing = "settings:spacing", more = "settings:more"
-    case click = "click_zones", intro = "intro_modal", automatic = "auto_read", paused = "auto_pause"
+    case click = "click_zones", intro = "intro_modal", automatic = "auto_read"
 }
 
 @MainActor
 class NovelReaderSheet: UIView {
     let body = UIStackView(), header = UIStackView(), titleLabel = UILabel(); let ink: UIColor; var onClose: (() -> Void)?
-    init(title: String, surface: UIColor, ink: UIColor, dockedToBottom: Bool = false) {
+    init(title: String, surface: UIColor, ink: UIColor, dockedHairline: UIColor? = nil) {
         self.ink = ink; super.init(frame: .zero); backgroundColor = surface; tintColor = ink
         clipsToBounds = true
         layer.cornerRadius = 24
         layer.cornerCurve = .continuous
-        if dockedToBottom {
+        if let dockedHairline {
             layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
             layer.borderWidth = 0
-            layer.borderColor = nil
+            addNovelReaderHairline(to: self).backgroundColor = dockedHairline
         } else {
             layer.borderWidth = 0.5
             layer.borderColor = ink.withAlphaComponent(0.12).cgColor
@@ -27,8 +27,8 @@ class NovelReaderSheet: UIView {
         body.axis = .vertical; body.spacing = 8; body.translatesAutoresizingMaskIntoConstraints = false; addSubview(body)
         let handle = UIView(); handle.backgroundColor = ink.withAlphaComponent(0.35); handle.layer.cornerRadius = 2; handle.translatesAutoresizingMaskIntoConstraints = false; addSubview(handle)
         header.axis = .horizontal; header.alignment = .center; header.spacing = 8; titleLabel.text = title; titleLabel.font = .systemFont(ofSize: 17); titleLabel.textColor = ink; header.addArrangedSubview(titleLabel); body.addArrangedSubview(header)
-        let horizontalInset: CGFloat = dockedToBottom ? 20 : 16
-        let bottomTarget = dockedToBottom ? safeAreaLayoutGuide.bottomAnchor : bottomAnchor
+        let horizontalInset: CGFloat = dockedHairline != nil ? 20 : 16
+        let bottomTarget = dockedHairline != nil ? safeAreaLayoutGuide.bottomAnchor : bottomAnchor
         NSLayoutConstraint.activate([
             handle.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             handle.centerXAnchor.constraint(equalTo: centerXAnchor),
@@ -48,8 +48,8 @@ class NovelReaderSheet: UIView {
 @MainActor
 final class NovelReaderCatalogSheet: NovelReaderSheet, UITableViewDelegate {
     private let table = UITableView(); private var dataSource: UITableViewDiffableDataSource<Int, Int>!; private let chapters: [NovelChapter], selected: Int, selectingSource: Bool; private var reversed = false, shouldCenter = true; private var projection = IndexedDiffableProjection<Int, Int, Int>(); var onSelect: ((Int) -> Void)?; var onRefresh: (() -> Void)?
-    init(session: NovelReadingSession, surface: UIColor, ink: UIColor) {
-        chapters = session.sourceSelection?.chapters ?? session.chapters; selected = session.chapterIndex; selectingSource = session.sourceSelection != nil; super.init(title: "目录 (\(chapters.count))", surface: surface, ink: ink, dockedToBottom: true)
+    init(session: NovelReadingSession, palette: NovelReaderPalette) {
+        chapters = session.sourceSelection?.chapters ?? session.chapters; selected = session.chapterIndex; selectingSource = session.sourceSelection != nil; super.init(title: "目录 (\(chapters.count))", surface: palette.popupColor, ink: palette.inkColor, dockedHairline: palette.hairlineColor)
         func capsuleButton(_ title: String, action: (() -> Void)? = nil) -> UIButton {
             let button = UIButton(type: .system)
             var config = UIButton.Configuration.plain()
