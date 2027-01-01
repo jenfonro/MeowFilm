@@ -38,7 +38,6 @@ extension FilmPlaybackModel {
     }
 
     public var playerStatusTitle: String? {
-        if let switchingStatusTitle { return switchingStatusTitle }
         if hasVideoOutput || playerErrorMessage != nil { return nil }
         if let nativeStatus {
             switch nativeStatus {

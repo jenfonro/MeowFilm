@@ -85,6 +85,9 @@ public final class FilmPlaybackMedia {
     let detailPresentationCache = FilmDetailPresentationCache()
     let episodeFocalCache = FilmEpisodeFocalCache()
     private let surface = PlaybackVideoSurface()
+    private var preferredVideoScale: FilmVideoScale = .fit
+    private var forcesAspectFit = false
+    public var effectiveVideoScale: FilmVideoScale { forcesAspectFit ? .fit : preferredVideoScale }
     private var stagedWarmOutputs: [ObjectIdentifier: any PlaybackVideoOutput] = [:]
     #endif
     private var preferencesObservation: AnyCancellable?
@@ -198,6 +201,7 @@ public final class FilmPlaybackMedia {
             }
         }
         if let active, matches(active), current === active { current = nil; lastAttempt = nil }
+        await playback.flushVolumePersistence()
         if let failure { throw failure }
     }
 
@@ -465,7 +469,7 @@ public final class FilmPlaybackMedia {
             try? await videoCache.endPlayback(entityID: entityID)
         }
         record.model.nativeStatus = .failed
-        record.model.actionError = FilmPlaybackError(code: "MEDIA_URL_EXPIRED", detail: "影片地址失效")
+        record.model.actionError = FilmPlaybackError(code: "MEDIA_URL_EXPIRED")
     }
 
     private func refreshDiskCoverage(entityID: String) {
@@ -625,7 +629,14 @@ public final class FilmPlaybackMedia {
         do { _ = try playback.setPreferredRate(rate, attempt: attempt) }
         catch { current?.model.reportMediaControlError(FilmPlaybackError.from(error, defaultCode: "MEDIA_INPUT_INVALID")) }
     }
-    func setVolume(sessionID: UUID, volume: Double) { if current?.sessionID == sessionID, let attempt = lastAttempt { _ = playback.setVolume(volume, attempt: attempt) } }
+    func setVolume(sessionID: UUID, volume: Double, persist: Bool) {
+        guard let record = current, record.sessionID == sessionID, let attempt = lastAttempt,
+              playback.setVolume(volume, persist: persist, attempt: attempt) else { return }
+        record.state.volume = volume
+        record.receive(.state(record.state))
+    }
+
+    func persistVolume() { Task { await playback.flushVolumePersistence() } }
     func muteOutputTemporarily(sessionID: UUID) { if current?.sessionID == sessionID { playback.muteOutputTemporarily(attempt: lastAttempt) } }
     func selectTrack(sessionID: UUID, id: Int, kind: PlaybackVideoTrack.Kind) async throws { guard current?.sessionID == sessionID, let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try await lease.selectTrack(id, kind: kind, attempt: attempt) }
     func disableSubtitle(sessionID: UUID) throws { guard current?.sessionID == sessionID, let attempt = lastAttempt else { throw FilmPlaybackError(code: "MEDIA_UNAVAILABLE") }; try lease.disableSubtitle(attempt: attempt) }
@@ -656,8 +667,19 @@ public final class FilmPlaybackMedia {
         }
     }
 
+    public func setShortVideoAspectFit(_ enabled: Bool) {
+        guard forcesAspectFit != enabled else { return }
+        forcesAspectFit = enabled
+        applyEffectiveVideoScale()
+    }
+
     private func setVideoScale(_ scale: FilmVideoScale) {
-        switch scale { case .fit: surface.aspect = .fit; case .fill: surface.aspect = .fill; case .stretch: surface.aspect = .stretch }
+        preferredVideoScale = scale
+        applyEffectiveVideoScale()
+    }
+
+    private func applyEffectiveVideoScale() {
+        switch effectiveVideoScale { case .fit: surface.aspect = .fit; case .fill: surface.aspect = .fill; case .stretch: surface.aspect = .stretch }
         for output in stagedWarmOutputs.values { surface.applyGravity(to: output) }
     }
     #endif

@@ -728,6 +728,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         public var availableQualities: [FilmPlayerOption]
         public var availablePans: [FilmPlayerOption]
         public var mode: String
+        public var canAutoSwitch: Bool
         public var canRetry: Bool
     }
     public private(set) var player: Player
@@ -791,7 +792,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
             activeEpisodeLabel: pl["activeEpisodeLabel"]?.filmText ?? "", activeQuality: pl["activeQuality"]?.filmText ?? "",
             activePan: pl["activePan"]?.filmText ?? "", availableQualities: try playerOptions("availableQualities", key: "key"),
             availablePans: try playerOptions("availablePans", key: "provider"), mode: pl["mode"]?.filmText ?? "smart",
-            canRetry: pl["canRetry"] == .bool(true))
+            canAutoSwitch: try pl.filmBool("canAutoSwitch"), canRetry: pl["canRetry"] == .bool(true))
     }
 
     func retainingLoadedPresentation(_ previous: Self?) -> Self {
@@ -865,6 +866,7 @@ public struct FilmPlayResolution: Sendable {
     public let occurrenceID: String
     public let candidateID: String
     public let mode: String
+    public let canAutoSwitch: Bool
     public let play: RuntimeValue
     public let sourceInfo: RuntimeObject
     public let resumePosition: Double
@@ -883,6 +885,7 @@ public struct FilmPlayResolution: Sendable {
         occurrenceID = try fields.filmString("occurrenceId")
         candidateID = try fields.filmString("candidateId")
         mode = try fields.filmString("mode")
+        canAutoSwitch = try fields.filmBool("canAutoSwitch")
         play = try fields.filmValue("play")
         sourceInfo = try fields.filmValue("sourceInfo").filmRequiredObject()
         resumePosition = position
@@ -972,6 +975,7 @@ public struct FilmPlaybackError: Error, Equatable, Sendable, LocalizedError, Can
         case "SHARE_NOT_FOUND": return "分享不存在或文件已删除"
         case "SHARE_PASSWORD_REQUIRED": return "该分享需要提取码"
         case "SHARE_PASSWORD_INVALID": return "分享提取码错误"
+        case "MEDIA_URL_EXPIRED": return "影片地址失效"
         case "RATE_LIMITED": return "请求过于频繁，请稍后重试"
         case "UPSTREAM_FORMAT", "INVALID_DETAIL", "INVALID_RESULT", "INVALID_RESPONSE": return "返回数据格式错误"
         case "UPSTREAM_HTTP", "UPSTREAM_ERROR", "MEDIA_UPSTREAM_ERROR": return "上游服务请求失败"

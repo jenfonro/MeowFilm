@@ -63,16 +63,22 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             if interaction.controls == .visible { controlsAutoHideScheduled() } else { cancelAutoHide() }
         case .playPause: model.pauseOrResume(); showControls()
         case .seekByStep(let forward): model.seekByStep(forward: forward); showControls()
-        case .volumeChanged(let value): model.setVolume(value)
+        case .volumeChanged(let value):
+            model.setVolume(value, persist: false)
+            showAdjustmentHUD(value, volume: true)
+            return
         case .brightnessChanged(let value):
             guard let screen = view.window?.screen else { break }
             if brightnessScreen !== screen { restoreBrightness(); brightnessScreen = screen; originalBrightness = screen.brightness }
             if panStartBrightness == nil { panStartBrightness = screen.brightness }
             screen.brightness = CGFloat(value)
+            showAdjustmentHUD(value, volume: false)
+            return
         case .episodeStep(let next):
             if (next ? model.snapshot?.player.canNext : model.snapshot?.player.canPrevious) == true { model.send(next ? "next" : "previous") }
             else { enqueueNotice(title: next ? "已是最后一集" : "已是第一集") }
         case .cancelGesture:
+            finishAdjustmentGesture()
             clearHold()
             if let panStartBrightness { brightnessScreen?.brightness = panStartBrightness }
             panStartBrightness = nil
@@ -233,6 +239,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let centerPlayButton = UIButton(type: .system)
     let holdBadge = FilmHoldSpeedCapsuleView()
     let holdLockHint = FilmHoldLockHintCapsuleView()
+    private let switchFeedbackCapsule = FilmSwitchFeedbackCapsuleView()
+    private let bottomCapsules = FilmBottomCapsuleStackView()
+    private let adjustmentHUD = FilmAdjustmentHUDCapsuleView()
+    private var adjustmentHUDDismissTask: Task<Void, Never>?
     var holdAnchorX: CGFloat = 0
     private let seekPreview = FilmSeekPreviewCardView()
     var panStartBrightness: CGFloat?
@@ -341,11 +351,12 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     var isInteractionLocked: Bool { if case .locked = interaction.screenLock { true } else { false } }
     public override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { interaction.orientationPreference == .portrait ? .portrait : .landscapeRight }
     public override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
-    public override var prefersStatusBarHidden: Bool { true }
+    public override var prefersStatusBarHidden: Bool { !isShortVideo }
     public override var prefersHomeIndicatorAutoHidden: Bool { top.alpha == 0 }
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        setNeedsStatusBarAppearanceUpdate()
         setNeedsUpdateOfSupportedInterfaceOrientations()
     }
 
@@ -364,6 +375,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             else { settleShortVideo(forward: true) }
             return true
         }
+        model.media.setShortVideoAspectFit(isShortVideo)
         model.setPresentationVisible(true, owner: presentationOwner)
         if model.executionStage == nil { _ = model.open() }
         interaction.controls = .visible
@@ -391,6 +403,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func endPlayerVisibility() {
+        model.media.setShortVideoAspectFit(false)
         shortVideoPager.resetSettledTransform()
         pendingShortVideoAutoAdvance = false
         model.onStageShortVideoWarmView = nil
@@ -479,11 +492,25 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configureTop()
         configureTransport()
         configureBottom()
-        holdLockHint.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(holdLockHint)
+        bottomCapsules.axis = .vertical
+        bottomCapsules.alignment = .center
+        bottomCapsules.spacing = 8
+        bottomCapsules.addArrangedSubview(holdLockHint)
+        bottomCapsules.addArrangedSubview(switchFeedbackCapsule)
+        switchFeedbackCapsule.onCancel = { [weak model] in
+            guard let model else { return }
+            if model.switchFeedback == .searching { model.cancelActiveSourceSwitch() }
+            else { model.undoLastSourceSwitch() }
+        }
+        bottomCapsules.translatesAutoresizingMaskIntoConstraints = false
+        adjustmentHUD.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(bottomCapsules)
+        view.addSubview(adjustmentHUD)
         NSLayoutConstraint.activate([
-            holdLockHint.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            holdLockHint.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -20),
+            bottomCapsules.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            bottomCapsules.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -20),
+            adjustmentHUD.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            adjustmentHUD.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 8),
         ])
         configureSettings()
         configureInfoPanel()
@@ -501,7 +528,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             guard let self else { return }
             self.danmaku.update(self.model, visible: self.isPageVisible && !self.dismissing && !audioOnly)
         }
-        observeDistinct(model.$switchingStatusTitle.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
+        observeDistinct(model.$switchFeedback.eraseToAnyPublisher(), whenVisible: true) { [weak self] state in
+            guard let self else { return }
+            self.renderSwitchFeedback(state, controlsVisible: self.lastControlsVisible == true)
+        }
         observeDistinct(model.$requestedShortVideoMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.syncModelState()
         }
@@ -590,11 +620,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         topGradientView.accessibilityIdentifier = "film.player.top-gradient"
         bottomGradientView.accessibilityIdentifier = "film.player.bottom-gradient"
-        topGradientLayer.colors = [
-            UIColor.black.withAlphaComponent(0.86).cgColor,
-            UIColor.black.withAlphaComponent(0.52).cgColor,
-            UIColor.clear.cgColor,
-        ]
         topGradientLayer.locations = [0, 0.56, 1]
         topGradientLayer.startPoint = CGPoint(x: 0.5, y: 0); topGradientLayer.endPoint = CGPoint(x: 0.5, y: 1)
         bottomGradientLayer.colors = [
@@ -954,6 +979,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         if displayedShortMode != short {
             displayedShortMode = short
+            if isPageVisible && !dismissing { model.media.setShortVideoAspectFit(short) }
+            setNeedsStatusBarAppearanceUpdate()
+            topGradientLayer.colors = [
+                UIColor.black.withAlphaComponent(short ? 0.42 : 0.86).cgColor,
+                UIColor.black.withAlphaComponent(short ? 0.18 : 0.52).cgColor,
+                UIColor.clear.cgColor,
+            ]
+            topGradientBottom.constant = short ? 16 : 36
             sourceLabel.isHidden = short
             exitShortVideoButton.isHidden = !short
             shortVideoAuxiliaryRow.isHidden = !short
@@ -964,8 +997,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             bottom.directionalLayoutMargins = .init(top: short ? 2 : 8, leading: 10, bottom: short ? 2 : 8, trailing: 10)
         }
         let title = model.presentation?.work.title ?? snapshot?.work.title ?? ""
-        let episode = snapshot?.player.activeEpisodeLabel ?? ""
-        let nextTitle = short && !episode.isEmpty ? title + " · " + episode : title
+        let nextTitle = short ? shortVideoHeaderTitle(snapshot: snapshot) : title
         if titleLabel.text != nextTitle { titleLabel.text = nextTitle }
         let activeSource = model.executionStage == nil ? nil : snapshot?.current
         let nextSource: String? = if let snap = snapshot, model.executionStage != nil {
@@ -1057,7 +1089,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         let error = model.playerErrorMessage
         let message = error ?? model.playerStatusTitle
-        let buffering = model.hasVideoOutput && state.buffering && model.switchingStatusTitle == nil && error == nil
+        let buffering = model.hasVideoOutput && state.buffering && error == nil
         centralStatus.isHidden = !buffering && message == nil
         activity.isHidden = !buffering
         if buffering { activity.startAnimating() } else { activity.stopAnimating() }
@@ -1138,6 +1170,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         rotateButton.isHidden = isShortVideo || drawerOpen
         lockButton.isHidden = isShortVideo || drawerOpen
         let visible = !drawerOpen && (isShortVideo || (!isInteractionLocked && interaction.controls == .visible))
+        renderSwitchFeedback(model.switchFeedback, controlsVisible: visible)
         skipChapter.isHidden = isShortVideo || model.skipSegment == nil || hasOpenOverlayPanel
         let controlsAlpha: CGFloat = visible ? 1 : 0
         if lastControlsVisible != visible {
@@ -1167,6 +1200,46 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             setNeedsUpdateOfHomeIndicatorAutoHidden()
         }
         if isInteractionLocked || keepsControlsVisible || !visible || !isPageRendered { cancelAutoHide() }
+    }
+
+    private func shortVideoHeaderTitle(snapshot: FilmPlaybackSnapshot?) -> String {
+        guard snapshot?.work.kind != .movie else { return "" }
+        let activeItem = snapshot?.directory.items.first(where: \.active)
+        if let episode = snapshot?.current?.episode, episode > 0 { return "第\(episode)集" }
+        if let episode = activeItem?.episode, episode > 0 { return "第\(episode)集" }
+        return activeItem?.numberLabel ?? ""
+    }
+
+    private func renderSwitchFeedback(_ state: FilmSwitchFeedbackState, controlsVisible: Bool) {
+        guard interaction.panel != .settings else { switchFeedbackCapsule.isHidden = true; return }
+        switch state {
+        case .none: switchFeedbackCapsule.isHidden = true
+        case .searching:
+            if controlsVisible { switchFeedbackCapsule.show("正在匹配片源", cancel: true) }
+            else { switchFeedbackCapsule.isHidden = true }
+        case .failed(let message): switchFeedbackCapsule.show(message, cancel: false)
+        case .succeeded: switchFeedbackCapsule.show("换源成功", cancel: true)
+        }
+    }
+
+    private func showAdjustmentHUD(_ value: Double, volume: Bool) {
+        adjustmentHUDDismissTask?.cancel()
+        adjustmentHUDDismissTask = nil
+        adjustmentHUD.layer.removeAllAnimations()
+        adjustmentHUD.alpha = 1
+        adjustmentHUD.show(value, volume: volume)
+    }
+
+    func finishAdjustmentGesture() {
+        if panInteraction?.mode == .volume { model.persistVolume() }
+        guard panInteraction?.mode == .volume || panInteraction?.mode == .brightness else { return }
+        adjustmentHUDDismissTask?.cancel()
+        adjustmentHUDDismissTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(900)) }
+            catch { return }
+            guard let self else { return }
+            UIView.animate(withDuration: 0.2) { self.adjustmentHUD.alpha = 0 }
+        }
     }
 
     private func cancelAutoHide() { cancelObservationTask(key: "hideControls") }
@@ -1305,6 +1378,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func dismissPlayer() {
         guard !dismissing else { return }
+        model.media.setShortVideoAspectFit(false)
         resetScreenLock()
         cancelVideoGestures()
         restoreBrightness()
@@ -1591,7 +1665,9 @@ final class FilmHoldLockHintCapsuleView: UIView {
         backgroundColor = UIColor(PageColor(rgb: 0x121212, alpha: 224))
         layer.cornerRadius = 18
         layer.borderWidth = 1; layer.borderColor = UIColor(PageColor(rgb: 0x2E2E2E)).cgColor
-        heightAnchor.constraint(equalToConstant: 36).isActive = true
+        let height = heightAnchor.constraint(equalToConstant: 36)
+        height.priority = .init(999)
+        height.isActive = true
         icon.tintColor = .white
         label.font = .systemFont(ofSize: 13, weight: .regular)
         label.textColor = .white
@@ -1601,7 +1677,7 @@ final class FilmHoldLockHintCapsuleView: UIView {
         addSubview(content)
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            content.topAnchor.constraint(equalTo: topAnchor, constant: 7), content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7),
+            content.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -1612,6 +1688,141 @@ final class FilmHoldLockHintCapsuleView: UIView {
         label.text = locked
             ? (willToggle ? "松手取消锁定" : "下滑取消锁定")
             : (willToggle ? "松手锁定倍速" : "上滑锁定倍速")
+    }
+}
+
+private final class FilmBottomCapsuleStackView: UIStackView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        hitTest(point, with: event) != nil
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, isUserInteractionEnabled, alpha >= 0.01 else { return nil }
+        for capsule in arrangedSubviews.reversed() {
+            if let hit = capsule.hitTest(capsule.convert(point, from: self), with: event) { return hit }
+        }
+        return nil
+    }
+}
+
+private final class FilmSwitchFeedbackCapsuleView: UIView {
+    private let label = UILabel()
+    private let cancelButton = UIButton(type: .system)
+    var onCancel: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true
+        backgroundColor = UIColor(PageColor(rgb: 0x121212, alpha: 224))
+        layer.cornerRadius = 18
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(PageColor(rgb: 0x2E2E2E)).cgColor
+        let height = heightAnchor.constraint(equalToConstant: 36)
+        height.priority = .init(999)
+        height.isActive = true
+        label.font = .systemFont(ofSize: 13, weight: .regular)
+        label.textColor = .white
+        cancelButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
+        cancelButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        cancelButton.setTitle("取消", for: .normal)
+        cancelButton.setTitleColor(UIColor(PageColor(rgb: 0x60A5FA)), for: .normal)
+        cancelButton.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
+        let content = UIStackView(arrangedSubviews: [label, cancelButton])
+        content.alignment = .center
+        content.spacing = 12
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            content.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ text: String, cancel: Bool) {
+        if label.text != text { label.text = text }
+        cancelButton.isHidden = !cancel
+        isHidden = false
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard !isHidden, !cancelButton.isHidden else { return false }
+        return cancelButton.point(inside: cancelButton.convert(point, from: self), with: event)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        self.point(inside: point, with: event) ? cancelButton : nil
+    }
+}
+
+private final class FilmAdjustmentHUDCapsuleView: UIView {
+    private let icon = UIImageView()
+    private let track = UIView()
+    private let fill = CALayer()
+    private let percent = UILabel()
+    private var isVolume: Bool?
+    private var value: Double = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        alpha = 0
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor(PageColor(rgb: 0x121212, alpha: 224))
+        layer.cornerRadius = 18
+        layer.borderWidth = 1
+        layer.borderColor = UIColor(PageColor(rgb: 0x2E2E2E)).cgColor
+        icon.tintColor = .white
+        percent.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        percent.textColor = .white
+        percent.textAlignment = .right
+        track.backgroundColor = UIColor.white.withAlphaComponent(0.22)
+        track.layer.cornerRadius = 2
+        fill.backgroundColor = UIColor.white.cgColor
+        fill.cornerRadius = 2
+        track.layer.addSublayer(fill)
+        let content = UIStackView(arrangedSubviews: [icon, track, percent])
+        content.alignment = .center
+        content.spacing = 8
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 36),
+            icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20),
+            track.widthAnchor.constraint(equalToConstant: 110), track.heightAnchor.constraint(equalToConstant: 4),
+            percent.widthAnchor.constraint(equalToConstant: 36),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            content.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        icon.contentMode = .center
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ value: Double, volume: Bool) {
+        if isVolume != volume {
+            isVolume = volume
+            icon.image = UIImage(systemName: volume ? "speaker.wave.2" : "sun.max",
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .regular))
+        }
+        self.value = value
+        let text = "\(Int((value * 100).rounded()))%"
+        if percent.text != text { percent.text = text }
+        updateFill()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateFill()
+    }
+
+    private func updateFill() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fill.frame = CGRect(x: 0, y: 0, width: track.bounds.width * CGFloat(value), height: track.bounds.height)
+        CATransaction.commit()
     }
 }
 

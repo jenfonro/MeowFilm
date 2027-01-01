@@ -32,7 +32,9 @@ public partial class FilmPlaybackView : UserControl
     private CancellationTokenSource? blockConfirmLifetime;
     private DesktopWindow? playerWindow;
     private Action<DesktopWindow>? trustedWindowRegistrar;
-    private bool pip, selectingControl, projectingSources, controlsSynced, syncingDanmakuDrawer;
+    private bool pip, selectingControl, projectingSources, controlsSynced, syncingDanmaku;
+    private enum PlayerPopoverKind { None, Settings, Danmaku, Extra }
+    private PlayerPopoverKind playerPopoverKind;
     private readonly SolidColorBrush playerActive = DesktopVisual.Brush("#FF242424");
     private readonly SolidColorBrush playerActiveBorder = DesktopVisual.Brush("#FF4A4A4A");
     private readonly SolidColorBrush playerActiveForeground = DesktopVisual.Brush("#FFFFFFFF");
@@ -100,7 +102,7 @@ public partial class FilmPlaybackView : UserControl
         var settings = boundPage?.Session.PlayerSettings.Current;
         DanmakuSlash.Visibility = settings?.Enabled == false ? Visibility.Visible : Visibility.Collapsed;
         if (settings is null) return;
-        syncingDanmakuDrawer = true;
+        syncingDanmaku = true;
         try
         {
             DanmakuEnabled.IsChecked = settings.Enabled;
@@ -114,7 +116,7 @@ public partial class FilmPlaybackView : UserControl
             SetDanmakuBlock(BlockColor, settings.BlockColor); SetDanmakuBlock(BlockAdvanced, settings.BlockAdvanced);
             SetDanmakuBlock(BlockRepeatCount, settings.BlockRepeatCount);
         }
-        finally { syncingDanmakuDrawer = false; }
+        finally { syncingDanmaku = false; }
     }
     private void SetDanmakuChoice(Button button, bool selected)
     {
@@ -140,24 +142,24 @@ public partial class FilmPlaybackView : UserControl
     }
     private async void DanmakuEnabled_Click(object sender, RoutedEventArgs args)
     {
-        if (syncingDanmakuDrawer || boundPage is not { } page) return;
+        if (syncingDanmaku || boundPage is not { } page) return;
         await ExecuteAsync(page, () => page.Session.PlayerSettings.SetAsync(s => s with { Enabled = DanmakuEnabled.IsChecked == true }));
     }
     private async void DanmakuArea_Click(object sender, RoutedEventArgs args)
     {
-        if (syncingDanmakuDrawer || boundPage is not { } page || sender is not Button { Tag: string value }) return;
+        if (syncingDanmaku || boundPage is not { } page || sender is not Button { Tag: string value }) return;
         int area = int.Parse(value, CultureInfo.InvariantCulture);
         await ExecuteAsync(page, () => page.Session.PlayerSettings.SetAsync(s => s with { DisplayArea = area }));
     }
     private async void DanmakuFontScale_Click(object sender, RoutedEventArgs args)
     {
-        if (syncingDanmakuDrawer || boundPage is not { } page || sender is not Button { Tag: string value }) return;
+        if (syncingDanmaku || boundPage is not { } page || sender is not Button { Tag: string value }) return;
         int scale = int.Parse(value, CultureInfo.InvariantCulture);
         await ExecuteAsync(page, () => page.Session.PlayerSettings.SetAsync(s => s with { FontScale = scale }));
     }
     private async void DanmakuBlock_Click(object sender, RoutedEventArgs args)
     {
-        if (syncingDanmakuDrawer || boundPage is not { } page || sender is not Button { Tag: string value }) return;
+        if (syncingDanmaku || boundPage is not { } page || sender is not Button { Tag: string value }) return;
         await ExecuteAsync(page, () => page.Session.PlayerSettings.SetAsync(s => value switch
         {
             "fixed" => s with { BlockFixed = !s.BlockFixed }, "scroll" => s with { BlockScroll = !s.BlockScroll },
@@ -168,7 +170,7 @@ public partial class FilmPlaybackView : UserControl
     private async void DanmakuOpacity_Changed(object sender, RangeBaseValueChangedEventArgs args)
     {
         DanmakuOpacityValue.Text = $"{(int)Math.Round(args.NewValue / 5) * 5}%";
-        if (syncingDanmakuDrawer || boundPage is not { } page) return;
+        if (syncingDanmaku || boundPage is not { } page) return;
         int opacity = Math.Clamp((int)Math.Round(args.NewValue / 5) * 5, 10, 100);
         if (opacity == page.Session.PlayerSettings.Current.Opacity) return;
         await ExecuteAsync(page, () => page.Session.PlayerSettings.SetAsync(s => s with { Opacity = opacity }));
@@ -184,15 +186,6 @@ public partial class FilmPlaybackView : UserControl
     {
         MediaInfoPanel.Visibility = ShowInfo.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         if (ShowInfo.IsChecked == true) UpdateMediaInfo();
-    }
-    private void Drawer_Click(object sender, RoutedEventArgs args) => ShowDrawer(true);
-    private void DrawerBack_Click(object sender, RoutedEventArgs args) => ShowDrawer(false);
-    private void ShowDrawer(bool open)
-    {
-        DanmakuDrawer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        PlayerCards.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
-        ShowInfo.IsChecked = MediaInfoPanel.Visibility == Visibility.Visible;
-        SettingsScroll.ChangeView(null, 0, null, true);
     }
 
     public FilmPlaybackView()
@@ -293,6 +286,7 @@ public partial class FilmPlaybackView : UserControl
         LogoImage.RegisterPropertyChangedCallback(ArtworkImage.HasImageProperty, (_, _) => UpdateLogoPresentation());
         LogoImage.RegisterPropertyChangedCallback(ArtworkImage.AspectRatioProperty, (_, _) => UpdateLogoPresentation());
         ActualThemeChanged += (_, _) => { overviewLayout = null; UpdateMetadataPresentation(); UpdateMetadataLayout(); UpdateCornerMask(); };
+        VideoHost.LostFocus += (_, _) => { if (playerWindow is null) VideoHost.IsTabStop = false; };
         InitializePlayerControls();
     }
 
@@ -606,6 +600,9 @@ public partial class FilmPlaybackView : UserControl
                 UpdatePlayerProgress();
                 break;
             case nameof(FilmPlaybackSession.ExecutionError):
+            case nameof(FilmPlaybackSession.SwitchFeedbackKind):
+            case nameof(FilmPlaybackSession.SwitchFeedbackText):
+            case nameof(FilmPlaybackSession.SwitchFeedbackCanCancel):
                 UpdatePlayerState();
                 break;
             case nameof(FilmPlaybackSession.DesiredPlaying):
@@ -814,7 +811,7 @@ public partial class FilmPlaybackView : UserControl
             if (FilmPlaybackError.Code(error) == "STALE_SESSION" &&
                 (!ReferenceEquals(boundPage, page) || !page.HasExecution)) return;
             if (ReferenceEquals(boundPage, page) && !FilmPlaybackError.IsCancelled(error))
-                NoticeOutlet.Post(this, FilmPlaybackError.Code(error) == "MEDIA_URL_EXPIRED" ? "影片地址失效" : FilmPlaybackError.Message(error, failure));
+                NoticeOutlet.Post(this, FilmPlaybackError.Message(error, failure));
         }
     }
 
@@ -907,7 +904,7 @@ public partial class FilmPlaybackView : UserControl
             };
             ExtraMenuItems.Children.Add(item);
         }
-        ExtraMenuPanel.Visibility = Visibility.Visible;
+        ExtraMenuPanel.Visibility = Visibility.Visible; playerPopoverKind = PlayerPopoverKind.Extra;
         SetPlayerButtonActive(button, true);
         AutomationProperties.SetItemStatus(button, "已展开");
         PositionPlayerMenus();
@@ -1251,8 +1248,13 @@ public partial class FilmPlaybackView : UserControl
         page.DirectoryView?.ScrollToEpisodeRange(range);
     }
 
-    internal string DebugActivePlayerPanel => settingsPanelOpen ? (DanmakuDrawer.Visibility == Visibility.Visible ? "danmaku" : "settings") : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, PanButton) ? "pan" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, QualityButton) ? "quality" : ExtraMenuPanel.Visibility == Visibility.Visible && ReferenceEquals(extraMenuAnchor, ShortVideoRateButton) ? "rate" : "none";
-
+    internal string DebugActivePlayerPanel => playerPopoverKind switch
+    {
+        PlayerPopoverKind.Settings => "settings", PlayerPopoverKind.Danmaku => "danmaku",
+        PlayerPopoverKind.Extra when ReferenceEquals(extraMenuAnchor, PanButton) => "pan",
+        PlayerPopoverKind.Extra when ReferenceEquals(extraMenuAnchor, QualityButton) => "quality",
+        PlayerPopoverKind.Extra when ReferenceEquals(extraMenuAnchor, ShortVideoRateButton) => "rate", _ => "none"
+    };
     internal void DebugSetPlayerPanel(string panel, bool? open)
     {
         if (boundPage is null) throw new InvalidOperationException("NO_ACTIVE_FILM_PAGE");
@@ -1260,8 +1262,8 @@ public partial class FilmPlaybackView : UserControl
         if (!wantOpen) { ClosePlayerMenus(animateSettings: false); ShowPlayerControls(); return; }
         if (panel is "settings" or "danmaku")
         {
-            ClosePlayerMenus(animateSettings: false); ShowDrawer(panel == "danmaku");
-            SetSettingsPanelOpen(true, animate: false);
+            ClosePlayerMenus();
+            if (panel == "danmaku") DanmakuSettings_Click(DanmakuSettingsButton, new RoutedEventArgs()); else Settings_Click(SettingsButton, new RoutedEventArgs());
             ShowPlayerControls(); return;
         }
         if (panel == "rate")
@@ -1281,8 +1283,6 @@ public partial class FilmPlaybackView : UserControl
     private Button? extraMenuAnchor;
     private readonly Dictionary<Button, (INotifyPropertyChanged Model, PropertyChangedEventHandler Handler)> optionSubscriptions = [];
     private Storyboard? volumeAnimation;
-    private Storyboard? settingsPanelAnimation;
-    private bool settingsPanelOpen;
     private bool volumeExpanded, sizingControls, controlsHovered;
     private bool projectedPan, projectedQuality, projectedActions, shortVideoMode;
     private readonly SolidColorBrush playerNormal = DesktopVisual.Brush("#14FFFFFF");
@@ -1340,13 +1340,14 @@ public partial class FilmPlaybackView : UserControl
     {
         UpdateControlLayout(); UpdateDanmakuSafeInsets();
     }
-    private bool CanHidePlayerControls() => boundPage is { Session.IsPlaying: true, PlayerBusy: false, PlayerBuffering: false } &&
+    private bool CanHidePlayerControls() => boundPage is { Session.IsPlaying: true, PlayerBuffering: false } &&
+        (boundPage.PlayerBusy == false || boundPage.Session.SwitchFeedbackKind == FilmSwitchFeedbackKind.Searching) &&
         !controlsHovered && !HasPlayerMenu && seekingPage is null && !KeyboardFocusInControls();
 
     private bool KeyboardFocusInControls() =>
         DesktopVisual.Focused(PlayerOverlay) is Control { FocusState: FocusState.Keyboard } focused &&
         (DesktopVisual.Contains(ControlBar, focused) || DesktopVisual.Contains(TopControlBar, focused) || DesktopVisual.Contains(ShortVideoChrome, focused));
-    private bool HasPlayerMenu => ExtraMenuPanel.Visibility == Visibility.Visible || settingsPanelOpen;
+    private bool HasPlayerMenu => playerPopoverKind != PlayerPopoverKind.None;
     private void ShowPlayerControls()
     {
         if (PlayerChrome is null) return;
@@ -1359,6 +1360,7 @@ public partial class FilmPlaybackView : UserControl
         PlayerChrome.IsHitTestVisible = visible;
         // Keep the measured control tree; opacity is composed with the picture, never in another window.
         PlayerChrome.Opacity = visible ? 1 : 0;
+        UpdateSwitchFeedback();
         if (becomingVisible) UpdateControlLayout();
     }
     private void Player_MouseEnter(object sender, PointerRoutedEventArgs e) => ShowPlayerControls();
@@ -1381,7 +1383,7 @@ public partial class FilmPlaybackView : UserControl
         ShowPlayerControls();
     }
     private void Controls_MouseDown(object sender, PointerRoutedEventArgs e) => ShowPlayerControls();
-    private void SettingsPanel_Tapped(object sender, TappedRoutedEventArgs e)
+    private void PlayerOverlay_Tapped(object sender, TappedRoutedEventArgs e)
     {
         e.Handled = true;
         ShowPlayerControls();
@@ -1618,79 +1620,34 @@ public partial class FilmPlaybackView : UserControl
     }
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
-        bool opening = !settingsPanelOpen;
-        ClosePlayerMenus(animateSettings: !opening);
-        if (opening)
-        {
-            ShowDrawer(false);
-            SetSettingsPanelOpen(true, animate: true);
-        }
+        bool opening = playerPopoverKind != PlayerPopoverKind.Settings; ClosePlayerMenus();
+        if (opening) { playerPopoverKind = PlayerPopoverKind.Settings; SettingsPopover.Visibility = Visibility.Visible; SetPlayerButtonActive(SettingsButton, true); AutomationProperties.SetItemStatus(SettingsButton, "已展开"); PositionPlayerMenus(); }
         ShowPlayerControls();
     }
-    private void SetSettingsPanelOpen(bool open, bool animate = true)
+    private void DanmakuSettings_Click(object sender, RoutedEventArgs e)
     {
-        bool stateChanged = settingsPanelOpen != open;
-        settingsPanelOpen = open;
-        SetPlayerButtonActive(SettingsButton, open);
-        AutomationProperties.SetItemStatus(SettingsButton, open ? "已展开" : "已收起");
-        PositionPlayerMenus();
-        double drawerWidth = SettingsPanel.Width > 0 ? SettingsPanel.Width : 360;
-        if (open)
-        {
-            SettingsPanel.Visibility = Visibility.Visible;
-            SettingsPanel.IsHitTestVisible = true;
-        }
-        else
-        {
-            SettingsPanel.IsHitTestVisible = false;
-        }
-        if (!animate || !DesktopVisual.CanAnimate(this) || (!stateChanged && !open && SettingsPanel.Visibility == Visibility.Collapsed))
-        {
-            settingsPanelAnimation?.Stop();
-            settingsPanelAnimation = null;
-            SettingsPanelOffset.X = open ? 0 : drawerWidth;
-            if (!open) SettingsPanel.Visibility = Visibility.Collapsed;
-            return;
-        }
-        settingsPanelAnimation?.Stop();
-        double from = open ? (stateChanged ? drawerWidth : SettingsPanelOffset.X) : SettingsPanelOffset.X;
-        double to = open ? 0 : drawerWidth;
-        SettingsPanelOffset.X = from;
-        var animation = new DoubleAnimation
-        {
-            From = from,
-            To = to,
-            Duration = TimeSpan.FromMilliseconds(open ? 220 : 180),
-            EasingFunction = new CubicEase { EasingMode = open ? EasingMode.EaseOut : EasingMode.EaseIn }
-        };
-        Storyboard.SetTarget(animation, SettingsPanelOffset);
-        Storyboard.SetTargetProperty(animation, "X");
-        var storyboard = new Storyboard();
-        storyboard.Children.Add(animation);
-        settingsPanelAnimation = storyboard;
-        storyboard.Completed += (_, _) =>
-        {
-            if (!ReferenceEquals(settingsPanelAnimation, storyboard)) return;
-            settingsPanelAnimation = null;
-            SettingsPanelOffset.X = to;
-            if (!settingsPanelOpen) SettingsPanel.Visibility = Visibility.Collapsed;
-        };
-        storyboard.Begin();
+        bool opening = playerPopoverKind != PlayerPopoverKind.Danmaku; ClosePlayerMenus();
+        if (opening) { playerPopoverKind = PlayerPopoverKind.Danmaku; DanmakuPopover.Visibility = Visibility.Visible; SetPlayerButtonActive(DanmakuSettingsButton, true); AutomationProperties.SetItemStatus(DanmakuSettingsButton, "已展开"); PositionPlayerMenus(); }
+        ShowPlayerControls();
     }
-    private void ClosePlayerMenus(bool animateSettings = true)
+    private void ClosePlayerMenus(bool animateSettings = false)
     {
         pictureClickTimer.Stop(); pendingClickPage = null;
-        if (extraMenuAnchor is { } button)
+        if (DesktopVisual.Focused(PlayerOverlay) is Control focused
+            && (DesktopVisual.Contains(SettingsPopover, focused)
+                || DesktopVisual.Contains(DanmakuPopover, focused)
+                || DesktopVisual.Contains(ExtraMenuPanel, focused)))
         {
-            SetPlayerButtonActive(button, false);
-            AutomationProperties.SetItemStatus(button, "已收起");
+            VideoHost.IsTabStop = true;
+            VideoHost.UseSystemFocusVisuals = false;
+            VideoHost.Focus(FocusState.Programmatic);
         }
-        extraMenuAnchor = null;
-        ExtraMenuPanel.Visibility = Visibility.Collapsed;
-        ExtraMenuPanel.Margin = new Thickness(0, 12, 0, 82); ExtraMenuOffset.X = 0;
-        ExtraMenuItems.Children.Clear();
-        SetSettingsPanelOpen(false, animate: animateSettings);
-        SetPlayerButtonActive(ShortVideoRateButton, false);
+        ExtraMenuPanel.Visibility = Visibility.Collapsed; ExtraMenuOffset.X = 0; ExtraMenuItems.Children.Clear();
+        SettingsPopover.Visibility = Visibility.Collapsed; DanmakuPopover.Visibility = Visibility.Collapsed;
+        SetPlayerButtonActive(SettingsButton, false); SetPlayerButtonActive(DanmakuSettingsButton, false);
+        AutomationProperties.SetItemStatus(SettingsButton, "已收起"); AutomationProperties.SetItemStatus(DanmakuSettingsButton, "已收起");
+        if (extraMenuAnchor is { } button) { SetPlayerButtonActive(button, false); AutomationProperties.SetItemStatus(button, "已收起"); }
+        extraMenuAnchor = null; playerPopoverKind = PlayerPopoverKind.None; SetPlayerButtonActive(ShortVideoRateButton, false);
     }
     private bool volumeHovered;
     private void Volume_Enter(object sender, PointerRoutedEventArgs e) { volumeHovered = true; SetVolumeExpanded(true); }
@@ -1774,7 +1731,7 @@ public partial class FilmPlaybackView : UserControl
         UpdatePlayerProgress();
         if (MediaInfoPanel.Visibility == Visibility.Visible) UpdateMediaInfo(page);
         PlayerStatusPanel.Visibility = PlayerStatusShade.Visibility = page.PlayerStatusVisible ? Visibility.Visible : Visibility.Collapsed;
-        PlayerStatus.Text = page.Session.ExecutionError == "MEDIA_URL_EXPIRED" ? "影片地址失效" : page.PlayerStatusText;
+        PlayerStatus.Text = page.PlayerStatusText;
         StatusSpinner.IsActive = page.PlayerBusy;
         projectedPan = page.PlayerPanVisible; projectedQuality = page.PlayerQualityVisible;
         projectedActions = page.ShowPlayerSwitchActions;
@@ -1815,10 +1772,28 @@ public partial class FilmPlaybackView : UserControl
         UpdateMetadataPresentation();
         AutomationProperties.SetName(FavoriteButton, (page.IsFavorite ? "取消收藏 " : "收藏 ") + page.Title);
         UpdateControlLayout(); UpdateDanmakuSafeInsets();
+        UpdateSwitchFeedback();
     }
+    private void UpdateSwitchFeedback()
+    {
+        if (boundPage is not { } page) { SwitchFeedbackCapsule.Visibility = Visibility.Collapsed; return; }
+        var kind = page.Session.SwitchFeedbackKind;
+        bool visible = kind != FilmSwitchFeedbackKind.None;
+        bool followsChrome = kind == FilmSwitchFeedbackKind.Searching;
+        SwitchFeedbackCapsule.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        SwitchFeedbackCapsule.Opacity = followsChrome && PlayerChrome.Opacity == 0 ? 0 : 1;
+        SwitchFeedbackLabel.Text = page.Session.SwitchFeedbackText;
+        SwitchFeedbackCancelButton.Visibility = page.Session.SwitchFeedbackCanCancel ? Visibility.Visible : Visibility.Collapsed;
+        SwitchFeedbackCapsule.IsHitTestVisible = page.Session.SwitchFeedbackCanCancel && (!followsChrome || PlayerChrome.Opacity > 0);
+        if (kind == FilmSwitchFeedbackKind.Failed) SwitchFeedbackCapsule.IsHitTestVisible = false;
+    }
+    private void SwitchFeedback_PointerPressed(object sender, PointerRoutedEventArgs e) => e.Handled = true;
+    private void SwitchFeedback_Tapped(object sender, TappedRoutedEventArgs e) => e.Handled = true;
+    private async void SwitchFeedbackCancel_Click(object sender, RoutedEventArgs e)
+    { if (boundPage is { } page) await ExecuteAsync(page, page.Session.CancelActiveSourceSwitchAsync); }
     private void InitializePlayerControls()
     {
-        iconButtons = [PlayButton, PreviousButton, NextButton, MuteButton, PipButton, SettingsButton, FullscreenButton, ExitShortVideoButton, ShortVideoFullscreenButton];
+        iconButtons = [PlayButton, PreviousButton, NextButton, MuteButton, PipButton, SettingsButton, DanmakuButton, DanmakuSettingsButton, FullscreenButton, ExitShortVideoButton, ShortVideoFullscreenButton];
         playerIcons = [PlayIcon, PreviousIcon, NextIcon, VolumeIcon, SettingsIcon, FullscreenIcon, ExitShortVideoIcon, ShortVideoFullscreenIcon];
         collapsibleButtons = [PanButton, QualityButton, SwitchButton, BlockButton, PipButton];
         ControlBar.PointerEntered += (_, _) => { controlsHovered = true; controlsTimer.Stop(); SetPlayerControls(true); };
@@ -1834,8 +1809,12 @@ public partial class FilmPlaybackView : UserControl
         button.Background = active ? playerActive : playerNormal;
         button.BorderBrush = active ? playerActiveBorder : NormalPlayerButtonBorder(button);
         button.Foreground = active ? playerActiveForeground : playerForeground;
-        if (button.Content is Viewbox { Child: Canvas canvas } && canvas.Children.OfType<Microsoft.UI.Xaml.Shapes.Path>().FirstOrDefault() is { } icon)
-            icon.Fill = button.Foreground;
+        if (button.Content is Viewbox { Child: Canvas canvas } && canvas.Children.OfType<Microsoft.UI.Xaml.Shapes.Path>() is var paths)
+            foreach (var icon in paths)
+            {
+                if (icon.Fill is not null) icon.Fill = button.Foreground;
+                if (icon.Stroke is not null) icon.Stroke = button.Foreground;
+            }
         if (button == PlayButton) PlayIcon.Foreground = button.Foreground;
         if (button == PreviousButton) PreviousIcon.Foreground = button.Foreground;
         if (button == NextButton) NextIcon.Foreground = button.Foreground;
@@ -1868,18 +1847,25 @@ public partial class FilmPlaybackView : UserControl
             subscription.Model.PropertyChanged -= subscription.Handler;
     }
 
+    private void PositionAnchoredPopover(FrameworkElement panel, TranslateTransform offset, FrameworkElement anchor, double bottom)
+    {
+        if (panel.Visibility != Visibility.Visible || PlayerOverlay.ActualWidth <= 0) return;
+        double topSafe = !shortVideoMode && IsFullscreenActive ? 60 : 12;
+        panel.Width = Math.Min(320, Math.Max(220, PlayerOverlay.ActualWidth - 24));
+        panel.MaxHeight = Math.Max(140, PlayerOverlay.ActualHeight - bottom - topSafe - 16);
+        panel.Margin = new Thickness(0, topSafe, 0, bottom);
+        panel.Measure(new Size(panel.Width, panel.MaxHeight)); double width = panel.Width; double left;
+        try { left = anchor.Visibility == Visibility.Visible && anchor.ActualWidth > 0 ? anchor.TransformToVisual(PlayerOverlay).TransformPoint(new Point(anchor.ActualWidth / 2, 0)).X - width / 2 : anchor == SettingsButton ? PlayerOverlay.ActualWidth - width - 12 : 12; }
+        catch (ArgumentException) { left = anchor == SettingsButton ? PlayerOverlay.ActualWidth - width - 12 : 12; }
+        offset.X = Math.Clamp(left, 12, Math.Max(12, PlayerOverlay.ActualWidth - width - 12)); offset.Y = 0;
+    }
+
     private void PositionPlayerMenus()
     {
         if (PlayerOverlay.ActualHeight <= 0) return;
         double bottom = shortVideoMode ? (ShortVideoBottom.ActualHeight > 0 ? ShortVideoBottom.ActualHeight : 86) + 10 : (ControlBar.ActualHeight > 0 ? ControlBar.ActualHeight + 10 : 90);
-        double drawerWidth = PlayerOverlay.ActualWidth > 0
-            ? Math.Min(360, Math.Max(260, PlayerOverlay.ActualWidth * 0.72))
-            : 360;
-        SettingsPanel.Width = drawerWidth;
-        double topPadding = !shortVideoMode && IsFullscreenActive ? 60 : 16;
-        SettingsPanel.Padding = new Thickness(44, topPadding, 16, bottom);
-        if (!settingsPanelOpen && settingsPanelAnimation is null)
-            SettingsPanelOffset.X = drawerWidth;
+        PositionAnchoredPopover(SettingsPopover, SettingsPopoverOffset, SettingsButton, bottom);
+        PositionAnchoredPopover(DanmakuPopover, DanmakuPopoverOffset, DanmakuSettingsButton, bottom);
         if (ExtraMenuPanel.Visibility == Visibility.Visible)
             ExtraMenuPanel.MaxHeight = Math.Max(0, PlayerOverlay.ActualHeight - bottom - 12);
         if (extraMenuAnchor is { Visibility: Visibility.Visible } anchor && ExtraMenuPanel.Visibility == Visibility.Visible)
@@ -1892,6 +1878,7 @@ public partial class FilmPlaybackView : UserControl
             ExtraMenuPanel.Margin = new Thickness(0, 12, 0, bottom);
         }
         SkipChapterBar.Margin = new Thickness(12, 0, 12, bottom);
+        SwitchFeedbackCapsule.Margin = new Thickness(0, 0, 0, bottom);
     }
 
     private async void ExitShortVideo_Click(object sender, RoutedEventArgs e)
@@ -1923,7 +1910,7 @@ public partial class FilmPlaybackView : UserControl
             item.Click += async (_, _) => { ClosePlayerMenus(); await ExecuteAsync(page, () => page.Session.RateAsync(rate)); UpdateControlSelections(); };
             ExtraMenuItems.Children.Add(item);
         }
-        ExtraMenuPanel.Visibility = Visibility.Visible;
+        ExtraMenuPanel.Visibility = Visibility.Visible; playerPopoverKind = PlayerPopoverKind.Extra;
         SetPlayerButtonActive(button, true); AutomationProperties.SetItemStatus(button, "已展开");
         PositionPlayerMenus(); ShowPlayerControls();
     }
@@ -1955,6 +1942,7 @@ public partial class FilmPlaybackView : UserControl
                 { button.Width = button.Height = buttonSize; button.CornerRadius = new CornerRadius(buttonSize / 2); }
                 if (playerIcons is not null) foreach (var icon in playerIcons) icon.Size = iconSize;
                 PipIconBox.Width = PipIconBox.Height = iconSize;
+                DanmakuSettingsIconBox.Width = DanmakuSettingsIconBox.Height = iconSize;
                 foreach (var button in new[] { PanButton, QualityButton, SwitchButton, BlockButton })
                 { button.Height = buttonSize; button.CornerRadius = new CornerRadius(buttonSize / 2); }
                 PlayerTime.FontSize = full ? Math.Clamp(pillHeight * .28, 12, 14) : 12;

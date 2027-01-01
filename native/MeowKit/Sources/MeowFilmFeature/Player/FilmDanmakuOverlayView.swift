@@ -150,7 +150,7 @@ final class FilmDanmakuOverlayView: UIView {
               let output = model.media.videoOutput, output.rate > 0,
               state.videoWidth > 0, state.videoHeight > 0 else { maskEngine.stop(); return }
         var rect = bounds
-        let scale = model.playerPreferences.videoScale
+        let scale = model.media.effectiveVideoScale
         if scale != .stretch {
             let sx = bounds.width / CGFloat(state.videoWidth), sy = bounds.height / CGFloat(state.videoHeight)
             let factor = scale == .fit ? min(sx, sy) : max(sx, sy)

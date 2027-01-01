@@ -168,10 +168,9 @@
  <Style x:Key="Film.PlayerVolume" TargetType="Slider">
   <Setter Property="Height" Value="14" /><Setter Property="MinWidth" Value="0" /><Setter Property="Foreground" Value="#E6FFFFFF" />
  </Style>
- <Style x:Key="Film.PlayerSettingsPanel" TargetType="Border">
-  <Setter Property="Background" Value="Transparent" /><Setter Property="CornerRadius" Value="0" />
-  <Setter Property="BorderThickness" Value="0" />
-  <Setter Property="Padding" Value="44,16,16,90" />
+ <Style x:Key="Film.PlayerPopover" TargetType="Border">
+  <Setter Property="Background" Value="#EB121212" /><Setter Property="BorderBrush" Value="#FF2E2E2E" />
+  <Setter Property="BorderThickness" Value="1" /><Setter Property="CornerRadius" Value="14" /><Setter Property="Padding" Value="12" />
  </Style>
  <Style x:Key="Film.PlayerSettingsTitle" TargetType="TextBlock">
   <Setter Property="Foreground" Value="White" /><Setter Property="FontSize" Value="13" />

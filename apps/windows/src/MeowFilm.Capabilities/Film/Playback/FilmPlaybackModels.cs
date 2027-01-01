@@ -49,6 +49,7 @@ internal static class FilmPlaybackError
     {
         "EMPTY_DIRECTORY" => "该线路暂无可播内容",
         "NO_VIDEO_SOURCES" => "暂无可用视频源",
+        "MEDIA_URL_EXPIRED" => "影片地址失效",
         "NO_MATCH" => "未找到匹配片源",
         "NO_MATCH_PAN" => "暂无匹配网盘片源",
         "NO_MATCH_QUALITY" => "暂无匹配画质片源",
@@ -647,7 +648,7 @@ internal sealed record FilmSourceInfo(string SourceKey, JsonElement DetailId, Js
 }
 
 internal sealed record FilmPlayResolution(Guid SessionId, string OccurrenceId, string CandidateId,
-    string Mode, IReadOnlyList<MeowFilm.Media.FilmPlaybackCandidate> Candidates, FilmSourceInfo SourceInfo,
+    bool CanAutoSwitch, string Mode, IReadOnlyList<MeowFilm.Media.FilmPlaybackCandidate> Candidates, FilmSourceInfo SourceInfo,
     double ResumePosition, bool Paused, FilmPlaybackSnapshot Snapshot, string? RouteKey,
     JsonElement ProbeMeta, string? EntityId)
 {
@@ -663,7 +664,7 @@ internal sealed record FilmPlayResolution(Guid SessionId, string OccurrenceId, s
         string candidateId = FilmJson.RequiredText(value, "candidateId");
         if (snapshot.Player.Current is not { } current || current.OccurrenceId != occurrenceId || current.CandidateId != candidateId)
             throw new FilmPlaybackException("INVALID_RESPONSE");
-        return new(sessionId, occurrenceId, candidateId, mode,
+        return new(sessionId, occurrenceId, candidateId, FilmJson.Bool(value, "canAutoSwitch"), mode,
             PlayPayloadResolver.Read(FilmJson.Member(value, "play")),
             FilmSourceInfo.Read(FilmJson.Member(value, "sourceInfo")),
             FilmJson.Number(value, "resumePosition"), current.Paused,
@@ -814,7 +815,7 @@ internal sealed record FilmDirectorySnapshot(string Mode, bool Loading, bool Ref
 }
 
 internal sealed record FilmPlayerSnapshot(bool ShortVideo, bool CanPrevious, bool CanNext, bool CanSwitchSource,
-    bool CanBlockSource, string ActiveSourceLabel, string ActiveEpisodeLabel, string ActiveQuality, string ActivePan,
+    bool CanAutoSwitch, bool CanBlockSource, string ActiveSourceLabel, string ActiveEpisodeLabel, string ActiveQuality, string ActivePan,
     string Mode, bool CanRetry, string ConstraintAction, string ConstraintProvider, string ConstraintQuality,
     IReadOnlyList<FilmPlayerOption> AvailableQualities, IReadOnlyList<FilmPlayerOption> AvailablePans, FilmPlayerCurrent? Current)
 {
@@ -822,7 +823,7 @@ internal sealed record FilmPlayerSnapshot(bool ShortVideo, bool CanPrevious, boo
     {
         var constraint = FilmJson.Member(value, "constraint");
         return new(FilmJson.Bool(value, "shortVideo"), FilmJson.Bool(value, "canPrevious"), FilmJson.Bool(value, "canNext"),
-            FilmJson.Bool(value, "canSwitchSource"), FilmJson.Bool(value, "canBlockSource"), FilmJson.Text(value, "activeSourceLabel"),
+            FilmJson.Bool(value, "canSwitchSource"), FilmJson.Bool(value, "canAutoSwitch"), FilmJson.Bool(value, "canBlockSource"), FilmJson.Text(value, "activeSourceLabel"),
             FilmJson.Text(value, "activeEpisodeLabel"), FilmJson.Text(value, "activeQuality"), FilmJson.Text(value, "activePan"),
             FilmJson.Text(value, "mode"), FilmJson.Bool(value, "canRetry"), FilmJson.Text(constraint, "action"),
             FilmJson.Text(constraint, "provider"), FilmJson.Text(constraint, "quality"),
@@ -832,9 +833,9 @@ internal sealed record FilmPlayerSnapshot(bool ShortVideo, bool CanPrevious, boo
                 FilmJson.Text(option, "label"), FilmJson.Bool(option, "active"))).ToArray(), FilmPlayerCurrent.Read(FilmJson.Member(value, "current")));
     }
     internal bool SamePresentation(FilmPlayerSnapshot other) =>
-        (ShortVideo, CanPrevious, CanNext, CanSwitchSource, CanBlockSource, ActiveSourceLabel, ActiveEpisodeLabel, ActiveQuality,
+        (ShortVideo, CanPrevious, CanNext, CanSwitchSource, CanAutoSwitch, CanBlockSource, ActiveSourceLabel, ActiveEpisodeLabel, ActiveQuality,
             ActivePan, Mode, CanRetry, ConstraintAction, ConstraintProvider, ConstraintQuality) ==
-        (other.ShortVideo, other.CanPrevious, other.CanNext, other.CanSwitchSource, other.CanBlockSource, other.ActiveSourceLabel, other.ActiveEpisodeLabel,
+        (other.ShortVideo, other.CanPrevious, other.CanNext, other.CanSwitchSource, other.CanAutoSwitch, other.CanBlockSource, other.ActiveSourceLabel, other.ActiveEpisodeLabel,
             other.ActiveQuality, other.ActivePan, other.Mode, other.CanRetry, other.ConstraintAction, other.ConstraintProvider, other.ConstraintQuality) &&
         AvailableQualities.SequenceEqual(other.AvailableQualities) && AvailablePans.SequenceEqual(other.AvailablePans) &&
         Current?.OccurrenceId == other.Current?.OccurrenceId && Current?.CandidateId == other.Current?.CandidateId;

@@ -147,6 +147,14 @@ sequenceDiagram
 
 默认 `siteCleanKeywords` 不包含“短剧”。播放选择失败保留 `session.playback.error`，不将明确的 `NO_MATCH` 或 `NO_VIDEO_SOURCES` 改写为 `MEDIA_UNAVAILABLE`。`NO_MATCH` 表示候选查询未找到匹配项，`MEDIA_UNAVAILABLE` 表示已选媒体暂不可用，`NO_VIDEO_SOURCES` 表示没有可用视频源；三者不可互换。
 
+## 播放中换源与精确撤销
+
+播放中手动换源、切线路或切画质时，运行器将当前候选预先加入跳过列表并解除来源亲和；事务绑定本次解析令牌。相同请求并发去重不会重复变更跳过列表。解析被取消或在保留当前 occurrence 的情况下失败时，运行器回滚本次新增的排除项与解析前播放意图、来源亲和、失败记录及约束；新解析成功安装后提交该变更。客户端不得维护跳过列表副本。
+
+换源成功后可使用 `play.resolve(action:'undo_switch', candidateId, position?, paused?)` 精确返回前一候选。撤销只移除指定候选（源 A）的跳过标记并锁定解析该候选；当前源 B 不会被加入跳过列表，其他既有排除项保持不变。可选 `position` 为有限非负数，并作为精确续播位置。指定候选不存在时返回 `NOT_FOUND`；目标解析失败不跨候选搜索。
+
+`player.canAutoSwitch` 与 `play.resolve` 回执的 `canAutoSwitch` 均由运行器按解析模式为 `smart` 且 `playIntent` 不含 `sourceFilter` 计算。智能与 direct 模式 `retry` 精确锁定最近失败或当前候选；可选有限非负 `position` 覆盖续播断点，不因重试失败而转试其他候选。`MEDIA_URL_EXPIRED` 表示已缓存媒体内容耗尽且上游地址刷新失败，中央错误消息为“影片地址失效”。
+
 ## 首帧前后故障边界
 
 | 时点与故障 | 行为 |

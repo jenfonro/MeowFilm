@@ -31,6 +31,8 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     private var controlsRate: Double = 1
     private var temporaryVideoRate: Double?
     private var controlsVolume: Double = 1
+    private var pendingVolumePersist: (owner: String, value: Double)?
+    private var volumePersistenceTask: Task<Void, Never>?
     private var nowPlayingVisible = true
     private(set) var isBackgroundAudioOnly = false
 
@@ -128,7 +130,9 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     }
 
     public func reloadSavedVolume() async {
-        let saved = await core.ownership.resolvedVolume(for: PlaybackVolumeOwner.film.rawValue)
+        let owner = PlaybackVolumeOwner.film.rawValue
+        let stored = await core.ownership.resolvedVolume(for: owner)
+        let saved = pendingVolumePersist.flatMap { $0.owner == owner ? $0.value : nil } ?? stored
         controlsVolume = saved
         if volume != saved { volume = saved }
         activeTransport?.output.volume = Float(saved)
@@ -215,6 +219,10 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             throw PlaybackVideoError.invalidInput
         }
 
+        await flushVolumePersistence()
+        let savedVolume = await core.ownership.resolvedVolume(for: lease.owner)
+        guard !isClosed, candidateTransport === transport else { throw PlaybackVideoError.staleAttempt }
+
         let finishHandoff = lease.willCommit()
         guard candidateTransport === transport else {
             throw PlaybackVideoError.staleAttempt
@@ -228,7 +236,8 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         #endif
 
         candidateTransport = nil
-        let resolvedVolume = await core.ownership.resolvedVolume(for: lease.owner)
+        let resolvedVolume = pendingVolumePersist.flatMap { $0.owner == lease.owner ? $0.value : nil }
+            ?? (core.state.attempt?.owner == lease.owner ? controlsVolume : savedVolume)
         controlsVolume = resolvedVolume
         if volume != resolvedVolume { volume = resolvedVolume }
         controlsRate = requestedRate
@@ -361,15 +370,30 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     }
 
     @discardableResult
-    public func setVolume(_ value: Double, attempt: PlayAttempt? = nil) -> Bool {
+    public func setVolume(_ value: Double, persist: Bool = true, attempt: PlayAttempt? = nil) -> Bool {
         if let attempt, !isCurrent(attempt) { return false }
         guard value.isFinite, (0...1).contains(value) else { return false }
         controlsVolume = value
         if volume != value { volume = value }
         activeTransport?.output.volume = Float(value)
         let owner = core.state.attempt?.owner ?? PlaybackVolumeOwner.film.rawValue
-        core.saveVolume(value, owner: owner)
+        pendingVolumePersist = (owner, value)
+        if persist { Task { await flushVolumePersistence() } }
         return true
+    }
+
+    public func flushVolumePersistence() async {
+        while let volumePersistenceTask { await volumePersistenceTask.value }
+        guard let pending = pendingVolumePersist else { return }
+        let save = Task {
+            await core.ownership.saveVolume(pending.value, for: pending.owner)
+            if pendingVolumePersist?.owner == pending.owner, pendingVolumePersist?.value == pending.value {
+                pendingVolumePersist = nil
+            }
+            volumePersistenceTask = nil
+        }
+        volumePersistenceTask = save
+        await save.value
     }
 
     public func muteOutputTemporarily(attempt: PlayAttempt? = nil) {
@@ -388,6 +412,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     public func stop(attempt: PlayAttempt? = nil) {
         if let attempt, !isCurrent(attempt) { return }
         clearBackgroundAudioOnlyPolicy()
+        Task { await flushVolumePersistence() }
         let stoppedAttempt = core.state.attempt
         core.activeToken = nil; temporaryVideoRate = nil
         seekTask?.cancel(); seekTask = nil
@@ -409,6 +434,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     }
 
     func drainVideo() async throws {
+        await flushVolumePersistence()
         seekTask?.cancel(); seekTask = nil
         if let transport = activeTransport {
             activeTransport = nil
@@ -422,6 +448,7 @@ public final class VideoPlaybackCoordinator: ObservableObject {
     public func close() async throws {
         clearBackgroundAudioOnlyPolicy()
         isClosed = true
+        await flushVolumePersistence()
         let attempt = core.state.attempt
         core.activeToken = nil; temporaryVideoRate = nil
         try await drainVideo()
