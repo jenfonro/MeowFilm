@@ -187,7 +187,7 @@
   }
 
   const titleText = value => typeof value === 'string' ? value.normalize('NFKC').trim() : '';
-  const { cleanKeywordFallback, normalizeTitleKey } = globalThis.__meowfilmRuleText;
+  const { cleanKeywordFallback, normalizeTitleKey, classifySiteContentKind, parseStandardSeasonTitle, stripDisplaySeasonTitle, resolveConsecutiveNumericSeasonSiblings } = globalThis.__meowfilmRuleText;
   const yearValue = value => /^(?:18|19|20|21)\d{2}$/.test(String(value)) ? Number(value) : undefined;
 
   function stripSeriesTitleMarkers(value) {
@@ -203,16 +203,14 @@
       const cleaned = recognition.search(baseNoYear, tailDigits).text || baseNoYear;
       return { keyword: cleaned, sessionKey: normalizeTitleKey(cleaned) || normalizeTitleKey(baseNoYear), season: null };
     }
-    const season = recognition.titleSeason(raw) ?? null;
-    const stripped = stripSeriesTitleMarkers(baseNoYear) || baseNoYear;
+    const parsed = parseStandardSeasonTitle(raw);
+    const season = parsed.season ?? recognition.titleSeason(raw) ?? null;
+    const stripped = stripDisplaySeasonTitle(baseNoYear, { kind: 'tv' }) || baseNoYear;
     const yearTail = /(?:^|\D)((?:19|20)\d{2})\s*$/.exec(stripped)?.[1] ?? '';
     const effectiveQuery = query !== undefined && query !== null && String(query).trim()
       ? stripSeriesTitleMarkers(query)
       : yearTail;
     let cleaned = recognition.search(stripped, effectiveQuery).text || stripped;
-    // Strip 1-2 trailing series digits (e.g., 仙逆1 / 仙逆2) unless it is a 4-digit year.
-    const strippedDigits = cleaned.replace(/^(.*(?:[^A-Za-z0-9\s]|\s))\s*0*[1-9]\d?\s*$/, '$1').trim();
-    if (strippedDigits) cleaned = strippedDigits;
     return {
       keyword: cleaned || stripped,
       sessionKey: normalizeTitleKey(cleaned) || normalizeTitleKey(stripped),
@@ -238,18 +236,17 @@
       ...(Array.isArray(record.aliases) ? record.aliases : [])].map(titleText).filter(Boolean);
   }
 
-  function resultKind(record) {
-    const value = record.kind ?? record.contentKind ?? record.media_type ?? record.tmdbType ?? record.target_type;
-    if (value === 'movie' || value === 'tv') return value;
-    return ({ 电视剧: 'tv', 剧集: 'tv' })[record.type_name];
-  }
+  function resultKind(record) { return classifySiteContentKind(record); }
 
-  function resultSeason(record, recognition) {
+  function resultSeason(record, recognition, kindHint) {
+    const effectiveKind = kindHint ?? resultKind(record);
+    if (effectiveKind === 'movie') return undefined;
     const explicit = positiveCoordinate(record.season) ?? positiveCoordinate(record.season_number) ?? positiveCoordinate(record.seasonHint);
     if (explicit !== undefined) return explicit;
     const rawTitle = titleText(record.rawTitle ?? record.vod_name ?? record.title ?? record.name);
     const remark = titleText(record.vod_remarks ?? record.remark);
-    return recognition.titleSeason(rawTitle) ?? recognition.season(rawTitle) ?? recognition.season(remark);
+    const seasonEpisode = /\bS\s*0*([1-9]\d?)\s*E\s*\d{1,5}\b/i.exec(remark);
+    return parseStandardSeasonTitle(rawTitle).season ?? recognition.titleSeason(rawTitle) ?? parseStandardSeasonTitle(`作品 ${remark}`).season ?? (seasonEpisode ? Number(seasonEpisode[1]) : undefined);
   }
 
   function canonicalTitle(value, kind, recognition, query) {
@@ -261,7 +258,7 @@
       rawTitle: raw.raw.rawTitle ?? raw.raw.vod_name ?? raw.raw.title ?? raw.raw.name ?? raw.rawTitle } : raw;
   }
 
-  function sameContent(raw, target, recognition, contentIdentity) {
+  function sameContent(raw, target, recognition, contentIdentity, sibling) {
     const kind = resultKind(raw);
     if (target.kind !== 'group' && target.kind !== 'tv' && kind !== undefined && kind !== target.kind) return false;
     if (target.kind === 'tv' && kind === 'movie') return false;
@@ -273,7 +270,7 @@
     if (target.metadataProvider !== undefined && contentIdentity?.kind === target.kind &&
         contentIdentity.metadataProvider === target.metadataProvider &&
         String(contentIdentity.metadataId) === String(target.metadataId)) return true;
-    const targets = resultTitles(target), titles = resultTitles(raw);
+    const targets = resultTitles(target), titles = [...resultTitles(raw), ...(sibling ? [sibling.baseTitle] : [])];
     return targets.some(title => {
       const expected = canonicalTitle(title, target.kind, recognition);
       return expected && titles.some(value => canonicalTitle(value, target.kind, recognition) === expected);
@@ -292,18 +289,18 @@
   }
 
   /** Smart eligibility additionally requires the requested season (if explicit on source) and movie year. */
-  function matchesResult(raw, { target, contentIdentity, recognition, rules } = {}) {
+  function matchesResult(raw, { target, contentIdentity, recognition, rules, sibling } = {}) {
     if (!object(raw) || !target || !['movie', 'tv', 'source', 'group'].includes(target.kind)) return false;
     if (target.kind === 'source') return true;
     raw = matchingRecord(raw);
     const engine = recognition ?? createRecognitionRules(rules);
-    const rawSeason = resultSeason(raw, engine), targetSeason = positiveCoordinate(target.season) ?? resultSeason(target, engine);
+    const rawSeason = resultSeason(raw, engine, target.kind === 'movie' ? 'movie' : undefined) ?? sibling?.season, targetSeason = positiveCoordinate(target.season) ?? resultSeason(target, engine);
     if (rawSeason !== undefined && targetSeason !== undefined && rawSeason !== targetSeason) return false;
     if (target.kind === 'movie') {
       const rawYear = resultYear(raw), targetYear = resultYear(target);
       if (rawYear !== undefined && targetYear !== undefined && rawYear !== targetYear) return false;
     }
-    return sameContent(raw, target, engine, contentIdentity);
+    return sameContent(raw, target, engine, contentIdentity, sibling);
   }
 
   function metadataHints(record, kind, recognition) {
@@ -316,7 +313,7 @@
       query: entry.keyword || titleText(title),
       sessionKey: entry.sessionKey,
       year: /^\d{4}$/.test(String(rawYear)) ? Number(rawYear) : null,
-      season: resultSeason(record, recognition) ?? entry.season ?? null,
+      season: kind === 'movie' ? null : resultSeason(record, recognition, kind) ?? entry.season ?? null,
     };
   }
 
@@ -373,9 +370,9 @@
 
   function candidateTexts(detail, target, source, recognition, panMappings) {
     const panMatchers = buildPanMatchers(panMappings);
-    const detailTitleSeason = positiveCoordinate(detail.season)
+    const detailTitleSeason = target.kind === 'movie' ? undefined : (positiveCoordinate(detail.season)
       ?? positiveCoordinate(detail.titleSeason)
-      ?? recognition.titleSeason(detail.rawTitle ?? detail.title ?? '');
+      ?? recognition.titleSeason(detail.rawTitle ?? detail.title ?? ''));
     const manualSeason = positiveCoordinate(source?.manualSeasonHint);
     return detail.lines.flatMap(line => {
       const linePan = detectPanProvider(line.provider, [line.label, line.flag], panMatchers);
@@ -446,11 +443,20 @@
       switch (request.operation) {
         case 'recognition.canonical':
           value = canonicalEntry(request.title, request.contentKind, recognition, request.query); break;
-        case 'recognition.content':
-          value = request.rows.map(row => belongsToContent(row, request.target, recognition)); break;
-        case 'recognition.matches':
-          value = request.rows.map(row => matchesResult(row, { target: request.target,
-            contentIdentity: request.contentIdentity, recognition })); break;
+        case 'recognition.content': {
+          const siblings = ['tv', 'group'].includes(request.target.kind)
+            ? resolveConsecutiveNumericSeasonSiblings(request.rows, { contextTitles: request.siblingContext }) : new Map();
+          value = request.rows.map((row, index) => {
+            const sibling = siblings.get(index);
+            return sibling ? sameContent(matchingRecord(row), request.target, recognition, undefined, sibling) : belongsToContent(row, request.target, recognition);
+          }); break;
+        }
+        case 'recognition.matches': {
+          const siblings = ['tv', 'group'].includes(request.target.kind)
+            ? resolveConsecutiveNumericSeasonSiblings(request.rows, { contextTitles: request.siblingContext }) : new Map();
+          value = request.rows.map((row, index) => matchesResult(row, { target: request.target,
+            contentIdentity: request.contentIdentity, recognition, sibling: request.target.kind === 'movie' ? null : siblings.get(index) })); break;
+        }
         case 'recognition.candidates':
           value = candidateTexts(request.detail, request.target, request.source, recognition, request.panMappings); break;
         case 'recognition.batch':
@@ -459,7 +465,10 @@
               case 'canonical': return canonicalEntry(item.title, item.contentKind, recognition, item.query);
               case 'metadata': return metadataHints(item.record, item.contentKind, recognition);
               case 'match': return matchesResult(item.record, { target: item.target, recognition });
-              case 'season': return resultSeason(item.record, recognition) ?? null;
+              case 'season': {
+                const kindHint = item.contentKind === 'movie' || item.contentKind === 'tv' ? item.contentKind : undefined;
+                return resultSeason(item.record, recognition, kindHint) ?? null;
+              }
               default: throw new Error('Unknown film recognition request');
             }
           }); break;

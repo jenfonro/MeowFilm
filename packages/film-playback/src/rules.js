@@ -2,18 +2,20 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { qualityKey } from '@meowfilm/film-rules/quality';
-import { cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark } from '@meowfilm/film-rules/text';
+import { cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark, parseChineseNumeral, classifySiteContentKind, parseStandardSeasonTitle, stripDisplaySeasonTitle, parseTrailingNumericSeasonCandidate, resolveConsecutiveNumericSeasonSiblings } from '@meowfilm/film-rules/text';
 import { nativeKernelIdentity } from '@meowfilm/script-host/native-json';
 
 export { qualityKey, formatQualityBadge } from '@meowfilm/film-rules/quality';
-export { cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark };
+export { cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark, parseChineseNumeral, classifySiteContentKind, parseStandardSeasonTitle, stripDisplaySeasonTitle, parseTrailingNumericSeasonCandidate, resolveConsecutiveNumericSeasonSiblings };
+
+const serializedRuleTextFunctions = [parseChineseNumeral, classifySiteContentKind, parseStandardSeasonTitle, stripDisplaySeasonTitle, parseTrailingNumericSeasonCandidate, resolveConsecutiveNumericSeasonSiblings, cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark];
+export const filmRuleTextPrelude = `globalThis.__meowfilmRuleText = (() => { ${serializedRuleTextFunctions.map(fn => `${fn.toString()};`).join('\n')} return { ${serializedRuleTextFunctions.map(fn => fn.name).join(', ')} }; })();`;
 
 const require = createRequire(import.meta.url);
 export const filmRuleSource = [
   `globalThis.__meowfilmRuleDefaults = ${JSON.stringify(require('@meowfilm/film-rules/defaults'))};`,
   `globalThis.__meowfilmQualityKey = ${qualityKey.toString()};`,
-  `globalThis.__meowfilmRuleText = { ${[cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark]
-    .map(fn => `${fn.name}: ${fn.toString()}`).join(',\n')} };`,
+  filmRuleTextPrelude,
   readFileSync(require.resolve('@meowfilm/film-rules'), 'utf8'),
   readFileSync(require.resolve('@meowfilm/film-rules/playback'), 'utf8'),
 ].join('\n');

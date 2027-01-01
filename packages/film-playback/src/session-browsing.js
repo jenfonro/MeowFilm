@@ -481,6 +481,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       }
       if (refresh || !result.detail || !isDeepStrictEqual(result.detailEntry?.value, value.value)) {
         const baseDetail = normalizeDetail(clone(value.value), { source: result.source, panSettings: value.panSettings });
+        candidates.reconcileDetailContentKind(session, result, baseDetail);
         result.baseDetail = baseDetail;
         result.detail = refresh
           ? { ...baseDetail, lines: [...baseDetail.lines] }
@@ -1316,12 +1317,14 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       const cand = recognizedByEpId.get(ep.id);
       if (cand?.season > 0 && cand?.episode > 0 && !cand.implicitSeason) seasonSet.add(cand.season);
     }
+    if (session.identity.kind === 'movie') seasonSet.clear();
+    else if (!seasonSet.size && rawFiles.length && result.seasonHint >= 2) seasonSet.add(result.seasonHint);
     const orderedSeasons = [...seasonSet].sort((a, b) => a - b);
     const selectedSeason = orderedSeasons.length > 1
       ? (orderedSeasons.includes(session.browsing.season) ? session.browsing.season : orderedSeasons[0])
-      : null;
+      : orderedSeasons.length === 1 && orderedSeasons[0] >= 2 ? orderedSeasons[0] : null;
 
-    const filteredFiles = selectedSeason !== null
+    const filteredFiles = orderedSeasons.length > 1 && selectedSeason !== null
       ? rawFiles.filter(ep => {
         const cand = recognizedByEpId.get(ep.id);
         return !cand?.season || cand.season === selectedSeason;
@@ -1388,7 +1391,8 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       error: session.browsing.error ?? null,
       seasons: orderedSeasons.length > 1
         ? orderedSeasons.map(s => ({ season: s, label: `第${s}季`, episodeCount: 0 }))
-        : [],
+        : orderedSeasons.length === 1 && orderedSeasons[0] >= 2
+          ? [{ season: orderedSeasons[0], label: `第${orderedSeasons[0]}季`, episodeCount: rawFiles.length }] : [],
       selectedSeason,
       canLoadMore: false,
       loadingMore: false,

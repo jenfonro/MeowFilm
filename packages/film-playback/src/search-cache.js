@@ -1,5 +1,6 @@
 import { stringifyJSONValue } from '@meowfilm/runtime-bridge/json';
 import { normalizeWorkKey } from './identity.js';
+import { classifySiteContentKind, stripDisplaySeasonTitle } from './rules.js';
 
 const ttl = 60 * 60_000;
 const expire = at => ({ sql: 'DELETE FROM film_search_cache_sessions WHERE expires_at_ms<=?', params: [at] });
@@ -12,11 +13,7 @@ const trim = {
     ) WHERE n>64 OR bytes>16777216)`,
 };
 
-function contentKind(raw) {
-  const kind = raw.kind ?? raw.contentKind ?? raw.media_type ?? raw.tmdbType ?? raw.target_type;
-  if (kind === 'movie' || kind === 'tv') return kind;
-  return ['电视剧', '剧集'].includes(raw.type_name) ? 'tv' : null;
-}
+function contentKind(raw) { return classifySiteContentKind(raw); }
 
 function failedEmptyRound({ firstRoundSettled, metadataState, siteItems, tmdbItems, cursors }) {
   return firstRoundSettled && metadataState !== 'completed' &&
@@ -112,7 +109,7 @@ export function createSearchCache(dataRoot, openDatabase) {
       const item = {
         id: 'site:' + id, sourceKind: 'site', siteKey: source.key, siteId: source.siteId,
         installationId: source.installationId, generation: source.generation, siteName: source.name,
-        siteDetail: r.detail_id_text, detailId, title: r.title, rawTitle: r.raw_title, keyword: r.keyword,
+        siteDetail: r.detail_id_text, detailId, title: r.title, rawTitle: r.raw_title, displayTitle: stripDisplaySeasonTitle(r.raw_title, { kind: r.content_kind ?? undefined }), contentKind: r.content_kind ?? null, keyword: r.keyword,
         contentKey: r.raw_title, aggregateContentKey: r.aggregate_content_key, poster: r.poster,
         textBadge: r.text_badge, siteLabel: source.name, score: r.score, siteOrder: source.order ?? order,
         sitePage: r.site_page, seq: r.seq, groupKey: r.group_key, seasonHint: r.season_hint ?? 0,

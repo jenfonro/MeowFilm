@@ -87,3 +87,5 @@ Windows 历史页的分页唯一调用是 `history.get`；当页任一历史卡�
 ## 视频磁盘缓存与路由
 
 影视能力在 `<dataRoot>/resources-v1/film-video/` 持有分块视频缓存及 LRU 元数据，按滑窗预读复用同文件的跨路由数据；路由回执写入 `film_play_routes` 并在重启后按来源与账号 revision 恢复。明确 HTTP(S) 直链不进入 Node 回环代理，`MeowFilm.Media` 仅接收中性的 URL 与 headers。
+
+选集导航区仅在存在多季时显示可交互季切换；唯一非首季显示静态不可交互的「第X季」标签，唯一第 1 季或无季号不显示季标签。

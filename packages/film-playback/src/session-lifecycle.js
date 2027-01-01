@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createRecognitionRules, providerFamily } from './rules.js';
 import { codeOf, fields, identity, isIdentifier, normalizeWorkKey, object,
   requireValue, text, workTargetId } from './identity.js';
+import { parseStandardSeasonTitle } from './rules.js';
 import { createSessionRecord, historyPosition, metadataIdentity, parseMetadataSourceId, raceBudget } from './session-helpers.js';
 import { isItemBlocked } from './policy.js';
 
@@ -297,16 +298,20 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   async function ingestEntryContext(session, entry, searchEntry, { isReentry = false } = {}) {
     if (entry.title && (!isReentry || !session.identity.fallbackTitle)) session.identity.fallbackTitle = text(entry.title);
     if (entry.poster && (!isReentry || !session.identity.fallbackPoster)) session.identity.fallbackPoster = text(entry.poster);
-    if (entry.kind === 'movie' || entry.kind === 'tv') session.identity.kind = entry.kind;
+    if (entry.kind === 'movie' || entry.kind === 'tv') { session.identity.kind = entry.kind; session.identity.kindExplicit = true; if (entry.kind === 'movie') session.candidates.pendingNumericSiblings.clear(); }
     if (Number.isSafeInteger(entry.year) && entry.year > 0) session.identity.year = entry.year;
 
     // 1. Mount TMDB / Douban slots if provided by entry or search handoff
     if (object(entry.tmdb) && ['movie', 'tv'].includes(entry.tmdb.kind) && Number.isSafeInteger(entry.tmdb.id) && entry.tmdb.id > 0) {
       session.metadata.tmdbSlot = { kind: entry.tmdb.kind, id: entry.tmdb.id };
       session.identity.kind = entry.tmdb.kind;
+      session.identity.kindExplicit = true;
+      if (entry.tmdb.kind === 'movie') session.candidates.pendingNumericSiblings.clear();
     } else if (searchEntry?.tmdb) {
       session.metadata.tmdbSlot = { kind: searchEntry.tmdb.kind, id: searchEntry.tmdb.id };
       session.identity.kind = searchEntry.tmdb.kind;
+      session.identity.kindExplicit = true;
+      if (searchEntry.tmdb.kind === 'movie') session.candidates.pendingNumericSiblings.clear();
       if (searchEntry.tmdb.detail) {
         metadata.installMetadataRow(session, 'tmdb', searchEntry.tmdb.kind, searchEntry.tmdb.id, searchEntry.tmdb.detail);
       }
@@ -314,6 +319,8 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     if (object(entry.douban) && ['movie', 'tv'].includes(entry.douban.kind) && text(entry.douban.id)) {
       session.metadata.doubanSlot = { kind: entry.douban.kind, id: text(entry.douban.id) };
       session.identity.kind = entry.douban.kind;
+      session.identity.kindExplicit = true;
+      if (entry.douban.kind === 'movie') session.candidates.pendingNumericSiblings.clear();
     }
 
     // 2. Sync search cursors if entering from a search session for the exact same canonical keyword
@@ -871,14 +878,18 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     requireValue(!runtime.isClosed(), 'CLOSED');
 
     const recognition = createRecognitionRules(capturedRules);
-    const entryKindHint = rawEntry.kind === 'movie' ? 'movie' : undefined;
+    const entryKindHint = rawEntry.kind === 'movie' || rawEntry.tmdb?.kind === 'movie' || searchEntry?.tmdb?.kind === 'movie' ? 'movie' : undefined;
     const title = text(rawEntry.title);
     const term = text(searchEntry?.keyword) || text(rawEntry.keyword) || title;
     const [canonical, titleEntry] = await Promise.all([
       recognition.canonical(term, entryKindHint),
       !entryKindHint && term !== title ? recognition.canonical(title, entryKindHint) : null,
     ]);
-    const titleSeason = entryKindHint ? null : (titleEntry ?? canonical).season;
+    const parsedSeason = entryKindHint ? null : parseStandardSeasonTitle(title).season;
+    const siteEntryTitle = text(rawEntry.siteEntry?.rawTitle);
+    const siteEntrySeason = !entryKindHint && !parsedSeason && siteEntryTitle && siteEntryTitle !== title
+      ? parseStandardSeasonTitle(siteEntryTitle).season : null;
+    const titleSeason = entryKindHint ? null : parsedSeason ?? siteEntrySeason ?? (titleEntry ?? canonical).season;
     const fallbackTitleSeason = Number.isSafeInteger(titleSeason) && titleSeason > 0 ? titleSeason : null;
 
     const keyword = text(canonical.keyword) || text(rawEntry.title);
@@ -887,9 +898,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     const targetId = workTargetId(keyword);
     const registryKey = `work:${sessionKey}`;
 
-    const requestedSeason = Number.isSafeInteger(rawEntry.season) && rawEntry.season > 0 ? rawEntry.season
+    const requestedSeason = entryKindHint ? undefined : Number.isSafeInteger(rawEntry.season) && rawEntry.season > 0 ? rawEntry.season
       : (Number.isSafeInteger(searchEntry?.seasonHint) && searchEntry.seasonHint > 0 ? searchEntry.seasonHint
-        : (Number.isSafeInteger(titleSeason) && titleSeason > 0 ? titleSeason : undefined));
+        : Number.isSafeInteger(rawEntry.seasonHint) && rawEntry.seasonHint > 0 ? rawEntry.seasonHint
+          : (Number.isSafeInteger(titleSeason) && titleSeason > 0 ? titleSeason : undefined));
     const requestedEpisode = Number.isSafeInteger(rawEntry.episode) && rawEntry.episode > 0 ? rawEntry.episode : undefined;
 
     await pruneWarmSessions();
@@ -897,9 +909,11 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     const siteEntryKey = normalizeSiteEntryKey(searchEntry?.selectedSite ?? rawEntry.siteEntry, liveSources);
 
     // Reuse existing live keyword session if present!
+    const entryKindExplicit = rawEntry.kind === 'movie' || rawEntry.kind === 'tv' || Boolean(rawEntry.tmdb || rawEntry.douban || searchEntry?.tmdb);
     const existing = sessionsByKey.get(registryKey);
     if (existing && !existing.playback.released) {
       const requestedKind = rawEntry.kind === 'movie' ? 'movie' : rawEntry.kind === 'tv' ? 'tv' : undefined;
+
       const slotChanged = (slot, value) => {
         if (!value) return false;
         const id = value.id ?? value.metadataId;
@@ -950,6 +964,8 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       existing.candidates.sources = liveSources;
       existing.candidates.sourcesPending = Boolean(sourcesPending);
       syncSearchCursors(existing, liveSources);
+      existing.identity.kindExplicit = entryKindExplicit;
+      existing.candidates.pendingNumericSiblings.clear();
       existing.identity.fallbackTitleSeason = fallbackTitleSeason;
       existing.identity.requestedSeason = requestedSeason;
       existing.identity.requestedEpisode = requestedEpisode;
@@ -995,6 +1011,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       fallbackTitleSeason,
       fallbackPoster: text(rawEntry.poster),
       kind: rawEntry.kind === 'movie' ? 'movie' : 'tv',
+      kindExplicit: entryKindExplicit,
       year: Number.isSafeInteger(rawEntry.year) && rawEntry.year > 0 ? rawEntry.year : undefined,
       requestedSeason,
       requestedEpisode,
@@ -1188,6 +1205,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     if (releases.has(session)) return releases.get(session);
     cancelSyncTimer(session);
     session.playback.released = true;
+    session.candidates.pendingNumericSiblings.clear();
     if (sessionsByKey.get(session.identity.registryKey) === session) {
       sessionsByKey.delete(session.identity.registryKey);
     }
@@ -1331,6 +1349,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         if (browsing.reconcileSource(session)) runtime.publish(session);
       }
       await drainShortVideoNeighbors(session, entry => matchesSource(entry.candidate.source) || matchesAccount(entry.candidate.panProvider));
+      for (const [key, pending] of session.candidates.pendingNumericSiblings) {
+        for (const [id, entry] of pending) if (matchesSource(entry.source)) pending.delete(id);
+        if (!pending.size) session.candidates.pendingNumericSiblings.delete(key);
+      }
       const affectedResults = session.candidates.results.filter(r => matchesSource(r.source));
       for (const res of affectedResults) {
         for (const [id, cand] of session.candidates.items) {
