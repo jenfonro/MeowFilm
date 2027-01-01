@@ -194,14 +194,8 @@ const stripEmojiSymbols = (value) =>
 
 const preCleanForRules = (value) => stripEmojiSymbols(sanitizeDisplayTitle(value));
 
-const stripSeasonMarkers = (value) =>
-  String(value || '')
-    .replace(/第\s*(?:[0-9０-９]{1,3}|[一二三四五六七八九十百千两零〇]{1,10})\s*[部篇季]/gi, ' ')
-    .replace(/(?:^|\s|(?<=\p{Script=Han}))([0-9０-９]{1,3})\s*季(?![度节])/giu, ' ')
-    .replace(/\bS\s*\d{1,2}\b/gi, ' ')
-    .replace(/\bSeason\s*\d{1,2}\b/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+const sharedRuleText = globalThis.__meowfilmRuleText;
+const stripSeasonMarkers = (value) => sharedRuleText.stripDisplaySeasonTitle(value, { kind: 'tv' });
 
 const stripYearbangMarkers = (value) =>
   String(value || '')
@@ -212,38 +206,23 @@ const stripYearbangMarkers = (value) =>
 const stripSeriesVariantMarkers = (value) =>
   stripYearbangMarkers(stripSeasonMarkers(value));
 
-const stripTrailingSeriesDigits = (value, { contentKind = 'tv' } = {}) => {
-  const kind = normalizeString(contentKind).toLowerCase();
-  const base = sanitizeDisplayTitle(value);
-  if (!base) return base;
-  return String(base)
-    .replace(/(?:更新至|更新到|全)\s*\d+\s*集?\s*$/gi, ' ')
-    .replace(/\b(?:4K|HD|HDR)\s*$/gi, ' ')
-    .replace(/(?:19|20)\d{2}\s*$/g, ' ')
-    .replace(/\s*(?<![0-9０-９])[0-9０-９]{1,2}\s*$/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+const stripQueryTrailingDigitsForTVScore = query => {
+  const raw = sanitizeDisplayTitle(query);
+  return raw.replace(/^(.*[\u4e00-\u9fffA-Za-z])\s*0*[1-9]\d{0,3}$/, '$1').trim() || raw;
 };
 
 const stripSearchAliasMarkers = (value, { contentKind = 'tv' } = {}) => {
   const kind = normalizeString(contentKind).toLowerCase();
   const base = sanitizeDisplayTitle(value);
-  if (!base) return '';
-  return stripTrailingSeriesDigits(stripSeriesVariantMarkers(base), { contentKind: kind || 'tv' }) || base;
+  if (!base || kind === 'movie') return base;
+  return stripYearbangMarkers(sharedRuleText.stripDisplaySeasonTitle(base, { kind: 'tv' })) || base;
 };
 
 const resolveCanonicalSearchVariants = (value, { contentKind = 'tv' } = {}) => {
   const raw = sanitizeDisplayTitle(value);
-  const kind = normalizeString(contentKind).toLowerCase() || 'tv';
-  const seasonStripped = stripSeriesVariantMarkers(raw) || raw;
-  const digitsStripped = stripTrailingSeriesDigits(seasonStripped, { contentKind: kind }) || seasonStripped;
-  const canonical = digitsStripped || seasonStripped || raw;
-  return {
-    raw,
-    seasonStripped,
-    digitsStripped,
-    canonical,
-  };
+  const kind = normalizeString(contentKind).toLowerCase();
+  const seasonStripped = kind === 'movie' ? raw : (stripSeriesVariantMarkers(raw) || raw);
+  return { raw, seasonStripped, canonical: seasonStripped };
 };
 
 const parseChineseSeasonNo = (rawValue) => {
@@ -366,22 +345,22 @@ const extractSeasonByCompiledRules = (rawValue, compiledSeasonRules) => {
   return { kind: '', index: 0 };
 };
 
-const extractSeriesVariantMetaFromText = (rawValue, compiledSeasonRules = null) => {
+const extractSeriesVariantMetaFromText = (rawValue, compiledSeasonRules = null, { allowLeadingSeason = false } = {}) => {
   const text = normalizeString(rawValue);
   if (!text) return { kind: '', index: 0 };
-  if (Array.isArray(compiledSeasonRules) && compiledSeasonRules.length) {
-    const byRules = extractSeasonByCompiledRules(text, compiledSeasonRules);
-    if (byRules.index > 0) return byRules;
-  }
   const cleaned = preCleanForRules(text) || text;
   const matchSeasonEpisode = cleaned.match(/\bS\s*(\d{1,2})\s*E\s*\d{1,5}\b/i);
   if (matchSeasonEpisode && matchSeasonEpisode[1]) {
     const parsed = Number.parseInt(String(matchSeasonEpisode[1]), 10);
     if (Number.isFinite(parsed) && parsed > 0) return { kind: 'season', index: parsed };
   }
-  const matchCnSeason = cleaned.match(/(?:第\s*)?([0-9０-９]{1,3}|[一二三四五六七八九十两〇零]{1,6})\s*季(?![度节])/i);
-  if (matchCnSeason && matchCnSeason[1]) {
-    return { kind: 'season', index: parseChineseSeasonNo(String(matchCnSeason[1])) };
+  const seasonText = allowLeadingSeason && (cleaned.startsWith('第') || /^(?:Season|S)\s*\d/i.test(cleaned)) ? `作品 ${cleaned}` : cleaned;
+  const parsedSeason = sharedRuleText.parseStandardSeasonTitle(seasonText);
+  if (parsedSeason.matched) return { kind: 'season', index: parsedSeason.season };
+  const leadingStandardSeason = /^(?:第\s*(?:[0-9０-９]{1,3}|[一二两三四五六七八九十百零〇]{1,10})\s*季|Season\s*\d|S\s*\d|[0-9０-９]+\s*季)/i.test(cleaned);
+  if (Array.isArray(compiledSeasonRules) && compiledSeasonRules.length && (allowLeadingSeason || !leadingStandardSeason)) {
+    const byRules = extractSeasonByCompiledRules(text, compiledSeasonRules);
+    if (byRules.index > 0) return byRules;
   }
   const matchYearbang = cleaned.match(/(?<!新)年番\s*([0-9０-９]{1,3}|[一二三四五六七八九十两〇零]{1,6})/i);
   if (matchYearbang && matchYearbang[1]) {
@@ -478,14 +457,15 @@ const scoreTMDBSearchHitByQuery = (itemTitle, rawQuery, canonicalQuery, { conten
   const title = sanitizeDisplayTitle(itemTitle);
   const raw = sanitizeDisplayTitle(rawQuery);
   const canonical = sanitizeDisplayTitle(canonicalQuery);
+  const scoreCanonicalQuery = normalizeString(contentKind).toLowerCase() === 'tv' ? stripQueryTrailingDigitsForTVScore(raw) : canonical;
   if (!title || !raw) return 0;
   const scoreRaw = computeMatchScoreFactory(raw)(title);
   if (scoreRaw > 0) return scoreRaw;
   const kind = normalizeString(contentKind).toLowerCase();
   if (kind === 'movie') return 0;
-  if (!canonical || canonical === raw) return 0;
+  if (!scoreCanonicalQuery || scoreCanonicalQuery === raw) return 0;
   const canonicalTitle = stripSearchAliasMarkers(title, { contentKind: kind || 'tv' }) || title;
-  const scoreCanonical = computeMatchScoreFactory(canonical)(canonicalTitle);
+  const scoreCanonical = computeMatchScoreFactory(scoreCanonicalQuery)(canonicalTitle);
   if (scoreCanonical <= 0) return 0;
   if (scoreCanonical >= 1000) return 1000;
   return Math.min(699, scoreCanonical);
@@ -643,7 +623,7 @@ const buildDisplayedContentKey = (title, fallback = '') => {
   return sanitizeDisplayTitle(fallback);
 };
 
-const mergeDisplayedSiteItem = (item, tmdbMatch = null, { canAggregate = false } = {}) => {
+const mergeDisplayedSiteItem = (item, tmdbMatch = null, { canAggregate = false, useDisplayTitle = true } = {}) => {
   const source = item && typeof item === 'object' ? item : {};
   const tmdbItem = tmdbMatch && typeof tmdbMatch === 'object' ? tmdbMatch : null;
   const rawOriginalTitle = normalizeString(source.rawTitle || source.title);
@@ -655,7 +635,7 @@ const mergeDisplayedSiteItem = (item, tmdbMatch = null, { canAggregate = false }
     || normalizeString(source.contentKey)
     || rawOriginalTitle
     || rawTitle;
-  const nextTitle = tmdbTitle || rawOriginalTitle || rawTitle;
+  const nextTitle = tmdbTitle || (useDisplayTitle ? normalizeString(source.effectiveDisplayTitle || source.displayTitle) : '') || rawOriginalTitle || rawTitle;
   const keyword = tmdbItem
     ? (normalizeString(tmdbItem.keyword) || stripSearchAliasMarkers(tmdbTitle, { contentKind: tmdbItem.tmdbType || 'tv' }) || tmdbTitle)
     : (normalizeString(source.keyword) || aggregateContentKey || rawTitle);
@@ -666,6 +646,7 @@ const mergeDisplayedSiteItem = (item, tmdbMatch = null, { canAggregate = false }
     contentKey,
     tmdbId: 0,
     tmdbType: '',
+    contentKind: source.contentKind ?? null,
   };
 };
 
@@ -775,8 +756,8 @@ const mapTmdbItems = (data, computeMatchScore, { rawQuery = '', contentKind = 't
       const tmdbType = normalizeTMDBMediaType(item && item.media_type);
       const tmdbId = normalizeTMDBID(item && item.id);
       if (!title || !tmdbType || tmdbId <= 0) return null;
-      const keyword = stripSearchAliasMarkers(title, { contentKind: tmdbType }) || title;
-      const groupKey = normalizeWorkKey(keyword);
+      const keyword = tmdbType === 'movie' ? title : stripSearchAliasMarkers(sharedRuleText.stripDisplaySeasonTitle(title, { kind: 'tv' }), { contentKind: tmdbType }) || title;
+      const groupKey = normalizeWorkKey(tmdbType === 'movie' ? title : keyword);
       if (!groupKey) return null;
       const dedupeKey = [tmdbType, groupKey].join('::');
       if (seen[dedupeKey]) return null;
@@ -857,20 +838,22 @@ const mapSitePage = ({ query, aggregateRules, seasonRules, site, page, payload }
   const siteName = normalizeString(site.siteName) || siteKey;
   const items = normalizeSiteSearchList(payload).map((item, innerIndex) => {
     const rawTitle = normalizeString(item.rawTitle || item.title);
-    const contentKind = item.raw?.kind === 'movie' || item.raw?.contentKind === 'movie' ? 'movie' : 'tv';
-    const aggregateContentKey = buildCanonicalSearchTitle(rawTitle, compiledRules, {
+    const contentKind = sharedRuleText.classifySiteContentKind(item.raw);
+    const parsedTitle = contentKind === 'movie' ? { matched: false, strippedTitle: rawTitle, season: null } : sharedRuleText.parseStandardSeasonTitle(rawTitle);
+    const displayTitle = parsedTitle.matched ? parsedTitle.strippedTitle : rawTitle;
+    const aggregateContentKey = buildCanonicalSearchTitle(displayTitle, compiledRules, {
       queryTrailingDigits,
       contentKind,
     }) || rawTitle;
-    const sessionKeyword = buildCanonicalSearchTitle(rawTitle, compiledRules, {
+    const sessionKeyword = buildCanonicalSearchTitle(displayTitle, compiledRules, {
       queryTrailingDigits: /(?:19|20)\d{2}$/.test(rawTitle) ? rawTitle.slice(-4) : '',
       contentKind,
     }) || aggregateContentKey;
-    const titleMeta = extractSeriesVariantMetaFromText(rawTitle, compiledSeasonRules);
+    const titleMeta = parsedTitle.matched ? { kind: 'season', index: parsedTitle.season } : extractSeriesVariantMetaFromText(rawTitle, compiledSeasonRules);
     const variantMeta = normalizeInt(titleMeta && titleMeta.index) > 0
       ? titleMeta
-      : extractSeriesVariantMetaFromText(item.remark, null);
-    const seasonHint = normalizeInt(variantMeta && variantMeta.index);
+      : extractSeriesVariantMetaFromText(item.remark, null, { allowLeadingSeason: true });
+    const seasonHint = contentKind === 'movie' ? 0 : normalizeInt(variantMeta && variantMeta.index);
     const seasonHintLabel = normalizeString(variantMeta && variantMeta.kind) === 'yearbang'
       ? `年番${Math.floor(seasonHint) || 1}`
       : (seasonHint > 0 ? `第${Math.floor(seasonHint)}季` : '');
@@ -887,6 +870,8 @@ const mapSitePage = ({ query, aggregateRules, seasonRules, site, page, payload }
       raw: item.raw,
       title: rawTitle,
       rawTitle,
+      displayTitle,
+      contentKind,
       keyword: sessionKeyword,
       contentKey: rawTitle,
       aggregateContentKey,
@@ -946,7 +931,25 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
     if (seenSite[identity]) return false;
     seenSite[identity] = true;
     return true;
+  }).map(item => {
+    const rawTitle = normalizeString(item.rawTitle || item.title);
+    const effectiveKind = item.contentKind ?? sharedRuleText.classifySiteContentKind(item);
+    const effectiveDisplayTitle = item.displayTitle || (effectiveKind === 'movie'
+      ? rawTitle : sharedRuleText.stripDisplaySeasonTitle(rawTitle, { kind: 'tv' }));
+    return { ...item, contentKind: effectiveKind, effectiveKind, displayTitle: effectiveDisplayTitle, effectiveDisplayTitle };
   });
+  // Candidate groups are determined from one stable projection, including cache-restored rows.
+  const siblingRows = sharedRuleText.resolveConsecutiveNumericSeasonSiblings(sites, { tmdbItems });
+  for (const [index, sibling] of siblingRows) {
+    const item = sites[index];
+    item.displayTitle = sibling.baseTitle;
+    item.effectiveDisplayTitle = sibling.baseTitle;
+    item.keyword = sibling.baseTitle;
+    item.aggregateContentKey = sibling.baseTitle;
+    item.groupKey = sibling.baseKey;
+    item.seasonHint = sibling.season;
+    item.seasonHintLabel = `第${sibling.season}季`;
+  }
   // Aggregate the copies that are actually returned, without modifying cached TMDB data.
   const tmdb = (Array.isArray(tmdbItems) ? tmdbItems : []).map((item) => ({
     ...item,
@@ -972,7 +975,7 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
     const tmdbMatch = groupKey ? tmdbByGroup.get(groupKey) || null : null;
     const canAggregate = !!tmdbMatch || (groupKey && (siteGroupCounts.get(groupKey) || 0) > 1);
     const poster = normalizeString(item.poster);
-    return { ...mergeDisplayedSiteItem(item, tmdbMatch, { canAggregate }), posters: poster ? [poster] : [], displayKey: siteItemIdentity(item) };
+    return { ...mergeDisplayedSiteItem(item, tmdbMatch, { canAggregate, useDisplayTitle: false }), posters: poster ? [poster] : [], displayKey: siteItemIdentity(item) };
   });
 
   const siteDisplay = Array.from(groups.entries()).flatMap(([groupKey, group]) => {
@@ -993,6 +996,8 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
       ...posterItems.map(item => normalizeString(item.poster)), normalizeString(representative.poster),
     ].filter(Boolean)));
     const itemCount = group.items.length;
+    const knownKinds = group.items.map(item => item.contentKind).filter(kind => kind === 'movie' || kind === 'tv');
+    const groupContentKind = knownKinds.length && knownKinds.every(kind => kind === 'movie') ? 'movie' : knownKinds.includes('tv') ? 'tv' : null;
     const tmdbMatch = tmdbByGroup.get(groupKey) || null;
     if (tmdbMatch) return [];
     const aggregateRemark = formatAggregateTVRemark({
@@ -1007,9 +1012,10 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
           poster: chosenPoster,
           posters,
           groupKey,
+          contentKind: groupContentKind,
           textBadge: aggregateRemark || representative.textBadge,
           siteLabel: normalizeString(representative.siteLabel) || normalizeString(representative.siteName),
-        }, null, { canAggregate: false }),
+        }, null, { canAggregate: false, useDisplayTitle: true }),
         displayKey,
       }];
     }
@@ -1020,17 +1026,19 @@ const buildDisplays = ({ siteItems, tmdbItems, siteOrder, searchCoverSite, previ
         posters,
         id: `aggregate:${groupKey}`,
         groupKey,
+        contentKind: groupContentKind,
         textBadge: aggregateRemark || representative.textBadge,
         siteLabel: '聚合',
         aggregateSourceCount: group.siteKeys.size,
         aggregateItems: group.items.slice(),
         aggregateKind: 'site',
-      }, null, { canAggregate: true }),
+      }, null, { canAggregate: true, useDisplayTitle: true }),
       displayKey,
     }];
   });
   const aggregateMetadata = tmdb.map((item) => ({
     ...item,
+    contentKind: item.tmdbType,
     displayKey: tmdbByGroup.get(item.groupKey) === item ? workDisplayKey(item.groupKey) : item.id,
   }));
   const rawMetadata = tmdb.map((item) => ({ ...item, displayKey: item.id }));

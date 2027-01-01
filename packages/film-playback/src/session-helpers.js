@@ -9,11 +9,11 @@ export const addressLifetime = 3 * 60_000;
 
 export function createSessionRecord({ id, registryKey, sessionKey, targetId, keyword, fallbackTitle,
   fallbackTitleSeason = null, fallbackPoster, kind, year, requestedSeason, requestedEpisode, restoreOnly,
-  rules: capturedRules, sources: liveSources, sourcesPending = false, playIntent }) {
+  rules: capturedRules, sources: liveSources, sourcesPending = false, playIntent, kindExplicit = false }) {
   return {
     identity: { id, registryKey, sessionKey, targetId, keyword, fallbackTitle,
       fallbackTitleSeason: Number.isSafeInteger(fallbackTitleSeason) && fallbackTitleSeason > 0 ? fallbackTitleSeason : null,
-      fallbackPoster, kind, year, requestedSeason, requestedEpisode, restoreOnly },
+      fallbackPoster, kind, kindExplicit: Boolean(kindExplicit), year, requestedSeason, requestedEpisode, restoreOnly },
     entry: { siteEntryKey: null, displayIdentity: null, resolution: 'loading', initializationError: null, activeInit: null, initialization: null },
     metadata: { tmdbSlot: null, doubanSlot: null, sources: [], views: new Map(), playbackSourceId: null,
       error: null, activeTask: null },
@@ -21,7 +21,7 @@ export function createSessionRecord({ id, registryKey, sessionKey, targetId, key
       loadingMoreToken: null, error: null, userBrowsedSource: false, activeBrowse: null, pendingBrowse: null, browseWork: null },
     candidates: { rules: capturedRules, sources: liveSources, sourcesPending: Boolean(sourcesPending), noSources: false,
       results: [], resultKeys: new Set(), items: new Map(), excluded: new Set(), search: new Map(),
-      discoveryComplete: false, activeSearch: null },
+      discoveryComplete: false, activeSearch: null, pendingNumericSiblings: new Map() },
     playback: { stage: 'loading', error: null, errorStage: null, selectionError: null, reportError: null,
       feedbackFailure: null, userSelected: false, playIntent, activePlayIntent: null, affinity: null,
       currentSource: null, stopped: false, released: false, current: null, lastFailed: null,

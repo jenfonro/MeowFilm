@@ -1,3 +1,4 @@
+import { parseStandardSeasonTitle, parseTrailingNumericSeasonCandidate, normalizeTitleKey } from './rules.js';
 import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
 import { cleanKeywordFallback } from '@meowfilm/film-rules/text';
 import { normalizeDoubanImageURL } from './douban-image.js';
@@ -117,7 +118,7 @@ export function createFilmCatalog() {
     return (Array.isArray(cards) ? cards : []).map(card => {
       const title = text(card.title);
       const isTmdb = card.sourceKind === 'tmdb' && Number.isSafeInteger(card.tmdbId) && card.tmdbId > 0;
-      const kind = isTmdb ? card.tmdbType : undefined;
+      const kind = isTmdb ? card.tmdbType : (card.contentKind === 'movie' || card.contentKind === 'tv' ? card.contentKind : undefined);
       const keyword = text(card.keyword) || cleanKeywordFallback(title, kind) || title;
       const targetId = workTargetId(keyword);
       const isRawSite = card.sourceKind === 'site' && typeof card.displayKey === 'string' && card.displayKey.startsWith('site:');
@@ -209,6 +210,7 @@ export function createFilmCatalog() {
     tmdbRow,
     doubanRow,
     doubanTitleSeason = null,
+    siblingBaseTitle = '',
   }) {
     const primary = tmdbRow ?? doubanRow;
     const raw = primary?.metadata ?? null;
@@ -221,9 +223,13 @@ export function createFilmCatalog() {
       resolvedDoubanTitleSeason !== null && resolvedDoubanTitleSeason > 1 &&
       resolvedDoubanTitleSeason !== (requestedSeason ?? 1) &&
       fallbackTitleSeason !== resolvedDoubanTitleSeason;
-    const title = protectFallbackTitle
+    const rawTitle = protectFallbackTitle
       ? (text(fallbackTitle) || text(keyword) || text(doubanRaw?.title ?? doubanRaw?.name))
       : (text(raw?.title ?? raw?.name) || text(doubanRaw?.title ?? doubanRaw?.name) || text(fallbackTitle));
+    const parsedTitle = kind === 'movie' ? null : parseStandardSeasonTitle(rawTitle);
+    const numeric = kind === 'movie' ? null : parseTrailingNumericSeasonCandidate(rawTitle);
+    const title = kind === 'movie' ? rawTitle : parsedTitle?.matched ? parsedTitle.strippedTitle
+      : numeric && siblingBaseTitle && normalizeTitleKey(numeric.baseTitle, 'tv') === normalizeTitleKey(siblingBaseTitle, 'tv') ? siblingBaseTitle : rawTitle;
     const poster = (tmdbRow ? text(tmdbRow.metadata?.poster_path) : '') ||
       (doubanRow ? normalizeDoubanImageURL(pickDoubanPoster(doubanRow.metadata)) : '') ||
       text(fallbackPoster);

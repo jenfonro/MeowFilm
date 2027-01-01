@@ -3,6 +3,7 @@ import { buildEpisodeMap, matchEpisodeMaps, resolveEpisode, sameSeasonPartition 
 import { clone, codeOf, fail, fields, text } from './identity.js';
 import { isItemBlocked } from './policy.js';
 import { historyPosition, mergeSeason, metadataIdentity } from './session-helpers.js';
+import { resolveConsecutiveNumericSeasonSiblings } from './rules.js';
 
 export function createSessionMetadata({ runtime }) {
   const { data, catalog, episodeMaps } = runtime;
@@ -124,6 +125,8 @@ export function createSessionMetadata({ runtime }) {
     session.metadata.sources.sort((a, b) => (a.provider === 'tmdb' ? 0 : 1) - (b.provider === 'tmdb' ? 0 : 1));
     metadataDisplay(session, row);
     session.identity.kind = kind;
+    session.identity.kindExplicit = true;
+    if (kind === 'movie') session.candidates.pendingNumericSiblings.clear();
     if (provider === 'tmdb') session.metadata.tmdbSlot = { kind, id: Number(metadataIdValue) };
     if (provider === 'douban') session.metadata.doubanSlot = { kind, id: String(metadataIdValue) };
     const preferred = session.metadata.sources.find(item => item.provider === 'tmdb') ?? session.metadata.sources[0];
@@ -273,7 +276,11 @@ export function createSessionMetadata({ runtime }) {
   function buildWorkInfo(session) {
     const tmdbRow = session.metadata.sources.find(row => row.provider === 'tmdb') ?? null;
     const doubanRow = session.metadata.sources.find(row => row.provider === 'douban') ?? null;
+    const sibling = session.identity.kind !== 'movie' && !tmdbRow
+      ? [...resolveConsecutiveNumericSeasonSiblings(session.candidates.results).values()].find(row => row.baseKey === session.identity.sessionKey)
+      : null;
     return catalog.formatWorkInfo({
+      siblingBaseTitle: sibling?.baseTitle ?? '',
       fallbackTitle: session.identity.fallbackTitle,
       fallbackTitleSeason: session.identity.fallbackTitleSeason ?? null,
       requestedSeason: session.identity.requestedSeason ?? null,

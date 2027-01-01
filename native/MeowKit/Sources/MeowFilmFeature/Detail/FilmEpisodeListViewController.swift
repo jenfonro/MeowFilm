@@ -28,6 +28,8 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     private let footer = UIView()
     private let footerIndicator = UIActivityIndicatorView(style: .medium)
     private let seasonButton = UIButton(type: .system)
+    var debugSeasonHeaderTitle: String? { seasonButton.title(for: .normal) }
+    var debugSeasonHeaderSelectable: Bool { seasonButton.isUserInteractionEnabled }
     private let sortButton = PageHeaderButton(
         image: PageIcon.system(.arrowUp, pointSize: PageIconMetrics.Size.inline),
         accessibilityLabel: "正序"
@@ -99,7 +101,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
         seasonButton.semanticContentAttribute = .forceRightToLeft
         seasonButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: -8)
         seasonButton.setPageMenu(options: nil) { [weak self] in
-            guard let self, let directory = self.directory else { return nil }
+            guard let self, let directory = self.directory, directory.seasons.count > 1 else { return nil }
             let items = directory.seasons.map { season in
                 PageMenuItem(title: season.label, isSelected: season.season == directory.selectedSeason) { [weak model = self.filmPlaybackModel] in
                     guard let value = season.season else { return }
@@ -222,6 +224,8 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
         ) : nil, for: .normal)
         seasonButton.isUserInteractionEnabled = selectable
+        seasonButton.imageEdgeInsets = selectable ? UIEdgeInsets(top: 0, left: 8, bottom: 0, right: -8) : .zero
+        seasonButton.accessibilityTraits = selectable ? [.header, .button] : .header
         seasonButton.accessibilityLabel = title
         sortButton.setImage(
             PageIcon.system(descending ? .arrowDown : .arrowUp, pointSize: PageIconMetrics.Size.inline),
