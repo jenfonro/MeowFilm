@@ -71,7 +71,7 @@ public final class FilmSettingsViewController: SettingsListViewController {
         case .danmaku:
             page = FilmDanmakuSettingsController(owner: model.player.danmaku, themeProvider: themeProvider)
         case .player:
-            page = FilmPlayerSettingsController(owner: model.player, themeProvider: themeProvider)
+            page = FilmPlayerSettingsController(owner: model.player, playback: model.playback, themeProvider: themeProvider)
         }
         navigationController?.pushViewController(page, animated: true)
     }

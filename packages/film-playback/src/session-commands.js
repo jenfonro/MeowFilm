@@ -22,6 +22,24 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     requireValue(object(input) && text(input.action));
     const session = runtime.get(input.sessionId);
     switch (input.action) {
+      case 'upstream.activated': {
+        requireValue(text(input.occurrenceId), 'INVALID_REQUEST');
+        const current = session.playback.current;
+        requireValue(current?.occurrenceId === input.occurrenceId, 'STALE_SESSION');
+        delete current.displayOverride;
+        session.playback.affinity = session.playback.nextEpisodeAffinity ?? {
+          sourceKey: current.candidate.source.key,
+          detailId: current.candidate.detailId ?? current.candidate.source.detailId,
+          lineId: current.candidate.lineId,
+        };
+        session.playback.nextEpisodeAffinity = null;
+        runtime.publish(session);
+        break;
+      }
+      case 'route.invalidate':
+        requireValue(text(input.routeKey), 'INVALID_REQUEST');
+        await runtime.data.playRoutes.invalidate(input.routeKey);
+        break;
       case 'browse.source': {
         requireValue(text(input.sourceId));
         requireValue(input.lineId == null || isIdentifier(input.lineId));
@@ -118,8 +136,38 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
   }
 
   async function reportProgress(input) {
-    requireValue(object(input) && text(input.sessionId) && text(input.occurrenceId));
-    const session = runtime.get(input.sessionId), current = session.playback.current;
+    requireValue(object(input) && text(input.sessionId));
+    const session = runtime.get(input.sessionId);
+    const offlineFallback = input.fastStartFallback === true && session.playback.current == null;
+    if (offlineFallback) {
+      const meta = input.fastStartMeta;
+      requireValue(object(meta), 'INVALID_REQUEST');
+      const history = session.entry.initialHistory?.sourceKey === meta.sourceKey ? session.entry.initialHistory : null;
+      const detailId = history?.detailId;
+      const lineId = history?.lineId;
+      if (!text(meta.sourceKey) || !text(meta.candidateId) || !isIdentifier(detailId) || !isIdentifier(lineId))
+        return snapshot.build(session);
+      const position = playbackTime(input.position), duration = playbackTime(input.duration);
+      requireValue(typeof input.paused === 'boolean');
+      requireValue(input.ended === undefined || typeof input.ended === 'boolean');
+      const work = metadata.buildWorkInfo(session);
+      await library.saveHistory({
+        targetId: session.identity.targetId, keyword: session.identity.keyword,
+        title: work.title || session.identity.fallbackTitle, poster: work.poster || session.identity.fallbackPoster || '',
+        kind: session.identity.kind, sourceKey: meta.sourceKey, detailId, lineId,
+        lineLabel: text(meta.lineLabel) || text(history.lineLabel), candidateId: meta.candidateId,
+        fileName: text(meta.fileName),
+        ...(session.identity.kind === 'tv' ? { episode: {
+          ...(Number.isSafeInteger(meta.season) && meta.season >= 0 ? { season: meta.season } : {}),
+          ...(Number.isSafeInteger(meta.episode) && meta.episode >= 0 ? { episode: meta.episode } : {}),
+          ...(Number.isSafeInteger(meta.globalEpisode) && meta.globalEpisode >= 0 ? { globalEpisode: meta.globalEpisode } : {}),
+        } } : {}),
+        position, duration, paused: input.paused, ended: input.ended === true, updatedAt: Date.now(),
+      }, { immediate: true });
+      return snapshot.build(session);
+    }
+    requireValue(text(input.occurrenceId));
+    const current = session.playback.current;
     requireValue(current?.occurrenceId === input.occurrenceId, 'STALE_SESSION');
     const position = playbackTime(input.position), duration = playbackTime(input.duration);
     requireValue(typeof input.paused === 'boolean');

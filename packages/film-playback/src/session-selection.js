@@ -103,19 +103,24 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
   }
 
   async function installResolved(session, candidate, descriptor, cleaned, token, {
-    explicit = false, position, paused,
+    explicit = false, position, paused, fastStartCache = null,
   } = {}) {
     if (!runtime.isActive(session, 'playback', token)) { cleaned.release(); return false; }
     const play = { ...cleaned.play, danmaku: descriptor.danmaku };
     session.playback.resolvingCandidate = null;
     session.playback.preserveCurrentOnFailure = false;
     // Update session affinity so subsequent episodes prefer the same (source, line) seamlessly!
-    session.playback.affinity = {
+    const resolvedAffinity = {
       sourceKey: candidate.source.key,
       detailId: candidate.detailId ?? candidate.source.detailId,
       lineId: candidate.lineId,
     };
-    session.playback.currentSource = { ...session.playback.affinity };
+    if (fastStartCache) {
+      session.playback.nextEpisodeAffinity = resolvedAffinity;
+    } else {
+      session.playback.affinity = resolvedAffinity;
+      session.playback.currentSource = { ...session.playback.affinity };
+    }
     if (candidate.episode !== undefined && candidate.episode > 0 && session.identity.kind === 'tv') {
       session.playback.playIntent = {
         ...session.playback.playIntent,
@@ -139,6 +144,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       id: occurrenceId,
       occurrenceId,
       candidate,
+      ...(fastStartCache ? { displayOverride: fastStartCache } : {}),
       descriptor,
       routeKey: descriptor.routeKey,
       probeMeta: cleaned.probeMeta ?? descriptor.probeMeta,
@@ -182,7 +188,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
   }
 
   async function tryCandidate(session, token, { affinityOnly = false, refresh = false,
-    skipCandidateIds = [] } = {}) {
+    skipCandidateIds = [], fastStartCache = session.playback.fastStartCache ?? null } = {}) {
     const attempted = new Set(skipCandidateIds);
     const multiSeason = browsing.isMultiSeasonSession(session);
     const preferSeason = session.playback.playIntent.season ?? 0;
@@ -259,7 +265,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           await data.savePlayRoute(candidate, descriptor, cleaned);
           return installResolved(session, candidate, descriptor, cleaned, token, {
             explicit, paused: session.playback.requestedPaused,
-            position: session.playback.requestedPosition,
+            position: session.playback.requestedPosition, fastStartCache,
           });
         });
         if (resolved) return true;
@@ -272,6 +278,11 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           return false;
         }
         attempted.add(candidate.id);
+        if (fastStartCache?.branch === 'partial' && candidate.id === fastStartCache.candidateId &&
+            session.playback.canAutoSwitch && qualityKey(fastStartCache.quality)) {
+          session.playback.constraint = { action: 'quality_locked', quality: fastStartCache.quality };
+          session.playback.explicitCandidateId = null;
+        }
         session.playback.resolvingCandidate = null;
         session.playback.lastFailed = {
           candidate,
@@ -727,8 +738,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       if (await tryCandidate(session, token, { refresh: session.playback.refreshResolution })) return;
 
       session.playback.stage = 'unavailable';
-      session.playback.error = runtime.selectionError(session,
-        [...session.candidates.search.values()].find(v => v.error)?.error ?? 'NO_MATCH');
+      session.playback.error = session.playback.constraint.action === 'quality_locked' ? 'MEDIA_URL_EXPIRED' :
+        runtime.selectionError(session, [...session.candidates.search.values()].find(v => v.error)?.error ?? 'NO_MATCH');
       if (session.playback.preserveCurrentOnFailure && session.playback.current) {
         session.playback.selectionError = session.playback.error;
         if (!rollbackPendingSwitch(session, token, { restoreActiveResolution: false })) {
@@ -817,6 +828,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     refresh = false,
     preserveCurrentOnFailure = false,
     promoteEntry = null,
+    fastStartCache = null,
   } = {}) {
     const active = session.playback.current;
     if (position === undefined && paused === false && session.playback.paused === true && active &&
@@ -842,6 +854,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     }
     const token = { prewarm };
     session.playback.requestedPosition = position;
+    session.playback.fastStartCache = fastStartCache;
     if (manualSwitch && session.playback.current) {
       const currentCandidate = session.playback.current.candidate;
       const sameFilter = constraint.action === 'pan' && providerFamily(constraint.provider) === providerFamily(currentCandidate?.panProvider) ||
@@ -1340,7 +1353,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         const action = input.action === 'prepare' ? 'play' : input.action ??
           (input.mode === 'direct' || input.direct || input.itemId ? 'direct' : 'play');
         requireValue(input.mode === undefined || ['direct', 'smart'].includes(input.mode), 'INVALID_REQUEST');
-        requireValue(input.action === undefined || ['play', 'prepare', 'switch', 'retry', 'pan', 'quality', 'next', 'previous',
+        requireValue(input.action === undefined || ['play', 'prepare', 'switch', 'retry', 'pan', 'quality', 'next', 'previous', 'episode', 'season',
           'reset_skip', 'direct', 'route.identity', 'refresh_upstream', 'undo_switch'].includes(input.action), 'INVALID_REQUEST');
         requireValue(action !== 'pan' || providerFamily(input.pan), 'INVALID_REQUEST');
         requireValue(action !== 'quality' || qualityKey(input.quality), 'INVALID_REQUEST');
@@ -1383,6 +1396,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           };
         }
         let resultMode = action === 'direct' ? 'direct' : 'smart';
+        const fastStartCache = input.fastStartCache ?? null;
+        requireValue(fastStartCache === null || object(fastStartCache) && ['complete', 'partial'].includes(fastStartCache.branch), 'INVALID_REQUEST');
         let resolutionToken, promotedEntry = null;
         const invokeStart = options => {
           const promise = start(session, { ...options, prewarm: input.prewarm, promoteEntry: promotedEntry });
@@ -1546,7 +1561,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           });
         } else {
           requireValue(input.mode !== 'direct' && ['smart', 'play'].includes(input.mode ?? 'smart') &&
-            ['play', 'switch', 'retry', 'pan', 'quality', 'next', 'previous', 'reset_skip', 'undo_switch'].includes(action),
+            ['play', 'switch', 'retry', 'pan', 'quality', 'next', 'previous', 'episode', 'season', 'reset_skip', 'undo_switch'].includes(action),
           'INVALID_REQUEST');
           requireValue(input.globalEpisode === undefined ||
             Number.isSafeInteger(input.globalEpisode) && input.globalEpisode > 0, 'INVALID_REQUEST');
@@ -1554,6 +1569,17 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             session.identity.kind === 'tv' && Number.isSafeInteger(input.season) && input.season > 0 &&
             Number.isSafeInteger(input.episode) && input.episode > 0, 'INVALID_REQUEST');
           requireValue(input.failedCandidateId === undefined || action === 'switch', 'INVALID_REQUEST');
+          requireValue(input.excludeCandidateIds === undefined || action === 'switch' && Array.isArray(input.excludeCandidateIds) &&
+            input.excludeCandidateIds.every(text), 'INVALID_REQUEST');
+          if (action === 'switch') {
+            for (const candidateId of input.excludeCandidateIds ?? []) {
+              const candidate = session.candidates.items.get(candidateId);
+              if (candidate) {
+                runtime.excluded(session, candidate);
+                await data.invalidatePlayRoute(candidate, candidate.routeKey);
+              } else session.candidates.excluded.add(candidateId);
+            }
+          }
           const previousIntent = clone(session.playback.playIntent);
           const rollbackLastFailed = session.playback.lastFailed;
           let targetIntent = null;
@@ -1591,13 +1617,17 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             }
           }
           const isTargetSwitch = action === 'next' || action === 'previous' ||
-            (action === 'play' && targetIntent !== null && !samePlayIntent(previousIntent, targetIntent));
+            (['play', 'episode', 'season'].includes(action) && targetIntent !== null && !samePlayIntent(previousIntent, targetIntent));
           const adjacentTarget = action === 'next' || action === 'previous' || Boolean(targetIntent &&
             [-1, 1].some(direction => { const value = adjacent(session, direction); return value && samePlayIntent(value.intent, targetIntent); }));
           if (targetIntent) {
             session.playback.playIntent = targetIntent;
           }
           if (isTargetSwitch) {
+            if (session.playback.nextEpisodeAffinity) {
+              session.playback.affinity = session.playback.nextEpisodeAffinity;
+              session.playback.nextEpisodeAffinity = null;
+            }
             const shortSwitch = session.playback.shortVideo && !input.refresh && input.failedCandidateId === undefined &&
               adjacentTarget;
             promotedEntry = shortSwitch && targetIntent ? await neighborEntryForIntent(session, targetIntent) : null;
@@ -1636,15 +1666,19 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
               ? session.playback.current
               : session.playback.lastFailed?.candidate.id === input.failedCandidateId ? session.playback.lastFailed : null;
             const selectedFailed = failedReceipt?.candidate ?? null;
-            requireValue(selectedFailed, 'NOT_FOUND');
+            requireValue(selectedFailed || action === 'switch' && (text(input.lockQuality) || input.excludeCandidateIds?.length), 'NOT_FOUND');
+            if (!selectedFailed) {
+              if (Number.isFinite(input.position) && input.position >= 0) session.playback.resumePosition = input.position;
+              session.playback.refreshResolution = true;
+            }
             requireValue(input.failureStatus === undefined || Number.isSafeInteger(input.failureStatus) &&
               [401, 403, 410].includes(input.failureStatus), 'INVALID_REQUEST');
-            if (input.failureStatus !== undefined) {
+            if (input.failureStatus !== undefined && selectedFailed) {
               await data.invalidatePlayRoute(selectedFailed, failedReceipt?.routeKey);
               await data.invalidateResolvedAddress(selectedFailed);
             }
-            runtime.excluded(session, selectedFailed);
-            if (session.playback.current?.candidate.id === input.failedCandidateId) {
+            if (selectedFailed) runtime.excluded(session, selectedFailed);
+            if (selectedFailed && session.playback.current?.candidate.id === input.failedCandidateId) {
               session.playback.actionCurrent = session.playback.current.candidate;
               session.playback.lastFailed = { ...session.playback.current, position: session.playback.position, paused: session.playback.paused };
               await session.playback.current.release?.();
@@ -1660,7 +1694,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
                 };
               }
               session.playback.refreshResolution = true;
-              session.playback.resumePosition = 0;
+              if (Number.isFinite(input.position) && input.position >= 0) session.playback.resumePosition = input.position;
+              else if (!text(input.lockQuality)) session.playback.resumePosition = 0;
               session.playback.resumeCandidateId = null;
             }
           }
@@ -1695,22 +1730,27 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           }
           const constraint = action === 'pan' ? { action: 'pan', provider: input.pan }
             : action === 'quality' ? { action: 'quality', quality: input.quality }
-              : action === 'switch' ? { action: 'default' } : { action: 'default' };
+              : action === 'switch' && text(input.lockQuality) ? { action: 'quality_locked', quality: text(input.lockQuality) }
+                : { action: 'default' };
           const restorePaused = input.paused ?? (action === 'undo_switch' ? session.playback.paused : isTargetSwitch ? false
             : (action === 'retry' || action === 'play' || action === 'switch'
               ? session.playback.lastFailed?.paused : undefined));
           const failureCode = action === 'switch' ? text(input.failureCode) : '';
-          session.playback.preserveCurrentOnFailure = Boolean(session.playback.current && input.failedCandidateId === undefined &&
+          const isAutoSwitch = action === 'switch' && (input.failedCandidateId !== undefined ||
+            Boolean(text(input.lockQuality)) || Boolean(input.excludeCandidateIds?.length));
+          session.playback.preserveCurrentOnFailure = Boolean(!isAutoSwitch && session.playback.current && input.failedCandidateId === undefined &&
             (action === 'pan' || action === 'quality' || action === 'switch'));
+          session.playback.canAutoSwitch = resultMode === 'smart' && !session.playback.playIntent.sourceFilter;
           await invokeStart({
             constraint, paused: restorePaused, refresh: action === 'retry' || action === 'switch',
             explicitCandidateId,
+            ...(fastStartCache ? { fastStartCache } : {}),
             lockExplicitCandidate,
             ...(nextPlayIntent ? { nextPlayIntent } : {}),
-            manualSwitch: input.failedCandidateId === undefined && ['pan', 'quality', 'switch'].includes(action),
-            ...(input.failedCandidateId === undefined && ['pan', 'quality', 'switch'].includes(action) ? { rollbackLastFailed } : {}),
-            ...(['retry', 'undo_switch'].includes(action) && input.position !== undefined ? { position: input.position } : {}),
-            preserveCurrentOnFailure: Boolean(session.playback.current && (action === 'undo_switch' ||
+            manualSwitch: !isAutoSwitch && input.failedCandidateId === undefined && ['pan', 'quality', 'switch'].includes(action),
+            ...(!isAutoSwitch && input.failedCandidateId === undefined && ['pan', 'quality', 'switch'].includes(action) ? { rollbackLastFailed } : {}),
+            ...(['retry', 'undo_switch', 'switch'].includes(action) && input.position !== undefined ? { position: input.position } : {}),
+            preserveCurrentOnFailure: Boolean(!isAutoSwitch && session.playback.current && (action === 'undo_switch' ||
               input.failedCandidateId === undefined && (action === 'pan' || action === 'quality' || action === 'switch'))),
             ...(action === 'switch' ? {
               feedbackFailure: failureCode ? { code: failureCode, stage: 'playback' } : session.playback.feedbackFailure,

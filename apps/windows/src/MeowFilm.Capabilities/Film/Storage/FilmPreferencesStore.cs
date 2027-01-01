@@ -9,8 +9,8 @@ internal static class FilmPreferencesStore
     internal static FilmPreferences? Read(DatabaseSession db)
     {
         if (!db.TryQuerySingle(
-            "SELECT ios_auto_prepare,metadata_view_provider FROM film_preferences WHERE singleton=1",
-            row => (IosAutoPrepare: row.GetBool(0), Provider: row.GetString(1)),
+            "SELECT ios_auto_prepare,metadata_view_provider,history_fast_start FROM film_preferences WHERE singleton=1",
+            row => (IosAutoPrepare: row.GetBool(0), Provider: row.GetString(1), HistoryFastStart: row.GetBool(2)),
             out var root))
             return null;
 
@@ -38,7 +38,8 @@ internal static class FilmPreferencesStore
             keywords.ToArray(),
             siteCleanKeywords.ToArray(),
             root.IosAutoPrepare,
-            root.Provider);
+            root.Provider,
+            root.HistoryFastStart);
     }
 
     internal static Task<FilmPreferences> ReadAsync(IStorageDatabase database, CancellationToken token) =>
@@ -61,14 +62,16 @@ internal static class FilmPreferencesStore
             if (baseline.ContentEquals(next)) return (baseline, false);
 
             db.Execute("""
-                INSERT INTO film_preferences(singleton,ios_auto_prepare,metadata_view_provider)
-                VALUES(1,$ios,$provider)
+                INSERT INTO film_preferences(singleton,ios_auto_prepare,metadata_view_provider,history_fast_start)
+                VALUES(1,$ios,$provider,$fastStart)
                 ON CONFLICT(singleton) DO UPDATE SET
                     ios_auto_prepare=excluded.ios_auto_prepare,
-                    metadata_view_provider=excluded.metadata_view_provider
+                    metadata_view_provider=excluded.metadata_view_provider,
+                    history_fast_start=excluded.history_fast_start
                 """,
                 ("$ios", next.IosAutoPrepare),
-                ("$provider", next.MetadataViewProvider));
+                ("$provider", next.MetadataViewProvider),
+                ("$fastStart", next.HistoryFastStart));
 
             WriteList(db, "ruleOrder", current?.RuleOrder, next.RuleOrder);
             WriteList(db, "panOrder", current?.PanOrder, next.PanOrder);

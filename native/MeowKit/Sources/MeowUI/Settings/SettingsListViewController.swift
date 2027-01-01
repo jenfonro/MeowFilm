@@ -28,6 +28,7 @@ public struct SettingsListRow {
     public let id: String
     public let title: String
     public let detail: String?
+    public let titleInfoHint: String?
     public let detailDestructive: Bool
     public let leadingIcon: LeadingIcon?
     public let embeddedContent: ThemeableView?
@@ -43,6 +44,7 @@ public struct SettingsListRow {
         id: String,
         title: String = "",
         detail: String? = nil,
+        titleInfoHint: String? = nil,
         detailDestructive: Bool = false,
         leadingIcon: LeadingIcon? = nil,
         embeddedContent: ThemeableView? = nil,
@@ -57,6 +59,7 @@ public struct SettingsListRow {
         self.id = id
         self.title = title
         self.detail = detail
+        self.titleInfoHint = titleInfoHint
         self.detailDestructive = detailDestructive
         self.leadingIcon = leadingIcon
         self.embeddedContent = embeddedContent
@@ -85,6 +88,7 @@ public struct SettingsListRow {
 
         let title: String
         let detail: String?
+        let titleInfoHint: String?
         let detailDestructive: Bool
         let destructive: Bool
         let enabled: Bool
@@ -117,6 +121,7 @@ public struct SettingsListRow {
         return DisplaySignature(
             title: title,
             detail: detail,
+            titleInfoHint: titleInfoHint,
             detailDestructive: detailDestructive,
             destructive: destructive,
             enabled: enabled,

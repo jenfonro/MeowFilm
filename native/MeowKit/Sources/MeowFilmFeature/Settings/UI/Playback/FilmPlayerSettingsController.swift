@@ -2,16 +2,19 @@
 import UIKit
 import MeowContracts
 import MeowUI
+import Combine
 
 @MainActor
 final class FilmPlayerSettingsController: SettingsListViewController {
     override var avoidsKeyboard: Bool { false }
     enum Area { case settings, controls }
     let owner: FilmPlayerPreferencesStore
-    private let area: Area
+    let playback: FilmPlaybackSettingsModel?
+    private var lastHistoryFastStart: Bool?
+    let area: Area
 
-    init(owner: FilmPlayerPreferencesStore, area: Area = .settings, themeProvider: any PageThemeProviding) {
-        self.owner = owner; self.area = area
+    init(owner: FilmPlayerPreferencesStore, playback: FilmPlaybackSettingsModel? = nil, area: Area = .settings, themeProvider: any PageThemeProviding) {
+        self.owner = owner; self.playback = playback; self.area = area
         super.init(themeProvider: themeProvider)
         pageTitle = area == .settings ? "播放器设置" : "播放控制"
     }
@@ -21,11 +24,28 @@ final class FilmPlayerSettingsController: SettingsListViewController {
         table.accessibilityIdentifier = area == .settings ? "film.player.settings" : "film.player.controls"
         observeDistinct(owner.$preferences.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
         observeDistinct(owner.$persistenceError.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.update() }
+        if area == .controls, let playback {
+            observeDistinct(playback.$preferences.map { $0?.historyFastStart ?? false }.eraseToAnyPublisher(), whenVisible: true) { [weak self] enabled in
+                guard let self, self.lastHistoryFastStart != enabled else { return }
+                self.lastHistoryFastStart = enabled
+                self.update()
+            }
+            loadPlaybackPreferences()
+        }
         update()
     }
 
     override func pageDidBecomeActive() {
         reloadOwner()
+        if area == .controls { loadPlaybackPreferences() }
+    }
+
+    private func loadPlaybackPreferences() {
+        guard let playback else { return }
+        Task { [weak self] in
+            do { try await playback.loadPreferences() }
+            catch { self?.enqueueError(error.localizedDescription) }
+        }
     }
 
     private func reloadOwner() {
@@ -46,7 +66,7 @@ final class FilmPlayerSettingsController: SettingsListViewController {
                 SettingsListRow(id: "film.player.controls", title: "播放控制", accessory: .disclosure, action: { [weak self] in
                     guard let self else { return }
                     navigationController?.pushViewController(
-                        FilmPlayerSettingsController(owner: owner, area: .controls, themeProvider: themeProvider),
+                        FilmPlayerSettingsController(owner: owner, playback: playback, area: .controls, themeProvider: themeProvider),
                         animated: true
                     )
                 }),
@@ -62,6 +82,19 @@ final class FilmPlayerSettingsController: SettingsListViewController {
                     switchRow("自动画中画", id: "autoPictureInPicture", keyPath: \.autoPictureInPicture),
                     switchRow("后台播放", id: "backgroundPlayback", keyPath: \.backgroundPlayback),
                     switchRow("自动识别片头片尾", id: "recognizesChapters", keyPath: \.recognizesChapters),
+                    SettingsListRow(
+                        id: "film.player.historyFastStart",
+                        title: "历史快速起播",
+                        titleInfoHint: "开启后将优先使用本地缓存直接起播；播放中若原源失效并切换其他片源，可能出现短暂黑屏闪烁。",
+                        accessory: .toggle(isOn: playback?.preferences?.historyFastStart ?? false, enabled: playback != nil) { [weak self] enabled in
+                            guard let playback = self?.playback else { return }
+                            Task { [weak self] in
+                                do { try await playback.setHistoryFastStart(enabled) }
+                                catch { self?.enqueueError(error.localizedDescription) }
+                            }
+                        },
+                        enabled: playback != nil
+                    ),
                 ]),
                 SettingsListSection(id: "singleTap", title: "单击手势", rows: [
                     choiceRow("单击屏幕中间", id: "singleTapCenter", keyPath: \.singleTapCenter,

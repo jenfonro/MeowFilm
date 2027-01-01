@@ -422,7 +422,8 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         [
             ("ruleOrder", a.ruleOrder != b.ruleOrder), ("panOrder", a.panOrder != b.panOrder),
             ("keywords", a.keywords != b.keywords), ("siteCleanKeywords", a.siteCleanKeywords != b.siteCleanKeywords),
-            ("metadataViewProvider", a.metadataViewProvider != b.metadataViewProvider)
+            ("metadataViewProvider", a.metadataViewProvider != b.metadataViewProvider),
+            ("historyFastStart", a.historyFastStart != b.historyFastStart)
         ].compactMap { $0.1 ? $0.0 : nil }
     }
 
@@ -631,8 +632,8 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         let rev = try revision(db, block: .preferences)
         guard rev > 0 else { return (nil, 0) }
         guard let row = try db.queryOne(
-            "SELECT ios_auto_prepare,metadata_view_provider FROM film_preferences WHERE singleton=1",
-            map: { (iosAutoPrepare: try $0.bool(0), provider: try $0.text(1)) }
+            "SELECT ios_auto_prepare,metadata_view_provider,history_fast_start FROM film_preferences WHERE singleton=1",
+            map: { (iosAutoPrepare: try $0.bool(0), provider: try $0.text(1), historyFastStart: try $0.bool(2)) }
         ) else { throw FilmSettingsStorageError.invalidData }
 
         var lists: [String: [String]] = [:]
@@ -644,18 +645,20 @@ public final class FilmSettingsRepository: @unchecked Sendable {
             ruleOrder: try (lists["ruleOrder"] ?? []).map { guard let value = FilmPreferenceDimension(rawValue: $0) else { throw FilmSettingsStorageError.invalidData }; return value },
             panOrder: try (lists["panOrder"] ?? []).map { guard let value = FilmPanProvider(rawValue: $0) else { throw FilmSettingsStorageError.invalidData }; return value },
             keywords: lists["keywords"] ?? [],
-            siteCleanKeywords: lists["siteCleanKeywords"] ?? [], iosAutoPrepare: row.iosAutoPrepare, metadataViewProvider: provider
+            siteCleanKeywords: lists["siteCleanKeywords"] ?? [], iosAutoPrepare: row.iosAutoPrepare,
+            historyFastStart: row.historyFastStart, metadataViewProvider: provider
         ), rev)
     }
 
     private static func savePreferences(_ db: SQLiteConnection, value: FilmPlaybackPreferences, previous: FilmPlaybackPreferences?) throws {
         if previous == nil ||
             previous?.iosAutoPrepare != value.iosAutoPrepare ||
-            previous?.metadataViewProvider != value.metadataViewProvider {
+            previous?.metadataViewProvider != value.metadataViewProvider ||
+            previous?.historyFastStart != value.historyFastStart {
             try db.upsert(
                 "film_preferences",
-                columns: ["singleton", "ios_auto_prepare", "metadata_view_provider"],
-                values: [.integer(1), .bool(value.iosAutoPrepare), .text(value.metadataViewProvider.rawValue)],
+                columns: ["singleton", "ios_auto_prepare", "metadata_view_provider", "history_fast_start"],
+                values: [.integer(1), .bool(value.iosAutoPrepare), .text(value.metadataViewProvider.rawValue), .bool(value.historyFastStart)],
                 key: ["singleton"]
             )
         }
@@ -710,7 +713,8 @@ public final class FilmSettingsRepository: @unchecked Sendable {
         keywords: [String]?,
         siteCleanKeywords: [String]?,
         iosAutoPrepare: Bool?,
-        metadataViewProvider: String?
+        metadataViewProvider: String?,
+        historyFastStart: Bool? = nil
     ) async throws {
         let allowedRules = ["quality", "pan", "keyword"]
         let allowedPans = ["yidong", "tianyi", "quark", "uc", "baidu"]
@@ -746,6 +750,7 @@ public final class FilmSettingsRepository: @unchecked Sendable {
             if let metadataViewProvider, let provider = FilmMetadataProvider(rawValue: metadataViewProvider) {
                 next.metadataViewProvider = provider
             }
+            if let historyFastStart { next.historyFastStart = historyFastStart }
             return next
         }
     }
@@ -849,7 +854,7 @@ extension FilmSettingsRepository {
         let value = try await exportPreferencesRecord()
         return ["ruleOrder": value.ruleOrder.map(\.rawValue), "panOrder": value.panOrder.map(\.rawValue), "keywords": value.keywords,
             "siteCleanKeywords": value.siteCleanKeywords, "iosAutoPrepare": value.iosAutoPrepare,
-            "metadataViewProvider": value.metadataViewProvider.rawValue]
+            "metadataViewProvider": value.metadataViewProvider.rawValue, "historyFastStart": value.historyFastStart]
     }
     public func importPreferencesTransferFields(_ fields: JSONObject.Fields) async throws -> SettingsTransferGroupResult {
         let current = try await exportPreferencesRecord()
@@ -866,9 +871,12 @@ extension FilmSettingsRepository {
         let metadata: String?
         if let raw = fields["metadataViewProvider"] { metadata = JSONObject.str(raw); if metadata == nil { unadopted += 1 } }
         else { metadata = nil }
-        if ruleOrder != nil || panOrder != nil || keywords != nil || clean != nil || autoPrepare != nil || metadata != nil {
+        let fastStart: Bool?
+        if let raw = fields["historyFastStart"] { fastStart = JSONObject.bool(raw); if fastStart == nil { unadopted += 1 } }
+        else { fastStart = nil }
+        if ruleOrder != nil || panOrder != nil || keywords != nil || clean != nil || autoPrepare != nil || metadata != nil || fastStart != nil {
             try await saveImportedPreferences(ruleOrder: ruleOrder, panOrder: panOrder, keywords: keywords,
-                siteCleanKeywords: clean, iosAutoPrepare: autoPrepare, metadataViewProvider: metadata)
+                siteCleanKeywords: clean, iosAutoPrepare: autoPrepare, metadataViewProvider: metadata, historyFastStart: fastStart)
         }
         let after = try await exportPreferencesRecord()
         let changed = current != after

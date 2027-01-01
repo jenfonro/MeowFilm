@@ -206,3 +206,7 @@ B 站 XML 弹幕从 `d` 元素的 `p` 属性读取参数，属性等号两侧允
 `film_play_routes` 按来源引擎和安装身份失效，过期清理并按最近使用限制为 512 条。只保存首条非回环弹幕 URL、对应格式、开关与独立的 `film_play_route_danmaku_headers`，不持久化临时回环地址或内联内容。缓存未禁用但缺少可用弹幕，或当前回环线路失效且无其他可用结果时，按原候选重新取一次描述符以恢复线路，不替换在播媒体。
 
 剧集标题展示剥离只消费标准季度标记；末尾数字仅在连续兄弟季集合中确认为季号。电影类型优先于季号推断并保留标题原值。具体站点单季非首季目录报告其真实季号，不过滤该目录文件；单季第 1 季不创建冗余季选择。
+
+`play.resolve` 可选 `fastStartCache` 描述缓存分支（`complete` 或 `partial`）及候选、画质等缓存身份；`position` 在恢复与切换请求中保留为目标播放位置。失效切源可传 `lockQuality` 固定当前画质，并以 `excludeCandidateIds` 排除已失败候选；锁画质穷尽后以 `MEDIA_URL_EXPIRED` 结束，不降级画质。
+
+`session.command` 的 `upstream.activated` 将已激活的上游信息纳入当前播放投影并清除临时展示覆盖；`route.invalidate` 使对应过期路由失效。缓存先行时，`play.progress` 可带 `fastStartFallback` 与 `fastStartMeta`，用于离线完整缓存仍无远端候选时建立可用快照。`nextEpisodeAffinity` 保存后台探测所得的下一集来源亲和，不改变当前播放源；`displayOverride` 仅临时覆盖当前显示投影，直到上游激活。

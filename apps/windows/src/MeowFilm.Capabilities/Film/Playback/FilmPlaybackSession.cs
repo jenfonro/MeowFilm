@@ -35,7 +35,14 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         internal string? EntityId;
         internal long TotalBytes;
         internal long LastWindowBlock = -1;
-        internal bool RuntimeIndependent, IsLocalCenc;
+        internal bool RuntimeIndependent, IsLocalCenc, FastStartCompleteToTail;
+        internal FastStartState FastStartState;
+        internal FastStartMeta? FastStartMeta;
+        internal FilmVideoEpisodeEntityRecord? FastStartRecord;
+        internal FilmSourceInfo? PendingSourceInfo;
+        internal CacheSource? PendingUpstream;
+        internal FilmVideoIdentity? PendingUpstreamIdentity;
+        internal CancellationTokenSource? FastStartLifetime;
         internal IReadOnlyList<FilmPlaybackCandidate> MediaCandidates = [];
         internal IReadOnlyList<FilmMediaChapter> Chapters = [];
         internal double LastConfirmedPosition;
@@ -245,6 +252,10 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     internal double DisplayPosition => HasOutput && (current?.ProgressConfirmed == true || ActiveResumePreview is null) ? Position : ActiveResumePreview?.Position ?? Position;
     internal double DisplayDuration => HasOutput && (current?.ProgressConfirmed == true || ActiveResumePreview is null) ? Duration : ActiveResumePreview?.Duration ?? Duration;
     internal bool ProgressConfirmed => current?.ProgressConfirmed == true;
+    internal bool IsFastStartDisplay => current is { FastStartState: not FastStartState.None };
+    internal string FastStartDisplaySourceLabel => IsFastStartDisplay ? current?.FastStartRecord?.SourceLabel ?? "" : "";
+    internal string FastStartDisplayPan => IsFastStartDisplay ? current?.FastStartRecord?.PanProvider ?? "" : "";
+    internal string FastStartDisplayQuality => IsFastStartDisplay ? current?.FastStartRecord?.QualityKey ?? "" : "";
     private (double Position, double Duration)? ActiveResumePreview => (snapshot ?? page?.Snapshot)?.Player.ResumePreview;
     private void OnUpstreamSwapped(string entityId, Uri address) => _ = dispatcher.EnqueueAsync(() =>
     {
@@ -606,7 +617,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         media.SetShortVideoEnabled(next.Player.ShortVideo);
         if (leavingShortVideo) CancelShortVideoPrefetch();
         if (enteringShortVideo && current is { Started: true } started) StartShortVideoPrefetch(next.SessionId, started.OccurrenceId);
-        if (!consumedPendingSwitchCancel && current is { } active && !IsTransitioning && next.Player.Current?.OccurrenceId != active.RuntimeOccurrenceId &&
+        if (!consumedPendingSwitchCancel && current is { FastStartState: FastStartState.None } active && !IsTransitioning && next.Player.Current?.OccurrenceId != active.RuntimeOccurrenceId &&
             !(active.RuntimeIndependent && next.Player.Current is null))
         {
             progressDirty = false;
@@ -1260,7 +1271,11 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         Track(BlockAndResolveAsync(targetPage, occurrenceId, wholeItem));
 
     internal Task RetryAsync(FilmPlaybackPage targetPage) =>
-        ScheduleSmartAsync(targetPage, "retry", HasOutput && double.IsFinite(Position) && Position >= 0 ? new { position = Position } : null);
+        ScheduleResolve(targetPage, new Dictionary<string, object?>
+        {
+            ["mode"] = "smart", ["action"] = "retry", ["candidateId"] = current?.CandidateId ?? "",
+            ["position"] = HasOutput && double.IsFinite(Position) && Position >= 0 ? Position : 0
+        }, immediateSwitch: true);
 
     internal Task StepAsync(FilmPlaybackPage targetPage, bool next)
     {
@@ -1395,16 +1410,21 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         }
         var priorInput = current;
         if (priorInput?.EntityId is { } priorEntity) videoCache.SetUpstreamRefreshHandler(priorEntity, null);
+        if (priorInput is not null && !ReferenceEquals(priorInput, input) && priorInput.FastStartLifetime is { } oldFastStart)
+        {
+            if (priorInput.EntityId is { } oldFastEntity) videoCache.CancelBinding(oldFastEntity);
+            oldFastStart.Cancel(); oldFastStart.Dispose(); priorInput.FastStartLifetime = null;
+        }
         current = input;
         if (input?.EntityId is { } entityId && !input.IsLocalCenc && input.RouteKey is { Length: > 0 } &&
             snapshot is { } state && rpc is { } client && connection is { Revoked.IsCancellationRequested: false } active)
         {
-            var expectedCandidateId = input.CandidateId;
             videoCache.SetUpstreamRefreshHandler(entityId, async (_, _, _, token) =>
             {
                 try
                 {
                     if (!ReferenceEquals(current, input) || !ReferenceEquals(rpc, client) || active.Revoked.IsCancellationRequested) return null;
+                    string expectedCandidateId = input.CandidateId;
                     var raw = await client.CallAsync("play.resolve", new Dictionary<string, object?>
                     {
                         ["sessionId"] = state.SessionId.ToString(), ["action"] = "refresh_upstream", ["candidateId"] = expectedCandidateId
@@ -1419,7 +1439,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                         bool manifest = format is "hls" or "dash" or "m3u8" or "mpd" || extension is "m3u8" or "mpd";
                         if (candidate.Address.Scheme is not ("http" or "https") || candidate.Address.IsLoopback || manifest ||
                             drm.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)) continue;
-                        return new CacheSource(candidate.Address, candidate.Headers, input.RouteKey);
+                        return new CacheSource(candidate.Address, candidate.Headers, input.RouteKey, candidate.DisplayAddress);
                     }
                     return null;
                 }
@@ -1451,7 +1471,306 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         long block = positionByte / FilmVideoDiskCache.BlockSize;
         if (block == input.LastWindowBlock) return;
         input.LastWindowBlock = block;
-        _ = Track(videoCache.UpdatePlaybackWindowAsync(entityId, positionByte, playbackWindow.Token));
+        _ = Track(videoCache.UpdatePlaybackWindowAsync(entityId, positionByte, playbackWindow.Token,
+            input.FastStartCompleteToTail));
+    }
+
+    private async Task<bool> TryStartFastStartAsync(FilmPlaybackPage targetPage, IReadOnlyDictionary<string, object?> request,
+        Transport client, RuntimeConnection capturedConnection, FilmPlaybackSnapshot initialSnapshot, CancellationToken token)
+    {
+        string action = request.TryGetValue("action", out var actionValue) ? actionValue as string ?? "play" : "play";
+        bool newEpisode = action is "next" or "previous" || request.ContainsKey("episode");
+        string kind = initialSnapshot.Work.Kind == "movie" ? "movie" : "tv";
+        var cachedCurrent = initialSnapshot.Player.Current;
+        int season = ReadRequestInt(request, "season") ?? initialSnapshot.Player.ActiveSeason ?? cachedCurrent?.Season ?? 0;
+        int episode = ReadRequestInt(request, "episode") ?? initialSnapshot.Player.ActiveEpisode ?? cachedCurrent?.Episode ?? 0;
+        int globalEpisode = ReadRequestInt(request, "globalEpisode") ?? cachedCurrent?.GlobalEpisode ?? 0;
+        if (action is "next" or "previous")
+        {
+            var episodeItems = targetPage.Episodes;
+            var selectedIndex = episodeItems.ToList().FindIndex(item => item.IsPlaying || item.IsSelected);
+            int targetIndex = selectedIndex + (action == "next" ? 1 : -1);
+            if (selectedIndex < 0 || targetIndex < 0 || targetIndex >= episodeItems.Count) return false;
+            season = episodeItems[targetIndex].Season ?? season;
+            episode = episodeItems[targetIndex].Number ?? 0;
+            globalEpisode = 0;
+        }
+        string? candidateId = request.TryGetValue("mode", out var mode) && mode as string == "direct"
+            ? request.TryGetValue("itemId", out var directId) ? directId as string : cachedCurrent?.CandidateId : null;
+        double position = newEpisode ? 0 : initialSnapshot.Player.ResumePreview?.Position ?? cachedCurrent?.Position ?? 0;
+        double duration = newEpisode ? 0 : initialSnapshot.Player.ResumePreview?.Duration ?? cachedCurrent?.Duration ?? 0;
+        var fast = await videoCache.TryFindFastStartCandidate(initialSnapshot.TargetId, kind, season, episode,
+            globalEpisode, candidateId, position, duration, token, candidateId is null ? cachedCurrent?.CandidateId : null,
+            business.CachedPreferences);
+        if (fast is null) return false;
+
+        var record = fast.Record;
+        var sourceInfo = new FilmSourceInfo(record.SourceKey, JsonSerializer.SerializeToElement(record.FilePath),
+            JsonSerializer.SerializeToElement(record.LineLabel), record.SourceLabel, "", targetPage.Entry.Title,
+            record.QualityKey, record.PanProvider.Length > 0 ? record.PanProvider : null);
+        string occurrenceId = "fast-start-" + Guid.NewGuid().ToString("N");
+        var input = new Input(occurrenceId, record.CandidateId, sourceInfo)
+        {
+            RuntimeIndependent = false,
+            RouteKey = record.RouteKey,
+            EntityId = record.EntityId,
+            TotalBytes = fast.Identity.TotalBytes,
+            TargetResumePosition = position,
+            DisplayAddressOverride = Uri.TryCreate(record.DisplayUrl, UriKind.Absolute, out var displayAddress) ? displayAddress : null,
+            FastStartState = FastStartState.Pending,
+            FastStartCompleteToTail = fast.CompleteToTail,
+            FastStartRecord = record,
+            FastStartMeta = new(record.SourceKey, record.CandidateId, record.LineLabel, record.FileName, season, episode, globalEpisode),
+            FastStartLifetime = CancellationTokenSource.CreateLinkedTokenSource(capturedConnection.Revoked)
+        };
+        var localAddress = await videoCache.OpenPendingAsync(fast, input.FastStartLifetime!.Token,
+            (entityId, address, activationToken) => HandleFastStartDownloadTriggeredAsync(input, client,
+                initialSnapshot.SessionId, capturedConnection, entityId, address, activationToken));
+        var mediaCandidate = new FilmPlaybackCandidate(record.CandidateId, localAddress,
+            new Dictionary<string, string>(), Uri.TryCreate(record.DisplayUrl, UriKind.Absolute, out var mediaDisplayAddress) ? mediaDisplayAddress : null);
+        var priorNative = nativeTransition;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        nativeTransition = completion.Task;
+        try
+        {
+            await priorNative;
+            if (!IsCurrentPage(targetPage) || !presenting || closing is not null || token.IsCancellationRequested ||
+                capturedConnection.Revoked.IsCancellationRequested) return true;
+            SetPauseIntent(request.TryGetValue("paused", out var pauseValue) && pauseValue is bool pausedValue ? pausedValue : false);
+            pending = input;
+            page?.NotifySessionState();
+            await media.PlayAsync(input.OccurrenceId, [mediaCandidate], position,
+                input.FastStartLifetime!.Token, preserveFrameOnSwitch: HasOutput);
+            if (!media.HasOutput || media.Identity != input.OccurrenceId) throw new FilmPlaybackException(PlaybackError.OpenFailed);
+            await media.RateAsync(input.OccurrenceId, rate);
+            await media.AspectAsync(input.OccurrenceId, aspect);
+            SetCurrentInput(input);
+            input.Started = true;
+            input.MediaCandidates = [mediaCandidate];
+            input.LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition);
+            TryConfirmProgress(input, input.LastConfirmedPosition);
+            pending = null;
+            UpdateVideoWindow(input);
+            NotifyMedia();
+            _ = Track(RunBackgroundFastStartResolveAsync(input, request, client, capturedConnection, initialSnapshot, fast), notifyError: false);
+            return true;
+        }
+        catch
+        {
+            if (ReferenceEquals(pending, input)) pending = null;
+            throw;
+        }
+        finally { completion.TrySetResult(); }
+    }
+
+    private static int? ReadRequestInt(IReadOnlyDictionary<string, object?> request, string key)
+    {
+        if (!request.TryGetValue(key, out var value)) return null;
+        if (value is int number) return number;
+        if (value is JsonElement element && element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out int parsed)) return parsed;
+        return null;
+    }
+
+    private async Task SaveEpisodeEntityAsync(FilmPlayResolution resolution, Input input, FilmPlaybackCandidate candidate,
+        FilmVideoIdentity identity, CancellationToken token)
+    {
+        var currentItem = resolution.Snapshot.Player.Current;
+        string kind = resolution.Snapshot.Work.Kind == "movie" ? "movie" : "tv";
+        int season = currentItem?.Season ?? resolution.Snapshot.Player.ActiveSeason ?? 0;
+        int episode = currentItem?.Episode ?? resolution.Snapshot.Player.ActiveEpisode ?? 0;
+        int globalEpisode = currentItem?.GlobalEpisode ?? 0;
+        string scope = resolution.Mode == "direct" ? $"direct:{input.CandidateId}" : kind == "movie" ? "movie" : $"tv:s{season}:e{episode}";
+        var record = new FilmVideoEpisodeEntityRecord(resolution.Snapshot.TargetId, scope, identity.EntityId,
+            kind, season, episode, globalEpisode, input.CandidateId, input.RouteKey ?? "", input.SourceInfo.Quality,
+            input.SourceInfo.Pan ?? "", input.SourceInfo.SourceKey, input.SourceInfo.SourceLabel,
+            currentItem?.SiteLabel ?? "", currentItem?.LineLabel ?? "", currentItem?.Path ?? "",
+            currentItem?.FileName ?? "", (candidate.DisplayAddress ?? candidate.Address).AbsoluteUri,
+            currentItem?.Duration ?? 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        await videoCache.RecordEpisodeEntityAsync(record, token);
+    }
+
+    private async Task RunBackgroundFastStartResolveAsync(Input input, IReadOnlyDictionary<string, object?> request,
+        Transport client, RuntimeConnection capturedConnection, FilmPlaybackSnapshot initialSnapshot,
+        FilmVideoFastStartCandidate fast)
+    {
+        try
+        {
+            if (input.FastStartLifetime is not { } lifetime || lifetime.IsCancellationRequested) return;
+            var cacheInput = new Dictionary<string, object?>
+            {
+                ["entityId"] = fast.Identity.EntityId, ["branch"] = fast.CompleteToTail ? "complete" : "partial",
+                ["candidateId"] = fast.Record.CandidateId, ["routeKey"] = fast.Record.RouteKey,
+                ["quality"] = fast.Record.QualityKey, ["panProvider"] = fast.Record.PanProvider,
+                ["sourceKey"] = fast.Record.SourceKey, ["sourceLabel"] = fast.Record.SourceLabel,
+                ["siteLabel"] = fast.Record.SiteLabel, ["lineLabel"] = fast.Record.LineLabel,
+                ["path"] = fast.Record.FilePath, ["fileName"] = fast.Record.FileName,
+                ["displayUrl"] = fast.Record.DisplayUrl
+            };
+            var resolveRequest = new Dictionary<string, object?>(request, StringComparer.Ordinal)
+            { ["fastStartCache"] = cacheInput };
+            var resolved = await client.ResolvePlayAsync(initialSnapshot.SessionId, resolveRequest, lifetime.Token);
+            RequireResolution(resolved.Resolution, initialSnapshot.SessionId);
+            var sourceCandidate = resolved.Resolution.Candidates.FirstOrDefault();
+            if (sourceCandidate is null) throw new FilmPlaybackException("MEDIA_URL_EXPIRED");
+            var source = new CacheSource(sourceCandidate.Address, sourceCandidate.Headers,
+                resolved.Resolution.RouteKey ?? input.RouteKey ?? "", sourceCandidate.DisplayAddress);
+            input.PendingUpstream = source;
+            if (fast.CompleteToTail)
+            {
+                await dispatcher.EnqueueAsync(() =>
+                {
+                    if (!ReferenceEquals(current, input)) return;
+                    input.RuntimeOccurrenceId = resolved.Resolution.OccurrenceId;
+                    input.CandidateId = resolved.Resolution.CandidateId;
+                    input.PendingSourceInfo = resolved.Resolution.SourceInfo;
+                    input.FastStartState = FastStartState.Standby;
+                    Apply(resolved.Resolution.Snapshot);
+                });
+                videoCache.InstallStandbyUpstream(fast.Identity.EntityId, source);
+                return;
+            }
+            var identity = await TryIdentifyAsync(source, lifetime.Token, associateRoute: false, allowFailover: true);
+            if (identity is null) throw new FilmPlaybackException("MEDIA_URL_EXPIRED");
+            input.PendingUpstreamIdentity = identity;
+            if (identity.EntityId == fast.Identity.EntityId)
+            {
+                await dispatcher.EnqueueAsync(() =>
+                {
+                    if (!ReferenceEquals(current, input)) return;
+                    input.RuntimeOccurrenceId = resolved.Resolution.OccurrenceId;
+                    input.CandidateId = resolved.Resolution.CandidateId;
+                    input.PendingSourceInfo = resolved.Resolution.SourceInfo;
+                    input.FastStartState = FastStartState.Standby;
+                    Apply(resolved.Resolution.Snapshot);
+                });
+                videoCache.InstallStandbyUpstream(identity.EntityId, source);
+                return;
+            }
+            var next = new Input(resolved.Resolution.OccurrenceId, resolved.Resolution.CandidateId, resolved.Resolution.SourceInfo)
+            { RouteKey = resolved.Resolution.RouteKey, EntityId = identity.EntityId, TotalBytes = identity.TotalBytes,
+                TargetResumePosition = input.LastConfirmedPosition, FastStartState = FastStartState.Standby,
+                FastStartCompleteToTail = false,
+                FastStartMeta = input.FastStartMeta is { } oldMeta ? oldMeta with
+                {
+                    SourceKey = resolved.Resolution.SourceInfo.SourceKey,
+                    CandidateId = resolved.Resolution.CandidateId,
+                    LineLabel = resolved.Resolution.Snapshot.Player.Current?.LineLabel ?? oldMeta.LineLabel,
+                    FileName = resolved.Resolution.Snapshot.Player.Current?.FileName ?? oldMeta.FileName
+                } : null,
+                FastStartRecord = fast.Record with
+                {
+                    EntityId = identity.EntityId, CandidateId = resolved.Resolution.CandidateId,
+                    RouteKey = resolved.Resolution.RouteKey ?? source.RouteKey,
+                    QualityKey = resolved.Resolution.SourceInfo.Quality,
+                    PanProvider = resolved.Resolution.SourceInfo.Pan ?? "",
+                    SourceKey = resolved.Resolution.SourceInfo.SourceKey,
+                    SourceLabel = resolved.Resolution.SourceInfo.SourceLabel,
+                    DisplayUrl = source.DisplayAddress?.AbsoluteUri ?? source.Url.AbsoluteUri
+                },
+                PendingUpstream = source, PendingUpstreamIdentity = identity, PendingSourceInfo = resolved.Resolution.SourceInfo,
+                FastStartLifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token) };
+            var newFast = new FilmVideoFastStartCandidate(fast.Record with { EntityId = identity.EntityId,
+                RouteKey = source.RouteKey, CandidateId = resolved.Resolution.CandidateId, DisplayUrl = sourceCandidate.DisplayAddress?.AbsoluteUri ?? sourceCandidate.Address.AbsoluteUri },
+                identity, Math.Min(fast.StartBlock, (identity.TotalBytes - 1) / FilmVideoDiskCache.BlockSize), false);
+            var route = await videoCache.OpenPendingAsync(newFast, next.FastStartLifetime!.Token,
+                (entityId, address, activationToken) => HandleFastStartDownloadTriggeredAsync(next, client,
+                    initialSnapshot.SessionId, capturedConnection, entityId, address, activationToken));
+            next.DisplayAddressOverride = sourceCandidate.DisplayAddress ?? sourceCandidate.Address;
+            next.MediaCandidates = [sourceCandidate with { Address = route }];
+            var prior = nativeTransition;
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            nativeTransition = done.Task;
+            try
+            {
+                await prior;
+                if (!ReferenceEquals(current, input)) return;
+                pending = next;
+                page?.NotifySessionState();
+                videoCache.InstallStandbyUpstream(identity.EntityId, source);
+                await media.PlayAsync(next.OccurrenceId, next.MediaCandidates, next.TargetResumePosition,
+                    next.FastStartLifetime!.Token, preserveFrameOnSwitch: true);
+                if (!media.HasOutput || media.Identity != next.OccurrenceId) throw new FilmPlaybackException(PlaybackError.OpenFailed);
+                SetCurrentInput(next); pending = null; next.Started = true;
+                await videoCache.DiscardEntityAsync(fast.Identity.EntityId, lifetime.Token);
+                await client.CallAsync("session.command", new Dictionary<string, object?>
+                {
+                    ["sessionId"] = initialSnapshot.SessionId.ToString(), ["action"] = "route.invalidate", ["routeKey"] = fast.Record.RouteKey
+                }, lifetime.Token);
+                next.LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition);
+                next.ProgressConfirmed = input.ProgressConfirmed && IsResumePositionSettled(next.TargetResumePosition, next.LastConfirmedPosition);
+                await dispatcher.EnqueueAsync(() => { if (ReferenceEquals(current, next)) Apply(resolved.Resolution.Snapshot); });
+                UpdateVideoWindow(next); NotifyMedia();
+            }
+            finally { done.TrySetResult(); }
+        }
+        catch (OperationCanceledException) when (input.FastStartLifetime?.IsCancellationRequested == true || capturedConnection.Revoked.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (fast.CompleteToTail)
+            {
+                videoCache.ExpireBinding(fast.Identity.EntityId);
+                input.FastStartState = FastStartState.OfflineComplete;
+                if (input.FastStartMeta is { } meta)
+                    try { await client.ReportFastStartFallbackAsync(initialSnapshot.SessionId, input.LastConfirmedPosition,
+                        Math.Max(0, media.DurationSeconds), media.IsPaused, meta, capturedConnection.Revoked); } catch { }
+            }
+            else if (ReferenceEquals(current, input))
+            {
+                videoCache.ExpireBinding(fast.Identity.EntityId);
+                await RecoverUpstreamExpiryAsync(input, initialSnapshot.SessionId,
+                    client, capturedConnection, Math.Max(0, input.LastConfirmedPosition), media.IsPaused, expiredAlready: true);
+            }
+        }
+    }
+
+    private async Task HandleFastStartDownloadTriggeredAsync(Input input, Transport client, Guid sessionId,
+        RuntimeConnection capturedConnection, string entityId, Uri upstreamAddress, CancellationToken activationToken)
+    {
+        if ((!ReferenceEquals(current, input) && !ReferenceEquals(pending, input)) || capturedConnection.Revoked.IsCancellationRequested || input.FastStartState == FastStartState.None) return;
+        try
+        {
+            if (input.PendingUpstreamIdentity is { } verified)
+            {
+                if (verified.EntityId != entityId) throw new FilmVideoUpstreamExpiredException();
+            }
+            else if (input.PendingUpstream is { } pendingSource)
+            {
+                var identity = await TryIdentifyAsync(pendingSource, activationToken, associateRoute: false, allowFailover: true);
+                if (identity?.EntityId != entityId) throw new FilmVideoUpstreamExpiredException();
+                input.PendingUpstreamIdentity = identity;
+            }
+            var result = await client.CallAsync("session.command", new Dictionary<string, object?>
+            {
+                ["sessionId"] = sessionId.ToString(), ["action"] = "upstream.activated", ["occurrenceId"] = input.RuntimeOccurrenceId
+            }, activationToken);
+            var activatedSnapshot = new FilmPlaybackSnapshot(result);
+            await dispatcher.EnqueueAsync(() =>
+            {
+                if ((!ReferenceEquals(current, input) && !ReferenceEquals(pending, input)) || input.EntityId != entityId) return;
+                input.FastStartState = FastStartState.None;
+                if (input.PendingSourceInfo is { } newSourceInfo) input.SourceInfo = newSourceInfo;
+                input.DisplayAddressOverride = upstreamAddress;
+                Changed(nameof(CurrentUrl));
+                page?.NotifySessionState();
+                Apply(activatedSnapshot);
+                input.LastWindowBlock = -1;
+                UpdateVideoWindow(input);
+            });
+            if (activatedSnapshot.Player.Current is { } played && input.EntityId == entityId)
+            {
+                var record = new FilmVideoEpisodeEntityRecord(activatedSnapshot.TargetId,
+                    activatedSnapshot.Work.Kind == "movie" ? "movie" : $"tv:s{input.FastStartMeta?.Season ?? 0}:e{input.FastStartMeta?.Episode ?? 0}",
+                    entityId, activatedSnapshot.Work.Kind == "movie" ? "movie" : "tv", input.FastStartMeta?.Season ?? 0,
+                    input.FastStartMeta?.Episode ?? 0, input.FastStartMeta?.GlobalEpisode ?? 0, input.CandidateId,
+                    input.RouteKey ?? "", input.SourceInfo.Quality, input.SourceInfo.Pan ?? "", input.SourceInfo.SourceKey,
+                    input.SourceInfo.SourceLabel, played.SiteLabel, played.LineLabel, played.Path, played.FileName,
+                    upstreamAddress.AbsoluteUri, media.DurationSeconds, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                await videoCache.RecordEpisodeEntityAsync(record, capturedConnection.Revoked);
+                input.FastStartRecord = record;
+            }
+            _ = result;
+        }
+        catch (OperationCanceledException) when (capturedConnection.Revoked.IsCancellationRequested) { }
     }
 
     private async Task ResolveAndPlayAsync(FilmPlaybackPage targetPage,
@@ -1459,7 +1778,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     {
         bool consumedPendingSwitchCancel = false;
         string? requestedAction = request.TryGetValue("action", out var requested) ? requested as string : null;
-        bool isLockedResolveRequest = string.Equals(requestedAction, "retry", StringComparison.Ordinal) || string.Equals(requestedAction, "undo_switch", StringComparison.Ordinal);
+        bool isLockedResolveRequest = string.Equals(requestedAction, "refresh_upstream", StringComparison.Ordinal) || string.Equals(requestedAction, "undo_switch", StringComparison.Ordinal);
         var client = rpc ?? throw new FilmPlaybackException("STALE_SESSION");
         var capturedConnection = connection ?? throw new FilmPlaybackException("STALE_SESSION");
         var initialSnapshot = snapshot ?? throw new FilmPlaybackException("STALE_SESSION");
@@ -1475,6 +1794,9 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                 ? selected.GetString() : initialSnapshot.Player.ActivePan is { Length: > 0 } currentPan
                     ? currentPan : initialSnapshot.Player.Current?.Provider;
             if (pan is { Length: > 0 }) VerifyPan?.Invoke(pan);
+            bool forceRemote = requestedAction is "switch" or "quality" or "pan" or "undo_switch" or "refresh_upstream";
+            if (!forceRemote && business.CachedPreferences?.HistoryFastStart == true && videoCache.Enabled &&
+                await TryStartFastStartAsync(targetPage, request, client, capturedConnection, initialSnapshot, publication.Token)) return;
             var (resolution, direct) = await client.ResolvePlayAsync(initialSnapshot.SessionId, request, runtimeOperation.Token);
             while (IsActive())
             {
@@ -1496,7 +1818,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                         var candidate = resolution.Candidates[candidateIndex];
                         bool localCenc = IsLocalProgressiveCenc(candidate.Address);
                         if (candidateIndex == 0) input.IsLocalCenc = localCenc;
-                        var source = new CacheSource(candidate.Address, candidate.Headers, input.RouteKey ?? "");
+                        var source = new CacheSource(candidate.Address, candidate.Headers, input.RouteKey ?? "", candidate.DisplayAddress);
                         FilmVideoIdentity? identity;
                         try { identity = await TryIdentifyAsync(source, runtimeOperation.Token, candidateIndex == 0 && !localCenc, candidateIndex == 0 && !localCenc); }
                         catch (HttpRequestException error)
@@ -1523,6 +1845,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                         {
                             input.EntityId = identity.EntityId;
                             input.TotalBytes = identity.TotalBytes;
+                            if (!localCenc) await SaveEpisodeEntityAsync(resolution, input, candidate, identity, runtimeOperation.Token);
                             try { if (!localCenc) await client.CallAsync("play.resolve", new Dictionary<string, object?>
                             {
                                 ["sessionId"] = initialSnapshot.SessionId.ToString(), ["mode"] = "smart", ["action"] = "route.identity",
@@ -1575,14 +1898,14 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                         snapshot?.Player.ShortVideo != true)
                     {
                         _ = Track(FlushProgressLockedAsync(), notifyError: false);
-                        await media.StopAsync(previous.OccurrenceId);
                     }
                     if (!IsActive()) return;
                     if (!pauseCommandSinceDispatch) SetPauseIntent(resolution.Paused);
                     pending = input;
                     page?.NotifySessionState();
                     await media.PlayAsync(input.OccurrenceId, mediaCandidates, resolution.ResumePosition,
-                        input.RuntimeIndependent ? publication.Token : runtimeOperation.Token);
+                        input.RuntimeIndependent ? publication.Token : runtimeOperation.Token,
+                        preserveFrameOnSwitch: current is { Started: true });
                     if (!media.HasOutput || media.Identity != input.OccurrenceId)
                         throw new FilmPlaybackException(PlaybackError.OpenFailed);
                     await media.RateAsync(input.OccurrenceId, rate);
@@ -1676,7 +1999,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             if (snapshot is { } finalSnapshot) consumedPendingSwitchCancel = ConsumePendingSwitchCancel(finalSnapshot);
             if (ReferenceEquals(pendingPublication, publication)) pendingPublication = null;
             if (processingId == requestId) processingId = "";
-            if (!consumedPendingSwitchCancel && !IsTransitioning && current is { } stale && snapshot?.Player.Current?.OccurrenceId != stale.RuntimeOccurrenceId)
+            if (!consumedPendingSwitchCancel && !IsTransitioning && current is { FastStartState: FastStartState.None } stale && snapshot?.Player.Current?.OccurrenceId != stale.RuntimeOccurrenceId)
                 StopCurrentNativeOutput();
             NotifyMedia();
         }
@@ -1836,6 +2159,13 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             ReferenceEquals(playbackRequest, recoveryRequest) && !publication.IsCancellationRequested && !activeConnection.Revoked.IsCancellationRequested;
         try
         {
+            if (!isRuntimeRebind && (failureCode == PlaybackError.UrlExpired || videoCache.IsUpstreamExpired(recovery.EntityId)))
+            {
+                if (current is { } expiring)
+                    await RecoverUpstreamExpiryAsync(expiring, state.SessionId, client, activeConnection,
+                        recovery.Position, recovery.Paused, expiredAlready: videoCache.IsUpstreamExpired(recovery.EntityId));
+                return;
+            }
             if (!isRuntimeRebind && recovery.EntityId is null && recovery.MediaCandidates.Count > 0 &&
                 failureCode is not (PlaybackError.HttpUnauthorized or PlaybackError.HttpExpired or PlaybackError.ResourceRevoked or PlaybackError.ReadRevoked or "HTTP_401" or "HTTP_403" or "HTTP_410"))
             {
@@ -1869,8 +2199,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             }
             if (!IsActive()) return;
             var refreshRequest = new Dictionary<string, object?> {
-                ["action"] = isRuntimeRebind ? "play" : "retry", ["paused"] = recovery.Paused,
-                ["position"] = Math.Max(0, recovery.Position) };
+                ["action"] = isRuntimeRebind ? "play" : "retry", ["candidateId"] = recovery.CandidateId,
+                ["paused"] = recovery.Paused, ["position"] = Math.Max(0, recovery.Position) };
             if (isRuntimeRebind) refreshRequest["mode"] = "smart";
             var refreshed = await client.ResolvePlayAsync(state.SessionId, refreshRequest, runtimeOperation.Token);
             if (!IsActive() || refreshed.Resolution.CandidateId != recovery.CandidateId)
@@ -1883,7 +2213,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                 resolution.RouteKey is { Length: > 0 } routeKey && resolution.Candidates.Count > 0)
             {
                 var candidate = resolution.Candidates[0];
-                var source = new CacheSource(candidate.Address, candidate.Headers, routeKey);
+                var source = new CacheSource(candidate.Address, candidate.Headers, routeKey, candidate.DisplayAddress);
                 var identity = await TryIdentifyAsync(source, activeConnection.Revoked, true, true);
                 if (!IsActive() || identity?.EntityId != entityId) throw new FilmPlaybackException("MEDIA_URL_EXPIRED");
                 next.EntityId = identity.EntityId; next.TotalBytes = identity.TotalBytes;
@@ -1896,15 +2226,14 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             try
             {
                 await priorNative;
-                if (current is { Started: true } old && media.Identity == old.OccurrenceId) await media.StopAsync(old.OccurrenceId);
                 if (!IsActive()) return;
                 SetPauseIntent(recovery.Paused);
                 await media.PlayAsync(next.OccurrenceId, next.MediaCandidates, recovery.Position,
-                    next.RuntimeIndependent ? publication.Token : runtimeOperation.Token);
+                    next.RuntimeIndependent ? publication.Token : runtimeOperation.Token, preserveFrameOnSwitch: true);
                 if (!media.HasOutput || media.Identity != next.OccurrenceId) throw new FilmPlaybackException(PlaybackError.OpenFailed);
                 await media.RateAsync(next.OccurrenceId, rate); await media.AspectAsync(next.OccurrenceId, aspect);
                 if (!IsActive()) return;
-                SetCurrentInput(next); next.Started = true;
+                SetCurrentInput(next); pending = null; next.Started = true;
                 next.LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition);
                 next.ProgressConfirmed = recovery.ProgressConfirmed && IsResumePositionSettled(recovery.Position, next.LastConfirmedPosition);
                 UpdateVideoWindow(next); Apply(resolution.Snapshot);
@@ -1937,6 +2266,153 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         finally { if (ReferenceEquals(pendingPublication, publication)) pendingPublication = null; }
     }
 
+    private async Task RecoverUpstreamExpiryAsync(Input input, Guid sessionId, Transport client,
+        RuntimeConnection activeConnection, double position, bool paused, bool expiredAlready)
+    {
+        if (!ReferenceEquals(current, input) || page is not { } activePage || !IsCurrentPage(activePage) || activeConnection.Revoked.IsCancellationRequested) return;
+        string? oldEntityId = input.EntityId;
+        async Task<bool> AdoptAsync(FilmPlayResolution resolution, FilmPlaybackCandidate candidate,
+            CacheSource source, FilmVideoIdentity identity)
+        {
+            if (!ReferenceEquals(current, input) || activeConnection.Revoked.IsCancellationRequested) return false;
+            if (oldEntityId is not null && identity.EntityId == oldEntityId)
+            {
+                await videoCache.SwapUpstream(identity, source, activeConnection.Revoked);
+                input.RuntimeOccurrenceId = resolution.OccurrenceId;
+                input.CandidateId = resolution.CandidateId;
+                input.SourceInfo = resolution.SourceInfo;
+                input.RouteKey = resolution.RouteKey;
+                input.FastStartState = FastStartState.None;
+                input.PendingSourceInfo = null;
+                input.TotalBytes = identity.TotalBytes;
+                input.DisplayAddressOverride = candidate.DisplayAddress ?? candidate.Address;
+                Changed(nameof(CurrentUrl));
+                await SaveEpisodeEntityAsync(resolution, input, candidate, identity, activeConnection.Revoked);
+                input.TerminalReported = false;
+                Apply(resolution.Snapshot);
+                NotifyMedia();
+                return true;
+            }
+
+            var oldRouteKey = input.RouteKey;
+            var cacheAddress = await videoCache.OpenAsync(identity, source, activeConnection.Revoked);
+            var candidates = resolution.Candidates.Select(item => item with { Address = cacheAddress }).ToArray();
+            var next = new Input(resolution.OccurrenceId, resolution.CandidateId, resolution.SourceInfo)
+            {
+                RouteKey = resolution.RouteKey, EntityId = identity.EntityId, TotalBytes = identity.TotalBytes,
+                MediaCandidates = candidates, TargetResumePosition = position
+            };
+            var priorNative = nativeTransition;
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            nativeTransition = completion.Task;
+            try
+            {
+                await priorNative;
+                if (!ReferenceEquals(current, input) || activeConnection.Revoked.IsCancellationRequested) return false;
+                SetPauseIntent(paused);
+                await media.PlayAsync(next.OccurrenceId, candidates, position, activeConnection.Revoked,
+                    preserveFrameOnSwitch: true);
+                if (!media.HasOutput || media.Identity != next.OccurrenceId) throw new FilmPlaybackException(PlaybackError.OpenFailed);
+                await media.RateAsync(next.OccurrenceId, rate);
+                await media.AspectAsync(next.OccurrenceId, aspect);
+                SetCurrentInput(next);
+                if (oldEntityId is not null) await videoCache.DiscardEntityAsync(oldEntityId, activeConnection.Revoked);
+                if (oldRouteKey is { Length: > 0 })
+                    await client.CallAsync("session.command", new Dictionary<string, object?>
+                    {
+                        ["sessionId"] = sessionId.ToString(), ["action"] = "route.invalidate", ["routeKey"] = oldRouteKey
+                    }, activeConnection.Revoked);
+                await SaveEpisodeEntityAsync(resolution, next, candidate, identity, activeConnection.Revoked);
+                next.Started = true;
+                next.LastConfirmedPosition = Math.Max(0, media.LastConfirmedPosition);
+                next.ProgressConfirmed = input.ProgressConfirmed && IsResumePositionSettled(position, next.LastConfirmedPosition);
+                UpdateVideoWindow(next);
+                Apply(resolution.Snapshot);
+                if (next.ProgressConfirmed) QueueProgress(immediate: true);
+                NotifyMedia();
+                return true;
+            }
+            finally { completion.TrySetResult(); }
+        }
+
+        if (!expiredAlready && oldEntityId is not null)
+        {
+            try
+            {
+                var raw = await client.CallAsync("play.resolve", new Dictionary<string, object?>
+                {
+                    ["sessionId"] = sessionId.ToString(), ["action"] = "refresh_upstream", ["candidateId"] = input.CandidateId
+                }, activeConnection.Revoked);
+                string routeKey = FilmJson.Text(raw, "routeKey");
+                var candidates = PlayPayloadResolver.Read(FilmJson.Member(raw, "play"));
+                var candidate = candidates.FirstOrDefault();
+                if (candidate is not null)
+                {
+                    var source = new CacheSource(candidate.Address, candidate.Headers, routeKey.Length > 0 ? routeKey : input.RouteKey ?? "", candidate.DisplayAddress);
+                    var identity = await TryIdentifyAsync(source, activeConnection.Revoked, associateRoute: false, allowFailover: true);
+                    if (identity is not null && oldEntityId == identity.EntityId && ReferenceEquals(current, input))
+                    {
+                        await videoCache.SwapUpstream(identity, source, activeConnection.Revoked);
+                        var displayAddress = candidate.DisplayAddress ?? candidate.Address;
+                        input.DisplayAddressOverride = displayAddress;
+                        input.RouteKey = routeKey.Length > 0 ? routeKey : input.RouteKey;
+                        await videoCache.UpdateEpisodeDisplayUrlAsync(identity.EntityId, input.RouteKey ?? "", displayAddress.AbsoluteUri, activeConnection.Revoked);
+                        Changed(nameof(CurrentUrl));
+                        return;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (activeConnection.Revoked.IsCancellationRequested) { return; }
+            catch (Exception) { }
+        }
+
+        string lockedQuality = input.SourceInfo.Quality;
+        if (string.IsNullOrWhiteSpace(lockedQuality))
+        {
+            int height = media.VideoHeight;
+            lockedQuality = height >= 2160 ? "4k" : height >= 1080 ? "1080p" : height >= 720 ? "720p" : height > 0 ? "480p" : "";
+        }
+        if (string.IsNullOrWhiteSpace(lockedQuality) || snapshot?.Player.CanAutoSwitch != true)
+        {
+            SetExecutionError("MEDIA_URL_EXPIRED");
+            page?.NotifyNotice("上游视频已失效");
+            OperationFailed?.Invoke(this, "MEDIA_URL_EXPIRED");
+            return;
+        }
+
+        var excluded = new HashSet<string>(StringComparer.Ordinal) { input.CandidateId };
+        for (;;)
+        {
+            try
+            {
+                var request = new Dictionary<string, object?>
+                {
+                    ["mode"] = "smart", ["action"] = "switch", ["failedCandidateId"] = input.CandidateId,
+                    ["lockQuality"] = lockedQuality, ["excludeCandidateIds"] = excluded.ToArray(),
+                    ["position"] = Math.Max(0, position), ["paused"] = paused,
+                    ["failureCode"] = "MEDIA_URL_EXPIRED"
+                };
+                var switched = await client.ResolvePlayAsync(sessionId, request, activeConnection.Revoked);
+                var candidate = switched.Resolution.Candidates.FirstOrDefault();
+                if (candidate is null) throw new FilmPlaybackException("MEDIA_URL_EXPIRED");
+                excluded.Add(switched.Resolution.CandidateId);
+                var source = new CacheSource(candidate.Address, candidate.Headers, switched.Resolution.RouteKey ?? "", candidate.DisplayAddress);
+                var identity = await TryIdentifyAsync(source, activeConnection.Revoked, associateRoute: true, allowFailover: true);
+                if (identity is null) continue;
+                if (await AdoptAsync(switched.Resolution, candidate, source, identity)) return;
+                return;
+            }
+            catch (OperationCanceledException) when (activeConnection.Revoked.IsCancellationRequested) { return; }
+            catch (Exception) { break; }
+        }
+        if (ReferenceEquals(current, input))
+        {
+            SetExecutionError("MEDIA_URL_EXPIRED");
+            page?.NotifyNotice("上游视频已失效");
+            OperationFailed?.Invoke(this, "MEDIA_URL_EXPIRED");
+        }
+    }
+
     private async Task ReportTerminalAsync(bool failed, string? code, bool duringUserSeek)
     {
         if (failed && FilmPlaybackError.IsCancelled(code)) return;
@@ -1956,7 +2432,11 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             bool truncatedExpiredEof = !failed && upstreamExpired && input.EntityId is string entityId &&
                 !videoCache.IsTailCached(entityId) && duration > 0 && position + 2.0 < duration;
             if ((failed && (string.Equals(code, PlaybackError.UrlExpired, StringComparison.Ordinal) || upstreamExpired)) || truncatedExpiredEof)
-                throw new FilmPlaybackException(PlaybackError.UrlExpired);
+            {
+                await RecoverUpstreamExpiryAsync(input, state.SessionId, client, activeConnection,
+                    Math.Max(0, position), paused, expiredAlready: upstreamExpired);
+                return;
+            }
             try
             {
                 if (input.ProgressConfirmed) await client.ReportProgressAsync(state.SessionId, input.RuntimeOccurrenceId,
@@ -2012,8 +2492,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
 
     private void QueueProgress(bool immediate = false)
     {
-        if (!HasOutput || current is not { Started: true, ProgressConfirmed: true } input || rpc is null || snapshot is not { } state ||
-            state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId || connection is null) return;
+        if (!HasOutput || current is not { Started: true } input || rpc is null || snapshot is not { } state || connection is null ||
+            (input.FastStartState != FastStartState.OfflineComplete && (!input.ProgressConfirmed || state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId))) return;
         long now = Environment.TickCount64;
         if (!immediate && MediaPaused == lastProgressPaused && now - lastProgressSentTick < ProgressIntervalMs)
             return;
@@ -2025,12 +2505,14 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     {
         progressDirty = false;
         if (current is not { Started: true } input || snapshot is not { } state || rpc is not { } client ||
-            state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId || !input.ProgressConfirmed ||
+            (input.FastStartState != FastStartState.OfflineComplete && (state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId || !input.ProgressConfirmed)) ||
             connection is not { Revoked.IsCancellationRequested: false } activeConnection || !HasOutput) return;
         lastProgressSentTick = Environment.TickCount64;
         lastProgressPaused = MediaPaused;
-        await client.ReportProgressAsync(state.SessionId, input.RuntimeOccurrenceId,
-            Position, Duration, MediaPaused, activeConnection.Revoked);
+        if (input.FastStartState == FastStartState.OfflineComplete && input.FastStartMeta is { } meta)
+            await client.ReportFastStartFallbackAsync(state.SessionId, Position, Duration, MediaPaused, meta, activeConnection.Revoked);
+        else
+            await client.ReportProgressAsync(state.SessionId, input.RuntimeOccurrenceId, Position, Duration, MediaPaused, activeConnection.Revoked);
     }
 
     private async Task ProgressCoreAsync()
@@ -2046,8 +2528,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             await control.WaitAsync(activeConnection.Revoked);
             try
             {
-                if (!progressDirty || current is not { Started: true, ProgressConfirmed: true } input || snapshot is not { } state ||
-                    state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId ||
+                if (!progressDirty || current is not { Started: true } input || snapshot is not { } state ||
+                    (input.FastStartState != FastStartState.OfflineComplete && (!input.ProgressConfirmed || state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId)) ||
                     rpc is not { } client || !ReferenceEquals(connection, activeConnection) || !HasOutput)
                 {
                     progressDirty = false;
@@ -2056,8 +2538,11 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                 progressDirty = false;
                 lastProgressSentTick = Environment.TickCount64;
                 lastProgressPaused = MediaPaused;
-                await client.ReportProgressAsync(state.SessionId, input.RuntimeOccurrenceId,
-                    Position, Duration, MediaPaused, activeConnection.Revoked);
+                if (input.FastStartState == FastStartState.OfflineComplete && input.FastStartMeta is { } meta)
+                    await client.ReportFastStartFallbackAsync(state.SessionId, Position, Duration, MediaPaused, meta, activeConnection.Revoked);
+                else
+                    await client.ReportProgressAsync(state.SessionId, input.RuntimeOccurrenceId,
+                        Position, Duration, MediaPaused, activeConnection.Revoked);
             }
             finally { control.Release(); }
         }
@@ -2517,6 +3002,20 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             if (ended) parameters["ended"] = true;
             return CallAsync("play.progress", parameters, token);
         }
+
+        internal Task<JsonElement> ReportFastStartFallbackAsync(Guid sessionId, double position, double duration,
+            bool paused, FastStartMeta meta, CancellationToken token = default) =>
+            CallAsync("play.progress", new Dictionary<string, object?>
+            {
+                ["sessionId"] = sessionId.ToString(), ["position"] = position, ["duration"] = duration,
+                ["paused"] = paused, ["fastStartFallback"] = true,
+                ["fastStartMeta"] = new Dictionary<string, object?>
+                {
+                    ["sourceKey"] = meta.SourceKey, ["candidateId"] = meta.CandidateId,
+                    ["lineLabel"] = meta.LineLabel, ["fileName"] = meta.FileName,
+                    ["season"] = meta.Season, ["episode"] = meta.Episode, ["globalEpisode"] = meta.GlobalEpisode
+                }
+            }, token);
 
         internal Task<JsonElement> BlockSourceAsync(Guid sessionId, string occurrenceId,
             bool wholeItem, CancellationToken token = default) =>

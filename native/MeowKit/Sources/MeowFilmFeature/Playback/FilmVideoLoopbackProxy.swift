@@ -5,7 +5,7 @@ import os
 /// Minimal loopback HTTP range server backed by `FilmVideoDiskCache`.
 /// Each opened entity has one stable local URL; changing its upstream does not change identity.
 public final class FilmVideoLoopbackProxy: @unchecked Sendable {
-    private struct Source: Sendable { let entity: FilmVideoDiskCache.Entity; var url: URL; var headers: [String: String] }
+    private struct Source: Sendable { let entity: FilmVideoDiskCache.Entity; var url: URL?; var headers: [String: String] }
     private final class SendWaiter: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<Void, Error>?
@@ -30,6 +30,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
     private final class ActiveConnection: @unchecked Sendable {
         let id: UUID
         let connection: NWConnection
+        var entityID: String?
         var task: Task<Void, Never>?
         var pendingSend: SendWaiter?
         var dead = false
@@ -64,6 +65,9 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
     private var boundPort: NWEndpoint.Port?
     private var listenerAlive = false
     private var hasStarted = false
+    private var onUpstreamUnrecoverable: [String: @Sendable (String) async -> Bool] = [:]
+    private var inflightRecoveries: [String: Task<Bool, Never>] = [:]
+    private var unrecoverableFailed: Set<String> = []
 
     public init(cache: FilmVideoDiskCache) {
         self.cache = cache
@@ -144,6 +148,14 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
 
     public func totalBytes(forEntityID entityID: String) -> Int64? {
         lock.withLock { sources[entityID]?.entity.totalBytes }
+    }
+
+    public func entity(forEntityID entityID: String) -> FilmVideoDiskCache.Entity? {
+        lock.withLock { sources[entityID]?.entity }
+    }
+
+    public func isRecovering(entityID: String) -> Bool {
+        lock.withLock { inflightRecoveries[entityID] != nil }
     }
 
     public func activate(entityID: String, positionBytes: Int64) async throws {
@@ -269,9 +281,60 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
     /// Registers (or hot-swaps) the upstream for a known entity and returns its local URL.
     public func open(_ entity: FilmVideoDiskCache.Entity, upstream: URL, headers: [String: String] = [:]) async throws -> URL {
         let base = try await start()
-        lock.withLock { sources[entity.id] = Source(entity: entity, url: upstream, headers: headers) }
+        lock.withLock {
+            sources[entity.id] = Source(entity: entity, url: upstream, headers: headers)
+            unrecoverableFailed.remove(entity.id)
+        }
         await cache.setUpstream(for: entity, url: upstream, headers: headers)
         return base.appendingPathComponent(entity.id)
+    }
+
+    public func openPending(_ entity: FilmVideoDiskCache.Entity, completeToTail: Bool,
+                            startPositionBytes: Int64 = 0,
+                            onDownloadTriggered: (@Sendable (String) -> Void)? = nil,
+                            onStandbyActivationNeeded: (@Sendable (String) async -> Bool)? = nil,
+                            onUpstreamUnrecoverable: (@Sendable (String) async -> Bool)? = nil) async throws -> URL {
+        let base = try await start()
+        lock.withLock {
+            sources[entity.id] = Source(entity: entity, url: nil, headers: [:])
+            unrecoverableFailed.remove(entity.id)
+        }
+        if let onUpstreamUnrecoverable { setUpstreamUnrecoverableHandler(entityID: entity.id, handler: onUpstreamUnrecoverable) }
+        await cache.openPending(entityID: entity.id, completeToTail: completeToTail,
+                                onDownloadTriggered: onDownloadTriggered,
+                                onStandbyActivationNeeded: onStandbyActivationNeeded)
+        try await cache.updatePlaybackWindow(for: entity, positionBytes: startPositionBytes, completeToTail: completeToTail)
+        return base.appendingPathComponent(entity.id)
+    }
+
+    public func setUpstreamUnrecoverableHandler(entityID: String,
+        handler: (@Sendable (String) async -> Bool)?) {
+        lock.withLock {
+            if let handler {
+                onUpstreamUnrecoverable[entityID] = handler
+                unrecoverableFailed.remove(entityID)
+            } else {
+                onUpstreamUnrecoverable.removeValue(forKey: entityID)
+            }
+        }
+    }
+
+    public func swapUpstream(entityID: String, url: URL, headers: [String: String], displayURL: String? = nil) async {
+        lock.withLock {
+            if let current = sources[entityID] { sources[entityID] = Source(entity: current.entity, url: url, headers: headers) }
+            unrecoverableFailed.remove(entityID)
+        }
+        await cache.swapUpstream(entityID: entityID, url: url, headers: headers, displayURL: displayURL ?? url.absoluteString)
+    }
+
+    public func closeEntity(_ entityID: String) {
+        let matchingIDs = lock.withLock { () -> [UUID] in
+            sources.removeValue(forKey: entityID)
+            onUpstreamUnrecoverable.removeValue(forKey: entityID)
+            unrecoverableFailed.remove(entityID)
+            return activeConnections.values.compactMap { $0.entityID == entityID ? $0.id : nil }
+        }
+        for connectionID in matchingIDs { finish(connectionID) }
     }
 
     /// Binds the session's stable route identity to an entity and installs its current upstream.
@@ -297,7 +360,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
             return foregroundHealthTask
         }
         if let pendingHealth { _ = await pendingHealth.value }
-        let snapshot = lock.withLock { () -> (NWListener?, [UUID], Task<URL, Error>?) in
+        let snapshot = lock.withLock { () -> (NWListener?, [UUID], Task<URL, Error>?, [Task<Bool, Never>]) in
             listenerAlive = false
             let pendingStart = startTask
             pendingStart?.cancel()
@@ -307,9 +370,15 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
             let active = Array(activeConnections.keys)
             let current = listener
             listener = nil
-            return (current, active, pendingStart)
+            let recoveries = Array(inflightRecoveries.values)
+            inflightRecoveries.removeAll()
+            sources.removeAll()
+            onUpstreamUnrecoverable.removeAll()
+            unrecoverableFailed.removeAll()
+            return (current, active, pendingStart, recoveries)
         }
         snapshot.0?.cancel()
+        for recovery in snapshot.3 { recovery.cancel() }
         _ = try? await snapshot.2?.value
         for id in snapshot.1 { finish(id) }
         await withCheckedContinuation { continuation in
@@ -359,6 +428,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
             }
             guard let id = path.split(separator: "?").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
                   let source = self.source(id) else { self.finish(entry.id); return }
+            self.lock.withLock { entry.entityID = id }
             let rangeHeader = lines.first(where: { $0.lowercased().hasPrefix("range:") })
             let range = rangeHeader.map { String($0.dropFirst("range:".count)).trimmingCharacters(in: .whitespaces).lowercased() }
             var start: Int64 = 0
@@ -399,7 +469,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
                     var initial = Data()
                     if requestMethod == "GET" {
                         let count = Int(min(Int64(FilmVideoDiskCache.blockSize), length))
-                        initial = try await self.cache.read(requestSource.entity, url: requestSource.url, headers: requestSource.headers, offset: requestStart, length: count)
+                        initial = try await self.readWithRecovery(entityID: id, offset: requestStart, length: count)
                     }
                     let partial = requestHasRange
                     let contentRange = partial ? "Content-Range: bytes \(requestStart)-\(requestEnd)/\(requestSource.entity.totalBytes)\r\n" : ""
@@ -412,9 +482,8 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
                         if !initial.isEmpty { try await self.send(initial, on: connection, id: entry.id); offset += Int64(initial.count) }
                         while offset <= requestEnd {
                             try Task.checkCancellation()
-                            guard let current = self.source(id) else { throw ProxyError.closed }
                             let count = Int(min(Int64(FilmVideoDiskCache.blockSize), requestEnd - offset + 1))
-                            let body = try await self.cache.read(current.entity, url: current.url, headers: current.headers, offset: offset, length: count)
+                            let body = try await self.readWithRecovery(entityID: id, offset: offset, length: count)
                             guard !body.isEmpty else { break }
                             try await self.send(body, on: connection, id: entry.id)
                             offset += Int64(body.count)
@@ -424,7 +493,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
                     if error is CancellationError || Task.isCancelled || (error as? URLError)?.code == .cancelled
                         || headersSent || self.isConnectionDead(entry.id) || self.isStopped { return }
                     let response: Data
-                    if error is FilmVideoDiskCache.UpstreamExpiredError || error is FilmVideoDiskCache.UpstreamStatusError {
+                    if error is FilmVideoDiskCache.UpstreamExpiredError {
                         response = Data("HTTP/1.1 410 Gone\r\nX-MeowFilm-Error: MEDIA_URL_EXPIRED\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
                     } else {
                         response = Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
@@ -468,6 +537,44 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
         entry.connection.stateUpdateHandler = nil
         entry.connection.cancel()
         drainGroup.leave()
+    }
+
+    private func readWithRecovery(entityID: String, offset: Int64, length: Int) async throws -> Data {
+        while true {
+            try Task.checkCancellation()
+            guard let current = self.source(entityID) else { throw ProxyError.closed }
+            do {
+                return try await self.cache.read(current.entity, url: current.url, headers: current.headers, offset: offset, length: length)
+            } catch is FilmVideoDiskCache.UpstreamExpiredError {
+                try Task.checkCancellation()
+                let recovered = await self.attemptUnrecoverableRecovery(entityID: entityID)
+                guard recovered else { throw FilmVideoDiskCache.UpstreamExpiredError() }
+                guard self.source(entityID) != nil, !self.cache.isUpstreamExpired(entityID: entityID) else {
+                    throw CancellationError()
+                }
+                continue
+            }
+        }
+    }
+
+    private func attemptUnrecoverableRecovery(entityID: String) async -> Bool {
+        let existingOrNew: (Task<Bool, Never>?, Bool) = lock.withLock {
+            if unrecoverableFailed.contains(entityID) || stopped { return (nil, false) }
+            if let existing = inflightRecoveries[entityID] { return (existing, false) }
+            guard let handler = onUpstreamUnrecoverable[entityID] else { return (nil, false) }
+            let task = Task<Bool, Never> { await handler(entityID) }
+            inflightRecoveries[entityID] = task
+            return (task, true)
+        }
+        guard let task = existingOrNew.0 else { return false }
+        let recovered = await task.value
+        if existingOrNew.1 {
+            lock.withLock {
+                if inflightRecoveries[entityID] == task { inflightRecoveries.removeValue(forKey: entityID) }
+                if !recovered { unrecoverableFailed.insert(entityID) }
+            }
+        }
+        return recovered
     }
 
     private func source(_ id: String) -> Source? { lock.withLock { sources[id] } }

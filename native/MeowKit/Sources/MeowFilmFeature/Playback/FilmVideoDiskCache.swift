@@ -30,7 +30,95 @@ private final class InflightOperation<Value: Sendable> {
     }
 }
 
-private enum InflightKey: Hashable { case block(String, Int), refresh(String) }
+private enum InflightKey: Hashable { case block(String, Int), refresh(String), standby(String) }
+
+public struct FastStartAdmission: Sendable, Equatable {
+    public let startBlock: Int
+    public let completeToTail: Bool
+    public let contiguousBytes: Int64
+
+    public static let MiB: Int64 = 1_048_576
+    public static let GiB: Int64 = 1_073_741_824
+
+    public static func evaluate(totalBytes: Int64, blockSizeBytes: Int64, cachedBlocks: Set<Int>,
+                                blockLengths: [Int: Int64] = [:],
+                                headFileExists: Bool, tailFileExists: Bool,
+                                historyPosition: Double?, historyDuration: Double?,
+                                ended: Bool) -> FastStartAdmission? {
+        guard totalBytes > 0, blockSizeBytes > 0, cachedBlocks.contains(0), headFileExists,
+              let tail = Int(exactly: (totalBytes - 1) / blockSizeBytes),
+              cachedBlocks.contains(tail), tailFileExists else { return nil }
+        let start: Int
+        if ended {
+            start = 0
+        } else if let pos = historyPosition, let dur = historyDuration,
+                  pos.isFinite, dur.isFinite, pos > 0, dur > 0 {
+            let ratio = min(1.0, max(0.0, pos / dur))
+            let rawStartByte = floor(ratio * Double(totalBytes))
+            let startByte = min(totalBytes - 1, max(0, Int64(rawStartByte)))
+            start = min(tail, max(0, Int(startByte / blockSizeBytes)))
+        } else {
+            start = 0
+        }
+        var index = start
+        var contiguousBytes: Int64 = 0
+        while index <= tail && cachedBlocks.contains(index) {
+            if let recorded = blockLengths[index], recorded > 0 {
+                contiguousBytes += recorded
+            } else {
+                let blockStart = Int64(index) * blockSizeBytes
+                contiguousBytes += min(blockSizeBytes, totalBytes - blockStart)
+            }
+            index += 1
+        }
+        let completeToTail = index > tail
+        if completeToTail {
+            return FastStartAdmission(startBlock: start, completeToTail: true, contiguousBytes: contiguousBytes)
+        }
+        let required: Int64
+        if totalBytes <= 200 * MiB {
+            required = max(4 * MiB, min(16 * MiB, Int64(floor(Double(totalBytes) * 0.15))))
+        } else if totalBytes <= 2 * GiB {
+            required = 24 * MiB
+        } else if totalBytes <= 10 * GiB {
+            required = 48 * MiB
+        } else {
+            required = 80 * MiB
+        }
+        guard contiguousBytes >= required else { return nil }
+        return FastStartAdmission(startBlock: start, completeToTail: false, contiguousBytes: contiguousBytes)
+    }
+}
+
+public struct FastStartCacheCandidate: Sendable, Equatable {
+    public let entity: FilmVideoDiskCache.Entity
+    public let binding: EpisodeCacheBinding
+    public let admission: FastStartAdmission
+}
+
+public enum UpstreamMountResult: Sendable {
+    case standby(URL, [String: String], String)
+    case active(URL, [String: String], String)
+    case expired
+}
+
+public struct EpisodeCacheBinding: Sendable, Equatable {
+    public let targetID: String; public let episodeScope: String; public let entityID: String
+    public let contentKind: String; public let season: Int; public let episode: Int; public let globalEpisode: Int
+    public let candidateID: String; public let routeKey: String; public let qualityKey: String; public let panProvider: String
+    public let sourceKey: String; public let sourceLabel: String; public let siteLabel: String; public let lineLabel: String
+    public let filePath: String; public let fileName: String; public let displayURL: String; public let durationSec: Double; public let updatedAtMs: Int64
+    public init(targetID: String, episodeScope: String, entityID: String, contentKind: String, season: Int = 0,
+                episode: Int = 0, globalEpisode: Int = 0, candidateID: String, routeKey: String, qualityKey: String,
+                panProvider: String, sourceKey: String, sourceLabel: String, siteLabel: String, lineLabel: String,
+                filePath: String, fileName: String, displayURL: String, durationSec: Double, updatedAtMs: Int64 = 0) {
+        self.targetID = targetID; self.episodeScope = episodeScope; self.entityID = entityID; self.contentKind = contentKind
+        self.season = season; self.episode = episode; self.globalEpisode = globalEpisode; self.candidateID = candidateID
+        self.routeKey = routeKey; self.qualityKey = qualityKey; self.panProvider = panProvider; self.sourceKey = sourceKey
+        self.sourceLabel = sourceLabel; self.siteLabel = siteLabel; self.lineLabel = lineLabel; self.filePath = filePath
+        self.fileName = fileName; self.displayURL = displayURL; self.durationSec = durationSec; self.updatedAtMs = updatedAtMs
+    }
+}
 
 /// A process-owned, SQLite-indexed cache for range-addressable film files.
 /// It is deliberately independent of the runtime and can outlive a runtime session.
@@ -52,6 +140,11 @@ public actor FilmVideoDiskCache {
         public let storedBytes: Int64
         public let entities: Int
         public let blocks: Int
+    }
+    public struct RefreshedDifferentEntity: Sendable, Equatable {
+        public let entity: Entity
+        public let url: URL
+        public let headers: [String: String]
     }
     public struct UpstreamExpiredError: Error, Sendable {}
     public enum UpstreamRefreshOutcome: Sendable, Equatable {
@@ -99,8 +192,28 @@ public actor FilmVideoDiskCache {
     private var blockRemoval: (key: BlockKey, task: Task<Void, Error>)?
     private var inflightBlocks: [BlockKey: InflightOperation<Void>] = [:]
     private var inflightRefreshes: [String: InflightOperation<UpstreamRefreshOutcome>] = [:]
+    private var inflightStandbyActivations: [String: InflightOperation<Bool>] = [:]
     private var refreshHandlers: [String: UpstreamRefreshHandler] = [:]
+    private var refreshedDifferentEntities: [String: RefreshedDifferentEntity] = [:]
     private var onUpstreamSwapped: (@Sendable (Entity, URL, [String: String]) -> Void)?
+    private enum BindingState {
+        case pending
+        case standbyDeferred
+        case standby(URL, [String: String], String)
+        case offlineComplete
+        case active(URL, [String: String], String)
+        case expired
+    }
+    private struct UpstreamBinding {
+        let id: UUID
+        var state: BindingState
+        var completeToTail: Bool
+        var waiters: [UUID: CheckedContinuation<UpstreamMountResult, Error>] = [:]
+        var downloadTriggered = false
+        var onDownloadTriggered: (@Sendable (String) -> Void)?
+        var onStandbyActivationNeeded: (@Sendable (String) async -> Bool)?
+    }
+    private var upstreamBindings: [String: UpstreamBinding] = [:]
 
     public init(database: SQLiteDatabase, directory: URL, limitMb: Int = 1024, session: URLSession? = nil) throws {
         guard (0...1_048_576).contains(limitMb) else { throw CacheError.invalidLimit }
@@ -143,6 +256,10 @@ public actor FilmVideoDiskCache {
     public func setUpstreamRefreshHandler(for entity: Entity, handler: @escaping UpstreamRefreshHandler) { setUpstreamRefreshHandler(forEntityID: entity.id, handler: handler) }
     public func setUpstreamRefreshHandler(forEntityID entityID: String, handler: @escaping UpstreamRefreshHandler) { refreshHandlers[entityID] = handler }
     public func removeUpstreamRefreshHandler(entityID: String) { refreshHandlers.removeValue(forKey: entityID) }
+    public func hasUpstreamRefreshHandler(entityID: String) -> Bool { refreshHandlers[entityID] != nil }
+    public func consumeRefreshedDifferentEntity(forEntityID entityID: String) -> RefreshedDifferentEntity? {
+        refreshedDifferentEntities.removeValue(forKey: entityID)
+    }
     public func setOnUpstreamSwapped(_ handler: (@Sendable (Entity, URL, [String: String]) -> Void)?) { onUpstreamSwapped = handler }
     private func warmCoverage(_ entity: Entity) async throws {
         if warmedEntities.contains(entity.id) { return }
@@ -181,23 +298,29 @@ public actor FilmVideoDiskCache {
     }
 
     /// Returns the requested byte interval, filling absent 2 MiB blocks atomically.
-    public func read(_ entity: Entity, url: URL, headers: [String: String] = [:], offset: Int64, length: Int) async throws -> Data {
+    public func read(_ entity: Entity, url: URL?, headers: [String: String] = [:], offset: Int64, length: Int) async throws -> Data {
         guard !closed, !clearing else { throw CacheError.closed }
         guard offset >= 0, length > 0, offset < entity.totalBytes else { return Data() }
         upstreamFailureStatuses.removeValue(forKey: entity.id)
         let end = offset + min(Int64(length), entity.totalBytes - offset) - 1
         activeReads += 1
         defer { finishRead() }
-        guard limitBytes > 0 else { return try await Self.range(url, offset, end, headers, session).data }
+        guard limitBytes > 0 else { guard let url else { throw UpstreamExpiredError() }; return try await Self.range(url, offset, end, headers, session).data }
         do {
             let first = Int(offset / Int64(Self.blockSize)), last = Int(end / Int64(Self.blockSize))
             try await warmCoverage(entity)
             var result = Data(); result.reserveCapacity(Int(end - offset + 1))
             for index in first...last {
                 let key = BlockKey(entityID: entity.id, index: index)
+                let selected: (URL?, [String: String])
+                if hasBlock(entityID: entity.id, index: index) {
+                    selected = (url, headers)
+                } else {
+                    selected = try await upstreamForRead(entityID: entity.id, fallbackURL: url, fallbackHeaders: headers)
+                }
                 // A shared download can complete before this reader resumes; claim only a live block.
                 repeat {
-                    try await ensureBlock(entity, url: url, headers: headers, index: index)
+                    try await ensureBlock(entity, url: selected.0, headers: selected.1, index: index)
                 } while !hasBlock(entityID: entity.id, index: index) || blockRemoval?.key == key
                 readingBlocks[key, default: 0] += 1
                 defer {
@@ -231,6 +354,312 @@ public actor FilmVideoDiskCache {
         }
     }
 
+    public func openPending(entityID: String, completeToTail: Bool = false,
+                            onDownloadTriggered: (@Sendable (String) -> Void)? = nil,
+                            onStandbyActivationNeeded: (@Sendable (String) async -> Bool)? = nil) {
+        coverageByEntity.withLock { $0.expired.remove(entityID) }
+        upstreamBindings[entityID] = UpstreamBinding(
+            id: UUID(),
+            state: .pending,
+            completeToTail: completeToTail,
+            onDownloadTriggered: onDownloadTriggered,
+            onStandbyActivationNeeded: onStandbyActivationNeeded
+        )
+    }
+
+    public func hasPendingWaiters(entityID: String) -> Bool {
+        guard let binding = upstreamBindings[entityID] else { return false }
+        return !binding.waiters.isEmpty
+    }
+
+    public func installStandbyDeferred(entityID: String) {
+        guard var binding = upstreamBindings[entityID] else { return }
+        binding.state = .standbyDeferred
+        upstreamBindings[entityID] = binding
+    }
+
+    public func installOfflineComplete(entityID: String) {
+        guard var binding = upstreamBindings[entityID] else { return }
+        binding.state = .offlineComplete
+        let waiters = Array(binding.waiters.values); binding.waiters.removeAll()
+        upstreamBindings[entityID] = binding
+        for waiter in waiters { waiter.resume(returning: .expired) }
+    }
+
+    public func installStandbyUpstream(entityID: String, url: URL, headers: [String: String], displayURL: String) {
+        resolveBinding(entityID: entityID, state: .standby(url, headers, displayURL), result: .standby(url, headers, displayURL))
+        if upstreamBindings[entityID]?.completeToTail != true {
+            prefetchSources[entityID] = (url, headers)
+        }
+    }
+
+    public func activateUpstream(entityID: String, url: URL, headers: [String: String], displayURL: String) {
+        resolveBinding(entityID: entityID, state: .active(url, headers, displayURL), result: .active(url, headers, displayURL))
+        prefetchSources[entityID] = (url, headers)
+    }
+
+    public func swapUpstream(entityID: String, url: URL, headers: [String: String], displayURL: String = "") async {
+        coverageByEntity.withLock { $0.expired.remove(entityID) }
+        refreshedDifferentEntities.removeValue(forKey: entityID)
+        if var binding = upstreamBindings[entityID] {
+            binding.completeToTail = false
+            upstreamBindings[entityID] = binding
+        }
+        activateUpstream(entityID: entityID, url: url, headers: headers, displayURL: displayURL)
+        if let entity = activeEntity, entity.id == entityID {
+            activeCenterBlock = nil
+            try? await updatePlaybackWindow(for: entity, positionBytes: activePosition, completeToTail: false)
+        }
+    }
+
+    public func failPendingUpstream(entityID: String, error: Error) {
+        coverageByEntity.withLock { $0.expired.insert(entityID) }
+        guard var binding = upstreamBindings[entityID] else { return }
+        binding.state = .expired
+        let waiters = Array(binding.waiters.values); binding.waiters.removeAll(); upstreamBindings[entityID] = binding
+        for waiter in waiters { waiter.resume(throwing: error) }
+    }
+
+    public func cancelPendingWaiters(entityID: String) {
+        guard var binding = upstreamBindings[entityID] else { return }
+        let waiters = Array(binding.waiters.values); binding.waiters.removeAll(); upstreamBindings[entityID] = binding
+        for waiter in waiters { waiter.resume(throwing: CancellationError()) }
+    }
+
+    public func clearPendingBinding(entityID: String) {
+        cancelPendingWaiters(entityID: entityID)
+        upstreamBindings.removeValue(forKey: entityID)
+        if let standby = inflightStandbyActivations.removeValue(forKey: entityID) {
+            standby.task?.cancel()
+            standby.finish(with: .failure(CancellationError()))
+        }
+        coverageByEntity.withLock { $0.expired.remove(entityID) }
+    }
+
+    public func awaitUpstream(entityID: String) async throws -> UpstreamMountResult {
+        try Task.checkCancellation()
+        guard let binding = upstreamBindings[entityID] else { throw CacheError.closed }
+        switch binding.state {
+        case .standby(let url, let headers, let display): return .standby(url, headers, display)
+        case .active(let url, let headers, let display): return .active(url, headers, display)
+        case .expired, .offlineComplete, .standbyDeferred: return .expired
+        case .pending: break
+        }
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if var current = self.upstreamBindings[entityID] {
+                    switch current.state {
+                    case .pending:
+                        current.waiters[waiterID] = continuation
+                        self.upstreamBindings[entityID] = current
+                    case .standby(let url, let headers, let display):
+                        continuation.resume(returning: .standby(url, headers, display))
+                    case .active(let url, let headers, let display):
+                        continuation.resume(returning: .active(url, headers, display))
+                    case .expired, .offlineComplete, .standbyDeferred:
+                        continuation.resume(returning: .expired)
+                    }
+                } else {
+                    continuation.resume(throwing: CacheError.closed)
+                }
+            }
+        } onCancel: { Task { await self.cancelPendingWaiter(entityID: entityID, id: waiterID) } }
+    }
+
+    private func cancelPendingWaiter(entityID: String, id: UUID) {
+        guard var binding = upstreamBindings[entityID], let waiter = binding.waiters.removeValue(forKey: id) else { return }
+        upstreamBindings[entityID] = binding; waiter.resume(throwing: CancellationError())
+    }
+
+    private func isPendingOrStandby(_ state: BindingState?) -> Bool {
+        guard let state else { return false }
+        switch state {
+        case .pending, .standbyDeferred, .standby, .offlineComplete: return true
+        case .active, .expired: return false
+        }
+    }
+
+    private func markDownloadTriggered(entityID: String) {
+        guard var binding = upstreamBindings[entityID], !binding.downloadTriggered else { return }
+        binding.downloadTriggered = true
+        let callback = binding.onDownloadTriggered
+        upstreamBindings[entityID] = binding
+        callback?(entityID)
+    }
+
+    private func resolveBinding(entityID: String, state: BindingState, result: UpstreamMountResult) {
+        guard var binding = upstreamBindings[entityID] else {
+            upstreamBindings[entityID] = UpstreamBinding(id: UUID(), state: state, completeToTail: false); return
+        }
+        binding.state = state
+        let waiters = Array(binding.waiters.values); binding.waiters.removeAll(); upstreamBindings[entityID] = binding
+        for waiter in waiters { waiter.resume(returning: result) }
+    }
+
+    public func upsertEpisodeEntity(_ binding: EpisodeCacheBinding, entity: Entity? = nil) async throws {
+        guard !closed else { throw CacheError.closed }
+        guard binding.targetID.hasPrefix("work:"), !binding.episodeScope.isEmpty else { return }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        try await database.transaction { db in
+            if let entity {
+                _ = try db.execute("INSERT INTO film_video_cache_entities(entity_id,total_bytes,block_size_bytes,head_sha256,tail_sha256,content_type,stored_bytes,created_at_ms,last_accessed_at_ms) VALUES(?,?,?,?,?,?,0,?,?) ON CONFLICT(entity_id) DO NOTHING", [.text(entity.id), .integer(entity.totalBytes), .integer(Self.blockSize), .text(entity.headSHA256), .text(entity.tailSHA256), .text(entity.contentType), .integer(now), .integer(now)])
+            }
+            _ = try db.execute("INSERT INTO film_video_episode_entities(target_id,episode_scope,entity_id,content_kind,season,episode,global_episode,candidate_id,route_key,quality_key,pan_provider,source_key,source_label,site_label,line_label,file_path,file_name,display_url,duration_sec,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(target_id,episode_scope,entity_id) DO UPDATE SET candidate_id=excluded.candidate_id,route_key=excluded.route_key,quality_key=excluded.quality_key,pan_provider=excluded.pan_provider,source_key=excluded.source_key,source_label=excluded.source_label,site_label=excluded.site_label,line_label=excluded.line_label,file_path=excluded.file_path,file_name=excluded.file_name,display_url=excluded.display_url,duration_sec=excluded.duration_sec,updated_at_ms=excluded.updated_at_ms",
+                [.text(binding.targetID),.text(binding.episodeScope),.text(binding.entityID),.text(binding.contentKind),.integer(Int64(binding.season)),.integer(Int64(binding.episode)),.integer(Int64(binding.globalEpisode)),.text(binding.candidateID),.text(binding.routeKey),.text(binding.qualityKey),.text(binding.panProvider),.text(binding.sourceKey),.text(binding.sourceLabel),.text(binding.siteLabel),.text(binding.lineLabel),.text(binding.filePath),.text(binding.fileName),.text(binding.displayURL),.real(max(0, binding.durationSec)),.integer(now)])
+        }
+    }
+
+    public func findFastStartCandidate(targetID: String, contentKind: String, season: Int?, episode: Int?,
+                                       globalEpisode: Int?, directCandidateID: String?, history: PlayerHistory?,
+                                       preferences: FilmPlaybackPreferences) async throws -> FastStartCacheCandidate? {
+        guard !closed, !clearing, limitBytes > 0, targetID.hasPrefix("work:") else { return nil }
+        let rows: [(EpisodeCacheBinding, Entity)]
+        if let directCandidateID, !directCandidateID.isEmpty {
+            let scope = "direct:\(directCandidateID)"
+            rows = try await database.read { db in
+                try db.query("SELECT b.target_id,b.episode_scope,b.entity_id,b.content_kind,b.season,b.episode,b.global_episode,b.candidate_id,b.route_key,b.quality_key,b.pan_provider,b.source_key,b.source_label,b.site_label,b.line_label,b.file_path,b.file_name,b.display_url,b.duration_sec,b.updated_at_ms,e.total_bytes,e.content_type,e.head_sha256,e.tail_sha256 FROM film_video_episode_entities b JOIN film_video_cache_entities e ON e.entity_id=b.entity_id WHERE b.target_id=? AND b.episode_scope=? AND b.candidate_id=? ORDER BY b.updated_at_ms DESC", [.text(targetID), .text(scope), .text(directCandidateID)]) { c in
+                    let binding = EpisodeCacheBinding(targetID: try c.text(0), episodeScope: try c.text(1), entityID: try c.text(2), contentKind: try c.text(3), season: Int(try c.int64(4)), episode: Int(try c.int64(5)), globalEpisode: Int(try c.int64(6)), candidateID: try c.text(7), routeKey: try c.text(8), qualityKey: try c.text(9), panProvider: try c.text(10), sourceKey: try c.text(11), sourceLabel: try c.text(12), siteLabel: try c.text(13), lineLabel: try c.text(14), filePath: try c.text(15), fileName: try c.text(16), displayURL: try c.text(17), durationSec: try c.double(18), updatedAtMs: try c.int64(19))
+                    let entity = Entity(id: binding.entityID, totalBytes: try c.int64(20), contentType: try c.text(21), headSHA256: try c.text(22), tailSHA256: try c.text(23))
+                    return (binding, entity)
+                }
+            }
+        } else {
+            let positiveGlobal = globalEpisode.flatMap { $0 > 0 ? $0 : nil }
+            let expectedSeason = contentKind == "movie" ? 0 : (season ?? 0)
+            let expectedEpisode = contentKind == "movie" ? 0 : (episode ?? 0)
+            let expectedScope = contentKind == "movie" ? "movie" : "tv:s\(expectedSeason):e\(expectedEpisode)"
+            rows = try await database.read { db in
+                try db.query("SELECT b.target_id,b.episode_scope,b.entity_id,b.content_kind,b.season,b.episode,b.global_episode,b.candidate_id,b.route_key,b.quality_key,b.pan_provider,b.source_key,b.source_label,b.site_label,b.line_label,b.file_path,b.file_name,b.display_url,b.duration_sec,b.updated_at_ms,e.total_bytes,e.content_type,e.head_sha256,e.tail_sha256 FROM film_video_episode_entities b JOIN film_video_cache_entities e ON e.entity_id=b.entity_id WHERE b.target_id=? AND b.episode_scope=? AND b.content_kind=? AND b.season=? AND b.episode=? AND (? IS NULL OR b.global_episode=0 OR b.global_episode=?) ORDER BY b.updated_at_ms DESC", [.text(targetID), .text(expectedScope), .text(contentKind), .integer(Int64(expectedSeason)), .integer(Int64(expectedEpisode)), positiveGlobal.map { .integer(Int64($0)) } ?? .null, positiveGlobal.map { .integer(Int64($0)) } ?? .null]) { c in
+                    let binding = EpisodeCacheBinding(targetID: try c.text(0), episodeScope: try c.text(1), entityID: try c.text(2), contentKind: try c.text(3), season: Int(try c.int64(4)), episode: Int(try c.int64(5)), globalEpisode: Int(try c.int64(6)), candidateID: try c.text(7), routeKey: try c.text(8), qualityKey: try c.text(9), panProvider: try c.text(10), sourceKey: try c.text(11), sourceLabel: try c.text(12), siteLabel: try c.text(13), lineLabel: try c.text(14), filePath: try c.text(15), fileName: try c.text(16), displayURL: try c.text(17), durationSec: try c.double(18), updatedAtMs: try c.int64(19))
+                    let entity = Entity(id: binding.entityID, totalBytes: try c.int64(20), contentType: try c.text(21), headSHA256: try c.text(22), tailSHA256: try c.text(23))
+                    return (binding, entity)
+                }
+            }
+        }
+        var eligible: [FastStartCacheCandidate] = []
+        for (binding, entity) in rows {
+            guard entity.totalBytes > 0 else { continue }
+            let blocks = try await database.read { db in
+                try db.query("SELECT block_index,filename,byte_length FROM film_video_cache_blocks WHERE entity_id=?", [.text(entity.id)]) {
+                    (Int(try $0.int64(0)), try $0.text(1), try $0.int64(2))
+                }
+            }
+            let indices = Set(blocks.map(\.0))
+            var blockLengths: [Int: Int64] = [:]
+            blockLengths.reserveCapacity(blocks.count)
+            for block in blocks { blockLengths[block.0] = block.2 }
+            let head = blocks.first(where: { $0.0 == 0 }).map { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0.1).path) } ?? false
+            let tailIndex = Int((entity.totalBytes - 1) / Int64(Self.blockSize))
+            let tail = blocks.first(where: { $0.0 == tailIndex }).map { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0.1).path) } ?? false
+            if let admission = FastStartAdmission.evaluate(
+                totalBytes: entity.totalBytes,
+                blockSizeBytes: Int64(Self.blockSize),
+                cachedBlocks: indices,
+                blockLengths: blockLengths,
+                headFileExists: head,
+                tailFileExists: tail,
+                historyPosition: history?.position,
+                historyDuration: history?.duration,
+                ended: history?.ended ?? false
+            ) {
+                eligible.append(FastStartCacheCandidate(entity: entity, binding: binding, admission: admission))
+            }
+        }
+        let historyCandidateID = (history?.ended == false ? history?.candidateID : nil).flatMap { $0.isEmpty ? nil : $0 }
+        return eligible.sorted { a, b in
+            if let historyCandidateID {
+                let aHistory = a.binding.candidateID == historyCandidateID
+                let bHistory = b.binding.candidateID == historyCandidateID
+                if aHistory != bHistory { return aHistory }
+            }
+            for dimension in preferences.ruleOrder {
+                switch dimension {
+                case .quality:
+                    let aKey = FilmResourceQuality.normalizedKey(from: a.binding.qualityKey)
+                    let bKey = FilmResourceQuality.normalizedKey(from: b.binding.qualityKey)
+                    let aRank = FilmResourceQuality(rawValue: aKey).flatMap { FilmResourceQuality.allCases.firstIndex(of: $0) } ?? Int.max
+                    let bRank = FilmResourceQuality(rawValue: bKey).flatMap { FilmResourceQuality.allCases.firstIndex(of: $0) } ?? Int.max
+                    if aRank != bRank { return aRank < bRank }
+                case .pan:
+                    let aRank = preferences.panOrder.firstIndex { $0.rawValue == a.binding.panProvider } ?? Int.max
+                    let bRank = preferences.panOrder.firstIndex { $0.rawValue == b.binding.panProvider } ?? Int.max
+                    if aRank != bRank { return aRank < bRank }
+                case .keyword:
+                    if !preferences.keywords.isEmpty {
+                        let aHay = "\(a.binding.fileName) \(a.binding.filePath) \(a.binding.lineLabel)".lowercased()
+                        let bHay = "\(b.binding.fileName) \(b.binding.filePath) \(b.binding.lineLabel)".lowercased()
+                        let aRank = preferences.keywords.firstIndex { aHay.contains($0.lowercased()) } ?? Int.max
+                        let bRank = preferences.keywords.firstIndex { bHay.contains($0.lowercased()) } ?? Int.max
+                        if aRank != bRank { return aRank < bRank }
+                    }
+                }
+            }
+            return a.binding.updatedAtMs > b.binding.updatedAtMs
+        }.first
+    }
+
+    public func updateEpisodeDisplayURL(entityID: String, url: URL) async throws {
+        guard !closed else { return }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        try await database.transaction { db in
+            _ = try db.execute("UPDATE film_video_episode_entities SET display_url=?,updated_at_ms=? WHERE entity_id=?", [.text(url.absoluteString), .integer(now), .text(entityID)])
+        }
+    }
+
+    public func discardEntity(entityID: String) async throws {
+        guard !closed else { return }
+        if activeEntity?.id == entityID {
+            let task = prefetchTask
+            task?.cancel()
+            activeEntity = nil
+            activePosition = 0
+            activeCenterBlock = nil
+            windowBounds = nil
+            prefetchTask = nil
+            prefetchTaskID = nil
+            await task?.value
+        }
+        cancelPendingWaiters(entityID: entityID)
+        upstreamBindings.removeValue(forKey: entityID)
+        prefetchSources.removeValue(forKey: entityID)
+        refreshHandlers.removeValue(forKey: entityID)
+        refreshedDifferentEntities.removeValue(forKey: entityID)
+        upstreamFailureStatuses.removeValue(forKey: entityID)
+        warmedEntities.remove(entityID)
+        for (key, operation) in inflightBlocks where key.entityID == entityID {
+            operation.task?.cancel()
+            operation.finish(with: .failure(CancellationError()))
+            inflightBlocks.removeValue(forKey: key)
+        }
+        if let refresh = inflightRefreshes.removeValue(forKey: entityID) {
+            refresh.task?.cancel()
+            refresh.finish(with: .failure(CancellationError()))
+        }
+        if let standby = inflightStandbyActivations.removeValue(forKey: entityID) {
+            standby.task?.cancel()
+            standby.finish(with: .failure(CancellationError()))
+        }
+        let directory = directory
+        try await Self.fileIO {
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasPrefix(entityID + "-") && $0.pathExtension == "block" }
+            for file in files {
+                if Darwin.unlink(file.path) != 0 && errno != ENOENT { throw Self.fileError() }
+            }
+        }
+        try await database.transaction { db in
+            _ = try db.execute("DELETE FROM film_video_cache_entities WHERE entity_id=?", [.text(entityID)])
+        }
+        cachedStoredBytes = nil
+        coverageByEntity.withLock {
+            $0.blocks.removeValue(forKey: entityID)
+            $0.tails.removeValue(forKey: entityID)
+            $0.totals.removeValue(forKey: entityID)
+            $0.expired.remove(entityID)
+        }
+    }
+
     public func entity(forRouteKey routeKey: String) async throws -> Entity? {
         try await database.read { db in
             try db.queryOne("SELECT e.entity_id,e.total_bytes,e.content_type,e.head_sha256,e.tail_sha256 FROM film_video_route_entities r JOIN film_video_cache_entities e ON e.entity_id=r.entity_id WHERE r.route_key=?", [.text(routeKey)]) { c in
@@ -246,7 +675,7 @@ public actor FilmVideoDiskCache {
 
     /// Sets the active byte position and sliding retention window. For files larger than
     /// the budget, 25% of capacity trails playback and 75% leads it; entity head/tail remain pinned.
-    public func updatePlaybackWindow(for entity: Entity, positionBytes: Int64) async throws {
+    public func updatePlaybackWindow(for entity: Entity, positionBytes: Int64, completeToTail: Bool = false) async throws {
         guard !closed, !clearing else { throw CacheError.closed }
         try await warmCoverage(entity)
         let position = min(max(0, positionBytes), entity.totalBytes - 1)
@@ -257,7 +686,10 @@ public actor FilmVideoDiskCache {
         let priorID = activeEntity?.id
         let priorCenter = activeCenterBlock
         let previous = prefetchTask
-        if priorID == entity.id, priorCenter == center, previous?.isCancelled == false {
+        let priorState = upstreamBindings[entity.id]?.state
+        let effectiveCompleteToTail = completeToTail || (upstreamBindings[entity.id]?.completeToTail == true)
+        if priorID == entity.id, priorCenter == center, previous?.isCancelled == false,
+           !(effectiveCompleteToTail && isPendingOrStandby(priorState)) {
             activePosition = position
             return
         }
@@ -267,7 +699,9 @@ public actor FilmVideoDiskCache {
         let last = Int(min(entity.totalBytes - 1, position + slidingBudget * 3 / 4) / Int64(Self.blockSize))
         let shouldKeepWholePrefetch = whole && priorID == entity.id && previous?.isCancelled == false &&
             (center <= (priorCenter ?? center) || hasBlock(entityID: entity.id, index: center))
-        let restart = !shouldKeepWholePrefetch && (sliding || whole) && prefetchSources[entity.id] != nil
+        let upstreamState = upstreamBindings[entity.id]?.state
+        let suppressPrefetch = isPendingOrStandby(upstreamState) && (effectiveCompleteToTail || prefetchSources[entity.id] == nil)
+        let restart = suppressPrefetch || (!shouldKeepWholePrefetch && (sliding || whole) && prefetchSources[entity.id] != nil)
         activeEntity = entity; activePosition = position; activeCenterBlock = center
         windowBounds = sliding ? (entity.id, first, last) : (whole ? (entity.id, 0, tail) : nil)
         if restart { previous?.cancel(); await previous?.value }
@@ -282,7 +716,7 @@ public actor FilmVideoDiskCache {
         }
         guard !closed, !clearing, activeEntity?.id == entity.id, activeCenterBlock == center, limitBytes == budget else { return }
         if restart { prefetchTask = nil }
-        if !shouldKeepWholePrefetch, restart, let (url, headers) = prefetchSources[entity.id] {
+        if !suppressPrefetch, !shouldKeepWholePrefetch, restart, let (url, headers) = prefetchSources[entity.id] {
             let indices = whole ? Array(center...tail) + Array((0..<center).reversed()) : Array(center...last)
             let taskID = UUID()
             prefetchTaskID = taskID
@@ -301,13 +735,19 @@ public actor FilmVideoDiskCache {
     public func setUpstream(for entity: Entity, url: URL, headers: [String: String] = [:]) async {
         coverageByEntity.withLock { $0.expired.remove(entity.id) }
         prefetchSources[entity.id] = (url, headers)
+        if upstreamBindings[entity.id] != nil {
+            resolveBinding(entityID: entity.id, state: .active(url, headers, url.absoluteString), result: .active(url, headers, url.absoluteString))
+        }
         try? await warmCoverage(entity)
     }
     private func prefetch(_ entity: Entity, index: Int, center: Int, whole: Bool = false) async throws -> Bool {
         guard !closed, !clearing, activeEntity?.id == entity.id,
-              (whole || activeCenterBlock == center), let (url, headers) = prefetchSources[entity.id] else { return false }
+              (whole || activeCenterBlock == center), let (fallbackURL, fallbackHeaders) = prefetchSources[entity.id] else { return false }
+        if hasBlock(entityID: entity.id, index: index) { return true }
+        if let binding = upstreamBindings[entity.id], isPendingOrStandby(binding.state), binding.completeToTail { return false }
         activeReads += 1
         defer { finishRead() }
+        let (url, headers) = try await upstreamForRead(entityID: entity.id, fallbackURL: fallbackURL, fallbackHeaders: fallbackHeaders)
         try await ensureBlock(entity, url: url, headers: headers, index: index)
         try await evictIfNeeded()
         return true
@@ -373,6 +813,7 @@ public actor FilmVideoDiskCache {
         guard !closed else { throw CacheError.closed }
         clearing = true
         prefetchTask?.cancel()
+        for entityID in Array(upstreamBindings.keys) { cancelPendingWaiters(entityID: entityID) }
         let operationTasks = cancelInflightOperations()
         activeEntity = nil
         activeCenterBlock = nil
@@ -397,6 +838,7 @@ public actor FilmVideoDiskCache {
             for file in files where file.pathExtension == "block" { try FileManager.default.removeItem(at: file) }
         }
         prefetchSources.removeAll(); refreshHandlers.removeAll(); upstreamFailureStatuses.removeAll()
+        upstreamBindings.removeAll(); refreshedDifferentEntities.removeAll()
     }
     public func statistics() async throws -> Statistics {
         let rows = try await database.read { db in try db.queryOne("SELECT COALESCE(SUM(stored_bytes),0), count(*), (SELECT count(*) FROM film_video_cache_blocks) FROM film_video_cache_entities") { c in
@@ -409,6 +851,7 @@ public actor FilmVideoDiskCache {
     public func close() async {
         closed = true
         prefetchTask?.cancel()
+        for entityID in Array(upstreamBindings.keys) { cancelPendingWaiters(entityID: entityID) }
         let operationTasks = cancelInflightOperations()
         await prefetchTask?.value
         for task in operationTasks { await task.value }
@@ -426,7 +869,87 @@ public actor FilmVideoDiskCache {
         if activeReads == 0 { let waiters = closeWaiters; closeWaiters.removeAll(); waiters.forEach { $0.resume() } }
     }
 
-    private func ensureBlock(_ entity: Entity, url: URL, headers: [String: String], index: Int) async throws {
+    private func upstreamForRead(entityID: String, fallbackURL: URL?, fallbackHeaders: [String: String]) async throws -> (URL, [String: String]) {
+        guard let binding = upstreamBindings[entityID] else {
+            guard let fallbackURL else { throw UpstreamExpiredError() }
+            return (fallbackURL, fallbackHeaders)
+        }
+        switch binding.state {
+        case .pending:
+            let resolved = try await awaitUpstream(entityID: entityID)
+            switch resolved {
+            case .active(let url, let headers, _):
+                markDownloadTriggered(entityID: entityID)
+                return (url, headers)
+            case .standby(let url, let headers, let displayURL):
+                if let handler = upstreamBindings[entityID]?.onStandbyActivationNeeded {
+                    return try await activateStandbyViaHandler(entityID: entityID, handler: handler)
+                }
+                activateUpstream(entityID: entityID, url: url, headers: headers, displayURL: displayURL)
+                markDownloadTriggered(entityID: entityID)
+                return (url, headers)
+            case .expired:
+                if let current = upstreamBindings[entityID],
+                   let handler = current.onStandbyActivationNeeded {
+                    switch current.state {
+                    case .standbyDeferred, .offlineComplete, .standby:
+                        return try await activateStandbyViaHandler(entityID: entityID, handler: handler)
+                    default: break
+                    }
+                }
+                throw UpstreamExpiredError()
+            }
+        case .active(let url, let headers, _):
+            markDownloadTriggered(entityID: entityID)
+            return (url, headers)
+        case .standbyDeferred, .offlineComplete:
+            guard let handler = binding.onStandbyActivationNeeded else { throw UpstreamExpiredError() }
+            return try await activateStandbyViaHandler(entityID: entityID, handler: handler)
+        case .standby(let url, let headers, let displayURL):
+            if let handler = binding.onStandbyActivationNeeded {
+                return try await activateStandbyViaHandler(entityID: entityID, handler: handler)
+            }
+            activateUpstream(entityID: entityID, url: url, headers: headers, displayURL: displayURL)
+            markDownloadTriggered(entityID: entityID)
+            return (url, headers)
+        case .expired:
+            throw UpstreamExpiredError()
+        }
+    }
+
+    private func activateStandbyViaHandler(entityID: String, handler: @escaping @Sendable (String) async -> Bool) async throws -> (URL, [String: String]) {
+        let operation: InflightOperation<Bool>
+        if let existing = inflightStandbyActivations[entityID] {
+            operation = existing
+        } else {
+            operation = InflightOperation<Bool>()
+            inflightStandbyActivations[entityID] = operation
+            operation.task = Task { [weak self, weak operation] in
+                guard let self, let operation else { return }
+                let activated = await handler(entityID)
+                await self.finishStandbyOperation(entityID, operation: operation, result: .success(activated))
+            }
+        }
+        let activated = try await awaitOperation(operation, key: .standby(entityID))
+        guard activated else { throw UpstreamExpiredError() }
+        guard let updated = upstreamBindings[entityID] else { throw CancellationError() }
+        switch updated.state {
+        case .active(let url, let headers, _):
+            markDownloadTriggered(entityID: entityID)
+            return (url, headers)
+        case .expired:
+            throw UpstreamExpiredError()
+        default:
+            throw CancellationError()
+        }
+    }
+
+    private func finishStandbyOperation(_ entityID: String, operation: InflightOperation<Bool>, result: Result<Bool, Error>) {
+        operation.finish(with: result)
+        if inflightStandbyActivations[entityID] === operation { inflightStandbyActivations.removeValue(forKey: entityID) }
+    }
+
+    private func ensureBlock(_ entity: Entity, url: URL?, headers: [String: String], index: Int) async throws {
         try Task.checkCancellation()
         guard !closed, !clearing else { throw CacheError.closed }
         let key = BlockKey(entityID: entity.id, index: index)
@@ -437,6 +960,7 @@ public actor FilmVideoDiskCache {
         guard !closed, !clearing else { throw CacheError.closed }
         if hasBlock(entityID: entity.id, index: index) { return }
         if isUpstreamExpired(entityID: entity.id) { throw UpstreamExpiredError() }
+        guard let url else { throw UpstreamExpiredError() }
         let operation: InflightOperation<Void>
         if let existing = inflightBlocks[key] {
             operation = existing
@@ -485,14 +1009,18 @@ public actor FilmVideoDiskCache {
             if inflightBlocks[block] === operation { inflightBlocks.removeValue(forKey: block) }
         case .refresh(let entityID):
             if inflightRefreshes[entityID] === operation { inflightRefreshes.removeValue(forKey: entityID) }
+        case .standby(let entityID):
+            if inflightStandbyActivations[entityID] === operation { inflightStandbyActivations.removeValue(forKey: entityID) }
         }
     }
 
     private func cancelInflightOperations() -> [Task<Void, Never>] {
         let blockOperations = Array(inflightBlocks.values)
         let refreshOperations = Array(inflightRefreshes.values)
+        let standbyOperations = Array(inflightStandbyActivations.values)
         inflightBlocks.removeAll()
         inflightRefreshes.removeAll()
+        inflightStandbyActivations.removeAll()
         for operation in blockOperations {
             operation.task?.cancel()
             operation.finish(with: Result<Void, Error>.failure(CancellationError()))
@@ -501,7 +1029,11 @@ public actor FilmVideoDiskCache {
             operation.task?.cancel()
             operation.finish(with: Result<UpstreamRefreshOutcome, Error>.failure(CancellationError()))
         }
-        return blockOperations.compactMap { $0.task } + refreshOperations.compactMap { $0.task }
+        for operation in standbyOperations {
+            operation.task?.cancel()
+            operation.finish(with: Result<Bool, Error>.failure(CancellationError()))
+        }
+        return blockOperations.compactMap { $0.task } + refreshOperations.compactMap { $0.task } + standbyOperations.compactMap { $0.task }
     }
 
     private func downloadBlock(_ entity: Entity, url: URL, headers: [String: String], index: Int) async throws {
@@ -513,9 +1045,11 @@ public actor FilmVideoDiskCache {
             response = try await Self.range(url, start, end, headers, session)
         } catch {
             guard let status = error as? UpstreamStatusError else { throw error }
+            guard [401, 403, 410].contains(status.statusCode) else { throw status }
             if let replacement = prefetchSources[entity.id], (replacement.0 != url || replacement.1 != headers) {
                 do { response = try await Self.range(replacement.0, start, end, replacement.1, session) }
-                catch is UpstreamStatusError {
+                catch let retryStatus as UpstreamStatusError {
+                    guard [401, 403, 410].contains(retryStatus.statusCode) else { throw retryStatus }
                     switch await refreshUpstream(entity) {
                     case .transientFailure: throw status
                     case .expired:
@@ -523,7 +1057,8 @@ public actor FilmVideoDiskCache {
                         throw UpstreamExpiredError()
                     case .refreshed(let refreshedURL, let refreshedHeaders):
                         do { response = try await Self.range(refreshedURL, start, end, refreshedHeaders, session) }
-                        catch is UpstreamStatusError {
+                        catch let retryStatus as UpstreamStatusError {
+                            guard [401, 403, 410].contains(retryStatus.statusCode) else { throw retryStatus }
                             coverageByEntity.withLock { $0.expired.insert(entity.id) }
                             throw UpstreamExpiredError()
                         }
@@ -537,7 +1072,8 @@ public actor FilmVideoDiskCache {
                     throw UpstreamExpiredError()
                 case .refreshed(let refreshedURL, let refreshedHeaders):
                     do { response = try await Self.range(refreshedURL, start, end, refreshedHeaders, session) }
-                    catch is UpstreamStatusError {
+                    catch let retryStatus as UpstreamStatusError {
+                        guard [401, 403, 410].contains(retryStatus.statusCode) else { throw retryStatus }
                         coverageByEntity.withLock { $0.expired.insert(entity.id) }
                         throw UpstreamExpiredError()
                     }
@@ -580,7 +1116,12 @@ public actor FilmVideoDiskCache {
         case .refreshed(let replacementURL, let replacementHeaders):
             do {
                 let identified = try await identify(replacementURL, headers: replacementHeaders)
-                guard identified.id == entity.id, identified.totalBytes == entity.totalBytes else { return .expired }
+                guard identified.id == entity.id, identified.totalBytes == entity.totalBytes else {
+                    refreshedDifferentEntities[entity.id] = RefreshedDifferentEntity(
+                        entity: identified, url: replacementURL, headers: replacementHeaders
+                    )
+                    return .expired
+                }
                 prefetchSources[entity.id] = (replacementURL, replacementHeaders)
                 coverageByEntity.withLock { $0.expired.remove(entity.id) }
                 onUpstreamSwapped?(entity, replacementURL, replacementHeaders)

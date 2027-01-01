@@ -67,13 +67,19 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
                 detailId = row.DetailOrShareDisplay, row.Enabled, row.FailureCount }).ToArray() }).ToArray(),
         blockGroups = BlockGroups.Select(group => new { targetId = group.Id, title = group.Title, poster = group.Poster, count = group.Rows.Count,
             items = group.Rows.Select(row => new { id = FilmJson.Text(row.Value, "id"), row.SourceDisplay, row.LineOrPanDisplay,
-                detailId = row.DetailOrShareDisplay, row.Enabled, row.FailureCount }).ToArray() }).ToArray()
+                detailId = row.DetailOrShareDisplay, row.Enabled, row.FailureCount }).ToArray() }).ToArray(),
+        historyFastStart = preferences?.HistoryFastStart ?? false
     };
 
     internal async Task<object?> TryDebugPlaybackSettingsActionAsync(string command, JsonElement? parameters, CancellationToken token)
     {
         switch (command)
         {
+            case "historyfaststartinfo":
+                if (HistoryFastStartInfo.Flyout is not { } flyout)
+                    return new { shown = false, key = "historyFastStartInfo" };
+                flyout.ShowAt(HistoryFastStartInfo);
+                return new { shown = true, key = "historyFastStartInfo" };
             case "manual.search": return await service.SearchTmdbTargetsAsync(DebugParams.GetString(parameters, "query") ?? "", token);
             case "manual.sitesearch": return await service.SearchSiteDetailsAsync(DebugParams.GetString(parameters, "sourceKey") ?? "",
                 DebugParams.GetString(parameters, "query") ?? "", DebugParams.GetInt(parameters, "page") ?? 1, token);
@@ -113,6 +119,13 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
         if (section != value) { Deactivate(); section = value; }
         PresentSection();
     }
+    internal void RefreshPreferences(FilmPreferences value)
+    {
+        preferences = value;
+        PopulatePreferences(value);
+        Changed(nameof(BuildDebugSnapshot));
+    }
+
     internal void HydrateLocalPreferences()
     {
         if (service.CachedPreferences is { } cached)
@@ -276,6 +289,13 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
         while (current.Count > next.Count) current.RemoveAt(current.Count - 1);
     }
 
+    private async void HistoryFastStart_Click(object sender, RoutedEventArgs e)
+    {
+        if (preferences is not { } current || !Idle) return;
+        var next = current with { HistoryFastStart = HistoryFastStartToggle.IsChecked == true };
+        await MutateAsync(() => service.SavePreferencesAsync(next, "historyFastStart"), saved => { preferences = saved; PopulatePreferences(saved); }, "");
+    }
+
     private void PopulatePreferences(FilmPreferences value)
     {
         if (section == "clean") CleanKeywords.Text = string.Join(",", value.SiteCleanKeywords);
@@ -283,6 +303,7 @@ public partial class FilmPlaybackSettingsView : UserControl, INotifyPropertyChan
         {
             ReplaceOrder(ruleItems, value.RuleOrder); ReplaceOrder(panItems, value.PanOrder);
             Keywords.Text = string.Join(",", value.Keywords);
+            HistoryFastStartToggle.IsChecked = value.HistoryFastStart;
         }
     }
     private void PopulateOrders()

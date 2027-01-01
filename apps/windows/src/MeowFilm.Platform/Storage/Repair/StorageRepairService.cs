@@ -102,7 +102,8 @@ public sealed class StorageRepairService(string dataRoot)
         "cached_images",
         "windows_music_audio_files",
         "film_video_cache_entities",
-        "film_video_cache_blocks"
+        "film_video_cache_blocks",
+        "film_video_episode_entities"
     };
 
     private static readonly string[] CompanionSuffixes = ["", "-wal", "-shm", "-journal"];
@@ -884,7 +885,7 @@ public sealed class StorageRepairService(string dataRoot)
         await ReconcileFilmVideoNamespaceAsync(
             dst,
             tx,
-            isLostIndex: lostIndexTables.Contains("film_video_cache_entities") || lostIndexTables.Contains("film_video_cache_blocks"),
+            isLostIndex: lostIndexTables.Contains("film_video_cache_entities") || lostIndexTables.Contains("film_video_cache_blocks") || lostIndexTables.Contains("film_video_episode_entities"),
             items,
             cleanup,
             token).ConfigureAwait(false);
@@ -969,7 +970,7 @@ public sealed class StorageRepairService(string dataRoot)
             using (var clear = dst.CreateCommand())
             {
                 clear.Transaction = tx;
-                clear.CommandText = "DELETE FROM film_video_route_entities; DELETE FROM film_video_cache_blocks; DELETE FROM film_video_cache_entities;";
+                clear.CommandText = "DELETE FROM film_video_route_entities; DELETE FROM film_video_cache_blocks; DELETE FROM film_video_episode_entities; DELETE FROM film_video_cache_entities;";
                 await clear.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
             MarkResourceDirectoryOrphan(namespaceName, nsDir, items, cleanup);

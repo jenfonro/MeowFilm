@@ -9,7 +9,7 @@ const qualityRanks = Object.fromEntries(SERVER_QUALITY_ORDER.map((quality, index
 
 export function defaultPreferences() {
   return { ruleOrder: [...ruleOrder], panOrder: [...panOrder], keywords: [],
-    siteCleanKeywords: [...siteCleanKeywords], metadataViewProvider: 'tmdb' };
+    siteCleanKeywords: [...siteCleanKeywords], metadataViewProvider: 'tmdb', historyFastStart: false };
 }
 
 function corruptPreferences() {
@@ -26,6 +26,10 @@ function parsePreferences(value, { onInvalid, ownOnly, unique }) {
     const items = value[field].map(item => item.trim());
     if (items.some(item => !item) || unique && new Set(items.map(item => item.toLowerCase())).size !== items.length) onInvalid();
     result[field] = items;
+  }
+  if (has('historyFastStart')) {
+    if (typeof value.historyFastStart !== 'boolean') onInvalid();
+    result.historyFastStart = value.historyFastStart;
   }
   if (has('metadataViewProvider')) {
     if (!['tmdb', 'douban'].includes(value.metadataViewProvider)) onInvalid();
@@ -53,6 +57,10 @@ function matchesConstraint(candidate, constraint) {
   if (constraint.action === 'pan') {
     const family = providerFamily(constraint.provider);
     return family !== undefined && candidatePanFamily(candidate) === family;
+  }
+  if (constraint.action === 'quality_locked') {
+    const quality = qualityKey(constraint.quality);
+    return quality !== '' && qualityKey(candidate.quality) === quality;
   }
   if (constraint.action === 'quality') {
     const quality = qualityKey(constraint.quality);

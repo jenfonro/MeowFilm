@@ -8,8 +8,16 @@ final class FilmPlaybackProgressReporter {
     var lastPaused: Bool?
     private(set) var confirmedOccurrenceID: String?
     private(set) var pendingUserSeekID: UUID?
+    private(set) var fastStartOccurrenceID: String?
+    var fastStartFallbackMeta: FilmFastStartMeta?
 
     func confirm(occurrenceID: String) { confirmedOccurrenceID = occurrenceID }
+    func confirmFastStart(occurrenceID: String) { fastStartOccurrenceID = occurrenceID; confirmedOccurrenceID = occurrenceID }
+    func transferConfirmation(from oldID: String, to newID: String) {
+        if confirmedOccurrenceID == oldID || fastStartOccurrenceID == oldID {
+            confirmedOccurrenceID = newID; if fastStartOccurrenceID == oldID { fastStartOccurrenceID = newID }
+        }
+    }
     func isConfirmed(for occurrenceID: String) -> Bool { confirmedOccurrenceID == occurrenceID }
     func beginUserSeek() -> UUID { let id = UUID(); pendingUserSeekID = id; return id }
     func confirmUserSeek(_ id: UUID, occurrenceID: String) -> Bool {
@@ -19,7 +27,7 @@ final class FilmPlaybackProgressReporter {
         return true
     }
     func clearPendingUserSeek() { pendingUserSeekID = nil }
-    func reset() { confirmedOccurrenceID = nil; pendingUserSeekID = nil; lastSentAt = nil; lastPaused = nil }
+    func reset() { confirmedOccurrenceID = nil; fastStartOccurrenceID = nil; fastStartFallbackMeta = nil; pendingUserSeekID = nil; lastSentAt = nil; lastPaused = nil }
 }
 
 @MainActor
@@ -36,7 +44,11 @@ extension FilmPlaybackModel {
               progressReporter.confirmedOccurrenceID != resolution.occurrenceID,
               nativeStatus != .failed, !state.buffering, !state.paused,
               isResumePositionSettled(state.position, target: resolution.resumePosition) else { return false }
-        progressReporter.confirm(occurrenceID: resolution.occurrenceID)
+        if fastStartState?.fastStartOccurrenceID == resolution.occurrenceID {
+            progressReporter.confirmFastStart(occurrenceID: resolution.occurrenceID)
+        } else {
+            progressReporter.confirm(occurrenceID: resolution.occurrenceID)
+        }
         return true
     }
 
@@ -61,16 +73,30 @@ extension FilmPlaybackModel {
     }
 
     func progressFields(_ resolution: FilmPlayResolution, state: FilmMediaState, ended: Bool = false) -> RuntimeObject {
-        var fields: RuntimeObject = ["sessionId": .string(resolution.sessionID.uuidString.lowercased()),
-         "occurrenceId": .string(resolution.occurrenceID), "position": .number(state.position),
-         "duration": .number(state.duration), "paused": .bool(state.paused)]
+        var fields: RuntimeObject = [
+            "sessionId": .string(resolution.sessionID.uuidString.lowercased()),
+            "position": .number(state.position),
+            "duration": .number(state.duration),
+            "paused": .bool(state.paused),
+        ]
         if ended { fields["ended"] = .bool(true) }
+        if let meta = progressReporter.fastStartFallbackMeta {
+            fields["fastStartFallback"] = .bool(true)
+            fields["fastStartMeta"] = .object(meta.value)
+        } else {
+            fields["occurrenceId"] = .string(resolution.occurrenceID)
+        }
         return fields
     }
 
     func queueProgress(_ state: FilmMediaState, force: Bool = false) {
         guard let resolution = liveResolution, state.occurrenceID == resolution.occurrenceID,
               progressReporter.isConfirmed(for: resolution.occurrenceID) else { return }
+        // While background fast-start resolve is still in flight, avoid racing periodic
+        // fallback heartbeats against Node installing `session.playback.current`.
+        // Exit/end flushes still report via `reportProgress(force: true)` and
+        // `.offlineComplete` reports normally with `fastStartFallback: true`.
+        if fastStartState?.phase.isPending == true { return }
         let now = ContinuousClock.now
         if !force, progressReporter.lastPaused == state.paused,
            let lastSentAt = progressReporter.lastSentAt, lastSentAt.duration(to: now) < .seconds(2) { return }

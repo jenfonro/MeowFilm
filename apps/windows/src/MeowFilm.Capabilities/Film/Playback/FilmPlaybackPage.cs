@@ -220,8 +220,9 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         ? $"{Title}·{PlayerEpisodeLabel}" : Title;
 
     public bool HasCurrent => HasExecution && Session.CurrentOccurrenceId is { Length: > 0 };
-    public string PlayerSourceLabel => snapshot?.Player.ActiveSourceLabel is { Length: > 0 } source
-        ? source : snapshot?.Player.Current?.SourceLabel ?? "";
+    public string PlayerSourceLabel => Session.FastStartDisplaySourceLabel is { Length: > 0 } cachedSource
+        ? cachedSource : snapshot?.Player.ActiveSourceLabel is { Length: > 0 } source
+            ? source : snapshot?.Player.Current?.SourceLabel ?? "";
     public string PlayerEpisodeLabel => snapshot?.Player.ActiveEpisodeLabel ?? "";
 
     public string StatusText =>
@@ -778,12 +779,12 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     private string PlayerStage => HasExecution ? Session.SnapshotFor(this)?.Stage ?? "idle" : "idle";
 
     private string PlayerPanValue => PlayerProviderFamily(
-        snapshot?.Player.ActivePan is { Length: > 0 } pan ? pan :
-        snapshot?.Player.Current?.Provider ?? "");
+        Session.FastStartDisplayPan is { Length: > 0 } cachedPan ? cachedPan :
+        snapshot?.Player.ActivePan is { Length: > 0 } pan ? pan : snapshot?.Player.Current?.Provider ?? "");
 
     private string PlayerQualityValue =>
-        snapshot?.Player.ActiveQuality is { Length: > 0 } q ? q :
-        snapshot?.Player.Current?.Quality ?? "";
+        Session.FastStartDisplayQuality is { Length: > 0 } cachedQuality ? cachedQuality :
+        snapshot?.Player.ActiveQuality is { Length: > 0 } q ? q : snapshot?.Player.Current?.Quality ?? "";
 
     public string PlayerPanLabel => PlayerPanValue.Length > 0
         ? PlayerPanName(PlayerPanValue)
@@ -905,7 +906,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     internal void NotifySessionState()
     {
-        foreach (var name in new[] { nameof(CanTogglePlayback), nameof(PlayerBusy), nameof(PlayerBuffering), nameof(PlayerStatusVisible), nameof(PlayerStatusText), nameof(StatusText), nameof(PlayerPanVisible), nameof(PlayerQualityVisible), nameof(PlayerQualityLabel), nameof(ShowListLoading), nameof(ShowListMessage), nameof(ListStatus), nameof(ListMessage) })
+        foreach (var name in new[] { nameof(CanTogglePlayback), nameof(PlayerBusy), nameof(PlayerBuffering), nameof(PlayerStatusVisible), nameof(PlayerStatusText), nameof(StatusText), nameof(PlayerPanVisible), nameof(PlayerQualityVisible), nameof(PlayerQualityLabel), nameof(PlayerSourceLabel), nameof(PlayerPanLabel), nameof(ShowListLoading), nameof(ShowListMessage), nameof(ListStatus), nameof(ListMessage) })
             Changed(name);
     }
 

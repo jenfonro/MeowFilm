@@ -8,6 +8,10 @@ internal sealed record FilmVideoCacheEntity(string EntityId, long TotalBytes, in
 internal sealed record FilmVideoCacheBlock(string EntityId, long BlockIndex, string Filename,
     long ByteLength, bool Pinned, long LastAccessedAtMs);
 internal sealed record FilmVideoCacheStats(long EntityCount, long BlockCount, long StoredBytes, long LimitBytes);
+internal sealed record FilmVideoEpisodeEntityRecord(string TargetId, string EpisodeScope, string EntityId,
+    string ContentKind, int Season, int Episode, int GlobalEpisode, string CandidateId, string RouteKey,
+    string QualityKey, string PanProvider, string SourceKey, string SourceLabel, string SiteLabel,
+    string LineLabel, string FilePath, string FileName, string DisplayUrl, double DurationSec, long UpdatedAtMs);
 
 /// <summary>Typed persistence for the v1 range-block cache tables.</summary>
 internal sealed class FilmVideoCacheStore(IStorageDatabase database)
@@ -72,6 +76,29 @@ internal sealed class FilmVideoCacheStore(IStorageDatabase database)
 
     internal Task<FilmVideoCacheStats> ReadStatsAsync(long limitBytes, CancellationToken token = default) => database.ReadAsync(db =>
         db.Query("SELECT count(*),(SELECT count(*) FROM film_video_cache_blocks),coalesce(sum(stored_bytes),0) FROM film_video_cache_entities", r => new FilmVideoCacheStats(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), limitBytes))[0], token);
+
+    internal Task UpsertEpisodeEntity(FilmVideoEpisodeEntityRecord value, CancellationToken token = default) => database.WriteAsync(db =>
+    {
+        db.Execute("INSERT INTO film_video_episode_entities(target_id,episode_scope,entity_id,content_kind,season,episode,global_episode,candidate_id,route_key,quality_key,pan_provider,source_key,source_label,site_label,line_label,file_path,file_name,display_url,duration_sec,updated_at_ms) VALUES($target,$scope,$entity,$kind,$season,$episode,$global,$candidate,$route,$quality,$provider,$source,$sourceLabel,$site,$line,$path,$file,$url,$duration,$updated) ON CONFLICT(target_id,episode_scope,entity_id) DO UPDATE SET content_kind=excluded.content_kind,season=excluded.season,episode=excluded.episode,global_episode=excluded.global_episode,candidate_id=excluded.candidate_id,route_key=excluded.route_key,quality_key=excluded.quality_key,pan_provider=excluded.pan_provider,source_key=excluded.source_key,source_label=excluded.source_label,site_label=excluded.site_label,line_label=excluded.line_label,file_path=excluded.file_path,file_name=excluded.file_name,display_url=excluded.display_url,duration_sec=excluded.duration_sec,updated_at_ms=excluded.updated_at_ms",
+            ("$target", value.TargetId), ("$scope", value.EpisodeScope), ("$entity", value.EntityId), ("$kind", value.ContentKind), ("$season", value.Season), ("$episode", value.Episode), ("$global", value.GlobalEpisode), ("$candidate", value.CandidateId), ("$route", value.RouteKey), ("$quality", value.QualityKey), ("$provider", value.PanProvider), ("$source", value.SourceKey), ("$sourceLabel", value.SourceLabel), ("$site", value.SiteLabel), ("$line", value.LineLabel), ("$path", value.FilePath), ("$file", value.FileName), ("$url", value.DisplayUrl), ("$duration", value.DurationSec), ("$updated", value.UpdatedAtMs));
+        return true;
+    }, token);
+
+    internal Task<IReadOnlyList<FilmVideoEpisodeEntityRecord>> ListEpisodeEntities(string targetId, string contentKind,
+        int season, int episode, int globalEpisode, string? directCandidateId, CancellationToken token = default) =>
+        database.ReadAsync(db => db.Query("SELECT target_id,episode_scope,entity_id,content_kind,season,episode,global_episode,candidate_id,route_key,quality_key,pan_provider,source_key,source_label,site_label,line_label,file_path,file_name,display_url,duration_sec,updated_at_ms FROM film_video_episode_entities WHERE target_id=$target AND content_kind=$kind AND season=$season AND episode=$episode AND ($global=0 OR global_episode=0 OR global_episode=$global) AND ($candidate IS NULL OR (candidate_id=$candidate AND episode_scope=('direct:' || $candidate))) ORDER BY updated_at_ms DESC", r => new FilmVideoEpisodeEntityRecord(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), checked((int)r.GetInt64(4)), checked((int)r.GetInt64(5)), checked((int)r.GetInt64(6)), r.GetString(7), r.GetString(8), r.GetString(9), r.GetString(10), r.GetString(11), r.GetString(12), r.GetString(13), r.GetString(14), r.GetString(15), r.GetString(16), r.GetString(17), r.GetDouble(18), r.GetInt64(19)), ("$target", targetId), ("$kind", contentKind), ("$season", season), ("$episode", episode), ("$global", globalEpisode), ("$candidate", directCandidateId)), token);
+
+    internal Task UpdateEpisodeDisplayUrlAsync(string entityId, string routeKey, string displayUrl, CancellationToken token = default) => database.WriteAsync(db =>
+    {
+        db.Execute("UPDATE film_video_episode_entities SET route_key=$route,display_url=$url,updated_at_ms=$now WHERE entity_id=$entity", ("$route", routeKey), ("$url", displayUrl), ("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), ("$entity", entityId));
+        return true;
+    }, token);
+
+    internal Task DeleteEntityCascade(string entityId, CancellationToken token = default) => database.WriteAsync(db =>
+    {
+        db.Execute("DELETE FROM film_video_cache_entities WHERE entity_id=$id", ("$id", entityId));
+        return true;
+    }, token);
 
     internal Task SaveRouteEntityAsync(string routeKey, string entityId, CancellationToken token = default) => database.WriteAsync(db =>
     {

@@ -14,7 +14,8 @@ internal sealed record FilmPreferences(
     string[] Keywords,
     string[] SiteCleanKeywords,
     bool IosAutoPrepare,
-    string MetadataViewProvider = "tmdb")
+    string MetadataViewProvider = "tmdb",
+    bool HistoryFastStart = false)
 {
     private static readonly string[] ValidRuleOrder = ["quality", "pan", "keyword"];
     private static readonly string[] ValidPanOrder = ["yidong", "tianyi", "quark", "uc", "baidu"];
@@ -49,6 +50,7 @@ internal sealed record FilmPreferences(
     internal bool ContentEquals(FilmPreferences? other) =>
         other is not null &&
         IosAutoPrepare == other.IosAutoPrepare &&
+        HistoryFastStart == other.HistoryFastStart &&
         string.Equals(MetadataViewProvider, other.MetadataViewProvider, StringComparison.Ordinal) &&
         RuleOrder.AsSpan().SequenceEqual(other.RuleOrder) &&
         PanOrder.AsSpan().SequenceEqual(other.PanOrder) &&
@@ -82,6 +84,7 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
                 "keywords" => current with { Keywords = FilmPreferences.NormalizeList(preferences.Keywords) },
                 "siteCleanKeywords" => current with { SiteCleanKeywords = FilmPreferences.NormalizeList(preferences.SiteCleanKeywords) },
                 "iosAutoPrepare" => current with { IosAutoPrepare = preferences.IosAutoPrepare },
+                "historyFastStart" => current with { HistoryFastStart = preferences.HistoryFastStart },
                 "metadataViewProvider" => current with { MetadataViewProvider = FilmPreferences.NormalizeProvider(preferences.MetadataViewProvider) },
                 null => new FilmPreferences(
                     FilmPreferences.NormalizeRuleOrder(preferences.RuleOrder),
@@ -89,7 +92,8 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
                     FilmPreferences.NormalizeList(preferences.Keywords),
                     FilmPreferences.NormalizeList(preferences.SiteCleanKeywords),
                     preferences.IosAutoPrepare,
-                    FilmPreferences.NormalizeProvider(preferences.MetadataViewProvider)),
+                    FilmPreferences.NormalizeProvider(preferences.MetadataViewProvider),
+                    preferences.HistoryFastStart),
                 _ => throw new FilmPlaybackException("INVALID_PREFERENCES")
             };
         }, CancellationToken.None).ConfigureAwait(false);
@@ -103,6 +107,7 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
             if (!previous.Keywords.SequenceEqual(saved.Keywords)) fields.Add("keywords");
             if (!previous.SiteCleanKeywords.SequenceEqual(saved.SiteCleanKeywords)) fields.Add("siteCleanKeywords");
             if (previous.MetadataViewProvider != saved.MetadataViewProvider) fields.Add("metadataViewProvider");
+            if (previous.HistoryFastStart != saved.HistoryFastStart) fields.Add("historyFastStart");
             if (fields.Count > 0) notifications?.NotifySettingsChanged(RuntimeSettingsChange.FilmPreferences(fields));
         }
         return saved;
@@ -112,7 +117,7 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
     internal async Task<JsonObject> ExportPreferencesTransferJsonAsync(CancellationToken token = default)
     {
         var p = await ReadPreferencesAsync(token);
-        return new JsonObject { ["ruleOrder"] = ToJsonArray(p.RuleOrder), ["panOrder"] = ToJsonArray(p.PanOrder), ["keywords"] = ToJsonArray(p.Keywords), ["siteCleanKeywords"] = ToJsonArray(p.SiteCleanKeywords), ["iosAutoPrepare"] = p.IosAutoPrepare, ["metadataViewProvider"] = p.MetadataViewProvider };
+        return new JsonObject { ["ruleOrder"] = ToJsonArray(p.RuleOrder), ["panOrder"] = ToJsonArray(p.PanOrder), ["keywords"] = ToJsonArray(p.Keywords), ["siteCleanKeywords"] = ToJsonArray(p.SiteCleanKeywords), ["iosAutoPrepare"] = p.IosAutoPrepare, ["metadataViewProvider"] = p.MetadataViewProvider, ["historyFastStart"] = p.HistoryFastStart };
     }
     internal async Task<SettingsTransferGroupResult> ImportPreferencesTransferJsonAsync(JsonElement el, CancellationToken token = default)
     {
@@ -125,6 +130,7 @@ internal sealed class FilmPlaybackSettings(IRuntimeClient runtime, IStorageDatab
         if (el.TryGetProperty("siteCleanKeywords", out var rawSc)) { if (TryGetStringArray(el, "siteCleanKeywords", out var sc) && FilmPreferences.TryNormalizeList(sc, out var ns)) next = next with { SiteCleanKeywords = ns }; else result.AddUnadopted("invalid_siteCleanKeywords"); }
         if (el.TryGetProperty("iosAutoPrepare", out var rawAp)) { if (TryGetBool(el, "iosAutoPrepare", out var ap)) next = next with { IosAutoPrepare = ap }; else result.AddUnadopted("invalid_iosAutoPrepare"); }
         if (el.TryGetProperty("metadataViewProvider", out var rawMp)) { if (TryGetString(el, "metadataViewProvider", out var mp) && mp is "tmdb" or "douban") next = next with { MetadataViewProvider = mp }; else result.AddUnadopted("invalid_metadataViewProvider"); }
+        if (el.TryGetProperty("historyFastStart", out var rawFastStart)) { if (TryGetBool(el, "historyFastStart", out var fastStart)) next = next with { HistoryFastStart = fastStart }; else result.AddUnadopted("invalid_historyFastStart"); }
         if (!current.ContentEquals(next)) { await SavePreferencesAsync(next); result.Applied++; } else if (result.Unadopted == 0) result.Unchanged++;
         return result;
     }

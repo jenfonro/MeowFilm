@@ -437,11 +437,12 @@ enum SyncNativeStoreBridge {
     private static func projectFilmPreferences(_ db: SQLiteConnection) throws -> RuntimeValue? {
         var obj: RuntimeObject = [:]
         if let pref = try db.queryOne(
-            "SELECT ios_auto_prepare, metadata_view_provider FROM film_preferences WHERE singleton = 1",
-            map: { (try $0.bool(0), try $0.text(1)) }
+            "SELECT ios_auto_prepare, metadata_view_provider, history_fast_start FROM film_preferences WHERE singleton = 1",
+            map: { (try $0.bool(0), try $0.text(1), try $0.bool(2)) }
         ) {
             obj["iosAutoPrepare"] = .bool(pref.0)
             obj["metadataViewProvider"] = .string(pref.1)
+            obj["historyFastStart"] = .bool(pref.2)
         }
         var lists: [String: [RuntimeValue]] = [:]
         try db.scan("SELECT list_kind, item_value FROM film_preference_items ORDER BY list_kind, position") { c in
@@ -1459,9 +1460,9 @@ enum SyncNativeStoreBridge {
                 let dirty = try dirtyMap(db, domain: "film_preferences")
                 if dirty["singleton"] != nil { return }
             }
-            if let autoPrep = p["iosAutoPrepare"].boolValue, let meta = p["metadataViewProvider"].stringValue, ["tmdb", "douban"].contains(meta) {
-                try db.upsert("film_preferences", columns: ["singleton", "ios_auto_prepare", "metadata_view_provider"],
-                              values: [.integer(1), .bool(autoPrep), .text(meta)], key: ["singleton"])
+            if let autoPrep = p["iosAutoPrepare"].boolValue, let meta = p["metadataViewProvider"].stringValue, let fastStart = p["historyFastStart"].boolValue, ["tmdb", "douban"].contains(meta) {
+                try db.upsert("film_preferences", columns: ["singleton", "ios_auto_prepare", "metadata_view_provider", "history_fast_start"],
+                              values: [.integer(1), .bool(autoPrep), .text(meta), .bool(fastStart)], key: ["singleton"])
             }
             for kind in ["ruleOrder", "panOrder", "keywords", "siteCleanKeywords"] {
                 if let arr = p[kind].arrayValue {

@@ -244,11 +244,11 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     }
 
     public Task PlayAsync(string occurrenceId, IReadOnlyList<FilmPlaybackCandidate> candidates,
-        double startPosition, CancellationToken token = default) =>
-        Task.Run(() => PlayCoreAsync(occurrenceId, candidates, startPosition, token), token);
+        double startPosition, CancellationToken token = default, bool preserveFrameOnSwitch = false) =>
+        Task.Run(() => PlayCoreAsync(occurrenceId, candidates, startPosition, token, preserveFrameOnSwitch), token);
 
     private async Task PlayCoreAsync(string occurrenceId, IReadOnlyList<FilmPlaybackCandidate> candidates,
-        double startPosition, CancellationToken token)
+        double startPosition, CancellationToken token, bool preserveFrameOnSwitch)
     {
         if (string.IsNullOrWhiteSpace(occurrenceId) || candidates.Count == 0 ||
             !double.IsFinite(startPosition) || startPosition < 0)
@@ -264,21 +264,28 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         {
             ThrowIfDisposed();
             var oldCurrent = current;
-            current = null;
-            session = TakeShortVideoSession(occurrenceId);
+            bool preserveOldFrame = preserveFrameOnSwitch && oldCurrent is not null;
+            if (!preserveOldFrame) current = null;
+            if (preserveOldFrame)
+            {
+                await commands.WaitAsync(token);
+                try { SetProperty(oldCurrent!.Handle, "pause", "yes"); }
+                finally { commands.Release(); }
+            }
+            session = preserveOldFrame ? null : TakeShortVideoSession(occurrenceId);
             if (session is { } buffered && (buffered.EventDisposed || buffered.EventTask is not { IsCompleted: false }))
             {
                 await RetireAsync(buffered);
                 session = null;
             }
-            if (session is null && !shortVideo && oldCurrent is not null && oldCurrent.Target == activeTarget &&
+            if (session is null && !preserveOldFrame && !shortVideo && oldCurrent is not null && oldCurrent.Target == activeTarget &&
                 oldCurrent.Renderer?.RenderFailure is null)
             {
                 session = oldCurrent;
                 oldCurrent = null;
                 await ResetSessionAsync(session, occurrenceId, token);
             }
-            if (oldCurrent is not null)
+            if (oldCurrent is not null && !preserveOldFrame)
             {
                 if (shortVideo) await RetainPreviousAsync(oldCurrent);
                 else await RetireAsync(oldCurrent);
@@ -287,8 +294,11 @@ public sealed partial class FilmPlayback : IAsyncDisposable
             if (session.Loaded && session.Handle != 0) ApplyBufferOptions(session.Handle, false);
             using var attemptCancel = token.Register(() => { session.Lifetime.Cancel(); if (session.Handle != 0) MpvNative.mpv_wakeup(session.Handle); session.Wakeup.Set(); });
             pending = session;
-            ClearOutput();
-            identity = occurrenceId;
+            if (!preserveOldFrame)
+            {
+                ClearOutput();
+                identity = occurrenceId;
+            }
             lastError = null;
             StateChanged?.Invoke(this, EventArgs.Empty);
 
@@ -333,9 +343,20 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                         SetVolume(session);
                         SetProperty(session.Handle, "mute", muted ? "yes" : "no");
                         SetProperty(session.Handle, "pause", desiredPaused ? "yes" : "no");
-                        current = session;
-                        pending = null;
-                        identity = occurrenceId;
+                        if (preserveOldFrame)
+                        {
+                            oldCurrent!.Renderer?.DetachTarget();
+                            current = session;
+                            pending = null;
+                            identity = occurrenceId;
+                            _ = RetireAsync(oldCurrent);
+                        }
+                        else
+                        {
+                            current = session;
+                            pending = null;
+                            identity = occurrenceId;
+                        }
                     }
                     double initialPos = TryReadNumber(session.Handle, "time-pos") is >= 0 and var confirmed ? confirmed : startPosition;
                     currentAddress = session.SelectedCandidate?.Address;
@@ -389,6 +410,12 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 if (ReferenceEquals(pending, session)) pending = null;
                 await RetireAsync(session);
                 if (current is null && pending is null) ClearOutput();
+            }
+            if (preserveFrameOnSwitch && current is not null && current.Identity != occurrenceId)
+            {
+                await commands.WaitAsync(CancellationToken.None);
+                try { SetProperty(current.Handle, "pause", desiredPaused ? "yes" : "no"); }
+                finally { commands.Release(); }
             }
             operations.Release();
         }
