@@ -592,24 +592,25 @@ public struct KSClock {
 
     init(continuous: Bool = false) {
         self.continuous = continuous
-        rate = continuous ? 0 : 1
+        rate = 0
     }
 
     mutating func setRate(_ rate: Double) {
         guard rate != self.rate else { return }
         let now = CACurrentMediaTime()
-        anchorTime = self.rate == 0 ? time.seconds : getTime(at: now)
+        anchorTime = getTime(at: now)
         anchorMediaTime = now
         self.rate = rate
     }
 
     mutating func synchronize(time: CMTime, hostTime: TimeInterval, force: Bool) {
+        if !force && rate == 0 { return }
         let target = time.seconds
         let current = getTime(at: hostTime)
         let difference = target - current
         self.time = time
         lastMediaTime = hostTime
-        if force || rate == 0 || !anchorTime.isFinite || abs(difference) >= 0.08 {
+        if force || !anchorTime.isFinite || abs(difference) >= 0.08 {
             anchorTime = target
         } else {
             anchorTime = current + difference * 0.25

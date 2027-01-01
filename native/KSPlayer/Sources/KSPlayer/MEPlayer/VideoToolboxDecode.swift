@@ -46,6 +46,7 @@ class VideoToolboxDecode: DecodeProtocol {
     private var sessionEpoch: UInt64 = 0
     private var isShutdown = false
     private var decodedPixelFormat = ""
+    private var awaitingKeyFrameAfterRebuild = false
 
     var isHardwareDecoding: Bool { true }
     var hwDecodeFallback: Bool { false }
@@ -58,6 +59,10 @@ class VideoToolboxDecode: DecodeProtocol {
 
     func decodeFrame(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void) {
         drainCompletions()
+        if awaitingKeyFrameAfterRebuild {
+            guard packet.isKeyFrame else { return }
+            awaitingKeyFrameAfterRebuild = false
+        }
         if let sessionError { completionHandler(.failure(sessionError)); return }
         guard let corePacket = packet.corePacket?.pointee, let data = corePacket.data,
               corePacket.size > 0, corePacket.flags & AV_PKT_FLAG_CORRUPT == 0
@@ -102,8 +107,12 @@ class VideoToolboxDecode: DecodeProtocol {
                 completionCondition.unlock()
                 if (status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr), !isShutdown,
                    rebuildSession() {
-                    retry(Completion(status: status, infoFlags: flagOut, imageBuffer: nil, meta: meta,
+                    if packet.isKeyFrame {
+                        retry(Completion(status: status, infoFlags: flagOut, imageBuffer: nil, meta: meta,
                                      sampleBuffer: sampleBuffer, retryCount: 0, handler: completionHandler))
+                    } else {
+                        awaitingKeyFrameAfterRebuild = true
+                    }
                 } else {
                     completionHandler(.failure(NSError(errorCode: .codecVideoReceiveFrame, avErrorCode: status)))
                 }
@@ -130,8 +139,12 @@ class VideoToolboxDecode: DecodeProtocol {
                 if result.retryCount == 0,
                    (result.status == kVTInvalidSessionErr || result.status == kVTVideoDecoderMalfunctionErr),
                    !isShutdown, rebuildSession() {
-                    retry(result)
-                    continue
+                    if result.meta.isKeyFrame {
+                        retry(result)
+                    } else {
+                        awaitingKeyFrameAfterRebuild = true
+                    }
+                    break
                 }
                 let error = NSError(errorCode: .codecVideoReceiveFrame, avErrorCode: result.status)
                 sessionError = error
@@ -161,10 +174,14 @@ class VideoToolboxDecode: DecodeProtocol {
     }
 
     private func rebuildSession() -> Bool {
+        completionCondition.lock()
+        sessionEpoch &+= 1
         let old = session.decompressionSession
+        completionCondition.unlock()
         _ = VTDecompressionSessionFinishDelayedFrames(old)
         _ = VTDecompressionSessionWaitForAsynchronousFrames(old)
         completionCondition.lock()
+        completions.removeAll()
         inFlight = 0
         completionCondition.broadcast()
         completionCondition.unlock()
@@ -172,6 +189,7 @@ class VideoToolboxDecode: DecodeProtocol {
         guard let replacement = DecompressionSession(assetTrack: session.assetTrack, options: options) else { return false }
         session = replacement
         sessionError = nil
+        awaitingKeyFrameAfterRebuild = false
         return true
     }
 
@@ -243,6 +261,7 @@ class VideoToolboxDecode: DecodeProtocol {
         }
         session = replacement
         sessionError = nil
+        awaitingKeyFrameAfterRebuild = false
     }
 
     func wake() {

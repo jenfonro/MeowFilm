@@ -171,9 +171,9 @@
   "corePackage": {
     "path": "native/KSPlayer",
     "manifest": "native/KSPlayer/Provenance/source-manifest.json",
-    "manifestSHA256": "c1691b609f022effd83e30db11a02803225005ad82aa04c1e3a57b944fde8992",
+    "manifestSHA256": "debb5e640f797dc3b7cdcef5e5c313fe44442b2807356262e11d42d3d31bf004",
     "patch": "native/KSPlayer/patches/core-only.patch",
-    "patchSHA256": "34cf99701548ff548812bd5e6903d0650961b9d9e04ee1914e4acf30e1d44fdb"
+    "patchSHA256": "ded73ce8fbe1f2af4200a429a22988198a52a9518dc9f91c8ccb006600f247b6"
   },
   "requiredFilterSymbols": [
     "ff_asrc_abuffer",

@@ -127,7 +127,9 @@ public final class MEPlayerItem: @unchecked Sendable {
     private var lastVideoDisplayTime = CACurrentMediaTime()
     public private(set) var chapters: [Chapter] = []
     public var currentPlaybackTime: TimeInterval {
-        (mainClock().time - startTime).seconds
+        let clock = mainClock()
+        let current = clock.getTime()
+        return current.isFinite ? max(0, current - startTime.seconds) : max(0, (clock.time - startTime).seconds)
     }
 
     /// Truthful upper bound of the media time already buffered in memory across
@@ -662,6 +664,11 @@ extension MEPlayerItem {
                 guard result >= 0 else {
                     error = .init(errorCode: .readFrame, avErrorCode: result)
                     return
+                }
+                let seekTime = CMTime(seconds: options.startPlayTime + startTime.seconds, preferredTimescale: 1000)
+                clockLock.withLock { state in
+                    state.videoClock.time = seekTime
+                    state.audioClock.time = seekTime
                 }
                 allPlayerItemTracks.forEach { $0.seek(time: options.startPlayTime + startTime.seconds, generation: inputGeneration) }
             }
@@ -1295,9 +1302,16 @@ extension MEPlayerItem: OutputRenderSourceDelegate {
         if isFirstDisplayedFrame { scheduleCapacityChange() }
     }
 
+    public func markVideoDecoderForBackgroundRebuild() {
+        lifecycleLock.lock()
+        let track = videoTrack
+        lifecycleLock.unlock()
+        track?.markDecoderForReleaseOnFlush()
+    }
+
     public func setAudio(time: CMTime, hostTime: TimeInterval, position: Int64) {
         clockLock.withLock { state in
-            guard state.acceptsAudio else { return }
+            guard state.acceptsAudio, state.audioClock.rate > 0 else { return }
             state.audioClock.synchronize(time: time, hostTime: hostTime, force: false)
             state.audioClock.position = position
             if state.videoClock.rate > 0 {

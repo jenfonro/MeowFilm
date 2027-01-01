@@ -622,8 +622,12 @@ public final class AetherVideoSession {
             stopProgressLoop()
         } else {
             guard (0.5...2.0).contains(rate) else { throw AetherVideoFailure.outputFailed }
-            engine.setRate(rate)
-            if engine.state != .playing { engine.play() }
+            if engine.state == .playing {
+                engine.setRate(rate)
+            } else {
+                engine.play()
+                if rate != 1 { engine.setRate(rate) }
+            }
             startProgressLoop()
         }
         publishRateIfChanged()
