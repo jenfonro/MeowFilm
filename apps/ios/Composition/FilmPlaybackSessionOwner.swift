@@ -9,8 +9,6 @@ import MeowFilmFeature
 final class FilmPlaybackSessionOwner {
     private(set) nonisolated(unsafe) var currentModel: FilmPlaybackModel?
     nonisolated(unsafe) var media: FilmPlaybackMedia?
-    nonisolated(unsafe) var backgroundTask: Task<Void, Never>?
-    var backgroundTaskID = UIBackgroundTaskIdentifier.invalid
     private var restoreUIHandler: (@MainActor (UUID) async -> Bool)? {
         didSet { media?.restoreUI = restoreUIHandler }
     }
@@ -47,7 +45,6 @@ final class FilmPlaybackSessionOwner {
 
     func activate(_ model: FilmPlaybackModel, isClosed: @MainActor () -> Bool,
                   onPreviousCloseError: @MainActor (String) -> Void) async throws {
-        await backgroundTask?.value
         guard !isClosed() else { throw FilmPlaybackError(code: "CLOSED") }
         if let previous = currentModel, previous !== model {
             await previous.close(allowSystemOwner: true)

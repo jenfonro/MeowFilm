@@ -92,6 +92,14 @@ public final class NovelDiscoverySession: ObservableObject {
     private var kindsTasks: [SourceTarget: Task<Void, Never>] = [:]
     private var sectionTasks: [SectionTarget: Task<Void, Never>] = [:]
     private var sourceObservation: AnyCancellable?
+    private var settlementWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    public var isActivelyLoading: Bool { !closed && active && loading }
+    public func waitForBackgroundWorkSettlement() async {
+        guard isActivelyLoading else { return }; let id = UUID()
+        await withTaskCancellationHandler { await withCheckedContinuation { continuation in if !isActivelyLoading { continuation.resume() } else { settlementWaiters[id] = continuation } } } onCancel: { Task { @MainActor [weak self] in self?.settlementWaiters.removeValue(forKey: id)?.resume() } }
+    }
+    private func wakeSettlementWaiters() { guard !isActivelyLoading else { return }; let values = settlementWaiters.values; settlementWaiters.removeAll(); for value in values { value.resume() } }
+    deinit { for value in settlementWaiters.values { value.resume() } }
 
     init() {}
     func attach(feature: NovelFeature) {
@@ -121,6 +129,7 @@ public final class NovelDiscoverySession: ObservableObject {
 
     public func deactivate() {
         active = false
+        wakeSettlementWaiters()
         feature.web.setActive(false, owner: webOwner)
         webOwner = UUID()
     }
@@ -234,7 +243,7 @@ public final class NovelDiscoverySession: ObservableObject {
         let target = selectedSource.map { SourceTarget(id: $0.id, revision: $0.revision) }
         let next = preparation != nil || target.map { kindsTasks[$0] != nil } == true ||
             sectionTasks.keys.contains { $0.source == target }
-        if loading != next { loading = next }
+        if loading != next { loading = next; wakeSettlementWaiters() }
     }
 
     private func beginKindsLoad() {
@@ -365,7 +374,7 @@ public final class NovelDiscoverySession: ObservableObject {
 
     public func close() async {
         closed = true
-        active = false
+        active = false; wakeSettlementWaiters()
         sourceObservation = nil
         invalidate()
         let tasks = Array(kindsTasks.values) + Array(sectionTasks.values) + (preparation.map { [$0] } ?? [])

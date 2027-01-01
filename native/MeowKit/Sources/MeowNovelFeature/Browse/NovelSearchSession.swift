@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import MeowDebug
+import MeowRuntime
 
 public struct NovelSearchSourceState: Equatable, Sendable {
     public enum Status: Equatable, Sendable { case idle, loading, loaded, exhausted, failed(String), cancelled }
@@ -43,6 +44,9 @@ public final class NovelSearchSession: ObservableObject {
     private var running: [UUID: Task<Void, Never>] = [:]
     private var closed = false
     private var active = false
+    private var pausedForBackgroundExpiration = false
+    private var settlementWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    public var isActivelyLoading: Bool { !closed && loading && active && !pausedForBackgroundExpiration }
     private var sourceObservation: AnyCancellable?
     public init(feature: NovelFeature) {
         self.feature = feature
@@ -72,6 +76,7 @@ public final class NovelSearchSession: ObservableObject {
     }
     public func submit(_ keyword: String, force: Bool = false) {
         guard !closed else { return }
+        pausedForBackgroundExpiration = false
         active = true
         let keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard force || keyword != query || states.isEmpty else {
@@ -84,10 +89,35 @@ public final class NovelSearchSession: ObservableObject {
         refreshFirstPage = force
         configure(keyword, sources: feature.sources.filter { $0.enabled && $0.actions.contains("search") }, start: true)
     }
-    public func suspend() { active = false }
+    public func suspend() { pausedForBackgroundExpiration = false; active = false; wakeSettlementWaiters() }
+    public func pauseForBackgroundExpiration() {
+        guard isActivelyLoading else { return }
+        pausedForBackgroundExpiration = true
+        wakeSettlementWaiters()
+    }
+    public func resumeFromBackgroundExpiration() {
+        guard pausedForBackgroundExpiration else { return }
+        pausedForBackgroundExpiration = false
+        if let activeWaveID { launchPending(activeWaveID); finishIfIdle(activeWaveID) }
+        wakeSettlementWaiters()
+    }
+    public func waitForBackgroundWorkSettlement() async {
+        guard isActivelyLoading else { return }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if !isActivelyLoading { continuation.resume(); return }
+                settlementWaiters[id] = continuation
+            }
+        } onCancel: { Task { @MainActor [weak self] in self?.resumeSettlementWaiter(id) } }
+    }
+    private func resumeSettlementWaiter(_ id: UUID) { settlementWaiters.removeValue(forKey: id)?.resume() }
+    private func wakeSettlementWaiters() { guard !isActivelyLoading else { return }; let waiters = settlementWaiters.values; settlementWaiters.removeAll(); for waiter in waiters { waiter.resume() } }
+    deinit { for waiter in settlementWaiters.values { waiter.resume() } }
     public func resume() {
         guard !closed, !query.isEmpty else { return }
         active = true
+        pausedForBackgroundExpiration = false
         if let activeWaveID { launchPending(activeWaveID); finishIfIdle(activeWaveID); return }
         if states.contains(where: { $0.status == .cancelled || $0.status == .idle }) { startWave(onlyPending: true) }
     }
@@ -200,12 +230,13 @@ public final class NovelSearchSession: ObservableObject {
                 feature.web.setActive(false, owner: waveID)
                 activeWaveID = nil; loading = false
                 self.error = error.localizedDescription
+                wakeSettlementWaiters()
             }
         }
     }
     private func launchPending(_ waveID: UUID) {
         guard !preparing else { return }
-        while active, activeWaveID == waveID, inFlight < searchConcurrency, !pendingSources.isEmpty {
+        while active, !pausedForBackgroundExpiration, activeWaveID == waveID, inFlight < searchConcurrency, !pendingSources.isEmpty {
             let candidate = pendingSources.removeFirst()
             guard let stateIndex = stateIndexByID[candidate.source.id] else { continue }
             let source = candidate.source, page = candidate.page + 1
@@ -242,6 +273,12 @@ public final class NovelSearchSession: ObservableObject {
                     } catch { DebugRuntime.logError(.search, sub: "novel", event: "cache.write", error: error) }
                 }
                 guard !closed, activeWaveID == waveID, let index = stateIndexByID[source.id] else { return }
+                if pausedForBackgroundExpiration, case .failure(let error) = result,
+                   error is URLError || (error as? RuntimeHTTPError)?.disconnected == true {
+                    pendingSources.append(.init(source: source, page: page - 1, status: .idle))
+                    states[index].status = .idle
+                    return
+                }
                 if !feature.accepts(states[index].source) { states[index].status = .cancelled }
                 else {
                     switch result {
@@ -256,6 +293,7 @@ public final class NovelSearchSession: ObservableObject {
         finishIfIdle(waveID)
     }
     private func finishIfIdle(_ waveID: UUID) {
+        if pausedForBackgroundExpiration && !pendingSources.isEmpty { return }
         if !preparing, inFlight == 0, pendingSources.isEmpty, finishingWaveID != waveID {
             finishingWaveID = waveID
             Task { await finishWave(waveID) }
@@ -271,7 +309,7 @@ public final class NovelSearchSession: ObservableObject {
         let exhausted = states.filter { $0.status == .exhausted }.count
         DebugRuntime.log(.search, sub: "novel", event: "wave.end", level: .info, data: .object(["query": .string(waveKeyword), "rawCount": .int(raw.count), "booksCount": .int(cards.count), "failedCount": .int(failed), "exhaustedCount": .int(exhausted)]))
         feature.web.setActive(false, owner: waveID)
-        activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false
+        activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false; wakeSettlementWaiters()
     }
     private func scheduleMerge(immediate: Bool) {
         guard activeMergeID == nil, let waveID = activeWaveID else { return }
@@ -329,8 +367,9 @@ public final class NovelSearchSession: ObservableObject {
     }
     public func cancel() {
         if let activeWaveID { feature.web.setActive(false, owner: activeWaveID) }
+        pausedForBackgroundExpiration = false; wakeSettlementWaiters()
         mergeDirty = mergeDirty || activeMergeID != nil || finishingWaveID != nil
-        activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false; active = false
+        activeWaveID = nil; activeMergeID = nil; finishingWaveID = nil; loading = false; wakeSettlementWaiters(); active = false
         preparing = false
         pendingSources.removeAll()
         mergePendingSources = 0

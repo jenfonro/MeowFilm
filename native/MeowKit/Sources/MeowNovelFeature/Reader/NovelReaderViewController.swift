@@ -247,8 +247,6 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             layoutTasks.needsImageAdmission = true
             scheduleLayout()
         }
-        NotificationCenter.default.addObserver(self, selector: #selector(resigning), name: UIApplication.willResignActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         session.start()
     }
 
@@ -269,7 +267,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         }
         startingFromIntro = true
         intro.update(session: session, theme: theme, ink: ink, isNight: readerPalette.isNight,
-                     visible: isPageVisible, isStarting: true, canRetry: false)
+                     visible: isPageRendered, isStarting: true, canRetry: false)
         jump(0)
     }
 
@@ -304,13 +302,12 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         reconcileClock()
     }
     private func updateStatusBarActivity() {
-        if isPageVisible, !bottomStatusBar.isHidden, UIApplication.shared.applicationState == .active {
+        if isPageRendered, !bottomStatusBar.isHidden, UIApplication.shared.applicationState == .active {
             bottomStatusBar.start()
         } else {
             bottomStatusBar.stop()
         }
     }
-    @objc private func becameActive() { updateStatusBarActivity() }
     private func goBack() {
         materialize()
         navigationController?.popViewController(animated: true)
@@ -425,6 +422,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         Task { [session] in await session.flushSettings() }
         super.viewWillDisappear(animated)
     }
+    public override func pageApplicationWillResignActive() { resigning() }
+    public override func pageApplicationDidBecomeActive() { updateStatusBarActivity(); reconcileClock(); consumeSessionFeedback() }
     public override func pageDidBecomeHidden() {
         resigning()
         guard !isCoveredByOwnedNovelWeb(session.feature) else { return }
@@ -571,7 +570,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
 
         let canRetryIntro = session.initialLoadFailed || session.error != nil
         intro.update(session: session, theme: theme, ink: ink, isNight: readerPalette.isNight,
-                     visible: isPageVisible, isStarting: startingFromIntro, canRetry: canRetryIntro)
+                     visible: isPageRendered, isStarting: startingFromIntro, canRetry: canRetryIntro)
         topPullIndicator.color = ink.withAlphaComponent(0.6)
         bottomLoadIndicator.color = ink.withAlphaComponent(0.6)
 
@@ -1517,7 +1516,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         reconcileClock()
     }
     private func reconcileClock() {
-        if session.automatic && isPageVisible && !presentation.isUserDraggingScroll && !session.loading { startClock() }
+        if session.automatic && isPageRendered && !presentation.isUserDraggingScroll && !session.loading { startClock() }
         else { stopClock() }
     }
     private func startClock() {
@@ -1530,7 +1529,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private func stopClock() { displayLink?.invalidate(); displayLink = nil; elapsed = 0 }
     private func tick(_ link: CADisplayLink) {
         let dt = min(link.targetTimestamp - link.timestamp, 0.05)
-        guard session.automatic, isPageVisible else { stopClock(); return }
+        guard session.automatic, isPageRendered else { stopClock(); return }
         guard !session.loading, !animating, typographyKey?.scrolling == (pageMode == .scroll) else { return }
         if pageMode == .scroll {
             if automaticY >= maxScrollY {
@@ -1564,7 +1563,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         let confirmation = NovelPurchaseConfirmationViewController(book: book.name, source: source.name,
             chapter: chapter.name, themeProvider: themeProvider) { [weak session] in session?.confirmPurchase(chapter: chapter, bookID: book.id) }
         confirmation.cancelled = { [weak self] in
-            guard let self, isPageVisible, UIApplication.shared.applicationState == .active else { return }
+            guard let self, isPageRendered, UIApplication.shared.applicationState == .active else { return }
             session.resume()
         }
         if !presentPageModal(confirmation) { session.resume() }

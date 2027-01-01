@@ -8,6 +8,61 @@ import MeowPlayback
 import MeowStorage
 import MeowUI
 
+/// Tracks live search rounds without owning their page models.
+@MainActor
+public final class MusicSearchActivityTracker {
+    private final class Entry {
+        weak var model: MusicSearchResultsModel?
+        init(_ model: MusicSearchResultsModel) { self.model = model }
+    }
+    private var entries: [ObjectIdentifier: Entry] = [:]
+    private var settlementWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    public var hasActiveWork: Bool {
+        entries = entries.filter { $0.value.model != nil }
+        return entries.values.contains { $0.model?.isActivelyLoading == true }
+    }
+
+    func register(_ model: MusicSearchResultsModel) {
+        entries[ObjectIdentifier(model)] = Entry(model)
+        notifySettlementIfIdle()
+    }
+
+    func changed() { notifySettlementIfIdle() }
+
+    func pauseForBackgroundExpiration() {
+        for entry in Array(entries.values) { entry.model?.pauseForBackgroundExpiration() }
+    }
+
+    func resumeFromBackgroundExpiration() {
+        for entry in Array(entries.values) { entry.model?.resumeFromBackgroundExpiration() }
+    }
+
+    public func waitForBackgroundWorkSettlement() async {
+        guard hasActiveWork else { return }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled { continuation.resume() }
+                else { settlementWaiters[id] = continuation }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.settlementWaiters.removeValue(forKey: id)?.resume() }
+        }
+    }
+
+    private func notifySettlementIfIdle() {
+        guard !hasActiveWork else { return }
+        let waiters = Array(settlementWaiters.values)
+        settlementWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+
+    deinit {
+        settlementWaiters.values.forEach { $0.resume() }
+    }
+}
+
 /// Composition and product lifetime; business actions belong to the exposed owners.
 @MainActor
 public final class MusicFeature {
@@ -25,6 +80,7 @@ public final class MusicFeature {
     public let searchHistory: SearchHistoryStore
     public let searchResultsCache = MusicSearchResultsCache.make()
     public let channelSelection = MusicChannelSelection()
+    public let searchActivity = MusicSearchActivityTracker()
     private var closed = false
 
     public init(services: MusicNativeApplication, transport: MusicPlaybackCoordinator,
@@ -90,6 +146,11 @@ public final class MusicFeature {
         }
         metadata.reloadPreferences()
     }
+
+    public var hasActiveBackgroundWork: Bool { searchActivity.hasActiveWork }
+    public func waitForBackgroundWorkSettlement() async { await searchActivity.waitForBackgroundWorkSettlement() }
+    public func pauseForBackgroundExpiration() { searchActivity.pauseForBackgroundExpiration() }
+    public func resumeFromBackgroundExpiration() { searchActivity.resumeFromBackgroundExpiration() }
 
     public func prepareForClose() { playback.prepareForClose() }
     public func close() async throws {

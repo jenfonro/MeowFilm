@@ -61,11 +61,16 @@ public final class MusicPlayerViewController: MusicPageViewController {
 
     public override func pageDidBecomeActive() { reconcileAccess() }
     public override func pageDidBecomeVisible() {
-        playerView.setRendering(true)
+        playerView.setRendering(isPageRendered)
         reconcileAccess()
         drainRequests()
     }
     public override func pageDidBecomeHidden() { playerView.setRendering(false) }
+    public override func pageApplicationWillResignActive() { playerView.setRendering(false) }
+    public override func pageApplicationDidBecomeActive() {
+        playerView.setRendering(isPageRendered)
+        drainRequests()
+    }
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -87,7 +92,7 @@ public final class MusicPlayerViewController: MusicPageViewController {
 
     public func requestSources() {
         guard !finished else { return }
-        if isBeingPresented || transition.isTransitioning || !isPageVisible { sourcesQueued = true }
+        if isBeingPresented || transition.isTransitioning || !isPageRendered { sourcesQueued = true }
         else { loadSources() }
     }
 
@@ -111,7 +116,7 @@ public final class MusicPlayerViewController: MusicPageViewController {
     }
 
     private func drainRequests() {
-        guard !finished, !isBeingPresented, !isBeingDismissed, !transition.isTransitioning, isPageVisible else { return }
+        guard !finished, !isBeingPresented, !isBeingDismissed, !transition.isTransitioning, isPageRendered else { return }
         if closeQueued { closeQueued = false; requestClose() }
         else if sourcesQueued { sourcesQueued = false; loadSources() }
     }
@@ -124,7 +129,7 @@ public final class MusicPlayerViewController: MusicPageViewController {
     }
 
     private func showMore() {
-        guard isPageVisible, presentedViewController == nil else { return }
+        guard isPageRendered, presentedViewController == nil else { return }
         let occurrence = presentation.queue.current?.id
         let displayed = presentation.fence, account = presentation.accounts.snapshots
         let theme = PageTheme(colors: appearance.effectivePalette, dark: traitCollection.userInterfaceStyle == .dark)
@@ -137,7 +142,7 @@ public final class MusicPlayerViewController: MusicPageViewController {
         var items: [PageMenuItem] = [PageMenuItem(title: "播放倍速", submenu: PageMenu(title: "播放倍速", items: rateItems))]
         if presentation.queue.preferences.lyricsEnabled {
             items.append(PageMenuItem(title: "更换歌词") { [weak self] in
-                guard let self, self.isPageVisible, self.presentedViewController == nil,
+                guard let self, self.isPageRendered, self.presentedViewController == nil,
                       self.presentation.queue.current?.id == occurrence,
                       self.presentation.accounts.snapshots == account else { return }
                 self.presentPageModal(MusicLyricsPickerViewController(
@@ -166,7 +171,7 @@ public final class MusicPlayerViewController: MusicPageViewController {
     }
 
     private func loadSources() {
-        guard let song = presentation.metadata.track, isPageVisible, presentedViewController == nil else { return }
+        guard let song = presentation.metadata.track, isPageRendered, presentedViewController == nil else { return }
         presentPageModal(MusicSourcesViewController(
             resolver: presentation.sourceSession.resolver, exclusions: presentation.sourceSession.exclusions,
             sourceSession: presentation.sourceSession, queue: presentation.queue, accounts: presentation.accounts,
@@ -175,7 +180,7 @@ public final class MusicPlayerViewController: MusicPageViewController {
     }
 
     private func openFMSettings() {
-        guard presentation.queue.isFMActive, !presentation.playback.isClosed, isPageVisible, presentedViewController == nil else { return }
+        guard presentation.queue.isFMActive, !presentation.playback.isClosed, isPageRendered, presentedViewController == nil else { return }
         let page = MusicFMSettingsViewController(queue: presentation.queue, accounts: presentation.accounts, themeProvider: themeProvider)
         presentPageModal(page, animated: !UIAccessibility.isReduceMotionEnabled)
     }

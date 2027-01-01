@@ -77,7 +77,7 @@ extension FilmPlayerViewController {
     }
 
     private var canUseVideoGestures: Bool {
-        isPageVisible && UIApplication.shared.applicationState == .active && !dismissing &&
+        isPageRendered && !dismissing &&
             openMenus.isEmpty && presentedViewController == nil
     }
 

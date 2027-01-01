@@ -356,7 +356,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         model.onShortVideoTransitionReset = { [weak self] in self?.shortVideoPager.resetSettledTransform() }
         model.onShortVideoAutoAdvanceRequested = { [weak self] in
-            guard let self, isShortVideo, !dismissing, UIApplication.shared.applicationState == .active,
+            guard let self, isShortVideo, !dismissing, isApplicationActive,
                   isPageVisible || edgeDismissTransition.isTransitioning else { return false }
             if panInteraction != nil || shortVideoPager.isSettling || edgeDismissTransition.isTransitioning {
                 pendingShortVideoAutoAdvance = true
@@ -374,6 +374,20 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         danmaku.update(model, visible: false)
         guard !edgeDismissTransition.isTransitioning else { return }
         endPlayerVisibility()
+    }
+
+    public override func pageApplicationWillResignActive() {
+        danmaku.update(model, visible: false)
+        model.cancelTemporaryRate()
+        cancelVideoGestures()
+        restoreBrightness()
+        cancelAutoHide()
+        PagePopupMenu.dismissActive(animated: false)
+    }
+
+    public override func pageApplicationDidBecomeActive() {
+        danmaku.update(model, visible: isPageRendered && !dismissing)
+        if isPageRendered, interaction.controls == .visible { controlsAutoHideScheduled() }
     }
 
     private func endPlayerVisibility() {
@@ -958,7 +972,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         if sourceLabel.text != nextSource { sourceLabel.text = nextSource }
         let drawerOpen = interaction.panel == .settings
         if settingsDrawerOpen != drawerOpen {
-            setSettingsDrawerOpen(drawerOpen, animated: isPageVisible && !dismissing)
+            setSettingsDrawerOpen(drawerOpen, animated: isPageRendered && !dismissing)
         }
         if infoPanel.isHidden == interaction.showsInfo {
             infoPanel.isHidden = !interaction.showsInfo
@@ -966,7 +980,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         updateInfoPanel()
         danmakuButton.isOn = model.preferencesStore.danmaku.preferences.enabled
-        danmaku.update(model, visible: isPageVisible && !dismissing)
+        danmaku.update(model, visible: isPageRendered && !dismissing)
         let playing = model.canControlPlayback
         play.isEnabled = playing || model.canStartPlayback || (model.snapshot?.noSources != true && !model.closed)
         let paused = model.controlIdentity == nil ? !model.desiredPlaying : state.paused
@@ -1084,8 +1098,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     func continuePendingShortVideoAutoAdvance() {
         guard pendingShortVideoAutoAdvance, panInteraction == nil, !shortVideoPager.isSettling else { return }
         pendingShortVideoAutoAdvance = false
-        if isPageVisible, !dismissing, !edgeDismissTransition.isTransitioning,
-           UIApplication.shared.applicationState == .active {
+        if isPageRendered, !dismissing, !edgeDismissTransition.isTransitioning {
             settleShortVideo(forward: true)
         } else {
             model.finishShortVideoAutoAdvance()
@@ -1149,17 +1162,17 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             lastControlsVisible = visible
             setNeedsUpdateOfHomeIndicatorAutoHidden()
         }
-        if isInteractionLocked || keepsControlsVisible || !visible || !isPageVisible { cancelAutoHide() }
+        if isInteractionLocked || keepsControlsVisible || !visible || !isPageRendered { cancelAutoHide() }
     }
 
     private func cancelAutoHide() { cancelObservationTask(key: "hideControls") }
 
     private func controlsAutoHideScheduled() {
-        guard !isInteractionLocked, !keepsControlsVisible, isPageVisible,
+        guard !isInteractionLocked, !keepsControlsVisible, isPageRendered,
               !hasActiveObservationTask(key: "hideControls") else { return }
         runObservationTask(key: "hideControls") { [weak self] in
             do { try await ContinuousClock().sleep(for: .milliseconds(2200)) } catch { return }
-            guard let self, self.isPageVisible, !self.keepsControlsVisible else { return }
+            guard let self, self.isPageRendered, !self.keepsControlsVisible else { return }
             self.dispatch(.hideControls)
         }
     }
