@@ -118,6 +118,7 @@ export class NativeJsonProgram {
       const startedAt = performance.now();
       const deadline = Date.now() + entry.timeoutMs;
       let engine;
+      let inFlightCall = false;
       try {
         for (;;) {
           if (this.#closed) throw fault('STALE_SESSION');
@@ -155,11 +156,14 @@ export class NativeJsonProgram {
           if (this.#closed) throw fault('STALE_SESSION');
           if (!engine.closing) break;
         }
+        if (entry.signal?.aborted) throw fault('CANCELLED');
         const remaining = deadline - Date.now();
         if (remaining <= 0) throw fault('TIMEOUT');
+        inFlightCall = true;
         const text = await engine.call('invoke', [entry.input], {
           signal: entry.signal, timeoutMs: remaining,
         });
+        inFlightCall = false;
         if (this.#closed) throw fault('STALE_SESSION');
         if (entry.signal?.aborted) throw fault('CANCELLED');
         this.#settle(entry, null, parseUnlimitedJSON(text, { unlimitedDepth: true }));
@@ -175,9 +179,11 @@ export class NativeJsonProgram {
           data: { name: this.#name, code: error?.code ?? 'SCRIPT_EXCEPTION', stats: engine?.stats() ?? null },
           error,
         });
-        // Caller cancellation only stops waiting: the invocation completes in
-        // the engine and the next call queues there. Other failures retire it.
-        if (engine && error.code !== 'CANCELLED') {
+        // Retire the engine on failures or when caller cancellation interrupts an
+        // in-flight invoke so the QuickJS thread stops immediately. Cancellations
+        // while queued, waiting on engine.ready, or after engine.call returns
+        // leave inFlightCall false and keep the healthy engine.
+        if (engine && (error.code !== 'CANCELLED' || inFlightCall)) {
           if (this.#engine === engine) this.#engine = undefined;
           await engine.stop(error.code ?? 'SCRIPT_EXCEPTION');
         }

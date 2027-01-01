@@ -19,7 +19,7 @@ internal sealed class NovelLibraryChangeEventArgs(bool entries = false, bool app
 /// <summary>Native shelf, history, appearance and user rules. Never stores source definitions or cookies.</summary>
 public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cacheDatabase)
 {
-    public const string StorageOwner = "novel.library.v1";
+    public const string StorageOwner = "novel.library";
     private static readonly HashSet<string> StandardBookFields = new(StringComparer.Ordinal)
     {
         "installationId", "revision", "bookUrl", "name", "author", "coverUrl", "intro", "tocUrl", "latestChapterTitle"
@@ -27,6 +27,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
     private NovelEntry[]? entries;
     private NovelAppearance? appearance;
     private NovelAppearance? readingAppearance;
+    private NovelAppearance? lastPersistedAppearance;
     private readonly object appearanceGate = new();
     private bool appearancePending;
     private long appearanceEditedAt;
@@ -59,13 +60,20 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         finally { serial.Release(); }
     }, token);
 
+    private static void BumpOwnerRevision(DatabaseSession db) =>
+        db.Execute("""
+            INSERT INTO owner_revisions(owner, revision) VALUES($owner, 1)
+            ON CONFLICT(owner) DO UPDATE SET revision = revision + 1
+            """, ("$owner", StorageOwner));
+
     private async Task LoadAsync(CancellationToken token)
     {
         if (initialized) return;
         var (loadedRecords, loadedAppearance, loadedRules) = await database.ReadSnapshotAsync(NovelLibraryStore.LoadAll, token);
         SearchCleanRules = await database.ReadSnapshotAsync(NovelLibraryStore.ReadSearchRules, token);
         entries = loadedRecords.Select(FromRecord).ToArray();
-        lock (appearanceGate) { appearance = loadedAppearance; readingAppearance = null; }
+        lastPersistedAppearance = loadedAppearance;
+        lock (appearanceGate) { appearance = loadedAppearance ?? new NovelAppearance(); readingAppearance = null; }
         rules = loadedRules; rulesRevision++;
         initialized = true;
         Changed?.Invoke(this, new NovelLibraryChangeEventArgs(appearance: true, rules: true));
@@ -245,32 +253,30 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                     if (next.BookId != id) throw new StorageException(StorageError.InvalidRequest);
                 }
                 var nextRecord = next is null ? null : ToRecord(next);
-                if (NovelLibraryStore.EntryEquals(nextRecord, currentRecord) &&
-                    (nextRecord is null || NovelLibraryStore.FindConflictingEntries(db, nextRecord).Length == 0))
-                    return (Changed: false, Entry: next, RemovedIds: Array.Empty<string>());
+                if (NovelLibraryStore.EntryEquals(nextRecord, currentRecord))
+                    return (Changed: false, Entry: next);
                 if (nextRecord is null)
                 {
                     if (!NovelLibraryStore.DeleteEntry(db, id))
-                        return (Changed: false, Entry: null, RemovedIds: Array.Empty<string>());
-                    db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                    return (Changed: true, Entry: null, RemovedIds: Array.Empty<string>());
+                        return (Changed: false, Entry: null);
+                    BumpOwnerRevision(db);
+                    return (Changed: true, Entry: null);
                 }
-                var (savedRecord, removedIds) = NovelLibraryStore.UpsertEntry(db, nextRecord);
+                var savedRecord = NovelLibraryStore.UpsertEntry(db, nextRecord, currentRecord?.Book.Extras);
                 var savedEntry = FromRecord(savedRecord);
-                db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                return (Changed: true, Entry: savedEntry, RemovedIds: removedIds);
+                BumpOwnerRevision(db);
+                return (Changed: true, Entry: savedEntry);
             }, ct);
             if (result.Changed)
             {
                 SyncOutboxHelper.NotifyCommitted("novel_book", id);
                 if (entries is not null)
                 {
-                    var removed = result.RemovedIds.Length > 0 ? result.RemovedIds.ToHashSet(StringComparer.Ordinal) : null;
-                    var remaining = entries.Where(e => e.BookId != id && (removed is null || !removed.Contains(e.BookId)));
+                    var remaining = entries.Where(e => e.BookId != id);
                     entries = result.Entry is null ? remaining.ToArray() : remaining.Append(result.Entry).ToArray();
                 }
                 Changed?.Invoke(this, new NovelLibraryChangeEventArgs(entries: true,
-                    changedBookIds: result.RemovedIds.Concat(result.Entry is null ? [] : [result.Entry.BookId]).ToArray()));
+                    changedBookIds: result.Entry is null ? [] : [result.Entry.BookId]));
             }
             return true;
         }
@@ -316,7 +322,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
             await database.WriteAsync(db =>
             {
                 NovelLibraryStore.SaveSearchRules(db, values);
-                db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                BumpOwnerRevision(db);
                 return true;
             }, ct);
             SearchCleanRules = values.ToArray();
@@ -342,7 +348,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         await serial.WaitAsync(ct);
         try
         {
-            var result = await database.WriteAsync(db =>
+            bool changed = await database.WriteAsync(db =>
             {
                 var deletedIds = db.Query("SELECT book_id FROM novel_books WHERE on_shelf = 0", r => r.GetString(0));
                 var updatedIds = db.Query("SELECT p.book_id FROM novel_progress p INNER JOIN novel_books b ON b.book_id = p.book_id WHERE b.on_shelf = 1", r => r.GetString(0));
@@ -353,15 +359,17 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                 {
                     foreach (var bookId in deletedIds) SyncOutboxHelper.EnqueueInTransaction(db, "novel_book", bookId, "delete", availableAtMs: 0);
                     foreach (var bookId in updatedIds) SyncOutboxHelper.EnqueueInTransaction(db, "novel_book", bookId, "upsert", availableAtMs: 0);
-                    db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                    BumpOwnerRevision(db);
                 }
-                var (records, _, _) = NovelLibraryStore.LoadAll(db);
-                return (Changed: any, Entries: records.Select(FromRecord).ToArray());
+                return any;
             }, ct);
-            if (result.Changed)
+            if (changed)
             {
                 SyncOutboxHelper.NotifyCommitted("novel_book", "");
-                entries = result.Entries;
+                if (entries is not null)
+                    entries = entries.Where(e => e.OnShelf)
+                        .Select(e => e.ReadAt is null && e.Anchor is null ? e : e with { ReadAt = null, Anchor = null })
+                        .ToArray();
                 Changed?.Invoke(this, new NovelLibraryChangeEventArgs(entries: true));
             }
             return true;
@@ -428,15 +436,18 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                     if (!appearancePending) return;
                     snapshot = Appearance;
                 }
-                bool appearanceWritten = await database.WriteAsync(db =>
+                var previousPersisted = lastPersistedAppearance;
+                if (previousPersisted is null || !NovelLibraryStore.AppearanceEquals(previousPersisted, snapshot))
                 {
-                    var current = NovelLibraryStore.ReadAppearance(db) ?? new NovelAppearance();
-                    if (Equals(current, snapshot)) return false;
-                    NovelLibraryStore.SaveAppearance(db, snapshot);
-                    db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                    return true;
-                }, CancellationToken.None);
-                if (appearanceWritten) SyncOutboxHelper.NotifyCommitted("novel_settings", "singleton");
+                    await database.WriteAsync(db =>
+                    {
+                        NovelLibraryStore.SaveAppearance(db, snapshot, previousPersisted);
+                        BumpOwnerRevision(db);
+                        return true;
+                    }, CancellationToken.None);
+                    lastPersistedAppearance = snapshot;
+                    SyncOutboxHelper.NotifyCommitted("novel_settings", "singleton");
+                }
                 lock (appearanceGate)
                 {
                     // A completed write never replaces a newer preview.
@@ -465,7 +476,7 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                 var previous = initialized && this.rules is not null ? this.rules : NovelLibraryStore.ReadRules(db);
                 if (NovelLibraryStore.RulesEqual(previous, values)) return false;
                 NovelLibraryStore.ReplaceRules(db, previous, values);
-                db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+                BumpOwnerRevision(db);
                 return true;
             }, ct);
             this.rules = values;
@@ -496,7 +507,8 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         {
             var (loadedRecords, loadedAppearance, loadedRules) = await database.ReadSnapshotAsync(NovelLibraryStore.LoadAll, ct);
             entries = loadedRecords.Select(FromRecord).ToArray();
-            lock (appearanceGate) { appearance = loadedAppearance; readingAppearance = null; appearancePending = false; }
+            lastPersistedAppearance = loadedAppearance;
+            lock (appearanceGate) { appearance = loadedAppearance ?? new NovelAppearance(); readingAppearance = null; appearancePending = false; }
             rules = loadedRules; rulesRevision++;
             initialized = true;
             Changed?.Invoke(this, new NovelLibraryChangeEventArgs(entries: true, appearance: true, rules: true));
@@ -515,25 +527,24 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
             var result = await database.WriteAsync(db =>
             {
                 if (!forceOverwrite && SyncOutboxHelper.HasNewerOutboxInTransaction(db, "novel_book", bookId, afterSeq))
-                    return (Changed: false, Entries: entries);
+                    return (Changed: false, Entry: (NovelEntry?)null);
 
                 var currentRec = NovelLibraryStore.FindEntry(db, bookId);
                 var current = currentRec is null ? null : FromRecord(currentRec);
 
                 if (deleted || payload is not { ValueKind: JsonValueKind.Object } obj)
                 {
-                    if (current is null) return (Changed: false, Entries: entries);
+                    if (current is null) return (Changed: false, Entry: (NovelEntry?)null);
                     bool removed = NovelLibraryStore.DeleteEntry(db, bookId);
-                    if (!removed) return (Changed: false, Entries: entries);
-                    db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                    var (allAfterDel, _, _) = NovelLibraryStore.LoadAll(db);
-                    return (Changed: true, Entries: allAfterDel.Select(FromRecord).ToArray());
+                    if (!removed) return (Changed: false, Entry: (NovelEntry?)null);
+                    BumpOwnerRevision(db);
+                    return (Changed: true, Entry: (NovelEntry?)null);
                 }
 
                 string Str(string k, string fb = "") => obj.TryGetProperty(k, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString()! : fb;
                 string instId = Str("installationId", current?.Book.InstallationId ?? "");
                 string bookUrl = Str("bookUrl", current?.Book.BookUrl ?? "");
-                if (instId.Length == 0 || bookUrl.Length == 0) return (Changed: false, Entries: entries);
+                if (instId.Length == 0 || bookUrl.Length == 0) return (Changed: false, Entry: (NovelEntry?)null);
 
                 long rev = obj.TryGetProperty("revision", out var rp) && rp.ValueKind == JsonValueKind.Number && rp.TryGetInt64(out long r) && r > 0
                     ? r : Math.Max(1L, current?.Book.Revision ?? 1L);
@@ -565,12 +576,11 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
 
                 if (!onShelf && readAt is null)
                 {
-                    if (current is null) return (Changed: false, Entries: entries);
+                    if (current is null) return (Changed: false, Entry: (NovelEntry?)null);
                     bool removed = NovelLibraryStore.DeleteEntry(db, bookId);
-                    if (!removed) return (Changed: false, Entries: entries);
-                    db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                    var (allAfterDel, _, _) = NovelLibraryStore.LoadAll(db);
-                    return (Changed: true, Entries: allAfterDel.Select(FromRecord).ToArray());
+                    if (!removed) return (Changed: false, Entry: (NovelEntry?)null);
+                    BumpOwnerRevision(db);
+                    return (Changed: true, Entry: (NovelEntry?)null);
                 }
 
                 // Section 3 #10: absent or null variables MUST clear novel_book_variables rows!
@@ -591,15 +601,18 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
                     ? ccVal : (current?.ChapterCount ?? 0);
                 var nextEntry = new NovelEntry(bookId, identityKey, book, onShelf, addedAt, pinnedAt, readAt, anchor, chapterCount, current?.ContentSignature ?? "");
 
-                NovelLibraryStore.UpsertEntry(db, ToRecord(nextEntry));
-                db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                var (allRecords, _, _) = NovelLibraryStore.LoadAll(db);
-                return (Changed: true, Entries: allRecords.Select(FromRecord).ToArray());
+                var savedRecord = NovelLibraryStore.UpsertEntry(db, ToRecord(nextEntry), currentRec?.Book.Extras);
+                BumpOwnerRevision(db);
+                return (Changed: true, Entry: (NovelEntry?)FromRecord(savedRecord));
             }, ct);
 
             if (result.Changed)
             {
-                entries = result.Entries;
+                if (entries is not null)
+                {
+                    var remaining = entries.Where(e => e.BookId != bookId);
+                    entries = result.Entry is null ? remaining.ToArray() : remaining.Append(result.Entry).ToArray();
+                }
                 Changed?.Invoke(this, new NovelLibraryChangeEventArgs(entries: true, changedBookIds: [bookId]));
             }
             return true;
@@ -613,25 +626,25 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         await serial.WaitAsync(ct);
         try
         {
-            var result = await database.WriteAsync(db =>
+            var removedIds = await database.WriteAsync(db =>
             {
                 var dirty = respectDirty
                     ? db.Query("SELECT DISTINCT entity_key FROM sync_outbox_events WHERE domain='novel_book'", r => r.GetString(0)).ToHashSet(StringComparer.Ordinal)
                     : new HashSet<string>(StringComparer.Ordinal);
                 var existing = db.Query("SELECT book_id FROM novel_books", r => r.GetString(0));
-                bool any = false;
+                var removed = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var id in existing)
                 {
                     if (keepIds.Contains(id) || dirty.Contains(id)) continue;
-                    if (db.Execute("DELETE FROM novel_books WHERE book_id=$id", ("$id", id)) > 0) any = true;
+                    if (db.Execute("DELETE FROM novel_books WHERE book_id=$id", ("$id", id)) > 0) removed.Add(id);
                 }
-                if (any) db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
-                var (records, _, _) = NovelLibraryStore.LoadAll(db);
-                return (Changed: any, Entries: records.Select(FromRecord).ToArray());
+                if (removed.Count > 0) BumpOwnerRevision(db);
+                return removed;
             }, ct);
-            if (result.Changed)
+            if (removedIds.Count > 0)
             {
-                entries = result.Entries;
+                if (entries is not null)
+                    entries = entries.Where(e => !removedIds.Contains(e.BookId)).ToArray();
                 Changed?.Invoke(this, new NovelLibraryChangeEventArgs(entries: true));
             }
             return true;

@@ -236,47 +236,36 @@ public final class NovelSearchSession: ObservableObject {
             "query": .string(waveKeyword),
             "sourceCount": .int(requested.count)
         ]))
-        preparing = true
         pendingSources = requested
         let key = NovelSearchStore.Key(query: query, sources: feature.sources, rules: feature.searchPurifyRules)
         let restore = readCache
         readCache = false
         cacheKey = key
-        running[waveID] = Task { [weak self, library = feature.library] in
-            defer { self?.running[waveID] = nil }
-            do {
-                let snapshot = try await library.snapshot()
+        searchConcurrency = max(1, feature.preferences.searchConcurrency)
+        if restore {
+            preparing = true
+            running[waveID] = Task { [weak self] in
+                defer { self?.running[waveID] = nil }
                 guard let self, !closed, activeWaveID == waveID else { return }
-                if restore {
-                    do {
-                        let cached = try await feature.searchStore.read(key)
-                        guard !closed, activeWaveID == waveID else { return }
-                        for (id, page) in cached {
-                            guard let index = stateIndexByID[id] else { continue }
-                            states[index].status = page.hasMore ? .loaded : .exhausted
-                            states[index].page = page.next - 1
-                            raw.append(contentsOf: page.books)
-                        }
-                        pendingSources.removeAll { cached[$0.source.id] != nil }
-                        if !raw.isEmpty { mergeDirty = true; scheduleMerge(immediate: true) }
-                    } catch { DebugRuntime.logError(.search, sub: "novel", event: "cache.read", error: error) }
-                }
+                do {
+                    let cached = try await feature.searchStore.read(key)
+                    guard !closed, activeWaveID == waveID else { return }
+                    for (id, page) in cached {
+                        guard let index = stateIndexByID[id] else { continue }
+                        states[index].status = page.hasMore ? .loaded : .exhausted
+                        states[index].page = page.next - 1
+                        raw.append(contentsOf: page.books)
+                    }
+                    pendingSources.removeAll { cached[$0.source.id] != nil }
+                    if !raw.isEmpty { mergeDirty = true; scheduleMerge(immediate: true) }
+                } catch { DebugRuntime.logError(.search, sub: "novel", event: "cache.read", error: error) }
                 guard !closed, activeWaveID == waveID else { return }
                 preparing = false
-                searchConcurrency = snapshot.preferences.searchConcurrency
                 launchPending(waveID)
-            } catch {
-                guard let self, activeWaveID == waveID else { return }
-                for candidate in pendingSources {
-                    if let index = stateIndexByID[candidate.source.id] { states[index].status = .failed(error.localizedDescription) }
-                }
-                preparing = false
-                pendingSources = []
-                feature.web.setActive(false, owner: waveID)
-                activeWaveID = nil; loading = false
-                self.error = error.localizedDescription
-                wakeSettlementWaiters()
             }
+        } else {
+            preparing = false
+            launchPending(waveID)
         }
     }
     private func launchPending(_ waveID: UUID) {
@@ -314,7 +303,7 @@ public final class NovelSearchSession: ObservableObject {
                     added = incoming.filter { known.insert($0.bookUrl).inserted }
                     do {
                         try await feature.searchStore.write(key, source: source, page: page,
-                            hasMore: !added.isEmpty, books: previous + added, refresh: refresh && activeWaveID == waveID)
+                            hasMore: !added.isEmpty, additions: added, refresh: refresh && activeWaveID == waveID)
                     } catch { DebugRuntime.logError(.search, sub: "novel", event: "cache.write", error: error) }
                 }
                 guard !closed, activeWaveID == waveID, let index = stateIndexByID[source.id] else { return }

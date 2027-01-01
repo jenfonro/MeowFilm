@@ -32,6 +32,11 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
     private CatalogBrowseView? browseView;
     private bool automatic, automaticTempPaused, disposed, hostVisible, suppressSliderSeek, suppressAutoSpeedChange;
     private bool lastControlsVisible, lastReaderVisible, lastIntroBackVisible, lastChapterBackVisible;
+    private NovelAppearance? lastPresentedAppearance;
+    private bool? lastHighContrast;
+    private bool? lastShelfState;
+    private SolidColorBrush? cachedPanelBrush, cachedPanelFgBrush, cachedPanelBorderBrush;
+    private SolidColorBrush? cachedShelfDangerBg, cachedShelfDangerBorder, cachedShelfDangerFg;
     private Point? introDragStart;
     private uint? introDragPointer;
     private bool introStageDragging, introBoundaryAnimating;
@@ -408,6 +413,7 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         sidebar?.Present();
         bool poppedOut = !isPopoutHost && readerWindow is { IsClosed: false } && module.Session is not null;
         bool showReader = isPopoutHost ? module.Session is not null : !poppedOut && module.Route == NovelCapability.ReaderRoute && module.Session is not null;
+        bool wasReaderVisible = ReaderSurface.Visibility == Visibility.Visible;
         bool changed = isPopoutHost ? !ReferenceEquals(renderedSession, module.Session) : renderedRoute != module.Route || !ReferenceEquals(renderedSession, module.Session);
         if (!isPopoutHost && changed) SaveCurrentScrollPosition();
         BrowseHost.Visibility = isPopoutHost || showReader ? Visibility.Collapsed : Visibility.Visible;
@@ -416,139 +422,165 @@ public sealed partial class NovelView : UserControl, IDesktopHeaderSource, IDisp
         {
             var value = module.Library.ReadingAppearance;
             bool highContrast = DesktopTheme.GetIsHighContrast(this);
-            bool dark = !highContrast && NovelTextStyle.IsDark(value);
+            bool appearanceDirty = lastPresentedAppearance is null
+                || lastHighContrast != highContrast
+                || !NovelLibraryStore.AppearanceEquals(lastPresentedAppearance, value);
 
-            var stageColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.Window) : NovelTextStyle.StageColor(value);
-            var paperColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.Window) : NovelTextStyle.BodyColor(value);
-            var textColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.WindowText) : NovelTextStyle.TextColor(value);
-            var paperBorder = highContrast ? textColor : NovelTextStyle.PaperBorderColor(value);
-            var panelColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.Window) : NovelTextStyle.PanelColor(value);
-            var panelFgColor = highContrast ? textColor : NovelTextStyle.PanelForeground(value);
-            var panelMutedColor = highContrast ? textColor : NovelTextStyle.PanelMutedForeground(value);
-            var panelCellColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.ButtonFace) : NovelTextStyle.PanelCellColor(value);
-            var panelSelectedBg = highContrast ? textColor : NovelTextStyle.PanelSelectedCellColor(value);
-            var panelSelectedFg = highContrast ? paperColor : NovelTextStyle.PanelSelectedForeground(value);
-            var panelBorderColor = highContrast ? textColor : NovelTextStyle.PanelBorderColor(value);
+            if (appearanceDirty)
+            {
+                bool dark = !highContrast && NovelTextStyle.IsDark(value);
 
-            var panelBrush = new SolidColorBrush(panelColor);
-            var panelFgBrush = new SolidColorBrush(panelFgColor);
-            var panelMutedBrush = new SolidColorBrush(panelMutedColor);
-            var panelCellBrush = new SolidColorBrush(panelCellColor);
-            var panelBorderBrush = new SolidColorBrush(panelBorderColor);
-            var textBrush = new SolidColorBrush(textColor);
+                var stageColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.Window) : NovelTextStyle.StageColor(value);
+                var paperColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.Window) : NovelTextStyle.BodyColor(value);
+                var textColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.WindowText) : NovelTextStyle.TextColor(value);
+                var paperBorder = highContrast ? textColor : NovelTextStyle.PaperBorderColor(value);
+                var panelColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.Window) : NovelTextStyle.PanelColor(value);
+                var panelFgColor = highContrast ? textColor : NovelTextStyle.PanelForeground(value);
+                var panelMutedColor = highContrast ? textColor : NovelTextStyle.PanelMutedForeground(value);
+                var panelCellColor = highContrast ? SystemAppearance.GetElementColor(UIElementType.ButtonFace) : NovelTextStyle.PanelCellColor(value);
+                var panelSelectedBg = highContrast ? textColor : NovelTextStyle.PanelSelectedCellColor(value);
+                var panelSelectedFg = highContrast ? paperColor : NovelTextStyle.PanelSelectedForeground(value);
+                var panelBorderColor = highContrast ? textColor : NovelTextStyle.PanelBorderColor(value);
 
-            var controlTheme = highContrast ? ElementTheme.Default : dark ? ElementTheme.Dark : ElementTheme.Light;
-            Paper.RequestedTheme = controlTheme;
-            IntroBackLayer.RequestedTheme = controlTheme;
-            ReaderControls.RequestedTheme = controlTheme;
-            AutoReadPanel.RequestedTheme = controlTheme;
+                var panelBrush = new SolidColorBrush(panelColor);
+                var panelFgBrush = new SolidColorBrush(panelFgColor);
+                var panelMutedBrush = new SolidColorBrush(panelMutedColor);
+                var panelCellBrush = new SolidColorBrush(panelCellColor);
+                var panelBorderBrush = new SolidColorBrush(panelBorderColor);
+                var textBrush = new SolidColorBrush(textColor);
 
-            Stage.Background = new SolidColorBrush(stageColor);
-            paperScrollMode = value.Mode == "scroll";
-            paperHighContrast = highContrast;
-            paperBackdropColor = paperScrollMode ? OpaquePaperOverStage(paperColor, stageColor) : paperColor;
-            Paper.Background = new SolidColorBrush(paperBackdropColor);
-            Paper.BorderBrush = new SolidColorBrush(paperBorder);
-            Foreground = textBrush;
-            BrightnessMask.Opacity = highContrast ? 0 : Math.Clamp(1 - value.Brightness, 0, 0.7);
-            UpdatePaperGeometry(value);
+                cachedPanelBrush = panelBrush;
+                cachedPanelFgBrush = panelFgBrush;
+                cachedPanelBorderBrush = panelBorderBrush;
+                cachedShelfDangerBg = new SolidColorBrush(NovelTextStyle.DangerSoftColor(value));
+                cachedShelfDangerBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(dark ? (byte)0x55 : (byte)0x40, 255, 59, 48));
+                cachedShelfDangerFg = new SolidColorBrush(NovelTextStyle.DangerColor);
 
-            var hairlineBrush = new SolidColorBrush(highContrast ? textColor : NovelTextStyle.HairlineColor(value));
-            Topbar.Background = panelBrush;
-            TopbarHairline.Background = hairlineBrush;
-            BottomBarHairline.Background = hairlineBrush;
-            var statusForeground = new SolidColorBrush(highContrast ? textColor : Windows.UI.Color.FromArgb(0xB0, textColor.R, textColor.G, textColor.B));
-            ReaderChapterBackButton.Foreground = statusForeground;
-            ReaderProgressText.Foreground = statusForeground;
-            ReaderTimeText.Foreground = statusForeground;
-            AutoReadStatusEntryButton.Foreground = statusForeground;
+                var controlTheme = highContrast ? ElementTheme.Default : dark ? ElementTheme.Dark : ElementTheme.Light;
+                Paper.RequestedTheme = controlTheme;
+                IntroBackLayer.RequestedTheme = controlTheme;
+                ReaderControls.RequestedTheme = controlTheme;
+                AutoReadPanel.RequestedTheme = controlTheme;
 
-            // Top bar buttons
-            BackButton.Background = panelBrush;
-            BackButton.BorderBrush = panelBorderBrush;
-            BackButton.Foreground = panelFgBrush;
+                Stage.Background = new SolidColorBrush(stageColor);
+                paperScrollMode = value.Mode == "scroll";
+                paperHighContrast = highContrast;
+                paperBackdropColor = paperScrollMode ? OpaquePaperOverStage(paperColor, stageColor) : paperColor;
+                Paper.Background = new SolidColorBrush(paperBackdropColor);
+                Paper.BorderBrush = new SolidColorBrush(paperBorder);
+                Foreground = textBrush;
+                BrightnessMask.Opacity = highContrast ? 0 : Math.Clamp(1 - value.Brightness, 0, 0.7);
+                UpdatePaperGeometry(value);
 
-            SourcePill.Background = panelBrush;
-            SourcePill.BorderBrush = panelBorderBrush;
-            SourcePill.Foreground = panelFgBrush;
-            SourcePill.Content = "换源";
+                var hairlineBrush = new SolidColorBrush(highContrast ? textColor : NovelTextStyle.HairlineColor(value));
+                Topbar.Background = panelBrush;
+                TopbarHairline.Background = hairlineBrush;
+                BottomBarHairline.Background = hairlineBrush;
+                var statusForeground = new SolidColorBrush(highContrast ? textColor : Windows.UI.Color.FromArgb(0xB0, textColor.R, textColor.G, textColor.B));
+                ReaderChapterBackButton.Foreground = statusForeground;
+                ReaderProgressText.Foreground = statusForeground;
+                ReaderTimeText.Foreground = statusForeground;
+                AutoReadStatusEntryButton.Foreground = statusForeground;
 
-            PopoutButton.Background = panelBrush;
-            PopoutButton.BorderBrush = panelBorderBrush;
-            PopoutButton.Foreground = panelFgBrush;
-            PopoutButton.Visibility = isPopoutHost ? Visibility.Collapsed : Visibility.Visible;
+                // Top bar buttons
+                BackButton.Background = panelBrush;
+                BackButton.BorderBrush = panelBorderBrush;
+                BackButton.Foreground = panelFgBrush;
 
-            MoreButton.Background = panelBrush;
-            MoreButton.BorderBrush = panelBorderBrush;
-            MoreButton.Foreground = panelFgBrush;
+                SourcePill.Background = panelBrush;
+                SourcePill.BorderBrush = panelBorderBrush;
+                SourcePill.Foreground = panelFgBrush;
+                SourcePill.Content = "换源";
+
+                PopoutButton.Background = panelBrush;
+                PopoutButton.BorderBrush = panelBorderBrush;
+                PopoutButton.Foreground = panelFgBrush;
+                PopoutButton.Visibility = isPopoutHost ? Visibility.Collapsed : Visibility.Visible;
+
+                MoreButton.Background = panelBrush;
+                MoreButton.BorderBrush = panelBorderBrush;
+                MoreButton.Foreground = panelFgBrush;
+
+                // Side buttons
+                var sideBackground = new SolidColorBrush(highContrast ? panelCellColor : NovelTextStyle.SideButtonBackground(value));
+                var sideBorder = new SolidColorBrush(highContrast ? textColor : NovelTextStyle.SideButtonBorder(value));
+                foreach (var sideBtn in new[] { IntroButton, RefreshButton, NightButton, IntroBackButton })
+                {
+                    sideBtn.Background = sideBackground;
+                    sideBtn.BorderBrush = sideBorder;
+                    sideBtn.Foreground = panelFgBrush;
+                }
+                NightIcon.Kind = dark ? DesktopIconKind.Sun : DesktopIconKind.Moon;
+                AutomationProperties.SetName(NightButton, dark ? "切换到日间主题" : "切换到夜间主题");
+
+                // Bottom bar
+                BottomBar.Background = panelBrush;
+
+                foreach (var btn in new Control[] { PreviousChapterButton, NextChapterButton, CatalogToolButton, AutoToolButton, SettingsToolButton })
+                    btn.Foreground = panelFgBrush;
+
+                var trackValueBrush = dark ? new SolidColorBrush(NovelTextStyle.PanelSelectedCellColor(value)) : panelFgBrush;
+                var thumbBrush = new SolidColorBrush(dark ? Windows.UI.Color.FromArgb(255, 0xE6, 0xE2, 0xD8) : Windows.UI.Color.FromArgb(255, 0xFF, 0xFF, 0xFF));
+                foreach (var slider in new[] { ProgressSlider, AutoSpeedSlider })
+                {
+                    slider.Resources["SliderTrackFill"] = panelCellBrush;
+                    slider.Resources["SliderTrackFillPointerOver"] = panelCellBrush;
+                    slider.Resources["SliderTrackFillPressed"] = panelCellBrush;
+                    slider.Resources["SliderTrackValueFill"] = trackValueBrush;
+                    slider.Resources["SliderTrackValueFillPointerOver"] = trackValueBrush;
+                    slider.Resources["SliderTrackValueFillPressed"] = trackValueBrush;
+                    slider.Resources["SliderThumbBackground"] = thumbBrush;
+                    slider.Resources["SliderThumbBackgroundPointerOver"] = thumbBrush;
+                    slider.Resources["SliderThumbBackgroundPressed"] = thumbBrush;
+                }
+
+                // Auto-read overlays
+                AutoReadPanel.Background = panelBrush;
+                AutoReadHairline.Background = hairlineBrush;
+                AutoModeTrack.Background = panelCellBrush;
+                bool isPaged = value.AutoReadMode == "paged";
+                var selectedBgBrush = new SolidColorBrush(panelSelectedBg);
+                var selectedFgBrush = new SolidColorBrush(panelSelectedFg);
+                AutoModePagedButton.Background = isPaged ? selectedBgBrush : DesktopVisual.TransparentBrush;
+                AutoModePagedButton.Foreground = isPaged ? selectedFgBrush : panelMutedBrush;
+                AutoModeScrollButton.Background = !isPaged ? selectedBgBrush : DesktopVisual.TransparentBrush;
+                AutoModeScrollButton.Foreground = !isPaged ? selectedFgBrush : panelMutedBrush;
+                AutoSlowLabel.Foreground = panelMutedBrush;
+                AutoFastLabel.Foreground = panelMutedBrush;
+                ExitAutoButton.Background = panelCellBrush;
+                ExitAutoButton.Foreground = panelFgBrush;
+
+                suppressAutoSpeedChange = true;
+                try { AutoSpeedSlider.Value = Math.Clamp(value.AutoSpeed, 1, 10); }
+                finally { suppressAutoSpeedChange = false; }
+
+                lastPresentedAppearance = value;
+                lastHighContrast = highContrast;
+            }
+            else if (!wasReaderVisible)
+            {
+                UpdatePaperGeometry(value);
+            }
 
             bool onShelf = session.Entry.OnShelf;
-            ShelfAction.Content = onShelf ? "移出书架" : "加入书架";
-            AutomationProperties.SetName(ShelfAction, onShelf ? "移出书架" : "加入书架");
-            if (onShelf)
+            if (appearanceDirty || lastShelfState != onShelf)
             {
-                ShelfAction.Background = new SolidColorBrush(NovelTextStyle.DangerSoftColor(value));
-                ShelfAction.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(dark ? (byte)0x55 : (byte)0x40, 255, 59, 48));
-                ShelfAction.Foreground = new SolidColorBrush(NovelTextStyle.DangerColor);
+                lastShelfState = onShelf;
+                ShelfAction.Content = onShelf ? "移出书架" : "加入书架";
+                AutomationProperties.SetName(ShelfAction, onShelf ? "移出书架" : "加入书架");
+                if (onShelf)
+                {
+                    ShelfAction.Background = cachedShelfDangerBg;
+                    ShelfAction.BorderBrush = cachedShelfDangerBorder;
+                    ShelfAction.Foreground = cachedShelfDangerFg;
+                }
+                else
+                {
+                    ShelfAction.Background = cachedPanelBrush;
+                    ShelfAction.BorderBrush = cachedPanelBorderBrush;
+                    ShelfAction.Foreground = cachedPanelFgBrush;
+                }
             }
-            else
-            {
-                ShelfAction.Background = panelBrush;
-                ShelfAction.BorderBrush = panelBorderBrush;
-                ShelfAction.Foreground = panelFgBrush;
-            }
-
-            // Side buttons
-            var sideBackground = new SolidColorBrush(highContrast ? panelCellColor : NovelTextStyle.SideButtonBackground(value));
-            var sideBorder = new SolidColorBrush(highContrast ? textColor : NovelTextStyle.SideButtonBorder(value));
-            foreach (var sideBtn in new[] { IntroButton, RefreshButton, NightButton, IntroBackButton })
-            {
-                sideBtn.Background = sideBackground;
-                sideBtn.BorderBrush = sideBorder;
-                sideBtn.Foreground = panelFgBrush;
-            }
-            NightIcon.Kind = dark ? DesktopIconKind.Sun : DesktopIconKind.Moon;
-            AutomationProperties.SetName(NightButton, dark ? "切换到日间主题" : "切换到夜间主题");
-
-            // Bottom bar
-            BottomBar.Background = panelBrush;
-
-            foreach (var btn in new Control[] { PreviousChapterButton, NextChapterButton, CatalogToolButton, AutoToolButton, SettingsToolButton })
-                btn.Foreground = panelFgBrush;
-
-            var trackValueBrush = new SolidColorBrush(NovelTextStyle.PanelSelectedCellColor(value));
-            if (!dark) trackValueBrush = panelFgBrush;
-            var thumbBrush = new SolidColorBrush(dark ? Windows.UI.Color.FromArgb(255, 0xE6, 0xE2, 0xD8) : Windows.UI.Color.FromArgb(255, 0xFF, 0xFF, 0xFF));
-            foreach (var slider in new[] { ProgressSlider, AutoSpeedSlider })
-            {
-                slider.Resources["SliderTrackFill"] = panelCellBrush;
-                slider.Resources["SliderTrackFillPointerOver"] = panelCellBrush;
-                slider.Resources["SliderTrackFillPressed"] = panelCellBrush;
-                slider.Resources["SliderTrackValueFill"] = trackValueBrush;
-                slider.Resources["SliderTrackValueFillPointerOver"] = trackValueBrush;
-                slider.Resources["SliderTrackValueFillPressed"] = trackValueBrush;
-                slider.Resources["SliderThumbBackground"] = thumbBrush;
-                slider.Resources["SliderThumbBackgroundPointerOver"] = thumbBrush;
-                slider.Resources["SliderThumbBackgroundPressed"] = thumbBrush;
-            }
-
-            // Auto-read overlays
-            AutoReadPanel.Background = panelBrush;
-            AutoReadHairline.Background = hairlineBrush;
-            AutoModeTrack.Background = panelCellBrush;
-            bool isPaged = value.AutoReadMode == "paged";
-            AutoModePagedButton.Background = isPaged ? new SolidColorBrush(panelSelectedBg) : DesktopVisual.TransparentBrush;
-            AutoModePagedButton.Foreground = isPaged ? new SolidColorBrush(panelSelectedFg) : panelMutedBrush;
-            AutoModeScrollButton.Background = !isPaged ? new SolidColorBrush(panelSelectedBg) : DesktopVisual.TransparentBrush;
-            AutoModeScrollButton.Foreground = !isPaged ? new SolidColorBrush(panelSelectedFg) : panelMutedBrush;
-            AutoSlowLabel.Foreground = panelMutedBrush;
-            AutoFastLabel.Foreground = panelMutedBrush;
-            ExitAutoButton.Background = panelCellBrush;
-            ExitAutoButton.Foreground = panelFgBrush;
-
-            suppressAutoSpeedChange = true;
-            try { AutoSpeedSlider.Value = Math.Clamp(value.AutoSpeed, 1, 10); }
-            finally { suppressAutoSpeedChange = false; }
 
             // Intro vs Reading content synthesis
             var dockRestore = !isPopoutHost ? pendingDockRestore : null;

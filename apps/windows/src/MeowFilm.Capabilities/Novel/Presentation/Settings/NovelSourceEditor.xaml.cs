@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text.Json.Nodes;
 using MeowFilm.Desktop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -60,6 +62,7 @@ public sealed partial class NovelSourceEditor : UserControl
     internal static readonly string[] Protocols = ["legado", "qysg"];
     private static readonly NovelSourceField ContentType = new("bookSourceType", "内容类型", Kind: NovelSourceFieldKind.Number);
     private bool binding;
+    private JsonObject? baseDefinition;
 
     internal NovelSourceDraft Draft { get; private set; } = new("legado");
 
@@ -69,9 +72,35 @@ public sealed partial class NovelSourceEditor : UserControl
         ContentTypeBox.ItemsSource = new[] { "文本", "音频", "图片", "文件" };
     }
 
+    private static JsonObject ParseBaseDefinition(string protocol, string? definition)
+    {
+        if (definition is null)
+        {
+            var obj = new JsonObject
+            {
+                ["bookSourceName"] = "新建书源",
+                ["bookSourceType"] = 0,
+                ["enabledCookieJar"] = true,
+                ["enabledExplore"] = true,
+                ["enabledSearch"] = true,
+                ["enabled"] = true
+            };
+            obj[protocol == "legado" ? "ruleSearch" : "html"] =
+                protocol == "legado" ? new JsonObject() : JsonValue.Create("");
+            return obj;
+        }
+        return JsonNode.Parse(definition) switch
+        {
+            JsonObject value => value,
+            JsonValue value when protocol == "qysg" && value.TryGetValue<string>(out _) => new JsonObject { ["html"] = value.DeepClone() },
+            _ => throw new InvalidDataException()
+        };
+    }
+
     internal void Load(string protocol, string? definition)
     {
         Draft = new(protocol, definition);
+        baseDefinition = ParseBaseDefinition(protocol, definition);
         binding = true;
         try
         {
@@ -92,6 +121,29 @@ public sealed partial class NovelSourceEditor : UserControl
         else FieldsList.ItemsSource = Array.Empty<NovelSourceFieldItem>();
     }
 
+    internal void MarkSaved(string definition)
+    {
+        Draft.MarkSaved(definition);
+        baseDefinition = JsonNode.Parse(definition)?.AsObject() ?? throw new InvalidDataException("JSON格式无效");
+    }
+
+    internal void SyncSwitches(bool enabled, bool enabledExplore, bool enabledSearch)
+    {
+        baseDefinition ??= ParseBaseDefinition(Draft.Protocol, null);
+        baseDefinition["enabled"] = enabled;
+        baseDefinition["enabledExplore"] = enabledExplore;
+        baseDefinition["enabledSearch"] = enabledSearch;
+        Draft.MarkSaved(baseDefinition.ToJsonString());
+        binding = true;
+        try
+        {
+            EnabledCheck.IsChecked = enabled;
+            ExploreCheck.IsChecked = enabledExplore;
+            SearchCheck.IsChecked = enabledSearch;
+        }
+        finally { binding = false; }
+    }
+
     internal void ChangeProtocol(string protocol) => Load(protocol, null);
 
     internal bool ScrollFieldsToRatio(double ratio)
@@ -109,7 +161,7 @@ public sealed partial class NovelSourceEditor : UserControl
 
     private void BasicCheck_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is CheckBox { Tag: string key } check)
+        if (!binding && sender is CheckBox { Tag: string key } check)
             Draft.SetBool(key, check.IsChecked == true);
     }
 

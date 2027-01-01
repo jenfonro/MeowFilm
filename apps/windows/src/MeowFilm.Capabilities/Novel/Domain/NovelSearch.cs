@@ -81,6 +81,7 @@ public sealed partial class NovelSearch
     private readonly object gate = new();
     private readonly Queue<NovelSearchSourceState> pendingQueue = new();
     private readonly HashSet<string> queuedIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> knownSourceIdentities = new(StringComparer.Ordinal);
     private readonly HashSet<Task> inFlightTasks = [];
     private NovelSearchSnapshot snapshot = new([], [], false, null);
     private CancellationTokenSource? webCts;
@@ -369,12 +370,11 @@ public sealed partial class NovelSearch
             {
                 await PublishAsync(current =>
                 {
-                    var known = current.Candidates.Select(book => book.SourceIdentity).ToHashSet(StringComparer.Ordinal);
-                    var additions = books.Where(book => known.Add(book.SourceIdentity)).ToArray();
+                    var additions = books.Where(book => knownSourceIdentities.Add(book.SourceIdentity)).ToArray();
                     var candidates = additions.Length == 0 ? current.Candidates : current.Candidates.Concat(additions).ToArray();
                     var completed = state with { Phase = NovelSearchSourcePhase.Completed, Page = state.Page + 1,
                         CanLoadMore = additions.Length > 0, Failure = null };
-                    save = SavePageAsync(completed, candidates, CancellationToken.None);
+                    save = SavePageAsync(completed, additions, CancellationToken.None);
                     return current with { Candidates = candidates, States = ReplaceState(current.States, state.Source.InstallationId, completed) };
                 });
                 if (save is not null) await save;
@@ -448,7 +448,16 @@ public sealed partial class NovelSearch
         if (retired) return;
         await PublishAsync(current =>
         {
-            var index = current.States.ToList().FindIndex(state => state.Source.InstallationId == next.Source.InstallationId && state.Source.Revision == next.Source.Revision);
+            int index = -1;
+            for (int i = 0; i < current.States.Count; i++)
+            {
+                var state = current.States[i];
+                if (state.Source.InstallationId == next.Source.InstallationId && state.Source.Revision == next.Source.Revision)
+                {
+                    index = i;
+                    break;
+                }
+            }
             if (index < 0) return current;
             var states = current.States.ToArray();
             states[index] = next;
@@ -466,7 +475,7 @@ public sealed partial class NovelSearch
         var result = await rules.InvokeAsync(new
         {
             operation = "searchDisplay", query = Query, books = candidates.Select(book => book.Json()).ToArray(),
-            sources = Sources, cleanRules, rawMode, previousPosters
+            sources = Sources.Select(s => new { installationId = s.InstallationId }).ToArray(), cleanRules, rawMode, previousPosters
         }, token);
         var map = Sources.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
         NovelBook? Read(JsonElement element) => map.TryGetValue(NovelJson.Text(element, "installationId"), out var source) ? NovelBook.From(element, source) : null;

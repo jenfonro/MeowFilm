@@ -348,6 +348,10 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                 else if (pageDragging || pendingTurn != 0) deferredStreamRefresh = true;
                 else ReflowPreservingPage();
             }
+            else if (footerChanged && appearance.Mode != "scroll")
+            {
+                InvalidateVisual();
+            }
             return;
         }
 
@@ -420,7 +424,8 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         }
         else
         {
-            InvalidateVisual();
+            if (footerChanged)
+                InvalidateVisual();
             if (appearance.Mode == "scroll") ScrollOffsetChanged?.Invoke(offset, IntroSegmentHeight);
         }
 

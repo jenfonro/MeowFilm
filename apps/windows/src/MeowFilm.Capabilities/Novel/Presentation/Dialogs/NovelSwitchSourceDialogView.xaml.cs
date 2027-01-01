@@ -145,6 +145,11 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
     private readonly CancellationToken outerToken;
     private readonly ObservableCollection<NovelSwitchCandidateItem> candidates = [];
     private readonly Dictionary<string, NovelSwitchCandidateItem> candidateLookup = new(StringComparer.Ordinal);
+    private IReadOnlyList<NovelBook>? cachedCandidates;
+    private (NovelSource Source, NovelBook Book)[] allMatched = [];
+    private int lastCandidateCount = -1;
+    private string? lastMatchedTargetKey;
+    private NovelSearch? lastMatchedSession;
     private Task activeSearch = Task.CompletedTask;
     private Task activeRefresh = Task.CompletedTask;
     private Task? activeSwitch;
@@ -402,15 +407,36 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
     private void Search_Changed(object? sender, EventArgs e)
     {
         if (closing || dialogToken.IsCancellationRequested) return;
-        if (DispatcherQueue.HasThreadAccess) RefreshCandidates();
-        else _ = DispatcherQueue.TryEnqueue(RefreshCandidates);
+        if (DispatcherQueue.HasThreadAccess) HandleSearchChanged();
+        else _ = DispatcherQueue.TryEnqueue(HandleSearchChanged);
+    }
+
+    private void HandleSearchChanged()
+    {
+        if (closing || dialogToken.IsCancellationRequested || !consumer.IsActive) return;
+        var snapshot = consumer.Snapshot;
+        string targetKey = $"{session.Book.SourceIdentity}|{session.Book.Revision}";
+        bool needsMatch = lastCandidateCount < 0
+            || !ReferenceEquals(lastMatchedSession, consumer.Session)
+            || lastMatchedTargetKey != targetKey
+            || snapshot.Candidates.Count > lastCandidateCount;
+        if (needsMatch)
+        {
+            RefreshCandidates();
+        }
+        else
+        {
+            string? filterGroup = selectedGroupKey.Length > 0 ? selectedGroupKey : null;
+            UpdateStatusText(snapshot.Loading, filterGroup);
+            UpdateActions();
+        }
     }
 
     private void GroupBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (updatingGroups) return;
         selectedGroupKey = GroupBox.SelectedItem is NovelSwitchGroupOption { Key.Length: > 0 } opt ? opt.Key : "";
-        RefreshCandidates();
+        ApplyFilteredCandidates(consumer.Snapshot.Loading);
     }
 
     private void RefreshCandidates()
@@ -441,27 +467,40 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
 
     private async Task RefreshCandidatesAsync(CancellationToken ct)
     {
+        var currentSession = consumer.Session;
         var snapshot = consumer.Snapshot;
         var targetBook = session.Book;
-        var cached = await module.Library.ReadCandidateCacheAsync(session.Entry.IdentityKey, module.Sources.Sources, ct, session.Book.InstallationId);
-        var candidateInput = new[] { targetBook }.Concat(snapshot.Candidates).Concat(cached).DistinctBy(book => book.SourceIdentity).ToArray();
+        string targetKey = $"{targetBook.SourceIdentity}|{targetBook.Revision}";
+        if (cachedCandidates is null || lastMatchedTargetKey != targetKey)
+            cachedCandidates = await module.Library.ReadCandidateCacheAsync(session.Entry.IdentityKey, module.Sources.Sources, ct, targetBook.InstallationId);
+        var candidateInput = new[] { targetBook }.Concat(snapshot.Candidates).Concat(cachedCandidates).DistinctBy(book => book.SourceIdentity).ToArray();
         var match = await module.Rules.SourceCandidatesAsync(candidateInput, targetBook, ct);
         var matchedKeys = match.Candidates.Where(candidate => candidate.SameBook)
             .Select(candidate => candidate.InstallationId + "\n" + candidate.BookUrl).ToHashSet(StringComparer.Ordinal);
-        string? filterGroup = GroupBox.SelectedItem is NovelSwitchGroupOption { Key.Length: > 0 } opt ? opt.Key : null;
         var sourceById = module.Sources.Sources.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
-        var allMatched = candidateInput
+        var matched = candidateInput
             .Where(book => sourceById.TryGetValue(book.InstallationId, out var source) && (book.SourceIdentity == targetBook.SourceIdentity ? source.Enabled :
                 source.CanSearch && source.Revision == book.Revision && matchedKeys.Contains(book.SourceIdentity)))
             .Select(book => (Source: sourceById[book.InstallationId], Book: book))
             .OrderByDescending(item => item.Book.InstallationId == session.Book.InstallationId).ThenBy(item => item.Source.Order).ToArray();
 
-        if (!ReferenceEquals(snapshot, consumer.Snapshot) || !consumer.IsActive ||
-            session.Book.SourceIdentity != targetBook.SourceIdentity || session.Book.Revision != targetBook.Revision)
+        if (!consumer.IsActive || !ReferenceEquals(currentSession, consumer.Session) ||
+            session.Book.SourceIdentity != targetBook.SourceIdentity || session.Book.Revision != targetBook.Revision ||
+            consumer.Snapshot.Candidates.Count != snapshot.Candidates.Count)
             return;
 
+        allMatched = matched;
+        lastCandidateCount = snapshot.Candidates.Count;
+        lastMatchedSession = currentSession;
+        lastMatchedTargetKey = targetKey;
+
         UpdateGroupOptions(allMatched);
-        filterGroup = selectedGroupKey.Length > 0 ? selectedGroupKey : null;
+        ApplyFilteredCandidates(consumer.Snapshot.Loading);
+    }
+
+    private void ApplyFilteredCandidates(bool loading)
+    {
+        string? filterGroup = selectedGroupKey.Length > 0 ? selectedGroupKey : null;
         var list = allMatched
             .Where(item => filterGroup is null || NovelGroups.Split(item.Source.Group).Contains(filterGroup))
             .ToArray();
@@ -478,11 +517,16 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
             (item, entry) => item.Update(entry.Book, entry.Source.Name, entry.Book.InstallationId == currentSourceId, entry.Source.RespondTime, appearance));
 
         TitleText.Text = $"来源({candidates.Count})";
-        CandidateList.ItemsSource = candidates;
+        UpdateStatusText(loading, filterGroup);
+        UpdateActions();
+    }
+
+    private void UpdateStatusText(bool loading, string? filterGroup)
+    {
         if (candidates.Count == 0)
         {
             StatusText.Visibility = Visibility.Visible;
-            StatusText.Text = snapshot.Loading
+            StatusText.Text = loading
                 ? "正在搜索可用来源…"
                 : filterGroup is not null
                     ? "当前分组没有可切换来源"
@@ -492,7 +536,6 @@ public sealed partial class NovelSwitchSourceDialogView : UserControl
         {
             StatusText.Visibility = Visibility.Collapsed;
         }
-        UpdateActions();
     }
 
     private void UpdateActions()

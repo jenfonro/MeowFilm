@@ -166,20 +166,24 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
                 if footer { footerView.spinner.startAnimating() } else { footerView.spinner.stopAnimating() }
             }
         }
-        if let session {
-            let raw = session.displayedRawMode
-            let keys = Set(visibleRows.flatMap { card in
-                card.candidates.compactMap { book -> NovelImageStore.Key? in
-                    guard !book.coverUrl.isEmpty, let source = try? feature.source(for: book) else { return nil }
-                    return NovelImageStore.Key(source: source, bookUrl: book.bookUrl, url: book.coverUrl, kind: "cover")
-                }
-            })
-            retainedKeysByMode[raw] = keys
-            retainedCovers.retain(Set(retainedKeysByMode.values.flatMap { $0 }))
-        }
         UIView.performWithoutAnimation { syncActiveGridChrome() }
+        var posterChanged = false
         let update = grid.projection.update(section: 0, items: visibleRows, id: \.id) { old, new in
-            old.title != new.title || old.author != new.author || old.poster != new.poster || old.badge != new.badge || old.subtitle != new.subtitle
+            if old.poster != new.poster { posterChanged = true }
+            return old.title != new.title || old.author != new.author || old.poster != new.poster || old.badge != new.badge || old.subtitle != new.subtitle
+        }
+        if let session, !feature.closed, (update.structureChanged || posterChanged || retainedKeysByMode[session.displayedRawMode] == nil) {
+            let raw = session.displayedRawMode
+            let sourceByID = Dictionary(feature.sources.filter(\.enabled).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let keys = Set(visibleRows.compactMap { card -> NovelImageStore.Key? in
+                let owner = card.candidates.first(where: { $0.coverUrl == card.poster }) ?? card.primaryBook
+                guard !owner.coverUrl.isEmpty, let source = sourceByID[owner.installationId] else { return nil }
+                return NovelImageStore.Key(source: source, bookUrl: owner.bookUrl, url: owner.coverUrl, kind: "cover")
+            })
+            if retainedKeysByMode[raw] != keys {
+                retainedKeysByMode[raw] = keys
+                retainedCovers.retain(Set(retainedKeysByMode.values.flatMap { $0 }))
+            }
         }
         grid.dataSource.applyIfNeeded(update, animatingDifferences: false) { [weak self, weak session] in
             guard let self, self.session === session, self.activeGrid === grid, self.isPageVisible else { return }

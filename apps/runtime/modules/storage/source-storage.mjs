@@ -132,9 +132,23 @@ export class SourceStorage {
     } catch { throw corruptError(); }
   }
 
-  async ensureReader(id) {
-    await this.commit([{ sql: 'INSERT INTO source_reader_state(installation_id) VALUES(?) ON CONFLICT DO NOTHING', params: [id] }]);
-    this.knownIds.add(id);
+  async checkKeyword(id, revision) {
+    const [metadata, rows] = await this.db.snapshot([
+      { sql: 'SELECT revision FROM novel_sources WHERE installation_id=?', params: [id], rows: true },
+      {
+        sql: `SELECT child.text_value
+          FROM novel_source_definition_nodes parent
+          JOIN novel_source_definition_nodes child
+            ON child.installation_id=parent.installation_id AND child.parent_id=parent.node_id
+          WHERE parent.installation_id=? AND parent.parent_id=0 AND parent.prop_key='ruleSearch'
+            AND parent.kind='object' AND child.prop_key='checkKeyWord' AND child.kind='text'`,
+        params: [id], rows: true,
+      },
+    ]);
+    if (metadata[0]?.revision !== revision)
+      throw Object.assign(new Error('STALE_SOURCE'), { code: 'STALE_SOURCE' });
+    const raw = rows[0]?.text_value;
+    return typeof raw === 'string' ? raw.split('::')[0].trim() : '';
   }
 
   privateValue(id, suffix, key) {
@@ -224,8 +238,12 @@ export class SourceStorage {
 
   readReader(id) { return readReaderValues(this.db, id); }
   async applyReader(id, patch) {
+    const bumpsOwner = patch.revision === 0 && this.revision === 0;
     try {
-      return await applyReaderValues(this.db, id, patch, this.owner, this.revision);
+      const nextRevision = await applyReaderValues(this.db, id, patch, this.owner, this.revision);
+      if (bumpsOwner) ++this.revision;
+      this.knownIds.add(id);
+      return nextRevision;
     } catch (error) {
       if (error?.code === 'STORAGE_CONFLICT') {
         await this.reloadRevision();

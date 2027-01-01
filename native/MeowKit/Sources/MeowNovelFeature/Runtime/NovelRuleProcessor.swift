@@ -110,6 +110,11 @@ public actor NovelRuleProcessor {
         return flattened
     }
     public func cleanSearch(text: String, rules: [NovelSearchPurifyRule]) async throws -> String {
+        guard !closed else { throw NovelError.closed }
+        try Task.checkCancellation()
+        guard rules.contains(where: \.isEnabled) else {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let output = try await invoke(["operation": .string("cleanSearch"), "text": .string(text),
                                        "rules": try .encoding(rules)])
         guard let cleaned = output["text"].string else { throw NovelError.invalidResponse }
@@ -119,9 +124,10 @@ public actor NovelRuleProcessor {
     public func searchDisplay(query: String, books: [NovelBook], sources: [NovelSource],
                               cleanRules: [NovelSearchPurifyRule], rawMode: Bool, previousPosters: [String: String])
         async throws -> (cards: [NovelSearchCard], lockedPosters: [String: String]) {
+        let minimalSources: RuntimeValue = .array(sources.map { .object(["installationId": .string($0.installationId)]) })
         let output = try await invoke([
             "operation": .string("searchDisplay"), "query": .string(query), "books": .array(books.map(\.wire)),
-            "sources": try .encoding(sources), "cleanRules": try .encoding(cleanRules),
+            "sources": minimalSources, "cleanRules": try .encoding(cleanRules),
             "rawMode": .bool(rawMode), "previousPosters": try .encoding(previousPosters)
         ])
         guard let values = output["cards"].array else { throw NovelError.invalidResponse }
@@ -165,8 +171,17 @@ public actor NovelRuleProcessor {
     }
     public func transform(_ content: NovelContent, book: NovelBook, source: NovelSource,
                           rules: [NovelRule], conversion: String) async throws -> NovelContent {
+        guard !closed else { throw NovelError.closed }
+        try Task.checkCancellation()
+        if !rules.contains(where: \.isEnabled) && conversion == "none" {
+            return content
+        }
+        let minimalSource: RuntimeValue = .object([
+            "installationId": .string(source.installationId),
+            "sourceUrl": .string(source.sourceUrl),
+        ])
         let output = try await invoke(["operation": .string("transform"), "title": .string(content.title),
-            "blocks": try .encoding(content.blocks), "book": book.wire, "source": try .encoding(source),
+            "blocks": try .encoding(content.blocks), "book": book.wire, "source": minimalSource,
             "rules": try .encoding(rules), "conversion": .string(conversion)])
         guard let title = output["title"].string else { throw NovelError.invalidResponse }
         return try NovelContent(title: title, blocks: output["blocks"].decoding([NovelBlock].self), imageStyle: content.imageStyle)

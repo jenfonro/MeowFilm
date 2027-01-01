@@ -106,6 +106,15 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
         }
     }
 
+    private struct CardsIdentity: Equatable {
+        let keys: [String]
+        init(cards: [NovelSearchCard]) {
+            keys = cards.flatMap { card in
+                card.candidates.map { "\($0.installationId)\n\($0.bookUrl)\n\($0.latestChapterTitle)" }
+            }
+        }
+    }
+
     private let session: NovelReadingSession
     private let table = UITableView()
     private let spinner = UIActivityIndicatorView(style: .medium)
@@ -113,8 +122,11 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
     private var projection = IndexedDiffableProjection<Int, String, Row>()
     private var search: NovelSearchSession?
     private var subscription: AnyCancellable?
+    private var loadingSubscription: AnyCancellable?
     private var request: Task<Void, Never>?
     private var matching: Task<Void, Never>?
+    private var matchedCandidates: [NovelBook] = []
+    private var matchedCardsIdentity: CardsIdentity?
     private var group = ""
     private var groupButton: UIButton!
     private var refreshButton: UIButton!
@@ -216,7 +228,7 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
                 self.group = ""
                 self.groupButton.configuration?.title = "全部分组 ⌄"
                 self.updateGroupMenu()
-                self.update()
+                self.applyRows()
             }
         ]
         for item in groups {
@@ -225,7 +237,7 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
                 self.group = item
                 self.groupButton.configuration?.title = item + " ⌄"
                 self.updateGroupMenu()
-                self.update()
+                self.applyRows()
             })
         }
         groupButton.menu = UIMenu(children: actions)
@@ -241,8 +253,12 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
                 self.search = search
                 search.setConsumerActive(true, owner: self)
                 updateGroupMenu()
-                subscription = search.$cards.combineLatest(search.$loading)
-                    .receive(on: RunLoop.main).sink { [weak self] _ in self?.update() }
+                subscription = search.$cards
+                    .receive(on: RunLoop.main)
+                    .sink { [weak self] _ in self?.refreshCandidatesIfNeeded() }
+                loadingSubscription = search.$loading
+                    .receive(on: RunLoop.main)
+                    .sink { [weak self] _ in self?.updateLoadingChrome() }
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.spinner.stopAnimating()
@@ -251,49 +267,80 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
         }
     }
     func stop() {
-        request = nil; matching = nil; subscription = nil
+        request?.cancel(); request = nil
+        matching?.cancel(); matching = nil
+        subscription = nil; loadingSubscription = nil
+        matchedCandidates = []
+        matchedCardsIdentity = nil
         spinner.stopAnimating()
         search?.detach(self); search = nil
     }
     private func refresh() {
         if let search { search.refresh() } else { start() }
     }
-    private func update() {
+    private func updateLoadingChrome() {
         guard let search else { return }
         updateGroupMenu()
         if search.loading { spinner.startAnimating() } else { spinner.stopAnimating() }
         loadMoreButton.isEnabled = search.canLoadMore && !search.loading
         loadMoreButton.alpha = loadMoreButton.isEnabled ? 1 : 0.45
         loadMoreButton.configuration?.title = search.loading ? "加载中…" : "加载更多"
+        if let error = search.error {
+            search.error = nil
+            onError?(NovelError.invalidInput(error))
+        }
+    }
+    private func refreshCandidatesIfNeeded() {
+        guard let search else { return }
+        updateLoadingChrome()
         let cards = search.cards
+        let identity = CardsIdentity(cards: cards)
+        if matchedCardsIdentity == identity {
+            applyRows()
+            return
+        }
+        if cards.isEmpty {
+            matching?.cancel(); matching = nil
+            matchedCandidates = []
+            matchedCardsIdentity = identity
+            applyRows()
+            return
+        }
+        matching?.cancel()
         matching = Task { [weak self, session] in
             do {
-                let candidates = try await search.candidates(for: session.book)
-                guard let self, self.search === search, search.cards == cards else { return }
-                if let error = search.error { search.error = nil; onError?(NovelError.invalidInput(error)) }
-                let current = session.book
-                let currentSubtitle = current.latestChapterTitle.isEmpty ? "当前书源" : current.latestChapterTitle
-                var rows = [Row(id: current.id, name: currentSourceName(for: current),
-                                status: currentSubtitle, respondTimeMs: nil, book: current, current: true)]
-                for state in search.states where group.isEmpty || state.source.group.trimmingCharacters(in: .whitespacesAndNewlines) == group {
-                    let matches = candidates.filter { $0.installationId == state.source.id && ($0.installationId != current.installationId || $0.bookUrl != current.bookUrl) }
-                    let respondTimeMs: Double? = {
-                        guard let value = state.source.respondTime, value > 0, value < 180_000 else { return nil }
-                        return value
-                    }()
-                    for candidate in matches {
-                        rows.append(Row(id: candidate.id, name: state.source.name,
-                            status: candidate.latestChapterTitle.isEmpty ? "已匹配" : candidate.latestChapterTitle,
-                            respondTimeMs: respondTimeMs, book: candidate, current: false))
-                    }
-                }
-                titleLabel.text = "来源(\(rows.count))"
-                dataSource.applyIfNeeded(projection.update(section: 0, items: rows, id: \.id))
-                loadMoreButton.isEnabled = search.canLoadMore && !search.loading
-                loadMoreButton.alpha = loadMoreButton.isEnabled ? 1 : 0.45
-                loadMoreButton.configuration?.title = search.loading ? "加载中…" : "加载更多"
-            } catch { if self?.search === search { self?.onError?(error) } }
+                let candidates = try await search.candidates(from: cards, for: session.book)
+                guard let self, !Task.isCancelled, self.search === search, CardsIdentity(cards: search.cards) == identity else { return }
+                self.matchedCandidates = candidates
+                self.matchedCardsIdentity = identity
+                self.updateLoadingChrome()
+                self.applyRows()
+            } catch { if !Task.isCancelled, self?.search === search { self?.onError?(error) } }
         }
+    }
+    private func applyRows() {
+        guard let search else { return }
+        let current = session.book
+        let currentSubtitle = current.latestChapterTitle.isEmpty ? "当前书源" : current.latestChapterTitle
+        var rows = [Row(id: current.id, name: currentSourceName(for: current),
+                        status: currentSubtitle, respondTimeMs: nil, book: current, current: true)]
+        let candidatesBySource = Dictionary(grouping: matchedCandidates.filter {
+            $0.installationId != current.installationId || $0.bookUrl != current.bookUrl
+        }, by: \.installationId)
+        for state in search.states where group.isEmpty || state.source.group.trimmingCharacters(in: .whitespacesAndNewlines) == group {
+            guard let matches = candidatesBySource[state.source.id], !matches.isEmpty else { continue }
+            let respondTimeMs: Double? = {
+                guard let value = state.source.respondTime, value > 0, value < 180_000 else { return nil }
+                return value
+            }()
+            for candidate in matches {
+                rows.append(Row(id: candidate.id, name: state.source.name,
+                    status: candidate.latestChapterTitle.isEmpty ? "已匹配" : candidate.latestChapterTitle,
+                    respondTimeMs: respondTimeMs, book: candidate, current: false))
+            }
+        }
+        titleLabel.text = "来源(\(rows.count))"
+        dataSource.applyIfNeeded(projection.update(section: 0, items: rows, id: \.id))
     }
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard let id = dataSource.itemIdentifier(for: indexPath), let row = projection[id], !row.current, let book = row.book else { return }

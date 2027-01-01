@@ -60,11 +60,6 @@ public final class NovelPersonalLibraryViewController: PosterHomeViewController 
     }
 
     public override func pageDidBecomeVisible() {
-        let feature = self.feature
-        runPageTask(key: "novel.library.reload") { [weak self] in
-            try await feature.reloadLocal()
-            self?.render()
-        }
         render()
         super.pageDidBecomeVisible()
     }

@@ -52,11 +52,10 @@ public enum NovelPersonalDataTransfer {
         }
         if incoming.isEmpty {
             try await database.transaction { db in
-                let revision = try db.ownerRevision("novel.library")
                 let deleted = try db.query("SELECT book_id FROM novel_books", map: { try $0.text(0) })
                 try db.execute("DELETE FROM novel_books")
                 for id in deleted { try SyncOutboxWriter.recordDelete(db, domain: "novel_book", entityKey: id) }
-                _ = try db.commitOwnerRevision("novel.library", expectedRevision: revision)
+                try Self.bumpOwnerRevision(db, owner: "novel.library")
             }
             SyncOutboxWriter.notifyReady(domain: "novel_book")
             return .init(groups: [.init(domain: "personalData", group: "novel.books", removed: 1, explicitlyCleared: true, touched: true)], booksChanged: true)
@@ -76,7 +75,6 @@ public enum NovelPersonalDataTransfer {
             return result
         }
         try await database.transaction { db in
-            let revision = try db.ownerRevision("novel.library")
             for b in rows {
                 let id = b["bookId"] as! String, installation = b["installationId"] as! String, url = b["bookUrl"] as! String
                 let identity = b["identityKey"] as? String ?? ""
@@ -129,10 +127,17 @@ public enum NovelPersonalDataTransfer {
                 }
                 try SyncOutboxWriter.recordUpsert(db, domain: "novel_book", entityKey: id, availableAtMs: 0)
             }
-            _ = try db.commitOwnerRevision("novel.library", expectedRevision: revision)
+            try Self.bumpOwnerRevision(db, owner: "novel.library")
         }
         if !rows.isEmpty { SyncOutboxWriter.notifyReady(domain: "novel_book") }
         return .init(groups: [.init(domain: "personalData", group: "novel.books", applied: rows.count, unadopted: rejected, unadoptedReasons: Array(repeating: "INVALID_BOOK", count: rejected), touched: !rows.isEmpty)], booksChanged: !rows.isEmpty)
+    }
+
+    private static func bumpOwnerRevision(_ db: SQLiteConnection, owner: String) throws {
+        try db.execute(
+            "INSERT INTO owner_revisions(owner, revision) VALUES(?, 1) ON CONFLICT(owner) DO UPDATE SET revision = revision + 1",
+            [.text(owner)]
+        )
     }
 
     private static func int64(_ raw: Any?) -> Int64? { if let n = raw as? JSONNumber { return Int64(n.literal) ?? n.exactDouble.flatMap(Int64.init(exactly:)) }; if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.int64Value }; return nil }
