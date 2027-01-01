@@ -39,6 +39,7 @@ extension FilmPlaybackModel {
 
     public var playerStatusTitle: String? {
         if hasVideoOutput || playerErrorMessage != nil { return nil }
+        if isPromotingHotShortVideoTarget { return nil }
         if let nativeStatus {
             switch nativeStatus {
             case .buffering: return "正在缓冲"

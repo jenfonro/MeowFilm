@@ -15,6 +15,7 @@ public final class PlaybackVideoLease {
         public var videoSize: CGSize
         public var duration: Double?
         public var isReady: Bool
+        public var position: Double { session.kernel.position }
         fileprivate let session: OutputSession
         fileprivate init(session: OutputSession, ready: Bool) {
             self.session = session; self.attemptID = session.media.attemptID; self.resourceID = session.media.resourceID
@@ -71,7 +72,7 @@ public final class PlaybackVideoLease {
     ) async throws -> WarmSlot {
         guard !closed, let input = media.takeInput() else { throw PlaybackVideoError.staleAttempt }
         func prepare(_ engine: PlaybackVideoEngine?) async throws -> OutputSession {
-            let session = OutputSession(media: media, input: input, decoder: try coordinator.makeVideoDecoder(engine: engine, bufferPolicy: .lightweightPrewarm),
+            let session = OutputSession(media: media, input: input, decoder: try coordinator.makeVideoDecoder(engine: engine, bufferPolicy: coordinator.videoBufferPolicy.diskCacheEnabled ? .lightweightPrewarmDiskCached : .lightweightPrewarm),
                                         initialRate: initialRate, showsNowPlaying: showsNowPlaying)
             do {
                 try await session.prepare()
@@ -122,14 +123,8 @@ public final class PlaybackVideoLease {
         try slot.session.kernel.setBufferPolicy(coordinator.videoBufferPolicy)
         var retained: PlaybackVideoLease.WarmSlot?
         if let session = result.retained {
-            try? session.kernel.setBufferPolicy(.lightweightPrewarm)
+            try? session.kernel.setBufferPolicy(coordinator.videoBufferPolicy.diskCacheEnabled ? .lightweightPrewarmDiskCached : .lightweightPrewarm)
             try? session.kernel.setRate(0); session.output.volume = 0
-            if session.kernel.seekable && session.kernel.position > 0.25 {
-                Task { @MainActor [weak session] in
-                    guard let session else { return }
-                    _ = try? await session.kernel.seek(to: 0)
-                }
-            }
             let retainedSlot = WarmSlot(session: session, ready: true)
             retained = retainedSlot
             warmSlots[ObjectIdentifier(retainedSlot)] = retainedSlot
@@ -580,7 +575,7 @@ public final class PlaybackVideoLease {
             isBuffering: transport.kernel.isBuffering, videoSize: transport.kernel.videoSize,
             videoFPS: transport.kernel.videoFPS, engineVersion: transport.kernel.engineVersion,
             canSeek: transport.kernel.seekable && (transport.kernel.duration ?? 0) > 0,
-            diagnostics: transport.kernel.diagnostics
+            diagnostics: transport.kernel.diagnostics, fileSizeBytes: transport.kernel.fileSizeBytes
         ))
     }
 

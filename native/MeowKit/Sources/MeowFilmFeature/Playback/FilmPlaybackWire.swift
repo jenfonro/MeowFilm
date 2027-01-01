@@ -979,9 +979,13 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
 public struct FilmFastStartCache: Sendable, Equatable {
     public enum Branch: String, Sendable { case complete, partial }
     public let entityID: String; public let branch: Branch; public let candidateID: String; public let routeKey: String
+    public let skipMediaResolve: Bool
     public let quality: String; public let panProvider: String; public let sourceKey: String; public let sourceLabel: String
     public let siteLabel: String; public let lineLabel: String; public let path: String; public let fileName: String; public let displayURL: String
-    public var value: RuntimeObject { ["entityId": .string(entityID), "branch": .string(branch.rawValue), "candidateId": .string(candidateID), "routeKey": .string(routeKey), "quality": .string(quality), "panProvider": .string(panProvider), "sourceKey": .string(sourceKey), "sourceLabel": .string(sourceLabel), "siteLabel": .string(siteLabel), "lineLabel": .string(lineLabel), "path": .string(path), "fileName": .string(fileName), "displayUrl": .string(displayURL)] }
+    public init(entityID: String, branch: Branch, candidateID: String, routeKey: String, quality: String, panProvider: String, sourceKey: String, sourceLabel: String, siteLabel: String, lineLabel: String, path: String, fileName: String, displayURL: String, skipMediaResolve: Bool = false) {
+        self.entityID = entityID; self.branch = branch; self.candidateID = candidateID; self.routeKey = routeKey; self.quality = quality; self.panProvider = panProvider; self.sourceKey = sourceKey; self.sourceLabel = sourceLabel; self.siteLabel = siteLabel; self.lineLabel = lineLabel; self.path = path; self.fileName = fileName; self.displayURL = displayURL; self.skipMediaResolve = skipMediaResolve
+    }
+    public var value: RuntimeObject { ["skipMediaResolve": .bool(skipMediaResolve), "entityId": .string(entityID), "branch": .string(branch.rawValue), "candidateId": .string(candidateID), "routeKey": .string(routeKey), "quality": .string(quality), "panProvider": .string(panProvider), "sourceKey": .string(sourceKey), "sourceLabel": .string(sourceLabel), "siteLabel": .string(siteLabel), "lineLabel": .string(lineLabel), "path": .string(path), "fileName": .string(fileName), "displayUrl": .string(displayURL)] }
 }
 
 public struct FilmFastStartMeta: Sendable, Equatable {
@@ -996,7 +1000,8 @@ public struct FilmPlayResolution: Sendable {
     public let candidateID: String
     public let mode: String
     public let canAutoSwitch: Bool
-    public let play: RuntimeValue
+    public let play: RuntimeValue?
+    public let mediaResolved: Bool
     public let sourceInfo: RuntimeObject
     public let resumePosition: Double
     public let routeKey: String?
@@ -1005,7 +1010,7 @@ public struct FilmPlayResolution: Sendable {
     public let snapshot: FilmPlaybackSnapshot
 
     init(sessionID: UUID, occurrenceID: String, candidateID: String, mode: String,
-         canAutoSwitch: Bool, play: RuntimeValue, sourceInfo: RuntimeObject,
+         canAutoSwitch: Bool, play: RuntimeValue?, mediaResolved: Bool = true, sourceInfo: RuntimeObject,
          resumePosition: Double, routeKey: String?, probeMeta: RuntimeObject?,
          entityID: String?, snapshot: FilmPlaybackSnapshot) {
         self.sessionID = sessionID
@@ -1014,6 +1019,7 @@ public struct FilmPlayResolution: Sendable {
         self.mode = mode
         self.canAutoSwitch = canAutoSwitch
         self.play = play
+        self.mediaResolved = mediaResolved
         self.sourceInfo = sourceInfo
         self.resumePosition = resumePosition
         self.routeKey = routeKey
@@ -1033,7 +1039,9 @@ public struct FilmPlayResolution: Sendable {
         candidateID = try fields.filmString("candidateId")
         mode = try fields.filmString("mode")
         canAutoSwitch = try fields.filmBool("canAutoSwitch")
-        play = try fields.filmValue("play")
+        mediaResolved = fields["mediaResolved"] == nil ? true : try fields.filmBool("mediaResolved")
+        play = fields["play"]
+        guard mediaResolved == false || play != nil else { throw FilmPlaybackError.invalidResponse }
         sourceInfo = try fields.filmValue("sourceInfo").filmRequiredObject()
         resumePosition = position
         routeKey = fields["routeKey"]?.filmText
@@ -1057,6 +1065,9 @@ public struct FilmPrefetchedNeighbor: Sendable {
     public let routeKey: String?
     public let probeMeta: RuntimeObject?
     public let entityID: String?
+    public let season: Int?
+    public let episode: Int?
+    public let globalEpisode: Int?
 
     public static func decode(from value: RuntimeValue) throws -> FilmPrefetchedNeighbor? {
         let fields = try value.filmRequiredObject()
@@ -1076,6 +1087,10 @@ public struct FilmPrefetchedNeighbor: Sendable {
         let routeKey = fields["routeKey"]?.filmText
         let probeMeta = fields["probeMeta"]?.filmObject
         let entityID = fields["entityId"]?.filmText
+        let intent = fields["intent"]?.filmObject
+        let season = intent?["season"]?.filmNumber.flatMap(Int.init(exactly:))
+        let episode = intent?["episode"]?.filmNumber.flatMap(Int.init(exactly:))
+        let globalEpisode = intent?["globalEpisode"]?.filmNumber.flatMap(Int.init(exactly:))
         guard !occurrenceID.isEmpty, !candidateID.isEmpty, position.isFinite, position >= 0 else {
             throw FilmPlaybackError.invalidResponse
         }
@@ -1083,7 +1098,8 @@ public struct FilmPrefetchedNeighbor: Sendable {
             sessionID: sessionID, direction: direction, occurrenceID: occurrenceID,
             candidateID: candidateID, mode: mode, play: play,
             sourceInfo: sourceInfo, resumePosition: position,
-            routeKey: routeKey, probeMeta: probeMeta, entityID: entityID
+            routeKey: routeKey, probeMeta: probeMeta, entityID: entityID,
+            season: season, episode: episode, globalEpisode: globalEpisode
         )
     }
 }

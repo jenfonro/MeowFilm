@@ -23,7 +23,9 @@ extension FilmPlayerViewController {
         for gesture in [singleTap!, doubleTap!, videoPan!, hold!] as [UIGestureRecognizer] {
             gesture.require(toFail: edgeDismissTransition.edgeGesture)
             gesture.delegate = self
-            video.addGestureRecognizer(gesture)
+            if gesture === videoPan { view.addGestureRecognizer(gesture) }
+            else if gesture === singleTap { view.addGestureRecognizer(gesture) }
+            else { video.addGestureRecognizer(gesture) }
         }
     }
 
@@ -35,18 +37,22 @@ extension FilmPlayerViewController {
             if !settingsDrawerContainer.isHidden, settingsDrawerContainer.frame.contains(location) {
                 return false
             }
-            if !infoPanel.isHidden, infoPanel.frame.contains(location) {
-                return false
-            }
+            if !infoPanel.isHidden, infoPanel.frame.contains(location) { return false }
+            let centerFrame = centerPlayButton.convert(centerPlayButton.bounds, to: view)
+            if !centerPlayButton.isHidden, centerFrame.contains(location) { return false }
+            if let hit = view.hitTest(location, with: nil), hit is UIControl { return false }
             return true
         }
-        let point = touch.location(in: video)
-        let leftEdgeInset = max(20, video.safeAreaInsets.left)
-        let rightEdgeInset = isShortVideo ? 0 : max(20, video.safeAreaInsets.right)
-        guard point.x > leftEdgeInset, point.x < video.bounds.width - rightEdgeInset,
-              point.y > 20, point.y < video.bounds.height - 20 else { return false }
+        let point = touch.location(in: isShortVideo ? view : video)
+        let bounds = isShortVideo ? view.bounds : video.bounds
+        let safeInsets = isShortVideo ? view.safeAreaInsets : video.safeAreaInsets
+        let leftEdgeInset = max(20, safeInsets.left)
+        let rightEdgeInset = isShortVideo ? 0 : max(20, safeInsets.right)
+        guard point.x > leftEdgeInset, point.x < bounds.width - rightEdgeInset,
+              point.y > 20, point.y < bounds.height - 20 else { return false }
         if let hit = view.hitTest(touch.location(in: view), with: nil) {
-            guard hit === video || hit.isDescendant(of: video) else { return false }
+            if gestureRecognizer === singleTap && interaction.panel == .settings { return true }
+            guard hit === video || hit.isDescendant(of: video) || (gestureRecognizer === videoPan && (hit === shortVideoPager || hit.isDescendant(of: shortVideoPager))) else { return false }
             var ancestor: UIView? = hit
             while let current = ancestor, current !== video {
                 if current is UIControl { return false }
@@ -76,7 +82,7 @@ extension FilmPlayerViewController {
         return true
     }
 
-    private var canUseVideoGestures: Bool {
+    var canUseVideoGestures: Bool {
         isPageRendered && !dismissing &&
             openMenus.isEmpty && presentedViewController == nil
     }
@@ -159,7 +165,7 @@ extension FilmPlayerViewController {
     }
 
     @objc private func panVideo(_ gesture: UIPanGestureRecognizer) {
-        let translation = gesture.translation(in: video)
+        let translation = gesture.translation(in: view)
         switch gesture.state {
         case .began:
             guard canUseVideoGestures, !hasOpenOverlayPanel, isShortVideo || model.controlIdentity != nil,
@@ -170,7 +176,8 @@ extension FilmPlayerViewController {
             hasExitedCancelZone = !isInsidePreview(CGPoint(x: point.x - translation.x, y: point.y - translation.y))
             shortVideoDrag = nil
             panInteraction = FilmPlayerPanInteraction(identity: identity, preferences: model.playerPreferences,
-                region: .init(x: Double(gesture.location(in: video).x - translation.x), width: Double(video.bounds.width)),
+                region: .init(x: Double(gesture.location(in: isShortVideo ? view : video).x - translation.x),
+                              width: Double(isShortVideo ? view.bounds.width : video.bounds.width)),
                 shortVideo: isShortVideo,
                 initialPosition: state.position, duration: state.duration,
                 initialVolume: state.volume, initialBrightness: Double(screen.brightness))
@@ -185,15 +192,18 @@ extension FilmPlayerViewController {
             handlePanChanged(translation: translation)
         case .ended:
             if shortVideoDrag == true {
-                let velocity = gesture.velocity(in: video).y
-                let height = Double(video.bounds.height)
+                let velocity = gesture.velocity(in: view).y
+                let height = Double(isShortVideo ? view.bounds.height : video.bounds.height)
                 let moved = Double(translation.y)
                 let forward = moved < 0
-                let shouldSwitch = abs(moved) >= min(110, height * 0.16) || abs(velocity) >= 460 && abs(moved) >= 28
+                let shouldSwitch = forward
+                    ? (moved <= -min(110, height * 0.16) && velocity <= 180) || (velocity <= -460 && moved <= -24)
+                    : (moved >= min(110, height * 0.16) && velocity >= -180) || (velocity >= 460 && moved >= 24)
                 shortVideoDrag = nil
                 panInteraction = nil
                 let canSwitch = forward ? shortVideoPager.canNext : shortVideoPager.canPrevious
-                settleShortVideo(forward: shouldSwitch && canSwitch ? forward : nil)
+                if shouldSwitch && canSwitch { model.pauseAudioForShortVideoSlide() }
+                settleShortVideo(forward: shouldSwitch && canSwitch ? forward : nil, velocityY: velocity)
                 if shouldSwitch && !canSwitch { dispatch(.episodeStep(forward: forward)) }
                 return
             }
@@ -228,12 +238,15 @@ extension FilmPlayerViewController {
         if shortVideoDrag == nil, translation.x != 0 || translation.y != 0 {
             if isShortVideo, abs(translation.y) > abs(translation.x) {
                 shortVideoDrag = model.playerPreferences.swipeEpisodes
+                if shortVideoDrag == true {
+                    beginShortVideoInteractiveDrag()
+                }
             } else {
                 shortVideoDrag = false
             }
         }
         if shortVideoDrag == true {
-            shortVideoPager.follow(translation.y)
+            shortVideoPager.follow(translation.y, canPrevious: shortVideoPager.canPrevious, canNext: shortVideoPager.canNext)
         } else if shortVideoDrag == false {
             updatePan(translation: translation)
         }
@@ -244,7 +257,8 @@ extension FilmPlayerViewController {
         guard var interaction = panInteraction, interaction.identity == model.controlIdentity else { return }
         let previousMode = interaction.mode
         let change = interaction.update(x: Double(translation.x), y: Double(translation.y),
-                                        width: Double(video.bounds.width), height: Double(video.bounds.height))
+                                        width: Double(isShortVideo ? view.bounds.width : video.bounds.width),
+                                        height: Double(isShortVideo ? view.bounds.height : video.bounds.height))
         panInteraction = interaction
         if shortVideoDrag == true { return }
         if previousMode == nil {

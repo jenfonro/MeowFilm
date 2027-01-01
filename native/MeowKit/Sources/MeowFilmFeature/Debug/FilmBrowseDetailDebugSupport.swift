@@ -8,7 +8,25 @@ import MeowUI
 
 @MainActor
 public extension FilmPlaybackModel {
-    func debugPlaybackState(activePanel: String = "none", controlsVisible: Bool = false, panOptions: [String] = [], qualityOptions: [String] = [], seekPreview: DebugJSONValue = .null, infoPanel: DebugJSONValue = .null, header: DebugJSONValue = .null) -> DebugJSONValue {
+    private var evictionContextJSON: DebugJSONValue {
+        guard let context = videoCache.shortVideoEvictionSnapshot() else { return .null }
+        var pausedJSON: [String: DebugJSONValue] = [:]
+        for (order, entry) in context.episodePausedPositions {
+            pausedJSON[String(order)] = .object([
+                "entityId": .optional(entry.entityID),
+                "positionSec": .number(entry.positionSec),
+                "durationSec": .number(entry.durationSec),
+            ])
+        }
+        return .object([
+            "sessionId": .string(context.sessionID), "targetId": .string(context.targetID),
+            "currentEpisodeOrder": .int(context.currentEpisodeOrder), "swipeDirection": .int(context.swipeDirection),
+            "entityEpisodeOrders": .object(context.entityEpisodeOrders.mapValues(DebugJSONValue.int)),
+            "episodePausedPositions": .object(pausedJSON),
+        ])
+    }
+
+    func debugPlaybackState(activePanel: String = "none", controlsVisible: Bool = false, panOptions: [String] = [], qualityOptions: [String] = [], seekPreview: DebugJSONValue = .null, infoPanel: DebugJSONValue = .null, header: DebugJSONValue = .null, settingsDrawerFrame: DebugJSONValue = .null, shortVideoPager: DebugJSONValue = .null) -> DebugJSONValue {
         let stateStr: String
         switch playbackStatus {
         case .idle: stateStr = "stopped"
@@ -68,14 +86,31 @@ public extension FilmPlaybackModel {
         let progressConfirmed = liveResolution.map { progressReporter.isConfirmed(for: $0.occurrenceID) } ?? false
         let videoScale = playerPreferences.videoScale.rawValue
         let effectiveScale = media.effectiveVideoScale.rawValue
-        return .object([
+        let totalBytes: Int? = liveResolution.flatMap { currentEpisodeTotalBytes(state: mediaState, resolution: $0) }.map(Int.init)
+        let warmCount = shortVideoPreloadCoordinator?.residentWarmSlotCount ?? 0
+        let warmOffsets: [DebugJSONValue] = (shortVideoPreloadCoordinator?.warmSlotOffsets ?? []).map(DebugJSONValue.int)
+        let activeDecoderCount = (liveResolution != nil || hasVideoOutput ? 1 : 0) + warmCount
+        let shortVideoPreloadJSON: DebugJSONValue = .object([
+            "currentEpisodeTotalBytes": .optional(totalBytes),
+            "residentWarmSlotCount": .int(warmCount),
+            "warmSlotOffsets": .array(warmOffsets),
+            "activeDecoderCount": .int(activeDecoderCount),
+            "isPromotingHotShortVideoTarget": .bool(isPromotingHotShortVideoTarget),
+            "evictionContext": evictionContextJSON
+        ])
+        let statsRowsJSON: [DebugJSONValue] = statsRows.map { .object(["name": .string($0.name), "value": .string($0.value)]) }
+        let panelOptionsJSON: DebugJSONValue = .object([
+            "pan": .array(panOptions.map(DebugJSONValue.string)),
+            "quality": .array(qualityOptions.map(DebugJSONValue.string))
+        ])
+        var result: [String: DebugJSONValue] = [
             "state": .string(stateStr),
             "backgroundPlaybackEnabled": .bool(playerPreferences.backgroundPlayback),
             "backgroundAudioOnly": .bool(isBackgroundAudioOnlyActive),
             "shortVideo": .bool(requestedShortVideoMode || snapshot?.player.shortVideo == true),
             "holdSpeedActive": .bool(heldRate != nil),
             "seekPreview": seekPreview,
-            "statsRows": .array(statsRows.map { .object(["name": .string($0.name), "value": .string($0.value)]) }),
+            "statsRows": .array(statsRowsJSON),
             "stage": .optional(snapshot?.stage),
             "noSources": .bool(snapshot?.noSources == true),
             "engine": .string(mediaState.engine.rawValue),
@@ -91,32 +126,37 @@ public extension FilmPlaybackModel {
             "progressConfirmed": .bool(progressConfirmed),
             "videoScale": .string(videoScale),
             "effectiveVideoScale": .string(effectiveScale),
-            "infoPanel": infoPanel, "header": header,
-            "bufferedSec": .number(mediaState.bufferedPosition),
-            "canSeek": .bool(mediaState.canSeek),
-            "paused": .bool(mediaState.paused),
-            "buffering": .bool(mediaState.buffering),
-            "rate": .number(mediaState.rate),
-            "volume": .number(mediaState.volume),
-            "pictureInPicture": .bool(mediaState.pictureInPicture),
-            "pictureInPictureState": .string(mediaState.pictureInPictureState),
-            "pictureInPictureAvailable": .bool(mediaState.pictureInPictureAvailable),
-            "videoSize": videoSizeJSON,
-            "videoTracks": .array(videoTracks.map(serializeTrack)),
-            "audioTracks": .array(audioTracks.map(serializeTrack)),
-            "subtitleTracks": .array(subtitleTracks.map(serializeTrack)),
-            "selectedVideoTrack": .optional(videoTracks.first(where: \.isEnabled)?.id),
-            "selectedAudioTrack": .optional(audioTracks.first(where: \.isEnabled)?.id),
-            "selectedSubtitleTrack": .optional(subtitleTracks.first(where: \.isEnabled)?.id),
-            "chapters": .array(chaptersJSON),
-            "diagnostics": diagJSON,
-            "sourcesCount": .int(snapshot?.sourceMenu.options.count ?? 0),
-            "episodesCount": .int(snapshot?.directory.items.count ?? 0),
-            "lastError": .optional(lastErrorCode),
-            "activePanel": .string(activePanel),
-            "controlsVisible": .bool(controlsVisible),
-            "panelOptions": .object(["pan": .array(panOptions.map(DebugJSONValue.string)), "quality": .array(qualityOptions.map(DebugJSONValue.string))])
-        ])
+            "infoPanel": infoPanel,
+            "header": header,
+            "settingsDrawerFrame": settingsDrawerFrame,
+            "shortVideoPager": shortVideoPager,
+            "shortVideoPreload": shortVideoPreloadJSON
+        ]
+        result["bufferedSec"] = .number(mediaState.bufferedPosition)
+        result["canSeek"] = .bool(mediaState.canSeek)
+        result["paused"] = .bool(mediaState.paused)
+        result["buffering"] = .bool(mediaState.buffering)
+        result["rate"] = .number(mediaState.rate)
+        result["volume"] = .number(mediaState.volume)
+        result["pictureInPicture"] = .bool(mediaState.pictureInPicture)
+        result["pictureInPictureState"] = .string(mediaState.pictureInPictureState)
+        result["pictureInPictureAvailable"] = .bool(mediaState.pictureInPictureAvailable)
+        result["videoSize"] = videoSizeJSON
+        result["videoTracks"] = .array(videoTracks.map(serializeTrack))
+        result["audioTracks"] = .array(audioTracks.map(serializeTrack))
+        result["subtitleTracks"] = .array(subtitleTracks.map(serializeTrack))
+        result["selectedVideoTrack"] = .optional(videoTracks.first(where: \.isEnabled)?.id)
+        result["selectedAudioTrack"] = .optional(audioTracks.first(where: \.isEnabled)?.id)
+        result["selectedSubtitleTrack"] = .optional(subtitleTracks.first(where: \.isEnabled)?.id)
+        result["chapters"] = .array(chaptersJSON)
+        result["diagnostics"] = diagJSON
+        result["sourcesCount"] = .int(snapshot?.sourceMenu.options.count ?? 0)
+        result["episodesCount"] = .int(snapshot?.directory.items.count ?? 0)
+        result["lastError"] = .optional(lastErrorCode)
+        result["activePanel"] = .string(activePanel)
+        result["controlsVisible"] = .bool(controlsVisible)
+        result["panelOptions"] = panelOptionsJSON
+        return .object(result)
     }
 
     func debugPerformPlaybackCommand(
@@ -1147,12 +1187,27 @@ extension FilmPlayerViewController: DebugPageInspectable {
     }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        DebugContentSnapshot(
+        let drawerFrame = debugSettingsDrawerFrame
+        let drawerJSON: DebugJSONValue = drawerFrame.isEmpty ? .null : .object([
+            "x": .number(drawerFrame.origin.x), "y": .number(drawerFrame.origin.y),
+            "width": .number(drawerFrame.width), "height": .number(drawerFrame.height)
+        ])
+        return DebugContentSnapshot(
             target: "film.playback",
             kind: "player",
             loading: model.playbackStatus.busy,
             error: debugPageStatus.errorText,
-            player: model.debugPlaybackState(activePanel: debugActivePanel, controlsVisible: debugControlsVisible, panOptions: debugPanOptionTitles, qualityOptions: debugQualityOptionTitles)
+            player: model.debugPlaybackState(
+                activePanel: debugActivePanel,
+                controlsVisible: debugControlsVisible,
+                panOptions: debugPanOptionTitles,
+                qualityOptions: debugQualityOptionTitles,
+                seekPreview: debugSeekPreview,
+                infoPanel: debugInfoPanelState,
+                header: debugHeaderState,
+                settingsDrawerFrame: drawerJSON,
+                shortVideoPager: debugShortVideoPagerState
+            )
         )
     }
 }

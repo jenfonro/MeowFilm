@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using MeowFilm.Core.Debug;
 using MeowFilm.Core.Media;
@@ -32,12 +33,20 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
     private readonly Action<bool>? onDisplayHdrChanged;
     private readonly object targetGate = new();
     private readonly object failureGate = new();
+    private readonly object pacingGate = new();
     private const int SwapChainBufferCount = 3;
+    private const int FrameIntervalWindowSize = 120;
     private const uint D3D11CreateDeviceVideoSupport = 0x800;
     private static readonly object highResTimerGate = new();
     private static int highResTimerRefCount;
     private static bool timerPeriodActive;
     private readonly object swapChainGate = new();
+    private readonly double[] frameIntervalsMs = new double[FrameIntervalWindowSize];
+    private int frameIntervalCursor, frameIntervalCount;
+    private double frameIntervalSumMs;
+    private double expectedFrameMs = 1000.0 / 30.0;
+    private long lastVideoFrameTimestamp;
+    private long stutterFrameCount;
     private nint mpv;
     private nint renderContext;
     private nint device;
@@ -50,6 +59,7 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
     private nint multithread;
     private TaskCompletionSource firstPresent = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool displayDirty;
+    private bool targetSubscribed = true;
     private Task lastBind = Task.CompletedTask;
     private Task? disposal;
     private PresentDelegate present = null!;
@@ -63,7 +73,8 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
     private int lastResizeWidth, lastResizeHeight;
     private double lastDipWidth, lastDipHeight;
     private float lastScaleX = 1, lastScaleY = 1;
-    private bool committed;
+    private volatile bool committed;
+    private volatile bool playbackActive;
     private volatile bool disposed;
     private long submittedFrames;
     private Exception? renderFailure;
@@ -125,9 +136,29 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
     }
 
     internal bool DisplayHdr => Volatile.Read(ref displayHdr);
+    internal IFilmVideoTarget Target => target;
     internal Exception? RenderFailure { get { lock (failureGate) return renderFailure; } }
     internal ulong SubmittedFrames => (ulong)Math.Max(0, Interlocked.Read(ref submittedFrames));
     internal Task FirstPresent => firstPresent.Task;
+
+    internal void SetExpectedFps(double fps)
+    {
+        if (double.IsFinite(fps) && fps >= 1.0 && fps <= 240.0)
+            Volatile.Write(ref expectedFrameMs, 1000.0 / fps);
+    }
+
+    internal (double? AvgFrameIntervalMs, double? MaxFrameIntervalMs, ulong StutterFrameCount) ReadFramePacingStats()
+    {
+        ulong stutters = (ulong)Math.Max(0, Interlocked.Read(ref stutterFrameCount));
+        lock (pacingGate)
+        {
+            if (frameIntervalCount == 0) return (null, null, stutters);
+            double max = 0;
+            for (int i = 0; i < frameIntervalCount; i++)
+                if (frameIntervalsMs[i] > max) max = frameIntervalsMs[i];
+            return (frameIntervalSumMs / frameIntervalCount, max, stutters);
+        }
+    }
 
     internal static bool QueryDisplayHdr(nint hwnd)
     {
@@ -309,36 +340,71 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
         }
     }
 
-    internal async Task CommitToTargetAsync(CancellationToken token)
+    internal async Task CommitToTargetAsync(CancellationToken token, IFilmVideoTarget? expectedTarget = null)
     {
-        Task bindTask;
-        nint retained;
+        Task? bindTask = null;
+        nint retained = 0;
         lock (swapChainGate)
         {
             if (disposed || swapChain == 0) throw new ObjectDisposedException(nameof(MpvD3D11Renderer));
-            committed = true;
-            retained = swapChain;
-            Marshal.AddRef(retained);
-            bindTask = lastBind = target.BindSwapChainAsync(retained);
+            if (!targetSubscribed)
+            {
+                target.TargetChanged += SurfaceChanged;
+                targetSubscribed = true;
+            }
+            SurfaceChanged(null, EventArgs.Empty);
+            bool alreadyCommitted = committed && (expectedTarget is null || ReferenceEquals(target, expectedTarget));
+            if (!alreadyCommitted)
+            {
+                committed = true;
+                retained = swapChain;
+                Marshal.AddRef(retained);
+                bindTask = lastBind = target.BindSwapChainAsync(retained);
+            }
         }
-        try { await bindTask.ConfigureAwait(false); }
-        finally { Marshal.Release(retained); }
+        if (bindTask is not null)
+        {
+            try { await bindTask.ConfigureAwait(false); }
+            finally { if (retained != 0) Marshal.Release(retained); }
+        }
         token.ThrowIfCancellationRequested();
         RequestRedraw();
     }
 
+    internal void SetActivePlayback(bool active)
+    {
+        if (playbackActive == active) return;
+        playbackActive = active;
+        WakeupRender();
+    }
+
     internal void DetachTarget()
     {
+        bool wasActive = playbackActive;
+        playbackActive = false;
         lock (swapChainGate)
         {
             committed = false;
-            target.TargetChanged -= SurfaceChanged;
+            if (targetSubscribed)
+            {
+                target.TargetChanged -= SurfaceChanged;
+                targetSubscribed = false;
+            }
         }
+        if (wasActive) WakeupRender();
     }
 
     internal void ResetFirstPresent()
     {
         Volatile.Write(ref firstPresent, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        Interlocked.Exchange(ref lastVideoFrameTimestamp, 0);
+        Interlocked.Exchange(ref stutterFrameCount, 0);
+        lock (pacingGate)
+        {
+            frameIntervalCursor = 0;
+            frameIntervalCount = 0;
+            frameIntervalSumMs = 0;
+        }
     }
 
     private void CacheSwapChainFunctions()
@@ -350,11 +416,16 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
     {
         if (disposed) return;
         var next = target.Describe();
+        var origin = next.Window != 0 ? WindowOrigin(next.Window) : default;
         lock (targetGate)
         {
+            bool pureResize = next.Window == lastHdrWindow && origin == lastHdrOrigin &&
+                next.ScaleX == lastScaleX && next.ScaleY == lastScaleY &&
+                (next.Width != lastResizeWidth || next.Height != lastResizeHeight ||
+                 next.DipWidth != lastDipWidth || next.DipHeight != lastDipHeight);
             pendingTarget = next;
             hasPendingTarget = true;
-            displayDirty = true;
+            if (!pureResize) displayDirty = true;
         }
         WakeupRender();
     }
@@ -372,9 +443,15 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
             displayDirty = false;
         }
         if (!next.Visible || next.Width <= 0 || next.Height <= 0) return;
-        bool hdrTargetChanged = refreshDisplay || next.Window != lastHdrWindow || WindowOrigin(next.Window) != lastHdrOrigin;
+        var nextOrigin = next.Window != 0 ? WindowOrigin(next.Window) : default;
+        bool hdrTargetChanged;
+        lock (targetGate)
+            hdrTargetChanged = refreshDisplay || next.Window != lastHdrWindow || nextOrigin != lastHdrOrigin;
         bool nextHdr = hdrTargetChanged ? QueryDisplayHdr(factory, next.Window) : displayHdr;
-        if (hdrTargetChanged) { lastHdrWindow = next.Window; lastHdrOrigin = WindowOrigin(next.Window); }
+        if (hdrTargetChanged)
+        {
+            lock (targetGate) { lastHdrWindow = next.Window; lastHdrOrigin = nextOrigin; }
+        }
         if (nextHdr != displayHdr)
         {
             RebuildSwapChain(next, nextHdr);
@@ -496,17 +573,50 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
         }
     }
 
+    private void SyncPlaybackBoost(bool wantActive, ref bool highResTimerAcquired, ref nint mmcssHandle)
+    {
+        if (wantActive)
+        {
+            if (mmcssHandle == 0)
+            {
+                uint taskIndex = 0;
+                try { mmcssHandle = MpvNative.AvSetMmThreadCharacteristicsW("Playback", ref taskIndex); }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+            }
+            if (!highResTimerAcquired)
+            {
+                AcquireHighResTimer();
+                highResTimerAcquired = true;
+            }
+            if (renderThread.Priority != ThreadPriority.AboveNormal)
+                renderThread.Priority = ThreadPriority.AboveNormal;
+        }
+        else
+        {
+            if (mmcssHandle != 0)
+            {
+                try { MpvNative.AvRevertMmThreadCharacteristics(mmcssHandle); }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+                mmcssHandle = 0;
+            }
+            if (highResTimerAcquired)
+            {
+                ReleaseHighResTimer();
+                highResTimerAcquired = false;
+            }
+            if (renderThread.Priority != ThreadPriority.Normal)
+                renderThread.Priority = ThreadPriority.Normal;
+        }
+    }
+
     private void RenderLoop()
     {
         nint frameInfoMemory = Marshal.AllocHGlobal(Marshal.SizeOf<MpvNative.RenderFrameInfo>());
         nint fboMemory = Marshal.AllocHGlobal(Marshal.SizeOf<MpvNative.D3D11Fbo>());
         nint blockForTargetTimeMemory = Marshal.AllocHGlobal(sizeof(int));
-        renderThread.Priority = ThreadPriority.AboveNormal;
-        uint taskIndex = 0;
         nint mmcssHandle = 0;
-        try { mmcssHandle = MpvNative.AvSetMmThreadCharacteristicsW("Playback", ref taskIndex); }
-        catch (DllNotFoundException) { }
-        catch (EntryPointNotFoundException) { }
         Marshal.WriteInt32(blockForTargetTimeMemory, 0);
         MpvNative.RenderParam[] parameters = [
             new() { Type = MpvNative.RenderParamD3D11Fbo, Data = fboMemory },
@@ -515,16 +625,16 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
         bool highResTimerAcquired = false;
         try
         {
-            AcquireHighResTimer();
-            highResTimerAcquired = true;
             while (!lifetime.IsCancellationRequested)
             {
                 update.WaitOne();
                 if (lifetime.IsCancellationRequested) break;
+                SyncPlaybackBoost(!disposed && playbackActive && committed, ref highResTimerAcquired, ref mmcssHandle);
                 try
                 {
                     while (!lifetime.IsCancellationRequested)
                     {
+                        SyncPlaybackBoost(!disposed && playbackActive && committed, ref highResTimerAcquired, ref mmcssHandle);
                         ApplyPendingTarget();
                         if (renderContext == 0 || swapChain == 0 || backBuffer == 0)
                         {
@@ -553,6 +663,27 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
                         if (hasMpvFrame) MpvNative.mpv_render_context_report_swap(renderContext);
                         if (videoFrame)
                         {
+                            long nowTs = Stopwatch.GetTimestamp();
+                            long prevTs = Interlocked.Exchange(ref lastVideoFrameTimestamp, nowTs);
+                            if (prevTs > 0)
+                            {
+                                double dtMs = (nowTs - prevTs) * 1000.0 / Stopwatch.Frequency;
+                                if (dtMs > 0 && dtMs <= 500.0)
+                                {
+                                    double stutterThreshold = Math.Max(50.0, 2.2 * Volatile.Read(ref expectedFrameMs));
+                                    if (dtMs > stutterThreshold) Interlocked.Increment(ref stutterFrameCount);
+                                    lock (pacingGate)
+                                    {
+                                        if (frameIntervalCount == frameIntervalsMs.Length)
+                                            frameIntervalSumMs -= frameIntervalsMs[frameIntervalCursor];
+                                        else
+                                            frameIntervalCount++;
+                                        frameIntervalsMs[frameIntervalCursor] = dtMs;
+                                        frameIntervalSumMs += dtMs;
+                                        frameIntervalCursor = (frameIntervalCursor + 1) % frameIntervalsMs.Length;
+                                    }
+                                }
+                            }
                             Interlocked.Increment(ref submittedFrames);
                             if (firstPresent.TrySetResult()) MpvNative.mpv_wakeup(mpv);
                         }
@@ -573,14 +704,13 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
         {
             try
             {
-                Marshal.FreeHGlobal(blockForTargetTimeMemory);
-                Marshal.FreeHGlobal(frameInfoMemory);
-                Marshal.FreeHGlobal(fboMemory);
-                if (mmcssHandle != 0) MpvNative.AvRevertMmThreadCharacteristics(mmcssHandle);
+                SyncPlaybackBoost(false, ref highResTimerAcquired, ref mmcssHandle);
             }
             finally
             {
-                if (highResTimerAcquired) ReleaseHighResTimer();
+                Marshal.FreeHGlobal(blockForTargetTimeMemory);
+                Marshal.FreeHGlobal(frameInfoMemory);
+                Marshal.FreeHGlobal(fboMemory);
             }
         }
     }
@@ -604,8 +734,12 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
         {
             if (disposed) return;
             disposed = true;
+            if (targetSubscribed)
+            {
+                target.TargetChanged -= SurfaceChanged;
+                targetSubscribed = false;
+            }
         }
-        target.TargetChanged -= SurfaceChanged;
         lifetime.Cancel();
         update.Set();
         if (renderThread.IsAlive && Thread.CurrentThread != renderThread) renderThread.Join();

@@ -360,8 +360,10 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         var subtitleTracks = page is { Session.HasOutput: true } ? page.Session.SubtitleTracks : [];
         var chapters = page?.Session.Chapters ?? [];
         var diag = page is { Session.HasOutput: true } ? page.Session.SnapshotDiagnostics : null;
-        var output = filmPlayback.HasOutput ? filmPlayback.Output : null;
         var playerView = capability.DebugView.PlaybackViewControl;
+        var pacing = filmPlayback.FramePacingStats;
+        var uiRates = playerView.DebugReadUiUpdateRates();
+        var output = filmPlayback.HasOutput ? filmPlayback.Output : null;
 
         string? snapshotError = page?.CurrentSnapshotError is { Length: > 0 } snapErr && snapErr != "NO_VIDEO_SOURCES" ? snapErr : null;
         string? lastError = !string.IsNullOrEmpty(filmPlayback.ExecutionError) ? filmPlayback.ExecutionError
@@ -394,6 +396,8 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         return new
         {
             shortVideo = page?.ShortVideo ?? false,
+            shortVideoPager = playerView.DebugShortVideoPagerSnapshot(),
+            shortVideoPreload = filmPlayback.GetShortVideoPreloadSnapshot(),
             episodeLabel = page?.PlayerEpisodeLabel ?? "",
             topTitle = page?.PlayerTopTitle ?? "",
             shortVideoTitle = page?.ShortVideoTitle ?? "",
@@ -473,6 +477,11 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
                 nativeHdr = output?.NativeHdr ?? false,
                 dolbyVision = output?.DolbyVision ?? false,
                 audioDegraded = output?.AudioDegraded ?? false,
+                avgFrameIntervalMs = pacing.AvgFrameIntervalMs is double avgMs ? Math.Round(avgMs, 2) : (double?)null,
+                maxFrameIntervalMs = pacing.MaxFrameIntervalMs is double maxMs ? Math.Round(maxMs, 2) : (double?)null,
+                stutterFrameCount = pacing.StutterFrameCount,
+                uiProgressUpdatesPerSec = uiRates.UiProgressUpdatesPerSec,
+                uiFullMediaUpdatesPerSec = uiRates.UiFullMediaUpdatesPerSec,
                 lastError = diag.LastError
             },
             lastError
@@ -510,11 +519,24 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
                 var shortPage = RequirePage();
                 if (!shortPage.ShortVideo)
                     throw DebugApiException.InvalidState("Short-video mode is not enabled.");
+                string phase = DebugParams.GetString(parameters, "phase") ?? "full";
+                string input = DebugParams.GetString(parameters, "input") ?? "drag";
+                int? direction = DebugParams.GetInt(parameters, "direction");
+                if (direction is null && DebugParams.GetString(parameters, "direction") is { Length: > 0 } dirText)
+                {
+                    direction = dirText.Trim().ToLowerInvariant() switch
+                    {
+                        "next" or "down" or "1" or "+1" => 1,
+                        "previous" or "prev" or "up" or "-1" => -1,
+                        _ => throw DebugApiException.InvalidArgument($"Unsupported short-video swipe direction '{dirText}'.")
+                    };
+                }
                 double deltaRatio = DebugParams.GetDouble(parameters, "deltaRatio")
                     ?? DebugParams.GetDouble(parameters, "ratio")
-                    ?? -0.35;
+                    ?? (direction is { } explicitDir ? -0.35 * explicitDir : -0.35);
                 object swipe;
-                try { swipe = await view.DebugShortVideoSwipeAsync(deltaRatio, cancellationToken); }
+                try { swipe = await view.DebugShortVideoSwipeAsync(deltaRatio, phase, input, direction, cancellationToken); }
+                catch (ArgumentException error) { throw DebugApiException.InvalidArgument(error.Message); }
                 catch (InvalidOperationException error) { throw DebugApiException.InvalidState(error.Message); }
                 return new { swipe, player = BuildFilmPlayerSnapshot() };
             }
