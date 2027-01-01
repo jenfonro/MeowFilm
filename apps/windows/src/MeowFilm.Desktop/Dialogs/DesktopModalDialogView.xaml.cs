@@ -175,7 +175,9 @@ internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebu
         if (!string.IsNullOrEmpty(request.CloseButtonText)) buttons.Add(new(request.CloseButtonText, "close", !busy));
         if (!string.IsNullOrEmpty(request.SecondaryButtonText)) buttons.Add(new(request.SecondaryButtonText, "secondary", !busy));
         if (!string.IsNullOrEmpty(request.PrimaryButtonText)) buttons.Add(new(request.PrimaryButtonText, "primary", !busy && request.IsPrimaryEnabled));
-        return new("channel-dialog", "channel-dialog", request.Title, request.Message ?? "", this, buttons.ToArray());
+        var checkBoxes = FindCheckBoxes(request.Content).ToArray();
+        string state = checkBoxes.Length == 0 ? request.Message ?? "" : string.Join("; ", checkBoxes.Select((box, index) => $"{index}:{(box.Content?.ToString() ?? "选项")}={(box.IsChecked == true ? "true" : "false")}"));
+        return new("channel-dialog", "channel-dialog", request.Title, state, this, buttons.ToArray());
     }
     async Task<object> IDesktopDebugModal.HandleDebugActionAsync(string action)
     {
@@ -187,8 +189,24 @@ internal sealed partial class DesktopModalDialogView : UserControl, IDesktopDebu
             case "confirm": case "primary":
                 if (!request.IsPrimaryEnabled) throw DebugApiException.InvalidState("Primary action is disabled.");
                 await InvokePrimaryAsync(); break;
-            default: throw DebugApiException.InvalidArgument($"Unsupported dialog action '{action}'.");
+            default:
+                if (action.StartsWith("toggle:", StringComparison.Ordinal) && int.TryParse(action.AsSpan(7), out int index))
+                {
+                    var boxes = FindCheckBoxes(request.Content).ToArray();
+                    if ((uint)index >= (uint)boxes.Length) throw DebugApiException.InvalidArgument("Checkbox index is invalid.");
+                    boxes[index].IsChecked = boxes[index].IsChecked != true;
+                    break;
+                }
+                throw DebugApiException.InvalidArgument($"Unsupported dialog action '{action}'.");
         }
         return new { dialog = "channel-dialog", action };
+    }
+    private static IEnumerable<CheckBox> FindCheckBoxes(DependencyObject? root)
+    {
+        if (root is null) yield break;
+        if (root is CheckBox checkBox) yield return checkBox;
+        int count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+            foreach (var child in FindCheckBoxes(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i))) yield return child;
     }
 }

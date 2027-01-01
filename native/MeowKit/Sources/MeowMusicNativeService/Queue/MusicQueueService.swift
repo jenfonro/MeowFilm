@@ -29,6 +29,12 @@ public actor MusicQueueService {
         return saved
     }
 
+    public func reloadFromDatabase() throws -> MusicQueueState {
+        guard !closed else { throw MusicServiceError.closed }
+        current = nil
+        return try state()
+    }
+
     public func flushDurableState() throws {
         let value = try state()
         try dataDatabase.transactionSync { try MusicQueueStore.save($0, scope: scope, state: value, expectedRevision: value.revision) }
