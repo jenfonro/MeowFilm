@@ -9,6 +9,7 @@ public final class NovelCategoryViewController: PosterCategoryViewController {
     public var onSelectItem: ((NovelBook) -> Void)?
     public let model: NovelCategoryModel
     private let feature: NovelFeature
+    private let retainedCovers = RetainedImageStore<NovelImageStore.Key>()
     var renderedBooks: [NovelBook] = []
 
     public init(model: NovelCategoryModel, feature: NovelFeature, themeProvider: any PageThemeProviding) {
@@ -86,6 +87,10 @@ public final class NovelCategoryViewController: PosterCategoryViewController {
     private func render() {
         guard isViewLoaded else { return }
         renderedBooks = model.books
+        retainedCovers.retain(Set(renderedBooks.compactMap { book in
+            guard let source = try? feature.source(for: book), !book.coverUrl.isEmpty else { return nil }
+            return NovelImageStore.Key(source: source, bookUrl: book.bookUrl, url: book.coverUrl, kind: "cover")
+        }))
         let filterRows: [PosterCategoryFilterRowModel] = if model.options.count > 1 {
             [
                 PosterCategoryFilterRowModel(
@@ -98,7 +103,7 @@ public final class NovelCategoryViewController: PosterCategoryViewController {
         } else {
             []
         }
-        let cards = renderedBooks.map { NovelHomeViewController.makePosterCard($0, feature: feature) }
+        let cards = renderedBooks.map { NovelHomeViewController.makePosterCard($0, feature: feature, retainedCovers: retainedCovers) }
         applyCategoryState(
             filterRows: filterRows,
             cards: cards,

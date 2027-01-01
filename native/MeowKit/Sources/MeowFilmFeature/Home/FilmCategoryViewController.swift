@@ -8,6 +8,7 @@ public final class FilmCategoryViewController: PosterCategoryViewController {
     public var onSelectItem: ((FilmItem) -> Void)?
     let model: FilmCategoryModel
     private let images: ArtworkImages
+    private let listImages = ArtworkListImages()
     var renderedItems: [FilmItem] = []
 
     public init(model: FilmCategoryModel, images: ArtworkImages, themeProvider: any PageThemeProviding) {
@@ -78,6 +79,7 @@ public final class FilmCategoryViewController: PosterCategoryViewController {
     private func render() {
         guard isViewLoaded else { return }
         renderedItems = model.items
+        listImages.retain(Set(renderedItems.flatMap(\.posterURLs)))
         let rows = model.filterRows.map { row in
             PosterCategoryFilterRowModel(
                 id: row.id,
@@ -87,7 +89,7 @@ public final class FilmCategoryViewController: PosterCategoryViewController {
             )
         }
         let cards = renderedItems.map {
-            FilmHomeViewController.makePosterCard($0, images: images, textBadge: $0.entry?.textBadge ?? "")
+            FilmHomeViewController.makePosterCard($0, images: images, listImages: listImages, textBadge: $0.entry?.textBadge ?? "")
         }
         applyCategoryState(
             filterRows: rows,

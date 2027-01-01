@@ -361,7 +361,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
         let next: String? = unfiltered && ready && page.nextCursor != nil
             ? (page.usesPageNavigation ? "下一页" : page.requiresExplicitNext ? "继续加载" : nil) : nil
         configureFooter(text: empty ? (unfiltered ? "暂无歌曲" : "无匹配歌曲") : nil,
-            previousTitle: previous, nextTitle: next, loading: page.isLoading && unfiltered)
+            previousTitle: previous, nextTitle: next, loading: page.isLoading && unfiltered && orderedRows.isEmpty)
         showRemoteActionError()
         showRemoteReadErrorIfNeeded()
         if page.tracks.isEmpty, page.loaded, !page.requiresExplicitNext { loadAutomaticRemoteNextPage() }
@@ -536,6 +536,7 @@ public final class MusicCollectionViewController: MusicPageViewController, UITab
 
     func configure(_ cell: MusicCollectionTrackCell, row: Row) {
         cell.artwork.listImages = thumbnails
+        cell.artwork.defersLoadUntilListVisible = true
         let track = row.track
         let enabled = localPage?.canAct ?? remotePage.map(canActRemotely) ?? false
         let active = model.queue.current?.songID == track.songID

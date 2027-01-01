@@ -6,6 +6,7 @@ import MeowUI
 @MainActor
 class FilmHorizontalRailView<Item, Cell: UICollectionViewCell>: UIView, UICollectionViewDelegate, PageThemeable {
     let images: ArtworkImages
+    private let listImages: ArtworkListImages
     var theme: PageTheme
     var itemSize: CGSize {
         didSet { if itemSize != oldValue { collectionView.collectionViewLayout.invalidateLayout() } }
@@ -16,19 +17,24 @@ class FilmHorizontalRailView<Item, Cell: UICollectionViewCell>: UIView, UICollec
     private var projection = IndexedDiffableProjection<Int, String, Item>()
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     private var heightConstraint: NSLayoutConstraint!
-    private let configure: (Cell, Item, ArtworkImages, PageTheme) -> Void
+    private let configure: (Cell, Item, ArtworkImages, ArtworkListImages, PageTheme) -> Void
     private let applyCellTheme: (Cell, PageTheme) -> Void
     private let resume: (Cell) -> Void
+    private let retainURLs: ([Item]) -> Set<URL>
 
     init(images: ArtworkImages, theme: PageTheme, size: CGSize, emptyText: String, reuseIdentifier: String,
-         configure: @escaping (Cell, Item, ArtworkImages, PageTheme) -> Void,
-         applyTheme: @escaping (Cell, PageTheme) -> Void, resume: @escaping (Cell) -> Void) {
+         configure: @escaping (Cell, Item, ArtworkImages, ArtworkListImages, PageTheme) -> Void,
+         applyTheme: @escaping (Cell, PageTheme) -> Void, resume: @escaping (Cell) -> Void,
+         retainURLs: @escaping ([Item]) -> Set<URL>) {
+        let listImages = ArtworkListImages()
+        self.listImages = listImages
         self.images = images
         self.theme = theme
         itemSize = size
         self.configure = configure
         applyCellTheme = applyTheme
         self.resume = resume
+        self.retainURLs = retainURLs
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
         super.init(frame: .zero)
         let configuration = UICollectionViewCompositionalLayoutConfiguration()
@@ -62,7 +68,7 @@ class FilmHorizontalRailView<Item, Cell: UICollectionViewCell>: UIView, UICollec
         heightConstraint.isActive = true
         dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collectionView) { [weak self] cv, indexPath, id in
             let cell = cv.dequeueReusableCell(withReuseIdentifier: reuseIdentifier, for: indexPath) as! Cell
-            if let self, let item = self.projection[id] { self.configure(cell, item, self.images, self.theme) }
+            if let self, let item = self.projection[id] { self.configure(cell, item, self.images, self.listImages, self.theme) }
             return cell
         }
     }
@@ -72,6 +78,7 @@ class FilmHorizontalRailView<Item, Cell: UICollectionViewCell>: UIView, UICollec
 
     func apply(items: [Item], theme: PageTheme, id: (Item) -> String, isChanged: (Item, Item) -> Bool) {
         self.theme = theme
+        listImages.retain(retainURLs(items))
         emptyLabel.isHidden = !items.isEmpty
         emptyLabel.textColor = UIColor(theme.muted)
         collectionView.isHidden = items.isEmpty
@@ -107,7 +114,7 @@ struct FilmCastRailMember: Equatable {
 final class FilmCastRailView: FilmHorizontalRailView<FilmCastRailMember, FilmCastCell> {
     init(images: ArtworkImages, theme: PageTheme) {
         super.init(images: images, theme: theme, size: CGSize(width: 86, height: 176), emptyText: "暂无演职人员", reuseIdentifier: FilmCastCell.reuseIdentifier,
-                   configure: { $0.configure(member: $1.member, images: $2, theme: $3) }, applyTheme: { $0.applyTheme($1) }, resume: { $0.resumePendingLoad() })
+                   configure: { cell, member, images, listImages, theme in cell.configure(member: member.member, images: images, listImages: listImages, theme: theme) }, applyTheme: { $0.applyTheme($1) }, resume: { $0.resumePendingLoad() }, retainURLs: { Set($0.compactMap { $0.member.portraitURL }) })
     }
     func apply(members: [FilmCastMember], theme: PageTheme) {
         var occurrences: [String: Int] = [:]
@@ -124,10 +131,10 @@ final class FilmCastRailView: FilmHorizontalRailView<FilmCastRailMember, FilmCas
 final class FilmRelatedRailView: FilmHorizontalRailView<FilmItem, PosterCatalogCell> {
     init(images: ArtworkImages, theme: PageTheme) {
         super.init(images: images, theme: theme, size: CGSize(width: 88, height: 174), emptyText: "暂无相似作品", reuseIdentifier: PosterCatalogCell.reuseIdentifier,
-                   configure: { cell, item, images, theme in
+                   configure: { cell, item, images, listImages, theme in
                        cell.configure(card: PosterCatalogCard(id: "\(item.sourceID):\(item.id)", title: item.title,
-                           accessibilityIdentifier: "film.similar.\(item.sourceID).\(item.id)", artwork: .url(item.posterURL, images: images)), theme: theme)
-                   }, applyTheme: { $0.applyTheme($1) }, resume: { $0.resumePendingLoad() })
+                           accessibilityIdentifier: "film.similar.\(item.sourceID).\(item.id)", artwork: .urls(item.posterURLs, images: images, listImages: listImages)), theme: theme)
+                   }, applyTheme: { $0.applyTheme($1) }, resume: { $0.resumePendingLoad() }, retainURLs: { Set($0.flatMap(\.posterURLs)) })
     }
     func apply(items: [FilmItem], viewportWidth: CGFloat, theme: PageTheme) {
         updateViewportWidth(viewportWidth)
@@ -182,7 +189,7 @@ final class FilmCastCell: UICollectionViewCell {
         portrait?.load(currentURL, displayIdentity: currentDisplayIdentity)
     }
 
-    func configure(member: FilmCastMember, images: ArtworkImages, theme: PageTheme) {
+    func configure(member: FilmCastMember, images: ArtworkImages, listImages: ArtworkListImages, theme: PageTheme) {
         let art: ArtworkView
         if let existing = portrait {
             art = existing
@@ -197,7 +204,8 @@ final class FilmCastCell: UICollectionViewCell {
             art = created
         }
         currentDisplayIdentity = member.id
-        art.crossfadesOnImageChange = true
+        art.listImages = listImages
+        art.defersLoadUntilListVisible = false
         if currentURL != member.portraitURL {
             currentURL = member.portraitURL
             art.load(member.portraitURL, displayIdentity: member.id)
@@ -209,7 +217,6 @@ final class FilmCastCell: UICollectionViewCell {
     }
 
     func applyTheme(_ theme: PageTheme) {
-        portrait?.crossfadesOnImageChange = true
         portrait?.backgroundColor = UIColor(theme.chip)
         name.textColor = UIColor(theme.ink)
         role.textColor = UIColor(theme.muted)

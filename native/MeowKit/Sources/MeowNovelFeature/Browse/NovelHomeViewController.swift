@@ -9,6 +9,7 @@ public final class NovelHomeViewController: PosterHomeViewController {
     public var onSelect: ((NovelBook) -> Void)?
     public var onSelectCategory: ((NovelCategoryModel) -> Void)?
     private let feature: NovelFeature
+    private let retainedCovers = RetainedImageStore<NovelImageStore.Key>()
     public var discovery: NovelDiscoverySession { feature.discovery }
 
     public init(feature: NovelFeature, themeProvider: any PageThemeProviding) {
@@ -104,6 +105,7 @@ public final class NovelHomeViewController: PosterHomeViewController {
     static func makePosterCard(
         _ book: NovelBook,
         feature: NovelFeature,
+        retainedCovers: RetainedImageStore<NovelImageStore.Key>? = nil,
         textBadge: String = "",
         label: String = ""
     ) -> PosterCatalogCard {
@@ -118,13 +120,17 @@ public final class NovelHomeViewController: PosterHomeViewController {
             placeholderSymbol: .bookClosed,
             cached: { [weak feature] in
                 guard let feature, let source, !book.coverUrl.isEmpty else { return nil }
-                return feature.images.cached(source: source, bookUrl: book.bookUrl, url: book.coverUrl, kind: "cover")
+                if let coverKey, let retained = retainedCovers?.cached(coverKey) { return retained }
+                let cached = feature.images.cached(source: source, bookUrl: book.bookUrl, url: book.coverUrl, kind: "cover")
+                if let cached, let coverKey { retainedCovers?.keep(cached, for: coverKey) }
+                return cached
             },
             load: { [weak feature] in
                 guard let feature, let source, !book.coverUrl.isEmpty, feature.accepts(source) else { return nil }
                 do {
                     let image = try await feature.images.read(source: source, book: book, url: book.coverUrl, kind: "cover")
                     guard !Task.isCancelled, feature.accepts(source) else { return nil }
+                    if let coverKey { retainedCovers?.keep(image, for: coverKey) }
                     return image
                 } catch {
                     if !(error is CancellationError) && !Task.isCancelled {
@@ -154,6 +160,10 @@ public final class NovelHomeViewController: PosterHomeViewController {
     private func render() {
         guard isViewLoaded else { return }
         let feature = self.feature
+        retainedCovers.retain(Set(discovery.sections.flatMap(\.books).compactMap { book in
+            guard let source = try? feature.source(for: book), !book.coverUrl.isEmpty else { return nil }
+            return NovelImageStore.Key(source: source, bookUrl: book.bookUrl, url: book.coverUrl, kind: "cover")
+        }))
         let projected = discovery.sections.map { section in
             PosterCatalogSection(
                 id: section.id,
@@ -161,7 +171,7 @@ public final class NovelHomeViewController: PosterHomeViewController {
                 hasMore: !section.options.isEmpty,
                 isLoading: section.state == .pending || section.state == .loading,
                 statusText: section.statusText,
-                items: section.books.map { Self.makePosterCard($0, feature: feature) }
+                items: section.books.map { Self.makePosterCard($0, feature: feature, retainedCovers: retainedCovers) }
             )
         }
         let emptyText = discovery.selectedSource == nil ? "没有可发现书源" : "暂无可用分类"

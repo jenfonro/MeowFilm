@@ -234,10 +234,12 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
     }
 
     func configure(item: MusicPublicBrowseItem, layout: MusicPublicBrowseSection.Layout,
-                   theme: PageTheme, images: MusicArtworkImages, artworkURL: URL? = nil,
+                   theme: PageTheme, images: MusicArtworkImages, listImages: ArtworkListImages? = nil,
+                   artworkURL: URL? = nil,
                    onPreview: ((MusicSong) -> Void)? = nil, showsPlayButton: Bool = true,
                    onPlay: @escaping () -> Void) {
         artworkImages = images
+        artwork.listImages = listImages
         if itemID != item.id || style != layout { resetPressFeedback() }
         playbackLoading = nil; isPlayingItem = false
         style = layout; action = onPlay; itemID = item.id; currentTheme = theme
@@ -285,7 +287,7 @@ final class MusicBrowseCell: UICollectionViewCell, UIGestureRecognizerDelegate {
                 continue
             }
             let track = tracks[index]
-            button.configure(track: track, theme: theme, images: images) { onPreview?(track) }
+            button.configure(track: track, theme: theme, images: images, listImages: listImages) { onPreview?(track) }
         }
         let entries = item.ranking?.preview ?? item.previewSongs.enumerated().map { index, track in
             MusicPublicBrowseRanking.Entry(id: track.songID, title: track.title, artist: track.artistText,
@@ -771,12 +773,14 @@ final class MusicBrowsePreviewButton: UIButton {
         updatePlaybackLoading()
     }
 
-    func configure(track: MusicSong, theme: PageTheme, images: MusicArtworkImages, action: @escaping () -> Void) {
+    func configure(track: MusicSong, theme: PageTheme, images: MusicArtworkImages,
+                   listImages: ArtworkListImages?, action: @escaping () -> Void) {
         if reference != track.ref { playbackLoading = false }
         reference = track.ref; self.action = action
         isHidden = false
         pressedColor = UIColor(theme.chip)
         backgroundColor = isHighlighted ? pressedColor : .clear
+        cover.listImages = listImages
         cover.load(track, images: images)
         title.text = track.title; title.textColor = UIColor(theme.ink)
         artist.text = track.artistText; artist.textColor = UIColor(theme.muted)

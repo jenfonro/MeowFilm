@@ -50,7 +50,7 @@ extension MusicBrowseViewController {
                            item: MusicPublicBrowseItem) {
         if let cell = cell as? MusicBannerCarouselCell {
             cell.accessibilityIdentifier = "music.browse.banner.\(section.id)"
-            cell.configure(section.items, theme: theme, images: artworkImages) { [weak self] item in
+            cell.configure(section.items, theme: theme, images: artworkImages, listImages: listImages) { [weak self] item in
                 if case .track = item.content { self?.play(item, section: section) }
                 else { self?.open(item, section: section) }
             }
@@ -58,7 +58,8 @@ extension MusicBrowseViewController {
             return
         }
         guard let cell = cell as? MusicBrowseCell else { return }
-        cell.configure(item: item, layout: section.layout, theme: theme, images: artworkImages, artworkURL: artworkURL(for: item),
+        cell.configure(item: item, layout: section.layout, theme: theme, images: artworkImages, listImages: listImages,
+                       artworkURL: artworkURL(for: item),
                        onPreview: { [weak self] track in
             guard let self, let current = self.currentSection(for: item, id: section.id) else { return }
             self.play(item, section: current, startingAt: track)
@@ -84,7 +85,8 @@ extension MusicBrowseViewController {
 
     func configure(_ header: MusicBrowseHeader, section: MusicPublicBrowseSection, first: Bool) {
         header.configure(section: section, isPlaying: MusicPlaybackMatch.matchesBrowseSection(section, isHome: page?.request == .discovery(.home), queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase),
-                         theme: theme, images: artworkImages, showsSectionPlayback: showsSectionPlayback, onPlay: { [weak self] in
+                         theme: theme, images: artworkImages, listImages: listImages,
+                         showsSectionPlayback: showsSectionPlayback, onPlay: { [weak self] in
             guard let self, let current = self.sections.first(where: { $0.id == section.id }),
                   let item = current.items.first else { return }
             if MusicPlaybackMatch.matchesBrowseSection(current, isHome: self.page?.request == .discovery(.home), queue: self.queue) {
