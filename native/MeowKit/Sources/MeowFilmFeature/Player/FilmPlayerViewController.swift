@@ -265,7 +265,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private let transport = UIStackView(), sourceControls = UIStackView(), controlGroups = UIStackView()
     private let titleLabel = UILabel(), sourceLabel = UILabel(), stateLabel = UILabel()
     private let activity = FilmBufferRingView()
-    private let centerPlayButton = UIButton(type: .system)
+    let centerPlayButton = UIButton(type: .system)
     let holdBadge = FilmHoldSpeedCapsuleView()
     let holdLockHint = FilmHoldLockHintCapsuleView()
     private let switchFeedbackCapsule = FilmSwitchFeedbackCapsuleView()
@@ -318,9 +318,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     var holdSelection = 2.0
     var holdOriginRate = 2.0
     let infoPanel = UIView()
-    var standalonePanels: [NSLayoutConstraint] = []
-    var horizontalPanels: [NSLayoutConstraint] = []
-    var verticalPanels: [NSLayoutConstraint] = []
+    var landscapeStandalonePanels: [NSLayoutConstraint] = []
+    var landscapeHorizontalPanels: [NSLayoutConstraint] = []
+    var portraitStandalonePanels: [NSLayoutConstraint] = []
+    var portraitVerticalPanels: [NSLayoutConstraint] = []
     let infoRows = UIStackView()
     var statValues: [UILabel] = []
     let videoAddress = FilmVideoAddressView()
@@ -336,6 +337,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     var videoPan: UIPanGestureRecognizer!, hold: UILongPressGestureRecognizer!
     var videoPinch: UIPinchGestureRecognizer!
     var shortVideoDrag: Bool?
+    private var debugShortVideoDragDirection: Int?
     private var pendingShortVideoAutoAdvance = false
     var panInteraction: FilmPlayerPanInteraction?
     var holdToken: UUID?
@@ -352,6 +354,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     private var lastControlsVisible: Bool?
     private static let playIcon = PageIcon.image(.play, size: 14)
     private static let pauseIcon = PageIcon.image(.pause, size: 14)
+    private static let centerPlayIcon = PageIcon.image(.play, size: 26)
+    private static let centerPauseIcon = PageIcon.image(.pause, size: 26)
     private static let standardSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .regular, scale: .medium)
     private static let wideSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .regular, scale: .medium)
     private static let wideSymbols: Set<PageIcon.SystemSymbol> = [.infoCircle, .speakerWave2Fill, .speakerSlashFill]
@@ -400,7 +404,13 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             guard let self, isShortVideo else { return }
             shortVideoPager.mount(view, direction: direction)
         }
-        model.onShortVideoTransitionReset = { [weak self] in self?.shortVideoPager.resetSettledTransform() }
+        model.onShortVideoTransitionReset = { [weak self] onlyIfHoldingTarget in
+            guard let self else { return }
+            if !onlyIfHoldingTarget || self.shortVideoPager.isHoldingTarget {
+                self.shortVideoPager.resetToIdle()
+            }
+        }
+        model.media.onShortVideoFirstFrameCommitted = { [weak self] in self?.shortVideoPager.completeTargetCommit() }
         model.onShortVideoAutoAdvanceRequested = { [weak self] in
             guard let self, isShortVideo, !dismissing, isApplicationActive,
                   isPageVisible || edgeDismissTransition.isTransitioning else { return false }
@@ -439,11 +449,12 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func endPlayerVisibility() {
         model.media.setShortVideoAspectFit(false)
-        shortVideoPager.resetSettledTransform()
+        shortVideoPager.resetToIdle()
         pendingShortVideoAutoAdvance = false
         model.onStageShortVideoWarmView = nil
         model.onShortVideoAutoAdvanceRequested = nil
         model.onShortVideoTransitionReset = nil
+        model.media.onShortVideoFirstFrameCommitted = nil
         model.setPresentationVisible(false, owner: presentationOwner)
         resetScreenLock()
         cancelVideoGestures()
@@ -466,7 +477,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         edgeDismissTransition.onEdgeDismissalBegan = { [weak self] in
             self?.edgeReturnPresenter = self?.presentingViewController
-            self?.shortVideoPager.resetSettledTransform()
+            self?.shortVideoPager.resetToIdle()
         }
         edgeDismissTransition.onTransitionEnded = { [weak self] presenting, completed in
             guard let self, !presenting else { return }
@@ -486,6 +497,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         video.accessibilityIdentifier = "film.player.video"
         view.addSubview(shortVideoPager); shortVideoPager.pinEdges(to: view)
         shortVideoPager.install(video)
+        shortVideoPager.onTransitionActiveChanged = { [weak self] in
+            guard let self else { return }
+            if self.shortVideoPager.isTransitionActive {
+                self.updateControls()
+            } else {
+                self.render()
+            }
+        }
         danmaku.isUserInteractionEnabled = false
         danmaku.clipsToBounds = true
         view.addSubview(danmaku)
@@ -583,7 +602,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         observeDistinct(model.$errorState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
         observe(model.mediaStore.didChange.eraseToAnyPublisher(), immediateOnMain: true, whenVisible: true) { [weak self] change in
             guard let self else { return }
-            if case .playbackProgress = change, lastControlsVisible == false,
+            if case .playbackProgress = change,
                lastControlIdentity == model.controlIdentity, holdToken == nil || model.hasTemporaryRate {
                 renderPlaybackProgress(state: model.mediaState)
             } else {
@@ -916,13 +935,15 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         updateEdgeInsets()
         let landscape = view.bounds.width > view.bounds.height
         let paired = interaction.panel == .settings && interaction.showsInfo
-        let layout = paired ? (landscape ? horizontalPanels : verticalPanels) : standalonePanels
+        let layout = paired ? (landscape ? landscapeHorizontalPanels : portraitVerticalPanels) :
+            (landscape ? landscapeStandalonePanels : portraitStandalonePanels)
         if layout.first?.isActive == false {
-            for group in [standalonePanels, horizontalPanels, verticalPanels] where group.first?.isActive == true {
+            for group in [landscapeStandalonePanels, landscapeHorizontalPanels, portraitStandalonePanels, portraitVerticalPanels] where group.first?.isActive == true {
                 NSLayoutConstraint.deactivate(group)
             }
             NSLayoutConstraint.activate(layout)
         }
+        updateSettingsDrawerAppearance(landscape: landscape)
         let columnAxis: NSLayoutConstraint.Axis = landscape && !paired ? .horizontal : .vertical
         if infoRows.axis != columnAxis {
             infoRows.axis = columnAxis
@@ -936,6 +957,200 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         controlGroups.axis = axis
         controlGroups.alignment = axis == .horizontal ? .center : .trailing
         controlGroups.distribution = axis == .horizontal ? .equalSpacing : .fill
+    }
+
+    public var debugSettingsDrawerFrame: CGRect {
+        guard isViewLoaded, interaction.panel == .settings, !settingsDrawerContainer.isHidden else { return .zero }
+        return settingsDrawerContainer.frame
+    }
+
+    public var debugShortVideoPagerState: DebugJSONValue {
+        let state = shortVideoPager.debugState
+        let rectJSON: (CGRect) -> DebugJSONValue = { rect in
+            .object(["x": .number(rect.origin.x), "y": .number(rect.origin.y),
+                     "width": .number(rect.width), "height": .number(rect.height)])
+        }
+        let floatingClosed = interaction.panel == .none && !interaction.showsInfo &&
+            openMenus.isEmpty && DebugPopupMenuRegistry.shared.active == nil
+        return .object([
+            "state": .string(state.state),
+            "heldDirection": .optional(state.heldDirection),
+            "canPrevious": .bool(shortVideoPager.canPrevious),
+            "canNext": .bool(shortVideoPager.canNext),
+            "mountedDirections": .array(state.mountedDirections.map(DebugJSONValue.int)),
+            "hasTransitionCover": .bool(state.hasTransitionCover),
+            "pagerOffsetY": .number(Double(state.offsetY)),
+            "currentChromeOffsetY": .number(shortVideoPager.isTransitionActive ? Double(state.offsetY) : 0),
+            "topFrame": rectJSON(top.frame),
+            "bottomFrame": rectJSON(bottom.frame),
+            "interactiveChromeHidden": .bool(top.isHidden && bottom.isHidden),
+            "centerPlayButtonHidden": .bool(centerPlayButton.isHidden),
+            "centralStatusHidden": .bool(centralStatus.isHidden),
+            "floatingMenusClosed": .bool(floatingClosed),
+            "currentSlotTitle": .string(state.currentSlotTitle),
+            "previousSlotTitle": .string(state.previousSlotTitle),
+            "nextSlotTitle": .string(state.nextSlotTitle),
+            "currentSlotChromeVisible": .bool(state.currentSlotChromeVisible),
+            "previousSlotChromeVisible": .bool(state.previousSlotChromeVisible),
+            "nextSlotChromeVisible": .bool(state.nextSlotChromeVisible),
+            "currentSlotLoading": .bool(state.currentSlotLoading),
+            "previousSlotLoading": .bool(state.previousSlotLoading),
+            "nextSlotLoading": .bool(state.nextSlotLoading),
+        ])
+    }
+
+    public func debugTapPoint(x: Double, y: Double) {
+        guard isViewLoaded else { return }
+        let point = CGPoint(x: x, y: y)
+        guard view.bounds.contains(point), canUseVideoGestures,
+              let hit = view.hitTest(point, with: nil) else { return }
+        if let control = hit as? UIControl {
+            control.sendActions(for: .touchUpInside)
+            return
+        }
+        if interaction.panel == .settings {
+            let centerFrame = centerPlayButton.convert(centerPlayButton.bounds, to: view)
+            if (!settingsDrawerContainer.isHidden && settingsDrawerContainer.frame.contains(point)) ||
+                (!infoPanel.isHidden && infoPanel.frame.contains(point)) ||
+                (!centerPlayButton.isHidden && centerFrame.contains(point)) { return }
+            dispatch(.closePanel)
+            showControls()
+        } else if isShortVideo && (hit === shortVideoPager || hit.isDescendant(of: shortVideoPager)) {
+            dispatch(.playPause)
+        } else if hit === video || hit.isDescendant(of: video) {
+            let videoPoint = view.convert(point, to: video)
+            let region = FilmPlayerScreenRegion(x: Double(videoPoint.x), width: Double(video.bounds.width))
+            dispatch(.tapVideo(region: region, tap: .single))
+        }
+    }
+
+    @discardableResult
+    public func debugShortVideoSwipe(direction: Int? = nil, deltaRatio: Double? = nil,
+                                     velocityY: Double = 0, phase: String = "full") -> DebugJSONValue {
+        let normalizedPhase = phase.lowercased()
+        var effectiveDirection = direction
+        var canMove = false
+        var committed = false
+        var rolledBack = false
+
+        if isShortVideo {
+            switch normalizedPhase {
+            case "begin":
+                let dir = (direction == -1 || direction == 1) ? direction! : 1
+                debugShortVideoDragDirection = dir
+                effectiveDirection = dir
+                canMove = dir > 0 ? shortVideoPager.canNext : shortVideoPager.canPrevious
+                beginShortVideoInteractiveDrag()
+                if let deltaRatio {
+                    shortVideoPager.follow(CGFloat(-dir) * view.bounds.height * CGFloat(deltaRatio),
+                        canPrevious: shortVideoPager.canPrevious, canNext: shortVideoPager.canNext)
+                }
+            case "move":
+                if let direction, direction == -1 || direction == 1 {
+                    debugShortVideoDragDirection = direction
+                }
+                let dir = debugShortVideoDragDirection ?? 1
+                effectiveDirection = dir
+                canMove = dir > 0 ? shortVideoPager.canNext : shortVideoPager.canPrevious
+                if !shortVideoPager.isTransitionActive {
+                    beginShortVideoInteractiveDrag()
+                }
+                let ratio = deltaRatio ?? 0
+                shortVideoPager.follow(CGFloat(-dir) * view.bounds.height * CGFloat(ratio),
+                    canPrevious: shortVideoPager.canPrevious, canNext: shortVideoPager.canNext)
+            case "cancel":
+                let dir = (direction == -1 || direction == 1) ? direction! : (debugShortVideoDragDirection ?? 1)
+                effectiveDirection = dir
+                canMove = dir > 0 ? shortVideoPager.canNext : shortVideoPager.canPrevious
+                rolledBack = true
+                debugShortVideoDragDirection = nil
+                settleShortVideo(forward: nil, velocityY: CGFloat(velocityY))
+            case "end":
+                if let direction, direction == -1 || direction == 1 {
+                    debugShortVideoDragDirection = direction
+                }
+                let fallbackDir = debugShortVideoDragDirection ?? 1
+                if let deltaRatio {
+                    if !shortVideoPager.isTransitionActive { beginShortVideoInteractiveDrag() }
+                    shortVideoPager.follow(CGFloat(-fallbackDir) * view.bounds.height * CGFloat(deltaRatio),
+                        canPrevious: shortVideoPager.canPrevious, canNext: shortVideoPager.canNext)
+                }
+                let moved = Double(shortVideoPager.currentDragOffset)
+                let height = Double(view.bounds.height)
+                let forward = moved < 0 || (moved == 0 && fallbackDir > 0)
+                effectiveDirection = forward ? 1 : -1
+                let shouldSwitch = forward
+                    ? (moved <= -min(110, height * 0.16) && velocityY <= 180) || (velocityY <= -460 && moved <= -24)
+                    : (moved >= min(110, height * 0.16) && velocityY >= -180) || (velocityY >= 460 && moved >= 24)
+                canMove = forward ? shortVideoPager.canNext : shortVideoPager.canPrevious
+                committed = shouldSwitch && canMove
+                rolledBack = !committed
+                debugShortVideoDragDirection = nil
+                if committed {
+                    model.pauseAudioForShortVideoSlide()
+                    settleShortVideo(forward: forward, velocityY: CGFloat(velocityY))
+                } else {
+                    settleShortVideo(forward: nil, velocityY: CGFloat(velocityY))
+                    if shouldSwitch && !canMove { dispatch(.episodeStep(forward: forward)) }
+                }
+            default:
+                if let dir = direction, dir == -1 || dir == 1 {
+                    let ratio = deltaRatio ?? 0.4
+                    effectiveDirection = dir
+                    beginShortVideoInteractiveDrag()
+                    shortVideoPager.follow(CGFloat(-dir) * view.bounds.height * CGFloat(ratio),
+                        canPrevious: shortVideoPager.canPrevious, canNext: shortVideoPager.canNext)
+                    let forward = dir > 0
+                    let moved = -Double(dir) * ratio * Double(view.bounds.height)
+                    let height = Double(view.bounds.height)
+                    let shouldSwitch = forward
+                        ? (moved <= -min(110, height * 0.16) && velocityY <= 180) || (velocityY <= -460 && moved <= -24)
+                        : (moved >= min(110, height * 0.16) && velocityY >= -180) || (velocityY >= 460 && moved >= 24)
+                    canMove = forward ? shortVideoPager.canNext : shortVideoPager.canPrevious
+                    committed = shouldSwitch && canMove
+                    rolledBack = !committed
+                    debugShortVideoDragDirection = nil
+                    if committed {
+                        model.pauseAudioForShortVideoSlide()
+                        settleShortVideo(forward: forward, velocityY: CGFloat(velocityY))
+                    } else {
+                        settleShortVideo(forward: nil, velocityY: CGFloat(velocityY))
+                        if shouldSwitch && !canMove { dispatch(.episodeStep(forward: forward)) }
+                    }
+                }
+            }
+        }
+        let pager = shortVideoPager.debugState
+        let warmCount = model.shortVideoPreloadCoordinator?.residentWarmSlotCount ?? 0
+        let warmOffsets = (model.shortVideoPreloadCoordinator?.warmSlotOffsets ?? []).map(DebugJSONValue.int)
+        let activeDecoderCount = (model.liveResolution != nil || model.hasVideoOutput ? 1 : 0) + warmCount
+        let diag = model.currentDiagnostics
+        let floatingClosed = interaction.panel == .none && !interaction.showsInfo &&
+            openMenus.isEmpty && DebugPopupMenuRegistry.shared.active == nil
+        return .object([
+            "phase": .string(normalizedPhase),
+            "direction": .optional(effectiveDirection),
+            "canMove": .bool(canMove),
+            "committed": .bool(committed),
+            "rolledBack": .bool(rolledBack),
+            "transitionState": .string(pager.state),
+            "pagerOffsetY": .number(Double(pager.offsetY)),
+            "currentChromeOffsetY": .number(shortVideoPager.isTransitionActive ? Double(pager.offsetY) : 0),
+            "currentSlotTitle": .string(pager.currentSlotTitle),
+            "previousSlotTitle": .string(pager.previousSlotTitle),
+            "nextSlotTitle": .string(pager.nextSlotTitle),
+            "currentSlotChromeVisible": .bool(pager.currentSlotChromeVisible),
+            "previousSlotChromeVisible": .bool(pager.previousSlotChromeVisible),
+            "nextSlotChromeVisible": .bool(pager.nextSlotChromeVisible),
+            "interactiveChromeHiddenDuringDrag": .bool(top.isHidden && bottom.isHidden),
+            "floatingMenusClosed": .bool(floatingClosed),
+            "residentWarmSlotCount": .int(warmCount),
+            "warmSlotOffsets": .array(warmOffsets),
+            "activeDecoderCount": .int(activeDecoderCount),
+            "hardwareDecoding": .optional(diag?.hardwareDecoding),
+            "hwDecodeFallback": .optional(diag?.hwDecodeFallback),
+            "pipeline": .optional(diag?.pipeline),
+        ])
     }
 
     public override func viewSafeAreaInsetsDidChange() {
@@ -1043,14 +1258,11 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             seekPreview.show(time: model.playbackTime(target) + " / " + model.playbackTime(state.duration), cancelling: cancelling)
         } else { seekPreview.isHidden = true }
         let short = interaction.shortVideo
-        shortVideoPager.setNeighbors(previous: snapshot?.player.canPrevious == true, next: snapshot?.player.canNext == true)
-        if short {
-            for direction in [-1, 1] {
-                if let view = model.shortVideoWarmSlot(offset: direction)?.output.presentationViewObject as? UIView {
-                    shortVideoPager.mount(view, direction: direction)
-                }
-            }
-        }
+        shortVideoPager.setNeighbors(
+            previous: model.canSwipeShortVideo(direction: -1),
+            next: model.canSwipeShortVideo(direction: 1)
+        )
+        syncShortVideoMountedViews(short: short)
         if displayedShortMode != short {
             displayedShortMode = short
             if isPageVisible && !dismissing { model.media.setShortVideoAspectFit(short) }
@@ -1079,6 +1291,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         if sourceLabel.text != nextSource { sourceLabel.text = nextSource }
         sourceLabel.isHidden = short || nextSource == nil
         let drawerOpen = interaction.panel == .settings
+        if drawerOpen { updateSettingsGrids(state: state) }
         if settingsDrawerOpen != drawerOpen {
             setSettingsDrawerOpen(drawerOpen, animated: isPageRendered && !dismissing)
         }
@@ -1087,13 +1300,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             if infoPanel.isHidden { updateInfoPanel() }
             view.setNeedsLayout()
         }
-        danmakuButton.isOn = model.preferencesStore.danmaku.preferences.enabled
+        let danmakuEnabled = model.preferencesStore.danmaku.preferences.enabled
+        if danmakuButton.isOn != danmakuEnabled { danmakuButton.isOn = danmakuEnabled }
         danmaku.update(model, visible: isPageRendered && !dismissing && !model.isBackgroundAudioOnlyActive)
         let playing = model.canControlPlayback
-        play.isEnabled = playing || model.canStartPlayback || (model.snapshot?.noSources != true && !model.closed)
+        let playEnabled = playing || model.canStartPlayback || (model.snapshot?.noSources != true && !model.closed)
+        if play.isEnabled != playEnabled { play.isEnabled = playEnabled }
         let paused = model.controlIdentity == nil ? !model.desiredPlaying : state.paused
         setImage(paused ? Self.playIcon : Self.pauseIcon, on: play)
-        play.accessibilityLabel = paused ? "播放" : "暂停"
+        let playLabel = paused ? "播放" : "暂停"
+        if play.accessibilityLabel != playLabel { play.accessibilityLabel = playLabel }
         renderPlaybackProgress(state: state)
         let seekEnabled = playing && state.duration > 0
         if seek.isEnabled != seekEnabled {
@@ -1103,27 +1319,35 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
                 sliderIdentity = nil
             }
         }
-        updateSettingsGrids(state: state)
-        pip.isEnabled = state.pictureInPicture || playing && state.pictureInPictureAvailable
-        pip.isSelected = state.pictureInPicture
-        pip.accessibilityLabel = state.pictureInPicture ? "退出画中画" : "画中画"
+        let pipEnabled = state.pictureInPicture || playing && state.pictureInPictureAvailable
+        if pip.isEnabled != pipEnabled { pip.isEnabled = pipEnabled }
+        if pip.isSelected != state.pictureInPicture { pip.isSelected = state.pictureInPicture }
+        let pipLabel = state.pictureInPicture ? "退出画中画" : "画中画"
+        if pip.accessibilityLabel != pipLabel { pip.accessibilityLabel = pipLabel }
         previous.isHidden = !(model.executionStage != nil && snapshot?.player.canPrevious == true)
         nextButton.isHidden = !(model.executionStage != nil && snapshot?.player.canNext == true)
         previous.isEnabled = !previous.isHidden
         nextButton.isEnabled = !nextButton.isHidden
         let playable = model.hasPlayableResolution
-        pan.optionValues = snapshot?.player.availablePans.map {
+        let nextPanOptions: [(String, String)] = snapshot?.player.availablePans.map {
             ($0.key, FilmPanProvider(rawValue: $0.key)?.shortTitle ?? $0.label)
         } ?? []
-        quality.optionValues = snapshot?.player.availableQualities.map {
+        if !Self.equalOptions(pan.optionValues, nextPanOptions) { pan.optionValues = nextPanOptions }
+        let nextQualityOptions: [(String, String)] = snapshot?.player.availableQualities.map {
             ($0.key, FilmResourceQuality(rawValue: $0.key)?.title ?? $0.label)
         } ?? []
-        shortVideoRateButton.optionValues = model.availableRates.map { (String($0), rateTitle(for: $0)) }
-        rateButton.optionValues = shortVideoRateButton.optionValues
-        rateButton.selectedValue = String(state.rate)
-        setTitle(rateTitle(for: state.rate), on: rateButton)
-        shortVideoRateButton.selectedValue = String(state.rate)
-        setTitle(rateTitle(for: state.rate), on: shortVideoRateButton)
+        if !Self.equalOptions(quality.optionValues, nextQualityOptions) { quality.optionValues = nextQualityOptions }
+        let nextRateOptions: [(String, String)] = model.availableRates.map { (String($0), rateTitle(for: $0)) }
+        if !Self.equalOptions(shortVideoRateButton.optionValues, nextRateOptions) {
+            shortVideoRateButton.optionValues = nextRateOptions
+            rateButton.optionValues = nextRateOptions
+        }
+        let rateValue = String(state.rate)
+        let rateLabel = rateTitle(for: state.rate)
+        selectMenu(rateButton, value: rateValue)
+        setTitle(rateLabel, on: rateButton)
+        selectMenu(shortVideoRateButton, value: rateValue)
+        setTitle(rateLabel, on: shortVideoRateButton)
         let provider = activeSource?.provider ?? snapshot?.player.activePan
         pan.isHidden = provider?.isEmpty != false
         pan.isEnabled = playable && !pan.optionValues.isEmpty
@@ -1137,7 +1361,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         let qualityTitle = state.qualityBadge ?? selectedQuality.flatMap(FilmResourceQuality.init(rawValue:))?.title ?? "画质"
         setTitle(panTitle, on: pan)
         setTitle(qualityTitle, on: quality)
-        pan.accessibilityValue = panTitle; quality.accessibilityValue = qualityTitle
+        if pan.accessibilityValue != panTitle { pan.accessibilityValue = panTitle }
+        if quality.accessibilityValue != qualityTitle { quality.accessibilityValue = qualityTitle }
         selectMenu(pan, value: snapshot?.player.availablePans.first(where: { $0.active })?.key ?? provider)
         selectMenu(quality, value: selectedQuality?.isEmpty == false ? selectedQuality : state.decodedQuality?.rawValue)
         measureControlGroups()
@@ -1146,45 +1371,155 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             if let notice { model?.acknowledgeError(token: notice.token) }
         }
         let error = model.playerErrorMessage
+        if short && shortVideoPager.isHoldingTarget && error != nil && model.playbackTask == nil {
+            shortVideoPager.resetToIdle()
+            return
+        }
+        let pagerTransitioning = short && shortVideoPager.isTransitionActive
         let message = error ?? model.playerStatusTitle
-        let buffering = model.hasVideoOutput && state.buffering && error == nil
-        centralStatus.isHidden = !buffering && message == nil
+        let buffering = !pagerTransitioning && model.hasVideoOutput && state.buffering && error == nil
+        centralStatus.isHidden = pagerTransitioning || (!buffering && message == nil)
         activity.isHidden = !buffering
         if buffering { activity.startAnimating() } else { activity.stopAnimating() }
         if stateLabel.text != message { stateLabel.text = message }
-        stateLabel.isHidden = message == nil
+        stateLabel.isHidden = pagerTransitioning || message == nil
         stateLabel.textColor = error == nil
             ? UIColor(red: 248/255, green: 250/255, blue: 252/255, alpha: 245/255)
             : UIColor(red: 254/255, green: 226/255, blue: 226/255, alpha: 250/255)
         updateControls()
     }
 
-    func settleShortVideo(forward: Bool?) {
-        let ready: Bool
-        if let forward, let slot = model.shortVideoWarmSlot(offset: forward ? 1 : -1), slot.isReady,
-           let view = slot.output.presentationViewObject as? UIView {
-            shortVideoPager.mount(view, direction: forward ? 1 : -1)
-            ready = true
+    private func syncShortVideoMountedViews(short: Bool? = nil) {
+        if short ?? isShortVideo {
+            let previousView = model.shortVideoWarmSlot(offset: -1)?.output.presentationViewObject as? UIView
+            let nextView = model.shortVideoWarmSlot(offset: 1)?.output.presentationViewObject as? UIView
+            shortVideoPager.syncMountedViews(previous: previousView, next: nextView)
         } else {
-            ready = false
+            shortVideoPager.syncMountedViews(previous: nil, next: nil)
         }
-        shortVideoPager.settle(forward: forward, holdAtTarget: ready) { [weak self] in
+    }
+
+    func beginShortVideoInteractiveDrag() {
+        collapseShortVideoFloatingOverlays()
+        let controlsVisible = isShortVideo ? true : (lastControlsVisible ?? true)
+        if !shortVideoPager.isTransitionActive {
+            shortVideoPager.configureSlotChrome(direction: 0, state: makeCurrentShortVideoSlotChromeState(controlsVisible: controlsVisible))
+            updateShortVideoNeighborSlotChromes(controlsVisible: controlsVisible)
+        }
+        let adoptedHeldTarget = shortVideoPager.beginInteractiveDrag(
+            onInterruptCommit: { [weak model] in model?.detachDisplayForShortVideoTransition() },
+            prepareHoldingTargetCover: { [weak model] in model?.detachDisplayForShortVideoTransition() }
+        )
+        if !adoptedHeldTarget {
+            shortVideoPager.configureSlotChrome(direction: 0, state: makeCurrentShortVideoSlotChromeState(controlsVisible: controlsVisible))
+        }
+        shortVideoPager.setNeighbors(
+            previous: model.canSwipeShortVideo(direction: -1),
+            next: model.canSwipeShortVideo(direction: 1)
+        )
+        syncShortVideoMountedViews(short: true)
+        updateShortVideoNeighborSlotChromes(controlsVisible: controlsVisible)
+        updateControls()
+    }
+
+    private func collapseShortVideoFloatingOverlays() {
+        var changed = false
+        if interaction.panel != .none {
+            interaction.panel = .none
+            changed = true
+        }
+        if interaction.showsInfo {
+            interaction.showsInfo = false
+            changed = true
+        }
+        PagePopupMenu.dismissActive(animated: false)
+        if !interaction.openMenus.isEmpty {
+            interaction.openMenus.removeAll()
+            changed = true
+        }
+        if settingsDrawerOpen {
+            setSettingsDrawerOpen(false, animated: false)
+        }
+        if !infoPanel.isHidden {
+            infoPanel.isHidden = true
+            updateInfoPanel()
+        }
+        if changed { view.setNeedsLayout() }
+    }
+
+    private func makeCurrentShortVideoSlotChromeState(controlsVisible: Bool) -> FilmShortVideoPagerView.SlotChromeState {
+        let display = model.displayProgress
+        let state = model.mediaState
+        let duration = display.duration.isFinite && display.duration > 0 ? display.duration : 0
+        let currentPos = panInteraction?.previewPosition ?? (scrubbing ? seek.value : display.position)
+        let playedRatio: CGFloat = duration > 0 ? CGFloat(min(1, max(0, currentPos / duration))) : 0
+        let bufferedRatio: CGFloat = duration > 0 ? CGFloat(min(1, max(0, state.bufferedPosition / duration))) : 0
+        let statusMessage = model.playerErrorMessage ?? model.playerStatusTitle
+        let showsLoading = !model.hasVideoOutput && (statusMessage != nil || state.buffering)
+        return FilmShortVideoPagerView.SlotChromeState(
+            isVisible: true,
+            controlsVisible: controlsVisible,
+            title: titleLabel.text ?? shortVideoHeaderTitle(snapshot: model.snapshot ?? model.presentation),
+            timeText: shortVideoTimeLabel.text ?? model.playbackTime(currentPos),
+            playedRatio: playedRatio,
+            bufferedRatio: bufferedRatio,
+            rateTitle: rateTitle(for: state.rate),
+            pipEnabled: pip.isEnabled,
+            showsLoading: showsLoading,
+            loadingMessage: statusMessage ?? "加载片源…"
+        )
+    }
+
+    private func makeNeighborShortVideoSlotChromeState(direction: Int, controlsVisible: Bool) -> FilmShortVideoPagerView.SlotChromeState {
+        let neighbor = model.shortVideoNeighborChrome(direction: direction)
+        guard neighbor.available else {
+            return FilmShortVideoPagerView.SlotChromeState(isVisible: false)
+        }
+        let duration = neighbor.duration.isFinite && neighbor.duration > 0 ? neighbor.duration : 0
+        let pos = neighbor.position.isFinite && neighbor.position > 0 ? neighbor.position : 0
+        let playedRatio: CGFloat = duration > 0 ? CGFloat(min(1, max(0, pos / duration))) : 0
+        return FilmShortVideoPagerView.SlotChromeState(
+            isVisible: true,
+            controlsVisible: controlsVisible,
+            title: neighbor.title,
+            timeText: model.playbackTime(pos),
+            playedRatio: playedRatio,
+            bufferedRatio: 0,
+            rateTitle: rateTitle(for: model.mediaState.rate),
+            pipEnabled: pip.isEnabled,
+            showsLoading: !neighbor.hasReadyWarmSlot,
+            loadingMessage: "加载片源…"
+        )
+    }
+
+    private func updateShortVideoNeighborSlotChromes(controlsVisible: Bool) {
+        shortVideoPager.configureSlotChrome(direction: -1, state: makeNeighborShortVideoSlotChromeState(direction: -1, controlsVisible: controlsVisible))
+        shortVideoPager.configureSlotChrome(direction: 1, state: makeNeighborShortVideoSlotChromeState(direction: 1, controlsVisible: controlsVisible))
+    }
+
+    func settleShortVideo(forward: Bool?, velocityY: CGFloat = 0) {
+        let controlsVisible = isShortVideo ? true : (lastControlsVisible ?? true)
+        if !shortVideoPager.isTransitionActive {
+            collapseShortVideoFloatingOverlays()
+            shortVideoPager.configureSlotChrome(direction: 0, state: makeCurrentShortVideoSlotChromeState(controlsVisible: controlsVisible))
+            updateShortVideoNeighborSlotChromes(controlsVisible: controlsVisible)
+        }
+        if let forward {
+            let dir = forward ? 1 : -1
+            if let slot = model.shortVideoWarmSlot(offset: dir), slot.isReady,
+               let view = slot.output.presentationViewObject as? UIView {
+                shortVideoPager.mount(view, direction: dir)
+            } else {
+                shortVideoPager.clearMountedView(direction: dir)
+            }
+            shortVideoPager.configureSlotChrome(direction: dir, state: makeNeighborShortVideoSlotChromeState(direction: dir, controlsVisible: controlsVisible))
+        }
+        shortVideoPager.settle(direction: forward.map { $0 ? 1 : -1 }, initialVelocityY: velocityY) { [weak self] in
             guard let self else { return }
             guard let forward else { continuePendingShortVideoAutoAdvance(); return }
             pendingShortVideoAutoAdvance = false
-            let heldSettlement = shortVideoPager.heldSettlement
-            guard let task = model.send(forward ? "next" : "previous") else {
-                shortVideoPager.resetSettledTransform()
-                model.finishShortVideoAutoAdvance()
-                return
-            }
-            Task { [weak self] in
-                await task.value
-                guard let self else { return }
-                if let heldSettlement, shortVideoPager.heldSettlement == heldSettlement {
-                    shortVideoPager.resetSettledTransform()
-                }
-                continuePendingShortVideoAutoAdvance()
+            if model.send(forward ? "next" : "previous") == nil {
+                shortVideoPager.resetToIdle()
             }
         }
     }
@@ -1215,20 +1550,35 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func updateControls() {
+        let pagerTransitioning = isShortVideo && shortVideoPager.isTransitionActive
+        if pagerTransitioning {
+            centralStatus.isHidden = true
+            activity.isHidden = true
+            activity.stopAnimating()
+            stateLabel.isHidden = true
+        }
         let showPausedControl = model.controlIdentity == nil ? !model.desiredPlaying : model.mediaState.paused
-        centerPlayButton.setImage(PageIcon.image(showPausedControl ? .play : .pause, size: 26), for: .normal)
-        centerPlayButton.accessibilityLabel = showPausedControl ? "播放" : "暂停"
-        centerPlayButton.isHidden = isInteractionLocked || (!model.hasVideoOutput && model.liveResolution == nil) || !showPausedControl ||
+        let centerIcon = showPausedControl ? Self.centerPlayIcon : Self.centerPauseIcon
+        if centerPlayButton.image(for: .normal) !== centerIcon {
+            centerPlayButton.setImage(centerIcon, for: .normal)
+        }
+        let centerLabel = showPausedControl ? "播放" : "暂停"
+        if centerPlayButton.accessibilityLabel != centerLabel { centerPlayButton.accessibilityLabel = centerLabel }
+        centerPlayButton.isHidden = pagerTransitioning || isInteractionLocked || (!model.hasVideoOutput && model.liveResolution == nil) || !showPausedControl ||
             !centralStatus.isHidden || interaction.showsInfo || presentedViewController != nil ||
             interaction.seek != .idle || holdToken != nil
         let drawerOpen = interaction.panel == .settings
         for overlay in [top, bottom, topGradientView, bottomGradientView] {
-            overlay.isHidden = drawerOpen
+            overlay.isHidden = drawerOpen || pagerTransitioning
         }
         rotateButton.isHidden = isShortVideo || drawerOpen
         lockButton.isHidden = isShortVideo || drawerOpen
         let visible = !drawerOpen && (isShortVideo || (!isInteractionLocked && interaction.controls == .visible))
-        renderSwitchFeedback(model.switchFeedback, controlsVisible: visible)
+        if pagerTransitioning {
+            switchFeedbackCapsule.isHidden = true
+        } else {
+            renderSwitchFeedback(model.switchFeedback, controlsVisible: visible)
+        }
         updateSkipChapter()
         let controlsAlpha: CGFloat = visible ? 1 : 0
         if lastControlsVisible != visible {
@@ -1368,7 +1718,8 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func updateSettingsGrids(state: FilmMediaState) {
-        if interaction.panel == .settings { updateDrawerValues.forEach { $0() } }
+        guard interaction.panel == .settings else { return }
+        updateDrawerValues.forEach { $0() }
         applyOptionPanel(FilmVideoScale.allCases, buttons: &scaleGridButtons, rows: [scaleRowTop, scaleRowBottom], columns: 3,
                          title: { $0.title }, id: { "scale-\($0.rawValue)" }, selected: { scaleMode == $0 }) { [weak self] mode in
             guard let self else { return }
@@ -1522,7 +1873,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func selectMenu(_ button: FilmPlayerMenuButton, value: String?) {
-        button.selectedValue = value
+        if button.selectedValue != value {
+            button.selectedValue = value
+        }
+    }
+
+    private static func equalOptions(_ lhs: [(String, String)], _ rhs: [(String, String)]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        return zip(lhs, rhs).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
     }
 
     func configure(_ button: UIButton, title: String, id: String, symbol: PageIcon.SystemSymbol? = nil, image: UIImage? = nil, action: @escaping () -> Void) {

@@ -158,7 +158,7 @@ export function createDanmakuService({ data, get, debug }) {
     requireValue(current?.occurrenceId === occurrenceId, 'STALE_SESSION');
     const receipt = { sessionId, occurrenceId, items: [] };
     const owns = () => session.playback.current === current && !session.playback.released;
-    const original = current.descriptor.danmaku;
+    const original = current.descriptor?.danmaku;
     if (!original || original.disabled || current.candidate.share) return receipt;
     // The occurrence owns URLs and credentials. A client cannot redirect the fetch.
     if (descriptor?.url && original.url) requireValue(descriptor.url === original.url, 'STALE_SESSION');
@@ -172,11 +172,11 @@ export function createDanmakuService({ data, get, debug }) {
         if (!cached && !routes(original).some(local)) throw error;
         recover = true;
       }
-      if (recover && owns()) {
+      if (recover && owns() && current.mediaResolved !== false) {
         const fresh = await data.resolve(current.candidate, { refresh: true, canSchedule: owns });
         if (owns()) {
           current.descriptor.danmaku = fresh.danmaku;
-          current.play.danmaku = fresh.danmaku;
+          if (current.play) current.play.danmaku = fresh.danmaku;
           receipt.items = await load(fresh.danmaku, owns);
         }
       }

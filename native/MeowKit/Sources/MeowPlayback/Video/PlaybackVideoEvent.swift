@@ -59,5 +59,6 @@ public struct PlaybackVideoEvent {
     public let engineVersion: String
     public let canSeek: Bool
     public let diagnostics: PlaybackVideoDiagnostics?
+    public let fileSizeBytes: Int64?
 }
 #endif

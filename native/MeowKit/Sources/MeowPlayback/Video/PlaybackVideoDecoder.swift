@@ -33,6 +33,7 @@ public struct PlaybackVideoBufferPolicy: Equatable, Sendable {
 
     public static let defaultDiskCached = Self(diskCacheEnabled: true, memoryBufferBytes: 256 * 1_048_576)
     public static let lightweightPrewarm = Self(diskCacheEnabled: false, memoryBufferBytes: 16 * 1_048_576, isPrewarm: true)
+    public static let lightweightPrewarmDiskCached = Self(diskCacheEnabled: true, memoryBufferBytes: 8 * 1_048_576, isPrewarm: true)
 }
 
 @MainActor
@@ -48,6 +49,7 @@ public protocol PlaybackVideoDecoding: AnyObject {
     var videoFPS: Double { get }
     var engineVersion: String { get }
     var duration: Double? { get }
+    var fileSizeBytes: Int64? { get }
     var seekable: Bool { get }
     var diagnostics: PlaybackVideoDiagnostics? { get }
     var onFailure: (@MainActor (Error) -> Void)? { get set }

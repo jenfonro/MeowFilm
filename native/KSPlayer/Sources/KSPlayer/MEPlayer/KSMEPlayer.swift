@@ -23,6 +23,8 @@ public class KSMEPlayer: NSObject {
     private var backgroundAudioOnlyRequested: Bool
     private var foregroundResyncInProgress = false
     private var pendingAudioStartCount = 0
+    private var pendingAudioFormat: AVAudioFormat?
+    private var isAudioOutputPrepared = false
     public private(set) var videoOutput: (VideoOutput & UIView)? {
         didSet {
             oldValue?.invalidate()
@@ -145,6 +147,7 @@ private extension KSMEPlayer {
                 self.videoOutput?.play()
                 self.delegate?.changeLoadState(player: self)
             } else {
+                self.preparePendingAudioOutputIfNeeded()
                 self.pendingAudioStartCount += 1
                 self.audioOutput.startPlayback { [weak self] started in
                     runOnMainThread {
@@ -161,6 +164,18 @@ private extension KSMEPlayer {
             }
             if self.playerItem.hasAudioTrack { self.delegate?.changeLoadState(player: self) }
         }
+    }
+
+    private func preparePendingAudioOutputIfNeeded() {
+        guard !isAudioOutputPrepared else { return }
+        let format = tracks(mediaType: .audio).first { $0.isEnabled }.flatMap {
+            $0 as? FFmpegAssetTrack
+        }?.audioDescriptor?.audioFormat ?? pendingAudioFormat
+        guard let format else { return }
+        pendingAudioFormat = nil
+        isAudioOutputPrepared = true
+        KSLog("[audio] audio type: \(audioOutput) prepare audioFormat )")
+        audioOutput.prepare(audioFormat: format)
     }
 
     @objc private func spatialCapabilityChange(notification _: Notification) {
@@ -203,10 +218,9 @@ extension KSMEPlayer: MEPlayerDelegate {
         runOnMainThread { [weak self] in
             guard let self, !self.isShutdown, !self.hasFailed else { return }
             isReadyToPlay = true
-            if let audioDescriptor {
-                KSLog("[audio] audio type: \(audioOutput) prepare audioFormat )")
-                audioOutput.prepare(audioFormat: audioDescriptor.audioFormat)
-            }
+            pendingAudioFormat = audioDescriptor?.audioFormat
+            isAudioOutputPrepared = false
+            (videoOutput as? MetalPlayView)?.videoRotationDegrees = playerItem.videoRotationDegrees
             if let controlTimebase = videoOutput?.displayLayer.controlTimebase,
                options.startPlayTime.isFinite, options.startPlayTime >= 0 {
                 CMTimebaseSetTime(controlTimebase, time: CMTime(seconds: options.startPlayTime, preferredTimescale: 600))
@@ -237,6 +251,7 @@ extension KSMEPlayer: MEPlayerDelegate {
             if self.options.isLoopPlay {
                 self.loopCount += 1
                 self.delegate?.playBack(player: self, loopCount: self.loopCount)
+                self.preparePendingAudioOutputIfNeeded()
                 self.audioOutput.startPlayback { [weak self] started in
                     DispatchQueue.main.async {
                         guard let self, started, !self.isShutdown, !self.hasFailed else { return }
@@ -534,6 +549,8 @@ extension KSMEPlayer: MediaPlayerProtocol {
         playbackState = .stopped
         loadState = .idle
         isReadyToPlay = false
+        pendingAudioFormat = nil
+        isAudioOutputPrepared = false
         loopCount = 0
         playerItem.shutdown()
         options.prepareTime = 0
@@ -637,7 +654,13 @@ extension KSMEPlayer: MediaPlayerProtocol {
         let result = playerItem.select(track: track) { [weak self] format in
             guard let self else { return }
             self.audioOutput.flush()
-            if let format { self.audioOutput.prepare(audioFormat: format) }
+            if let format {
+                if self.isAudioOutputPrepared {
+                    self.audioOutput.prepare(audioFormat: format)
+                } else {
+                    self.pendingAudioFormat = format
+                }
+            }
         }
         switch result {
         case .ignored, .audioSeamless:
@@ -646,7 +669,17 @@ extension KSMEPlayer: MediaPlayerProtocol {
             audioOutput.flush()
             if track.mediaType == .audio, let assetTrack = track as? FFmpegAssetTrack,
                let format = assetTrack.audioDescriptor?.audioFormat {
-                audioOutput.prepare(audioFormat: format)
+                if isAudioOutputPrepared {
+                    audioOutput.prepare(audioFormat: format)
+                } else {
+                    pendingAudioFormat = format
+                }
+            }
+            if videoChanged {
+                runOnMainThread { [weak self] in
+                    guard let self else { return }
+                    (self.videoOutput as? MetalPlayView)?.videoRotationDegrees = self.playerItem.videoRotationDegrees
+                }
             }
             videoOutput?.flush(removingImage: false)
             if videoChanged && playbackState == .paused && !backgroundAudioOnlyRequested {

@@ -36,6 +36,7 @@ public struct FastStartAdmission: Sendable, Equatable {
     public let startBlock: Int
     public let completeToTail: Bool
     public let contiguousBytes: Int64
+    public let isFullyCached: Bool
 
     public static let MiB: Int64 = 1_048_576
     public static let GiB: Int64 = 1_073_741_824
@@ -44,7 +45,7 @@ public struct FastStartAdmission: Sendable, Equatable {
                                 blockLengths: [Int: Int64] = [:],
                                 headFileExists: Bool, tailFileExists: Bool,
                                 historyPosition: Double?, historyDuration: Double?,
-                                ended: Bool) -> FastStartAdmission? {
+                                ended: Bool, allCachedFilesExist: Bool = true) -> FastStartAdmission? {
         guard totalBytes > 0, blockSizeBytes > 0, cachedBlocks.contains(0), headFileExists,
               let tail = Int(exactly: (totalBytes - 1) / blockSizeBytes),
               cachedBlocks.contains(tail), tailFileExists else { return nil }
@@ -73,7 +74,7 @@ public struct FastStartAdmission: Sendable, Equatable {
         }
         let completeToTail = index > tail
         if completeToTail {
-            return FastStartAdmission(startBlock: start, completeToTail: true, contiguousBytes: contiguousBytes)
+            return FastStartAdmission(startBlock: start, completeToTail: true, contiguousBytes: contiguousBytes, isFullyCached: allCachedFilesExist && cachedBlocks.count == tail + 1 && (0...tail).allSatisfy(cachedBlocks.contains))
         }
         let required: Int64
         if totalBytes <= 200 * MiB {
@@ -86,7 +87,7 @@ public struct FastStartAdmission: Sendable, Equatable {
             required = 80 * MiB
         }
         guard contiguousBytes >= required else { return nil }
-        return FastStartAdmission(startBlock: start, completeToTail: false, contiguousBytes: contiguousBytes)
+        return FastStartAdmission(startBlock: start, completeToTail: false, contiguousBytes: contiguousBytes, isFullyCached: allCachedFilesExist && cachedBlocks.count == tail + 1 && (0...tail).allSatisfy(cachedBlocks.contains))
     }
 }
 
@@ -120,10 +121,22 @@ public struct EpisodeCacheBinding: Sendable, Equatable {
     }
 }
 
+public struct ShortVideoPausedPosition: Sendable, Equatable {
+    public let entityID: String?
+    public let positionSec: Double
+    public let durationSec: Double
+    public init(entityID: String?, positionSec: Double, durationSec: Double) {
+        self.entityID = entityID
+        self.positionSec = positionSec
+        self.durationSec = durationSec
+    }
+}
+
 /// A process-owned, SQLite-indexed cache for range-addressable film files.
 /// It is deliberately independent of the runtime and can outlive a runtime session.
 public actor FilmVideoDiskCache {
     public static let blockSize = 2 * 1024 * 1024
+    public static let shortVideoPrewarmBlocks = 7
     public struct Entity: Sendable, Equatable {
         public let id: String
         public let totalBytes: Int64
@@ -158,6 +171,149 @@ public actor FilmVideoDiskCache {
         public init(statusCode: Int) { self.statusCode = statusCode }
     }
 
+    public struct ShortVideoEvictionSnapshot: Sendable, Equatable {
+        public let sessionID: String
+        public let targetID: String
+        public let currentEpisodeOrder: Int
+        public let swipeDirection: Int
+        public let entityEpisodeOrders: [String: Int]
+        public let episodePausedPositions: [Int: ShortVideoPausedPosition]
+        public init(
+            sessionID: String,
+            targetID: String,
+            currentEpisodeOrder: Int,
+            swipeDirection: Int,
+            entityEpisodeOrders: [String: Int],
+            episodePausedPositions: [Int: ShortVideoPausedPosition] = [:]
+        ) {
+            self.sessionID = sessionID
+            self.targetID = targetID
+            self.currentEpisodeOrder = currentEpisodeOrder
+            self.swipeDirection = swipeDirection
+            self.entityEpisodeOrders = entityEpisodeOrders
+            self.episodePausedPositions = episodePausedPositions
+        }
+    }
+    private var shortVideoContext: ShortVideoEvictionSnapshot?
+    nonisolated private let shortVideoContextSnapshot = OSAllocatedUnfairLock<ShortVideoEvictionSnapshot?>(initialState: nil)
+    private func setShortVideoContext(_ value: ShortVideoEvictionSnapshot?) {
+        shortVideoContext = value
+        shortVideoContextSnapshot.withLock { $0 = value }
+    }
+    private static func episodeOrder(globalEpisode: Int, season: Int, episode: Int, fallback: Int) -> Int {
+        if globalEpisode > 0 { return globalEpisode }
+        if season > 1 && episode > 0 { return (season - 1) * 10_000 + episode }
+        if episode > 0 { return episode }
+        return fallback > 0 ? fallback : 1
+    }
+    public func enterShortVideoSession(sessionID: String, targetID: String, currentEpisodeOrder: Int, swipeDirection: Int) async throws {
+        if let existing = shortVideoContext, existing.sessionID == sessionID {
+            let nextDirection = swipeDirection == 0 ? existing.swipeDirection : swipeDirection
+            setShortVideoContext(ShortVideoEvictionSnapshot(
+                sessionID: sessionID, targetID: targetID,
+                currentEpisodeOrder: currentEpisodeOrder, swipeDirection: nextDirection,
+                entityEpisodeOrders: existing.entityEpisodeOrders,
+                episodePausedPositions: existing.episodePausedPositions
+            ))
+            return
+        }
+        let rows = try await database.read { db in try db.query("SELECT entity_id,season,episode,global_episode FROM film_video_episode_entities WHERE target_id=?", [.text(targetID)]) { (try $0.text(0), Int(try $0.int64(1)), Int(try $0.int64(2)), Int(try $0.int64(3))) } }
+        var orders: [String: Int] = [:]
+        for (id, season, episode, global) in rows { orders[id] = Self.episodeOrder(globalEpisode: global, season: season, episode: episode, fallback: currentEpisodeOrder) }
+        if let existing = shortVideoContext, existing.sessionID == sessionID {
+            for (id, order) in existing.entityEpisodeOrders { orders[id] = order }
+            let nextDirection = swipeDirection == 0 ? existing.swipeDirection : swipeDirection
+            setShortVideoContext(ShortVideoEvictionSnapshot(
+                sessionID: sessionID, targetID: targetID,
+                currentEpisodeOrder: currentEpisodeOrder, swipeDirection: nextDirection,
+                entityEpisodeOrders: orders,
+                episodePausedPositions: existing.episodePausedPositions
+            ))
+        } else {
+            setShortVideoContext(ShortVideoEvictionSnapshot(
+                sessionID: sessionID, targetID: targetID,
+                currentEpisodeOrder: currentEpisodeOrder, swipeDirection: swipeDirection,
+                entityEpisodeOrders: orders
+            ))
+        }
+    }
+    public func registerShortVideoEntity(
+        sessionID: String, entityID: String, season: Int, episode: Int, globalEpisode: Int,
+        fallbackEpisodeOrder: Int, swipeDirection: Int = 0, isCurrent: Bool,
+        replacedEntityID: String? = nil
+    ) {
+        guard let context = shortVideoContext, context.sessionID == sessionID else { return }
+        var orders = context.entityEpisodeOrders
+        let resolvedOrder = Self.episodeOrder(globalEpisode: globalEpisode, season: season, episode: episode, fallback: fallbackEpisodeOrder)
+        if isCurrent, let replacedEntityID, replacedEntityID != entityID, activeEntity?.id != replacedEntityID {
+            orders.removeValue(forKey: replacedEntityID)
+        }
+        orders[entityID] = resolvedOrder
+        let nextCurrentOrder = isCurrent ? resolvedOrder : context.currentEpisodeOrder
+        let nextSwipeDirection = isCurrent ? (swipeDirection == 0 ? context.swipeDirection : swipeDirection) : context.swipeDirection
+        setShortVideoContext(ShortVideoEvictionSnapshot(
+            sessionID: context.sessionID, targetID: context.targetID,
+            currentEpisodeOrder: nextCurrentOrder, swipeDirection: nextSwipeDirection,
+            entityEpisodeOrders: orders,
+            episodePausedPositions: context.episodePausedPositions
+        ))
+    }
+    public func recordShortVideoPausedPosition(sessionID: UUID, episodeOrder: Int, entityID: String?, positionSec: Double, durationSec: Double) {
+        let normalizedSessionID = sessionID.uuidString.lowercased()
+        guard let context = shortVideoContext, context.sessionID.lowercased() == normalizedSessionID else { return }
+        guard episodeOrder > 0, positionSec.isFinite, positionSec > 0.5,
+              (!durationSec.isFinite || durationSec <= 0 || positionSec < durationSec - 1.5) else { return }
+        var pausedPositions = context.episodePausedPositions
+        pausedPositions[episodeOrder] = ShortVideoPausedPosition(
+            entityID: entityID,
+            positionSec: positionSec,
+            durationSec: durationSec.isFinite && durationSec > 0 ? durationSec : 0
+        )
+        setShortVideoContext(ShortVideoEvictionSnapshot(
+            sessionID: context.sessionID, targetID: context.targetID,
+            currentEpisodeOrder: context.currentEpisodeOrder, swipeDirection: context.swipeDirection,
+            entityEpisodeOrders: context.entityEpisodeOrders,
+            episodePausedPositions: pausedPositions
+        ))
+    }
+    public func clearShortVideoPausedPosition(sessionID: UUID, episodeOrder: Int) {
+        let normalizedSessionID = sessionID.uuidString.lowercased()
+        guard let context = shortVideoContext, context.sessionID.lowercased() == normalizedSessionID else { return }
+        guard context.episodePausedPositions[episodeOrder] != nil else { return }
+        var pausedPositions = context.episodePausedPositions
+        pausedPositions.removeValue(forKey: episodeOrder)
+        setShortVideoContext(ShortVideoEvictionSnapshot(
+            sessionID: context.sessionID, targetID: context.targetID,
+            currentEpisodeOrder: context.currentEpisodeOrder, swipeDirection: context.swipeDirection,
+            entityEpisodeOrders: context.entityEpisodeOrders,
+            episodePausedPositions: pausedPositions
+        ))
+    }
+    public nonisolated func shortVideoPausedPosition(sessionID: UUID, episodeOrder: Int) -> ShortVideoPausedPosition? {
+        let normalizedSessionID = sessionID.uuidString.lowercased()
+        return shortVideoContextSnapshot.withLock { context in
+            guard let context, context.sessionID.lowercased() == normalizedSessionID else { return nil }
+            return context.episodePausedPositions[episodeOrder]
+        }
+    }
+    private func removeShortVideoEntityReferences(entityID: String) {
+        guard let context = shortVideoContext else { return }
+        let hadOrder = context.entityEpisodeOrders[entityID] != nil
+        let hadPaused = context.episodePausedPositions.values.contains { $0.entityID == entityID }
+        guard hadOrder || hadPaused else { return }
+        var orders = context.entityEpisodeOrders
+        orders.removeValue(forKey: entityID)
+        let pausedPositions = context.episodePausedPositions.filter { $0.value.entityID != entityID }
+        setShortVideoContext(ShortVideoEvictionSnapshot(
+            sessionID: context.sessionID, targetID: context.targetID,
+            currentEpisodeOrder: context.currentEpisodeOrder, swipeDirection: context.swipeDirection,
+            entityEpisodeOrders: orders,
+            episodePausedPositions: pausedPositions
+        ))
+    }
+    public func exitShortVideoSession(sessionID: String) { if shortVideoContext?.sessionID == sessionID { setShortVideoContext(nil) } }
+    public nonisolated func shortVideoEvictionSnapshot() -> ShortVideoEvictionSnapshot? { shortVideoContextSnapshot.withLock { $0 } }
+
     private struct BlockKey: Hashable, Sendable { let entityID: String; let index: Int }
     private struct EvictionCandidate: Sendable {
         let key: BlockKey
@@ -167,7 +323,7 @@ public actor FilmVideoDiskCache {
     }
     private static let fileQueue = DispatchQueue(label: "meowfilm.film.cache.files", qos: .userInitiated, attributes: .concurrent)
     private let database: SQLiteDatabase
-    private let directory: URL
+    nonisolated private let directory: URL
     private let session: URLSession
     private let ownsSession: Bool
     private var limitBytes: Int64
@@ -237,6 +393,48 @@ public actor FilmVideoDiskCache {
 
     public nonisolated var isEnabledSnapshot: Bool { coverageByEntity.withLock { $0.enabled } }
     public nonisolated func hasBlock(entityID: String, index: Int) -> Bool { coverageByEntity.withLock { $0.blocks[entityID]?.contains(index) == true } }
+    private nonisolated static func expectedBlockLength(totalBytes: Int64, blockIndex: Int) -> Int64 {
+        let start = Int64(blockIndex) * Int64(Self.blockSize)
+        guard start >= 0, start < totalBytes else { return 0 }
+        return min(Int64(Self.blockSize), totalBytes - start)
+    }
+    private nonisolated static func expectedBlockLength(for entity: Entity, blockIndex: Int) -> Int64 {
+        expectedBlockLength(totalBytes: entity.totalBytes, blockIndex: blockIndex)
+    }
+    private nonisolated static func blockFileMatchesExpectedLength(_ file: URL, expectedLength: Int64) -> Bool {
+        guard expectedLength > 0 else { return false }
+        var info = stat()
+        guard Darwin.lstat(file.path, &info) == 0 else { return false }
+        return Int64(info.st_size) == expectedLength
+    }
+    private nonisolated func invalidateMissingCoverage(entityID: String) {
+        let snapshot: (indices: Set<Int>, totalBytes: Int64?) = coverageByEntity.withLock {
+            ($0.blocks[entityID] ?? [], $0.totals[entityID])
+        }
+        guard !snapshot.indices.isEmpty else { return }
+        let missing = snapshot.indices.filter { index in
+            let file = directory.appendingPathComponent("\(entityID)-\(index).block")
+            if let totalBytes = snapshot.totalBytes, totalBytes > 0 {
+                return !Self.blockFileMatchesExpectedLength(file, expectedLength: Self.expectedBlockLength(totalBytes: totalBytes, blockIndex: index))
+            }
+            return !FileManager.default.fileExists(atPath: file.path)
+        }
+        coverageByEntity.withLock { state in
+            for index in missing { state.blocks[entityID]?.remove(index) }
+            state.observer?(entityID)
+        }
+    }
+    public nonisolated func isFullyCached(entityID: String) -> Bool {
+        coverageByEntity.withLock { state in
+            guard state.enabled,
+                  let blocks = state.blocks[entityID],
+                  let tail = state.tails[entityID],
+                  let total = state.totals[entityID],
+                  total > 0,
+                  blocks.count == tail + 1 else { return false }
+            return (0...tail).allSatisfy(blocks.contains)
+        }
+    }
     public nonisolated func isTailCached(entityID: String) -> Bool { coverageByEntity.withLock { state in guard let blocks = state.blocks[entityID], let tail = state.tails[entityID] else { return false }; return blocks.contains(tail) } }
     public nonisolated func isUpstreamExpired(entityID: String) -> Bool { coverageByEntity.withLock { $0.expired.contains(entityID) } }
     public nonisolated func setCoverageObserver(_ handler: (@Sendable (String) -> Void)?) { coverageByEntity.withLock { $0.observer = handler } }
@@ -310,33 +508,66 @@ public actor FilmVideoDiskCache {
             let first = Int(offset / Int64(Self.blockSize)), last = Int(end / Int64(Self.blockSize))
             try await warmCoverage(entity)
             var result = Data(); result.reserveCapacity(Int(end - offset + 1))
+            var downloadedNewBlock = false
             for index in first...last {
                 let key = BlockKey(entityID: entity.id, index: index)
-                let selected: (URL?, [String: String])
-                if hasBlock(entityID: entity.id, index: index) {
-                    selected = (url, headers)
-                } else {
-                    selected = try await upstreamForRead(entityID: entity.id, fallbackURL: url, fallbackHeaders: headers)
-                }
-                // A shared download can complete before this reader resumes; claim only a live block.
-                repeat {
-                    try await ensureBlock(entity, url: selected.0, headers: selected.1, index: index)
-                } while !hasBlock(entityID: entity.id, index: index) || blockRemoval?.key == key
-                readingBlocks[key, default: 0] += 1
-                defer {
-                    let remaining = readingBlocks[key, default: 0] - 1
-                    readingBlocks[key] = remaining == 0 ? nil : remaining
-                }
+                let expectedLength = Self.expectedBlockLength(for: entity, blockIndex: index)
                 let file = directory.appendingPathComponent("\(entity.id)-\(index).block")
                 let start = Int64(index) * Int64(Self.blockSize)
                 let lower = max(offset, start)
-                let upper = min(end, start + Int64(Self.blockSize) - 1)
-                result.append(try await Self.readFile(file, offset: lower - start, length: Int(upper - lower + 1)))
+                let upper = min(end, start + expectedLength - 1)
+                var repairedCorruptBlock = false
+                let blockData: Data
+                while true {
+                    let selected: (URL?, [String: String])
+                    if hasBlock(entityID: entity.id, index: index) {
+                        selected = (url, headers)
+                    } else {
+                        selected = try await upstreamForRead(entityID: entity.id, fallbackURL: url, fallbackHeaders: headers)
+                    }
+                    // A shared download can complete before this reader resumes; claim only a live block.
+                    repeat {
+                        if try await ensureBlock(entity, url: selected.0, headers: selected.1, index: index) {
+                            downloadedNewBlock = true
+                        }
+                    } while !hasBlock(entityID: entity.id, index: index) || blockRemoval?.key == key
+                    readingBlocks[key, default: 0] += 1
+                    let readResult: Result<Data, Error>
+                    do {
+                        let data = try await Self.readFile(file, expectedFileLength: expectedLength, offset: lower - start, length: Int(upper - lower + 1))
+                        readResult = .success(data)
+                    } catch {
+                        readResult = .failure(error)
+                    }
+                    let remaining = readingBlocks[key, default: 0] - 1
+                    readingBlocks[key] = remaining == 0 ? nil : remaining
+                    switch readResult {
+                    case .success(let data):
+                        blockData = data
+                    case .failure(let error):
+                        let isCorruptOrMissing: Bool = {
+                            if let cacheError = error as? CacheError, case .incompleteBlock = cacheError { return true }
+                            let nsError = error as NSError
+                            return nsError.domain == NSPOSIXErrorDomain && nsError.code == ENOENT
+                        }()
+                        if isCorruptOrMissing && !repairedCorruptBlock {
+                            repairedCorruptBlock = true
+                            try await repairCorruptBlock(entityID: entity.id, index: index)
+                            continue
+                        }
+                        throw error
+                    }
+                    break
+                }
+                result.append(blockData)
                 try await touch(key)
             }
-            try await evictIfNeeded()
+            if downloadedNewBlock {
+                try await evictIfNeeded()
+            }
             return result
         } catch {
+            if let cacheError = error as? CacheError { if case .incompleteBlock = cacheError { invalidateMissingCoverage(entityID: entity.id) } } else if (error as NSError).domain == NSPOSIXErrorDomain && (error as NSError).code == ENOENT { invalidateMissingCoverage(entityID: entity.id) }
             if let status = error as? UpstreamStatusError { upstreamFailureStatuses[entity.id] = status.statusCode }
             throw error
         }
@@ -512,7 +743,8 @@ public actor FilmVideoDiskCache {
 
     public func findFastStartCandidate(targetID: String, contentKind: String, season: Int?, episode: Int?,
                                        globalEpisode: Int?, directCandidateID: String?, history: PlayerHistory?,
-                                       preferences: FilmPlaybackPreferences) async throws -> FastStartCacheCandidate? {
+                                       preferences: FilmPlaybackPreferences,
+                                       includePartialCandidates: Bool = true) async throws -> FastStartCacheCandidate? {
         guard !closed, !clearing, limitBytes > 0, targetID.hasPrefix("work:") else { return nil }
         let rows: [(EpisodeCacheBinding, Entity)]
         if let directCandidateID, !directCandidateID.isEmpty {
@@ -549,9 +781,13 @@ public actor FilmVideoDiskCache {
             var blockLengths: [Int: Int64] = [:]
             blockLengths.reserveCapacity(blocks.count)
             for block in blocks { blockLengths[block.0] = block.2 }
-            let head = blocks.first(where: { $0.0 == 0 }).map { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0.1).path) } ?? false
+            let head = blocks.first(where: { $0.0 == 0 }).map {
+                Self.blockFileMatchesExpectedLength(directory.appendingPathComponent($0.1), expectedLength: Self.expectedBlockLength(for: entity, blockIndex: 0))
+            } ?? false
             let tailIndex = Int((entity.totalBytes - 1) / Int64(Self.blockSize))
-            let tail = blocks.first(where: { $0.0 == tailIndex }).map { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0.1).path) } ?? false
+            let tail = blocks.first(where: { $0.0 == tailIndex }).map {
+                Self.blockFileMatchesExpectedLength(directory.appendingPathComponent($0.1), expectedLength: Self.expectedBlockLength(for: entity, blockIndex: tailIndex))
+            } ?? false
             if let admission = FastStartAdmission.evaluate(
                 totalBytes: entity.totalBytes,
                 blockSizeBytes: Int64(Self.blockSize),
@@ -561,13 +797,17 @@ public actor FilmVideoDiskCache {
                 tailFileExists: tail,
                 historyPosition: history?.position,
                 historyDuration: history?.duration,
-                ended: history?.ended ?? false
+                ended: history?.ended ?? false,
+                allCachedFilesExist: blocks.allSatisfy {
+                    Self.blockFileMatchesExpectedLength(directory.appendingPathComponent($0.1), expectedLength: Self.expectedBlockLength(for: entity, blockIndex: $0.0))
+                }
             ) {
-                eligible.append(FastStartCacheCandidate(entity: entity, binding: binding, admission: admission))
+                if admission.isFullyCached || includePartialCandidates { eligible.append(FastStartCacheCandidate(entity: entity, binding: binding, admission: admission)) }
             }
         }
         let historyCandidateID = (history?.ended == false ? history?.candidateID : nil).flatMap { $0.isEmpty ? nil : $0 }
         return eligible.sorted { a, b in
+            if a.admission.isFullyCached != b.admission.isFullyCached { return a.admission.isFullyCached }
             if let historyCandidateID {
                 let aHistory = a.binding.candidateID == historyCandidateID
                 let bHistory = b.binding.candidateID == historyCandidateID
@@ -597,6 +837,58 @@ public actor FilmVideoDiskCache {
             }
             return a.binding.updatedAtMs > b.binding.updatedAtMs
         }.first
+    }
+
+    public func findFullyCachedEpisodeEntity(targetID: String, contentKind: String, season: Int?, episode: Int?, globalEpisode: Int?, directCandidateID: String? = nil, maxBytes: Int64) async throws -> (Entity, EpisodeCacheBinding)? {
+        guard !closed, !clearing, limitBytes > 0, maxBytes > 0 else { return nil }
+        let scope: String
+        if let directCandidateID, !directCandidateID.isEmpty { scope = "direct:\(directCandidateID)" }
+        else if contentKind == "movie" { scope = "movie" }
+        else { scope = "tv:s\(season ?? 0):e\(episode ?? 0)" }
+        let rows = try await database.read { db in
+            try db.query("SELECT b.target_id,b.episode_scope,b.entity_id,b.content_kind,b.season,b.episode,b.global_episode,b.candidate_id,b.route_key,b.quality_key,b.pan_provider,b.source_key,b.source_label,b.site_label,b.line_label,b.file_path,b.file_name,b.display_url,b.duration_sec,b.updated_at_ms,e.total_bytes,e.content_type,e.head_sha256,e.tail_sha256 FROM film_video_episode_entities b JOIN film_video_cache_entities e ON e.entity_id=b.entity_id WHERE b.target_id=? AND b.episode_scope=? AND b.content_kind=? AND e.total_bytes<=? ORDER BY b.updated_at_ms DESC", [.text(targetID), .text(scope), .text(contentKind), .integer(maxBytes)]) { c in
+                let binding = EpisodeCacheBinding(targetID: try c.text(0), episodeScope: try c.text(1), entityID: try c.text(2), contentKind: try c.text(3), season: Int(try c.int64(4)), episode: Int(try c.int64(5)), globalEpisode: Int(try c.int64(6)), candidateID: try c.text(7), routeKey: try c.text(8), qualityKey: try c.text(9), panProvider: try c.text(10), sourceKey: try c.text(11), sourceLabel: try c.text(12), siteLabel: try c.text(13), lineLabel: try c.text(14), filePath: try c.text(15), fileName: try c.text(16), displayURL: try c.text(17), durationSec: try c.double(18), updatedAtMs: try c.int64(19))
+                let entity = Entity(id: binding.entityID, totalBytes: try c.int64(20), contentType: try c.text(21), headSHA256: try c.text(22), tailSHA256: try c.text(23))
+                return (entity, binding)
+            }
+        }
+        for (entity, binding) in rows {
+            guard entity.totalBytes > 0 else { continue }
+            try await warmCoverage(entity)
+            guard isFullyCached(entityID: entity.id) else { continue }
+            let tail = Int((entity.totalBytes - 1) / Int64(Self.blockSize))
+            let entityID = entity.id
+            let directory = self.directory
+            let allFilesExist = try await Self.fileIO {
+                (0...tail).allSatisfy { index in
+                    Self.blockFileMatchesExpectedLength(
+                        directory.appendingPathComponent("\(entityID)-\(index).block"),
+                        expectedLength: Self.expectedBlockLength(for: entity, blockIndex: index)
+                    )
+                }
+            }
+            if allFilesExist { return (entity, binding) }
+            invalidateMissingCoverage(entityID: entity.id)
+        }
+        return nil
+    }
+
+    public func prefetchBounded(_ entity: Entity, url: URL, headers: [String: String] = [:], maxBlocks: Int) async throws {
+        try await warmCoverage(entity)
+        guard limitBytes > 0, maxBlocks > 0 else { return }
+        let tail = Int((entity.totalBytes - 1) / Int64(Self.blockSize))
+        let end = min(tail, maxBlocks - 1)
+        var downloadedNewBlock = false
+        for index in 0...end {
+            try Task.checkCancellation()
+            if !hasBlock(entityID: entity.id, index: index),
+               try await ensureBlock(entity, url: url, headers: headers, index: index) {
+                downloadedNewBlock = true
+            }
+        }
+        if downloadedNewBlock {
+            try await evictIfNeeded()
+        }
     }
 
     public func updateEpisodeDisplayURL(entityID: String, url: URL) async throws {
@@ -652,6 +944,7 @@ public actor FilmVideoDiskCache {
             _ = try db.execute("DELETE FROM film_video_cache_entities WHERE entity_id=?", [.text(entityID)])
         }
         cachedStoredBytes = nil
+        removeShortVideoEntityReferences(entityID: entityID)
         coverageByEntity.withLock {
             $0.blocks.removeValue(forKey: entityID)
             $0.tails.removeValue(forKey: entityID)
@@ -832,6 +1125,7 @@ public actor FilmVideoDiskCache {
         cachedStoredBytes = 0
         warmedEntities.removeAll(); lastTouches.removeAll()
         coverageByEntity.withLock { $0.blocks.removeAll(); $0.tails.removeAll(); $0.totals.removeAll(); $0.expired.removeAll() }
+        setShortVideoContext(nil)
         let directory = directory
         try await Self.fileIO {
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
@@ -949,7 +1243,8 @@ public actor FilmVideoDiskCache {
         if inflightStandbyActivations[entityID] === operation { inflightStandbyActivations.removeValue(forKey: entityID) }
     }
 
-    private func ensureBlock(_ entity: Entity, url: URL?, headers: [String: String], index: Int) async throws {
+    @discardableResult
+    private func ensureBlock(_ entity: Entity, url: URL?, headers: [String: String], index: Int) async throws -> Bool {
         try Task.checkCancellation()
         guard !closed, !clearing else { throw CacheError.closed }
         let key = BlockKey(entityID: entity.id, index: index)
@@ -958,7 +1253,7 @@ public actor FilmVideoDiskCache {
             try Task.checkCancellation()
         }
         guard !closed, !clearing else { throw CacheError.closed }
-        if hasBlock(entityID: entity.id, index: index) { return }
+        if hasBlock(entityID: entity.id, index: index) { return false }
         if isUpstreamExpired(entityID: entity.id) { throw UpstreamExpiredError() }
         guard let url else { throw UpstreamExpiredError() }
         let operation: InflightOperation<Void>
@@ -978,6 +1273,7 @@ public actor FilmVideoDiskCache {
             }
         }
         try await awaitOperation(operation, key: .block(entity.id, index))
+        return true
     }
 
     private func finishBlockOperation(_ key: BlockKey, operation: InflightOperation<Void>, result: Result<Void, Error>) {
@@ -1188,54 +1484,197 @@ public actor FilmVideoDiskCache {
         try await evict()
     }
 
+    private func readEvictionPage(excluding excludedIDs: [String]?, after cursor: EvictionCandidate?, limit: Int = 64) async throws -> [EvictionCandidate] {
+        var clauses = ["pinned=0"]
+        var bindings: [SQLiteValue] = []
+        if let cursor {
+            clauses.append("(last_accessed_at_ms,entity_id,block_index)>(?,?,?)")
+            bindings.append(.integer(cursor.lastAccess))
+            bindings.append(.text(cursor.key.entityID))
+            bindings.append(.integer(cursor.key.index))
+        }
+        if let excludedIDs, !excludedIDs.isEmpty {
+            let placeholders = Array(repeating: "?", count: excludedIDs.count).joined(separator: ",")
+            clauses.append("entity_id NOT IN (\(placeholders))")
+            for id in excludedIDs { bindings.append(.text(id)) }
+        }
+        bindings.append(.integer(limit))
+        let sql = "SELECT entity_id,block_index,filename,byte_length,last_accessed_at_ms FROM film_video_cache_blocks WHERE \(clauses.joined(separator: " AND ")) ORDER BY last_accessed_at_ms,entity_id,block_index LIMIT ?"
+        let queryBindings = bindings
+        return try await database.read { db in
+            try db.query(sql, queryBindings) { c in
+                EvictionCandidate(key: BlockKey(entityID: try c.text(0), index: try c.integer(1)), filename: try c.text(2), length: try c.int64(3), lastAccess: try c.int64(4))
+            }
+        }
+    }
+
+    private func evictCandidate(_ candidate: EvictionCandidate) async throws -> Bool {
+        guard !closed, !clearing, limitBytes > 0, let stored = cachedStoredBytes, stored > limitBytes else { return false }
+        guard candidate.key.entityID != activeEntity?.id,
+              readingBlocks[candidate.key] == nil,
+              inflightBlocks[candidate.key] == nil else { return true }
+        if let warming = warmingEntities[candidate.key.entityID] { try await warming.value }
+        guard !closed, !clearing, limitBytes > 0, let storedAfterWarm = cachedStoredBytes, storedAfterWarm > limitBytes else { return false }
+        guard candidate.key.entityID != activeEntity?.id,
+              readingBlocks[candidate.key] == nil,
+              inflightBlocks[candidate.key] == nil else { return true }
+        let task = Task {
+            defer { self.blockRemoval = nil }
+            try await self.removeBlock(candidate)
+        }
+        blockRemoval = (candidate.key, task)
+        try await task.value
+        guard !closed, !clearing, limitBytes > 0, let remaining = cachedStoredBytes else { return false }
+        return remaining > limitBytes
+    }
+
     private func evict() async throws {
         evicting = true
         defer { evicting = false }
-        var cursor: EvictionCandidate?
-        while !closed, !clearing, limitBytes > 0, cachedStoredBytes! > limitBytes {
-            let after = cursor
-            let rows = try await database.read { db in
-                let boundary = after == nil ? "" : " AND (last_accessed_at_ms,entity_id,block_index) > (?,?,?)"
-                let parameters: [SQLiteValue] = after.map { [.integer($0.lastAccess), .text($0.key.entityID), .integer($0.key.index)] } ?? []
-                return try db.query("SELECT entity_id,block_index,filename,byte_length,last_accessed_at_ms FROM film_video_cache_blocks WHERE pinned=0\(boundary) ORDER BY last_accessed_at_ms,entity_id,block_index LIMIT 64", parameters) { c in
-                    EvictionCandidate(key: BlockKey(entityID: try c.text(0), index: try c.integer(1)),
-                                      filename: try c.text(2), length: try c.int64(3), lastAccess: try c.int64(4))
+        guard !closed, !clearing, limitBytes > 0, let initialStored = cachedStoredBytes, initialStored > limitBytes else { return }
+        guard let initialContext = shortVideoContext else {
+            var cursor: EvictionCandidate?
+            while !closed, !clearing, limitBytes > 0, let stored = cachedStoredBytes, stored > limitBytes {
+                let rows = try await readEvictionPage(excluding: nil, after: cursor)
+                guard !rows.isEmpty else { return }
+                for candidate in rows {
+                    guard try await evictCandidate(candidate) else { return }
+                }
+                if rows.count < 64 { return }
+                cursor = rows.last
+            }
+            return
+        }
+
+        var protectedSeriesIDs = Set(initialContext.entityEpisodeOrders.keys)
+        if let activeID = activeEntity?.id { protectedSeriesIDs.insert(activeID) }
+
+        // Stage 1: Evict other films in LRU order using keyset cursor pagination.
+        if protectedSeriesIDs.count <= 500 {
+            let excluded = Array(protectedSeriesIDs)
+            var cursor: EvictionCandidate?
+            while !closed, !clearing, limitBytes > 0, let stored = cachedStoredBytes, stored > limitBytes {
+                let rows = try await readEvictionPage(excluding: excluded, after: cursor)
+                guard !rows.isEmpty else { break }
+                for candidate in rows {
+                    guard try await evictCandidate(candidate) else { return }
+                }
+                if rows.count < 64 { break }
+                cursor = rows.last
+            }
+        } else {
+            var cursor: EvictionCandidate?
+            while !closed, !clearing, limitBytes > 0, let stored = cachedStoredBytes, stored > limitBytes {
+                let rows = try await readEvictionPage(excluding: nil, after: cursor)
+                guard !rows.isEmpty else { break }
+                for candidate in rows where !protectedSeriesIDs.contains(candidate.key.entityID) {
+                    guard try await evictCandidate(candidate) else { return }
+                }
+                if rows.count < 64 { break }
+                cursor = rows.last
+            }
+        }
+
+        guard !closed, !clearing, limitBytes > 0, let remainingAfterStage1 = cachedStoredBytes, remainingAfterStage1 > limitBytes else { return }
+
+        // Stage 2: Evict current series blocks by rolling-window distance and opposite swipe side.
+        let context = shortVideoContext ?? initialContext
+        let seriesIDs = Set(context.entityEpisodeOrders.keys)
+        guard !seriesIDs.isEmpty else { return }
+        let rows: [EvictionCandidate]
+        if seriesIDs.count <= 500 {
+            let idList = Array(seriesIDs)
+            let placeholders = Array(repeating: "?", count: idList.count).joined(separator: ",")
+            let bindings = idList.map(SQLiteValue.text)
+            rows = try await database.read { db in
+                try db.query("SELECT entity_id,block_index,filename,byte_length,last_accessed_at_ms FROM film_video_cache_blocks WHERE pinned=0 AND entity_id IN (\(placeholders))", bindings) { c in
+                    EvictionCandidate(key: BlockKey(entityID: try c.text(0), index: try c.integer(1)), filename: try c.text(2), length: try c.int64(3), lastAccess: try c.int64(4))
                 }
             }
-            guard let last = rows.last else { return }
-            cursor = last
-            for candidate in rows {
-                let key = candidate.key
-                if let warming = warmingEntities[key.entityID] { try await warming.value }
-                guard !closed, !clearing, limitBytes > 0, cachedStoredBytes! > limitBytes else { return }
-                guard readingBlocks[key] == nil, inflightBlocks[key] == nil else { continue }
-                let task = Task {
-                    defer { self.blockRemoval = nil }
-                    try await self.removeBlock(candidate)
+        } else {
+            rows = try await database.read { db in
+                try db.query("SELECT entity_id,block_index,filename,byte_length,last_accessed_at_ms FROM film_video_cache_blocks WHERE pinned=0", []) { c in
+                    EvictionCandidate(key: BlockKey(entityID: try c.text(0), index: try c.integer(1)), filename: try c.text(2), length: try c.int64(3), lastAccess: try c.int64(4))
                 }
-                blockRemoval = (key, task)
-                try await task.value
             }
+        }
+        let activeID = activeEntity?.id
+        let current = context.currentEpisodeOrder
+        let preferredSide = context.swipeDirection < 0 ? 1 : -1
+        let seriesCandidates = rows.filter { candidate in
+            candidate.key.entityID != activeID &&
+            seriesIDs.contains(candidate.key.entityID) &&
+            readingBlocks[candidate.key] == nil &&
+            inflightBlocks[candidate.key] == nil
+        }.sorted { lhs, rhs in
+            let leftOrder = context.entityEpisodeOrders[lhs.key.entityID] ?? current
+            let rightOrder = context.entityEpisodeOrders[rhs.key.entityID] ?? current
+            let leftDistance = abs(leftOrder - current), rightDistance = abs(rightOrder - current)
+            if leftDistance != rightDistance { return leftDistance > rightDistance }
+            let leftPreferred = (leftOrder - current).signum() == preferredSide
+            let rightPreferred = (rightOrder - current).signum() == preferredSide
+            if leftPreferred != rightPreferred { return leftPreferred }
+            if lhs.lastAccess != rhs.lastAccess { return lhs.lastAccess < rhs.lastAccess }
+            if lhs.key.index != rhs.key.index { return lhs.key.index > rhs.key.index }
+            return lhs.key.entityID < rhs.key.entityID
+        }
+        for candidate in seriesCandidates {
+            guard try await evictCandidate(candidate) else { return }
         }
     }
 
     private func removeBlock(_ candidate: EvictionCandidate) async throws {
         let key = candidate.key, length = candidate.length
-        let deleted = try await database.transaction { db in
-            guard try db.execute("DELETE FROM film_video_cache_blocks WHERE entity_id=? AND block_index=? AND pinned=0 AND last_accessed_at_ms=?", [.text(key.entityID), .integer(key.index), .integer(candidate.lastAccess)]) > 0 else { return false }
+        let (deleted, entityRemoved) = try await database.transaction { db in
+            guard try db.execute("DELETE FROM film_video_cache_blocks WHERE entity_id=? AND block_index=? AND pinned=0 AND last_accessed_at_ms=?", [.text(key.entityID), .integer(key.index), .integer(candidate.lastAccess)]) > 0 else { return (false, false) }
             _ = try db.execute("UPDATE film_video_cache_entities SET stored_bytes=stored_bytes-? WHERE entity_id=?", [.integer(length), .text(key.entityID)])
-            _ = try db.execute("DELETE FROM film_video_cache_entities WHERE entity_id=? AND stored_bytes=0 AND NOT EXISTS (SELECT 1 FROM film_video_cache_blocks WHERE entity_id=?)", [.text(key.entityID), .text(key.entityID)])
-            return true
+            let removed = try db.execute("DELETE FROM film_video_cache_entities WHERE entity_id=? AND stored_bytes=0 AND NOT EXISTS (SELECT 1 FROM film_video_cache_blocks WHERE entity_id=?)", [.text(key.entityID), .text(key.entityID)]) > 0
+            return (true, removed)
         }
         guard deleted else { return }
         cachedStoredBytes! -= length
         if activeEntity?.id == key.entityID, activeCenterBlock == key.index { activeCenterBlock = nil }
         lastTouches.removeValue(forKey: key)
+        if entityRemoved { removeShortVideoEntityReferences(entityID: key.entityID) }
         coverageByEntity.withLock { state in state.blocks[key.entityID]?.remove(key.index); state.observer?(key.entityID) }
         let file = directory.appendingPathComponent(candidate.filename)
         try await Self.fileIO {
             guard Darwin.unlink(file.path) == 0 || errno == ENOENT else { throw Self.fileError() }
         }
+    }
+
+    private func repairCorruptBlock(entityID: String, index: Int) async throws {
+        let key = BlockKey(entityID: entityID, index: index)
+        if let removal = blockRemoval, removal.key == key {
+            try await removal.task.value
+        }
+        let filename = "\(entityID)-\(index).block"
+        let file = directory.appendingPathComponent(filename)
+        try await Self.fileIO {
+            if Darwin.unlink(file.path) != 0 && errno != ENOENT { throw Self.fileError() }
+        }
+        let deletedLength: Int64 = try await database.transaction { db in
+            let recorded = try db.queryOne(
+                "SELECT byte_length FROM film_video_cache_blocks WHERE entity_id=? AND block_index=?",
+                [.text(entityID), .integer(index)]
+            ) { try $0.int64(0) }
+            guard let recorded else { return 0 }
+            _ = try db.execute(
+                "DELETE FROM film_video_cache_blocks WHERE entity_id=? AND block_index=?",
+                [.text(entityID), .integer(index)]
+            )
+            _ = try db.execute(
+                "UPDATE film_video_cache_entities SET stored_bytes=MAX(0, stored_bytes-?) WHERE entity_id=?",
+                [.integer(recorded), .text(entityID)]
+            )
+            return recorded
+        }
+        if deletedLength > 0, let stored = cachedStoredBytes {
+            cachedStoredBytes = max(0, stored - deletedLength)
+        }
+        lastTouches.removeValue(forKey: key)
+        if activeEntity?.id == entityID, activeCenterBlock == index { activeCenterBlock = nil }
+        coverageByEntity.withLock { state in state.blocks[entityID]?.remove(index); state.observer?(entityID) }
     }
 
     private nonisolated static func fileIO<T: Sendable>(_ action: @escaping @Sendable () throws -> T) async throws -> T {
@@ -1244,11 +1683,14 @@ public actor FilmVideoDiskCache {
         }
     }
 
-    private nonisolated static func readFile(_ file: URL, offset: Int64, length: Int) async throws -> Data {
+    private nonisolated static func readFile(_ file: URL, expectedFileLength: Int64, offset: Int64, length: Int) async throws -> Data {
         try await fileIO {
             let fd = Darwin.open(file.path, O_RDONLY)
             guard fd >= 0 else { throw fileError() }
             defer { _ = Darwin.close(fd) }
+            var info = stat()
+            guard Darwin.fstat(fd, &info) == 0 else { throw fileError() }
+            guard Int64(info.st_size) == expectedFileLength else { throw CacheError.incompleteBlock }
             var data = Data(count: length)
             try data.withUnsafeMutableBytes { buffer in
                 let bytes = buffer.baseAddress!

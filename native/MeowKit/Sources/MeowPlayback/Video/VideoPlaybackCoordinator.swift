@@ -317,7 +317,6 @@ public final class VideoPlaybackCoordinator: ObservableObject {
         temporaryVideoRate = nil
         try? activeTransport?.kernel.setRate(0)
         publish(forceTimeSync: true)
-        if let currentAttempt { activeLease?.publishExternalPlaybackIntent(attempt: currentAttempt, playing: false) }
         return true
     }
 

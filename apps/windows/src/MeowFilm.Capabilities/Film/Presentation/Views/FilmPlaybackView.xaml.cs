@@ -2,10 +2,13 @@ using MeowFilm.Core.Debug;
 using MeowFilm.Core.Media;
 using System.ComponentModel;
 using System.Globalization;
+using System.Numerics;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.System;
@@ -52,8 +55,37 @@ public partial class FilmPlaybackView : UserControl
     private double shortVideoScrollOffset;
     private bool shortVideoLayoutActive;
     private int wheelDeltaAccumulator;
-    private FilmVideoSurface? mediaSurface;
     private string? controlsIdentity;
+    private readonly long[] uiProgressUpdateTicks = new long[128];
+    private int uiProgressUpdateCursor;
+    private readonly long[] uiFullMediaUpdateTicks = new long[128];
+    private int uiFullMediaUpdateCursor;
+
+    private void RecordUiProgressUpdate()
+    {
+        if (!DebugLog.IsEnabled) return;
+        uiProgressUpdateTicks[uiProgressUpdateCursor] = Environment.TickCount64;
+        uiProgressUpdateCursor = (uiProgressUpdateCursor + 1) % uiProgressUpdateTicks.Length;
+    }
+
+    private void RecordUiFullMediaUpdate()
+    {
+        if (!DebugLog.IsEnabled) return;
+        uiFullMediaUpdateTicks[uiFullMediaUpdateCursor] = Environment.TickCount64;
+        uiFullMediaUpdateCursor = (uiFullMediaUpdateCursor + 1) % uiFullMediaUpdateTicks.Length;
+    }
+
+    internal (int UiProgressUpdatesPerSec, int UiFullMediaUpdatesPerSec) DebugReadUiUpdateRates()
+    {
+        long cutoff = Environment.TickCount64 - 1000;
+        int progressCount = 0;
+        for (int i = 0; i < uiProgressUpdateTicks.Length; i++)
+            if (uiProgressUpdateTicks[i] >= cutoff) progressCount++;
+        int fullCount = 0;
+        for (int i = 0; i < uiFullMediaUpdateTicks.Length; i++)
+            if (uiFullMediaUpdateTicks[i] >= cutoff) fullCount++;
+        return (progressCount, fullCount);
+    }
 
     public FilmPlaybackPage? Page => boundPage;
     public event EventHandler<FilmCardActivatedEventArgs>? RecommendationRequested;
@@ -208,11 +240,12 @@ public partial class FilmPlaybackView : UserControl
             blockConfirmLifetime?.Cancel();
             playerWindow?.Close();
             if (!ReferenceEquals(VideoHost.Content, nextPage?.Session.MediaView))
-            {
-                DetachControls();
                 VideoHost.Content = null;
-            }
             if (boundPage is not null) boundPage.Session.PlayerSettings.Changed -= UpdateDanmaku;
+            ResetShortVideoTransitionState();
+            ResetMetadataAnimations();
+            metadataAnimatedTargetId = null;
+            metadataHadDetails = false;
             boundPage = nextPage;
             comments.Bind(nextPage?.Session);
             if (nextPage is not null)
@@ -248,6 +281,7 @@ public partial class FilmPlaybackView : UserControl
         Unloaded += (_, _) =>
         {
             if (IsLoaded) return;
+            ResetShortVideoTransitionState();
             DetachMainInput();
             SetMediaInfoVisible(false);
             RememberPagePosition();
@@ -258,7 +292,7 @@ public partial class FilmPlaybackView : UserControl
                 if (boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.Session.PropertyChanged -= SessionChanged; boundPage.NoticeRequested -= PlaybackNotice; }
                 blockConfirmLifetime?.Cancel();
                 playerWindow?.Close();
-                CancelPlayerInput(); DetachControls(); VideoHost.Content = null;
+                CancelPlayerInput(); VideoHost.Content = null;
             }
         };
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
@@ -312,6 +346,7 @@ public partial class FilmPlaybackView : UserControl
     private void OnSizeChanged(object sender, SizeChangedEventArgs e)
     {
         UpdateCornerMask();
+        UpdateShortVideoPendingOffsetOnResize();
     }
 
     private Task TogglePlaybackAsync(FilmPlaybackPage page)
@@ -331,31 +366,122 @@ public partial class FilmPlaybackView : UserControl
     private Paragraph? overviewParagraph;
     private string? measuredTitle;
     private double titleNaturalWidth;
+    private string? metadataAnimatedTargetId;
+    private bool metadataHadDetails;
     private readonly SolidColorBrush metadataTitle = new(Colors.White);
     private readonly SolidColorBrush metadataMuted = DesktopVisual.Brush("#D9FFFFFF");
-    private readonly LinearGradientBrush landscapeMetadataScrim = CreateMetadataScrim(portrait: false);
-    private readonly LinearGradientBrush portraitMetadataScrim = CreateMetadataScrim(portrait: true);
+    private readonly LinearGradientBrush landscapeMetadataScrim = CreateMetadataScrim(compact: false, portrait: false);
+    private readonly LinearGradientBrush portraitMetadataScrim = CreateMetadataScrim(compact: false, portrait: true);
+    private readonly LinearGradientBrush compactMetadataScrim = CreateMetadataScrim(compact: true, portrait: true);
 
-    private static LinearGradientBrush CreateMetadataScrim(bool portrait)
+    private static LinearGradientBrush CreateMetadataScrim(bool compact, bool portrait)
     {
         var brush = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
-        if (portrait)
+        if (compact)
         {
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00), Offset = 0 });
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x38, 0x00, 0x00, 0x00), Offset = 0.25 });
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xD9, 0x10, 0x10, 0x10), Offset = 0.48 });
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFA, 0x10, 0x10, 0x10), Offset = 0.68 });
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xFF, 0x10, 0x10, 0x10), Offset = 1 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00), Offset = 0.00 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00), Offset = 0.55 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x4A, 0x00, 0x00, 0x00), Offset = 0.78 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x99, 0x00, 0x00, 0x00), Offset = 1.00 });
+        }
+        else if (portrait)
+        {
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00), Offset = 0.00 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00), Offset = 0.42 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x38, 0x00, 0x00, 0x00), Offset = 0.64 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x7A, 0x00, 0x00, 0x00), Offset = 0.82 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xA8, 0x00, 0x00, 0x00), Offset = 1.00 });
         }
         else
         {
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00), Offset = 0 });
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x18, 0x00, 0x00, 0x00), Offset = 0.2 });
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x70, 0x00, 0x00, 0x00), Offset = 0.5 });
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xC0, 0x00, 0x00, 0x00), Offset = 0.8 });
-            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xE0, 0x00, 0x00, 0x00), Offset = 1 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00), Offset = 0.00 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x14, 0x00, 0x00, 0x00), Offset = 0.35 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x4D, 0x00, 0x00, 0x00), Offset = 0.62 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0x8A, 0x00, 0x00, 0x00), Offset = 0.84 });
+            brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(0xB0, 0x00, 0x00, 0x00), Offset = 1.00 });
         }
         return brush;
+    }
+
+    private void ResetMetadataAnimations()
+    {
+        if (MetadataHeaderGroup is not null)
+        {
+            ElementCompositionPreview.SetIsTranslationEnabled(MetadataHeaderGroup, true);
+            var headerVisual = ElementCompositionPreview.GetElementVisual(MetadataHeaderGroup);
+            headerVisual.StopAnimation("Translation");
+            headerVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+        }
+        if (SingleLineMetadata is not null)
+        {
+            ElementCompositionPreview.SetIsTranslationEnabled(SingleLineMetadata, true);
+            var metaVisual = ElementCompositionPreview.GetElementVisual(SingleLineMetadata);
+            metaVisual.StopAnimation("Translation");
+            metaVisual.StopAnimation("Opacity");
+            metaVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+            metaVisual.Opacity = 1f;
+        }
+        if (OverviewScroll is not null)
+        {
+            ElementCompositionPreview.SetIsTranslationEnabled(OverviewScroll, true);
+            var overviewVisual = ElementCompositionPreview.GetElementVisual(OverviewScroll);
+            overviewVisual.StopAnimation("Translation");
+            overviewVisual.StopAnimation("Opacity");
+            overviewVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+            overviewVisual.Opacity = 1f;
+        }
+    }
+
+    private void AnimateMetadataDetailsArrival(bool hasMeta, bool hasOverview, double width)
+    {
+        float deltaY = 0f;
+        if (hasMeta) deltaY += 28f;
+        if (hasOverview)
+        {
+            double overviewHeight = 66;
+            if (width > 0)
+            {
+                OverviewScroll.Measure(new Size(width, 66));
+                if (OverviewScroll.DesiredSize.Height > 0)
+                    overviewHeight = Math.Min(66, OverviewScroll.DesiredSize.Height);
+            }
+            deltaY += (float)overviewHeight + 12f;
+        }
+        deltaY = Math.Min(120f, deltaY);
+        if (deltaY <= 0.5f) return;
+
+        ElementCompositionPreview.SetIsTranslationEnabled(MetadataHeaderGroup, true);
+        var headerVisual = ElementCompositionPreview.GetElementVisual(MetadataHeaderGroup);
+        headerVisual.StopAnimation("Translation");
+        var compositor = headerVisual.Compositor;
+        var easing = compositor.CreateCubicBezierEasingFunction(new Vector2(.22f, 1f), new Vector2(.36f, 1f));
+        var duration = TimeSpan.FromMilliseconds(240);
+
+        using var headerAnim = compositor.CreateVector3KeyFrameAnimation();
+        headerAnim.InsertKeyFrame(0f, new Vector3(0, deltaY, 0));
+        headerAnim.InsertKeyFrame(1f, Vector3.Zero, easing);
+        headerAnim.Duration = duration;
+        headerVisual.StartAnimation("Translation", headerAnim);
+
+        if (hasMeta) AnimateDetailElement(SingleLineMetadata, compositor, easing, duration);
+        if (hasOverview) AnimateDetailElement(OverviewScroll, compositor, easing, duration);
+    }
+
+    private static void AnimateDetailElement(UIElement element, Compositor compositor, CompositionEasingFunction easing, TimeSpan duration)
+    {
+        ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+        var visual = ElementCompositionPreview.GetElementVisual(element);
+        visual.StopAnimation("Translation");
+        using var offsetAnim = compositor.CreateVector3KeyFrameAnimation();
+        offsetAnim.InsertKeyFrame(0f, new Vector3(0, 16f, 0));
+        offsetAnim.InsertKeyFrame(1f, Vector3.Zero, easing);
+        offsetAnim.Duration = duration;
+        using var opacityAnim = compositor.CreateScalarKeyFrameAnimation();
+        opacityAnim.InsertKeyFrame(0f, 0f);
+        opacityAnim.InsertKeyFrame(1f, 1f, easing);
+        opacityAnim.Duration = duration;
+        visual.StartAnimation("Translation", offsetAnim);
+        visual.StartAnimation("Opacity", opacityAnim);
     }
 
     private void MetadataPanel_SizeChanged(object sender, SizeChangedEventArgs e) { UpdateMetadataLayout(); UpdateLogoPresentation(); }
@@ -397,12 +523,14 @@ public partial class FilmPlaybackView : UserControl
     private void UpdateMetadataPresentation()
     {
         bool hasImage = BackdropImage.HasImage;
+        bool hasDetails = boundPage?.HasSingleLineMetadata == true || boundPage?.HasOverview == true;
         bool isPortraitArtwork = hasImage &&
             (BackdropImage.AspectRatio > 0 ? BackdropImage.AspectRatio < 1.0 : boundPage?.IsFallbackPosterBackdrop == true);
         MetadataScrim.Visibility = hasImage ? Visibility.Visible : Visibility.Collapsed;
         if (hasImage)
         {
-            var targetScrim = isPortraitArtwork ? portraitMetadataScrim : landscapeMetadataScrim;
+            var targetScrim = !hasDetails ? compactMetadataScrim
+                : isPortraitArtwork ? portraitMetadataScrim : landscapeMetadataScrim;
             if (!ReferenceEquals(MetadataScrim.Background, targetScrim))
                 MetadataScrim.Background = targetScrim;
         }
@@ -421,81 +549,117 @@ public partial class FilmPlaybackView : UserControl
 
     private void UpdateMetadataLayout()
     {
+        if (boundPage is not { } page) return;
+        bool hasMeta = page.HasSingleLineMetadata;
+        bool hasOverview = page.HasOverview;
+        bool hasDetails = hasMeta || hasOverview;
+        if (!string.Equals(metadataAnimatedTargetId, page.TargetId, StringComparison.Ordinal))
+        {
+            ResetMetadataAnimations();
+            metadataAnimatedTargetId = page.TargetId;
+            metadataHadDetails = hasDetails;
+        }
+
+        SingleLineMetadata.Visibility = hasMeta ? Visibility.Visible : Visibility.Collapsed;
+        OverviewScroll.Visibility = hasOverview ? Visibility.Visible : Visibility.Collapsed;
+
         double width = Math.Max(0, MetadataPanel.ActualWidth - 40);
-        if (width <= 0 || boundPage is not { } page) return;
+        if (width <= 0)
+        {
+            metadataHadDetails = hasDetails;
+            return;
+        }
+
         if (measuredTitle != page.Title)
         {
-            var titleMeasure = new TextBlock { Text = page.Title, FontSize = 26, FontFamily = FilmTitle.FontFamily };
+            var titleMeasure = new TextBlock { Text = page.Title, FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.Normal, FontFamily = FilmTitle.FontFamily };
             titleMeasure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             titleNaturalWidth = titleMeasure.DesiredSize.Width;
             measuredTitle = page.Title;
         }
-        double titleSize = titleNaturalWidth > width ? Math.Clamp(26 * width / titleNaturalWidth, 16, 26) : 26;
+        double titleSize = titleNaturalWidth > width ? Math.Clamp(20 * width / titleNaturalWidth, 15, 20) : 20;
         if (FilmTitle.FontSize != titleSize) FilmTitle.FontSize = titleSize;
-        OverviewScroll.Height = page.OverviewExpanded ? double.NaN : 66;
-        OverviewScroll.MinHeight = 66;
-        OverviewScroll.MaxHeight = page.OverviewExpanded ? Math.Max(66, MetadataPanel.ActualHeight - 180) : 66;
-        OverviewScroll.VerticalScrollBarVisibility = page.OverviewExpanded ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
-        var key = (page.Overview, width, page.OverviewExpanded);
-        if (overviewLayout == key) return;
-        overviewLayout = key;
-        overviewMeasure.FontFamily = OverviewRichText.FontFamily;
-        bool Fits(string value, string? link)
+
+        if (hasOverview)
         {
-            overviewMeasure.Blocks.Clear();
-            overviewMeasure.Blocks.Add(OverviewParagraph(value, link));
-            overviewMeasure.Measure(new Size(width, double.PositiveInfinity));
-            return overviewMeasure.DesiredSize.Height <= 66;
-        }
-        string content = page.Overview;
-        string? suffix = null;
-        if (page.OverviewExpanded) suffix = "收起";
-        else if (!Fits(content, null))
-        {
-            int[] boundaries = StringInfo.ParseCombiningCharacters(content);
-            int low = 0, high = boundaries.Length;
-            while (low < high)
+            OverviewScroll.Height = double.NaN;
+            OverviewScroll.MinHeight = 0;
+            OverviewScroll.MaxHeight = page.OverviewExpanded ? Math.Max(66, MetadataPanel.ActualHeight - 180) : 66;
+            OverviewScroll.VerticalScrollBarVisibility = page.OverviewExpanded ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+            var key = (page.Overview, width, page.OverviewExpanded);
+            if (overviewLayout != key)
             {
-                int middle = (low + high + 1) / 2;
-                int end = middle == boundaries.Length ? content.Length : boundaries[middle];
-                if (Fits(content[..end] + "… ", "更多")) low = middle;
-                else high = middle - 1;
+                overviewLayout = key;
+                overviewMeasure.FontFamily = OverviewRichText.FontFamily;
+                bool Fits(string value, string? link)
+                {
+                    overviewMeasure.Blocks.Clear();
+                    overviewMeasure.Blocks.Add(OverviewParagraph(value, link));
+                    overviewMeasure.Measure(new Size(width, double.PositiveInfinity));
+                    return overviewMeasure.DesiredSize.Height <= 66;
+                }
+                string content = page.Overview;
+                string? suffix = null;
+                if (page.OverviewExpanded) suffix = "收起";
+                else if (!Fits(content, null))
+                {
+                    int[] boundaries = StringInfo.ParseCombiningCharacters(content);
+                    int low = 0, high = boundaries.Length;
+                    while (low < high)
+                    {
+                        int middle = (low + high + 1) / 2;
+                        int end = middle == boundaries.Length ? content.Length : boundaries[middle];
+                        if (Fits(content[..end] + "… ", "更多")) low = middle;
+                        else high = middle - 1;
+                    }
+                    content = content[..(low == boundaries.Length ? content.Length : boundaries[low])] + "… ";
+                    suffix = "更多";
+                }
+                if (overviewPresentation is { } previous && previous.Text == content && previous.Label == suffix)
+                {
+                    if (overviewParagraph is not null)
+                        foreach (var link in overviewParagraph.Inlines.OfType<Hyperlink>())
+                        { link.Foreground = OverviewLinkBrush; link.FontWeight = Microsoft.UI.Text.FontWeights.Normal; }
+                }
+                else
+                {
+                    overviewPresentation = (content, suffix);
+                    if (overviewParagraph is null)
+                    {
+                        overviewParagraph = OverviewParagraph(content, suffix);
+                        OverviewRichText.Blocks.Add(overviewParagraph);
+                    }
+                    else
+                    {
+                        var firstRun = overviewParagraph.Inlines.FirstOrDefault() as Run;
+                        if (firstRun is null) overviewParagraph.Inlines.Insert(0, new Run { Text = content });
+                        else firstRun.Text = content;
+                        var link = overviewParagraph.Inlines.OfType<Hyperlink>().FirstOrDefault();
+                        if (suffix is null)
+                        {
+                            if (link is not null) overviewParagraph.Inlines.Remove(link);
+                        }
+                        else if (link is not null)
+                        {
+                            var linkRun = link.Inlines.FirstOrDefault() as Run;
+                            if (linkRun is null) link.Inlines.Add(new Run { Text = suffix });
+                            else linkRun.Text = suffix;
+                        }
+                        else
+                        {
+                            var next = new Hyperlink { UnderlineStyle = UnderlineStyle.None, Foreground = OverviewLinkBrush, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
+                            next.Inlines.Add(new Run { Text = suffix });
+                            next.Click += (_, _) => boundPage?.ToggleOverview();
+                            overviewParagraph.Inlines.Add(next);
+                        }
+                    }
+                }
             }
-            content = content[..(low == boundaries.Length ? content.Length : boundaries[low])] + "… ";
-            suffix = "更多";
         }
-        if (overviewPresentation is { } previous && previous.Text == content && previous.Label == suffix) { if (overviewParagraph is not null) foreach (var link in overviewParagraph.Inlines.OfType<Hyperlink>()) { link.Foreground = OverviewLinkBrush; link.FontWeight = Microsoft.UI.Text.FontWeights.Normal; } return; }
-        overviewPresentation = (content, suffix);
-        if (overviewParagraph is null)
-        {
-            overviewParagraph = OverviewParagraph(content, suffix);
-            OverviewRichText.Blocks.Add(overviewParagraph);
-        }
-        else
-        {
-            var firstRun = overviewParagraph.Inlines.FirstOrDefault() as Run;
-            if (firstRun is null) overviewParagraph.Inlines.Insert(0, new Run { Text = content });
-            else firstRun.Text = content;
-            var link = overviewParagraph.Inlines.OfType<Hyperlink>().FirstOrDefault();
-            if (suffix is null)
-            {
-                if (link is not null) overviewParagraph.Inlines.Remove(link);
-            }
-            else if (link is not null)
-            {
-                var linkRun = link.Inlines.FirstOrDefault() as Run;
-                if (linkRun is null) link.Inlines.Add(new Run { Text = suffix });
-                else linkRun.Text = suffix;
-            }
-            else
-            {
-                var next = new Hyperlink { UnderlineStyle = UnderlineStyle.None, Foreground = OverviewLinkBrush, FontWeight = Microsoft.UI.Text.FontWeights.Normal };
-                next.Foreground = OverviewLinkBrush; next.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
-                next.Inlines.Add(new Run { Text = suffix });
-                next.Click += (_, _) => boundPage?.ToggleOverview();
-                overviewParagraph.Inlines.Add(next);
-            }
-        }
+
+        if (!metadataHadDetails && hasDetails && IsLoaded && !shortVideoLayoutActive)
+            AnimateMetadataDetailsArrival(hasMeta, hasOverview, width);
+        metadataHadDetails = hasDetails;
     }
 
     private Paragraph OverviewParagraph(string text, string? label)
@@ -594,45 +758,24 @@ public partial class FilmPlaybackView : UserControl
                 string nextUrl = boundPage?.Session.CurrentUrl ?? "";
                 if (!string.Equals(nextUrl, mediaInfoLastUrl, StringComparison.Ordinal))
                 { mediaInfoLastUrl = nextUrl; urlLayoutKey = ""; mediaInfoExpanded = false; }
-                UpdateMediaInfo(); UpdateMediaInfoUrlLayout(); break;
-            case nameof(FilmPlaybackSession.DisplayPosition):
-            case nameof(FilmPlaybackSession.DisplayDuration):
-            case nameof(FilmPlaybackSession.ProgressConfirmed):
-            case nameof(FilmPlaybackSession.Position):
-            case nameof(FilmPlaybackSession.Duration):
-            case nameof(FilmPlaybackSession.BufferedFraction):
-            case nameof(FilmPlaybackSession.ProgressLabel):
-            case nameof(FilmPlaybackSession.SkipIntroVisible):
-            case nameof(FilmPlaybackSession.SkipOutroVisible):
+                if (MediaInfoPanel.Visibility == Visibility.Visible)
+                { UpdateMediaInfo(); UpdateMediaInfoUrlLayout(); }
+                break;
+            case nameof(FilmPlaybackSession.PlaybackProgress):
+                RecordUiProgressUpdate();
                 UpdatePlayerProgress();
                 break;
             case nameof(FilmPlaybackSession.ExecutionError):
             case nameof(FilmPlaybackSession.SwitchFeedbackKind):
             case nameof(FilmPlaybackSession.SwitchFeedbackText):
             case nameof(FilmPlaybackSession.SwitchFeedbackCanCancel):
-                UpdatePlayerState();
-                break;
             case nameof(FilmPlaybackSession.DesiredPlaying):
                 UpdatePlayerState();
                 break;
-            case nameof(FilmPlaybackSession.IsPlaying):
-            case nameof(FilmPlaybackSession.HasOutput):
-            case nameof(FilmPlaybackSession.NoOutput):
+            case nameof(FilmPlaybackSession.PlaybackMedia):
                 boundPage?.SyncPlaying();
                 UpdateControlSelections();
-                UpdateMedia();
-                break;
-            case nameof(FilmPlaybackSession.IsBuffering):
-            case nameof(FilmPlaybackSession.OwnsNativeMedia):
-            case nameof(FilmPlaybackSession.CanSeek):
-            case nameof(FilmPlaybackSession.IsMuted):
-            case nameof(FilmPlaybackSession.Volume):
-            case nameof(FilmPlaybackSession.PlaybackRate):
-            case nameof(FilmPlaybackSession.PlaybackAspect):
-            case nameof(FilmPlaybackSession.MediaIdentity):
-            case nameof(FilmPlaybackSession.MediaTitle):
-            case nameof(FilmPlaybackSession.PlaybackMedia):
-                UpdateControlSelections();
+                RecordUiFullMediaUpdate();
                 UpdateMedia();
                 break;
         }
@@ -644,6 +787,8 @@ public partial class FilmPlaybackView : UserControl
         ClosePlayerMenus(animateSettings: false);
         if (enabled)
         {
+            var picture = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(VideoPicture);
+            picture.Clip ??= picture.Compositor.CreateInsetClip();
             shortVideoScrollOffset = PageScroll.VerticalOffset;
             shortVideoLayoutActive = true;
             PageScroll.Visibility = Visibility.Collapsed;
@@ -652,9 +797,12 @@ public partial class FilmPlaybackView : UserControl
             if (!ShortVideoStage.Children.Contains(PlayerFrame)) ShortVideoStage.Children.Add(PlayerFrame);
             PlayerFrame.HorizontalAlignment = HorizontalAlignment.Stretch;
             PlayerFrame.VerticalAlignment = VerticalAlignment.Stretch;
+            boundPage?.Session.VideoStage.SetShortVideoMode(playerWindow is null);
         }
         else
         {
+            ResetShortVideoTransitionState();
+            boundPage?.Session.VideoStage.SetShortVideoMode(false);
             shortVideoLayoutActive = false;
             if (ShortVideoStage.Children.Contains(PlayerFrame)) ShortVideoStage.Children.Remove(PlayerFrame);
             if (!ReferenceEquals(PlayerSlot.Child, PlayerFrame)) PlayerSlot.Child = PlayerFrame;
@@ -665,6 +813,10 @@ public partial class FilmPlaybackView : UserControl
             restoringPage = true;
             PageScroll.ChangeView(null, shortVideoScrollOffset, null, true);
             restoringPage = false;
+            UpdateSourceSelections();
+            RestoreDirectory();
+            boundPage?.DirectoryView?.SyncActiveEpisode();
+            UpdateMetadataPresentation();
         }
         UpdateCornerMask();
     }
@@ -674,17 +826,35 @@ public partial class FilmPlaybackView : UserControl
     private void PageChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (!ReferenceEquals(sender, boundPage)) return;
-        if (e.PropertyName == nameof(FilmPlaybackPage.ReportFailed) && boundPage?.ReportFailed == true)
+        string? name = e.PropertyName;
+        if (name == nameof(FilmPlaybackPage.ReportFailed) && boundPage?.ReportFailed == true)
             NoticeOutlet.Post(this, "观看上报失败", boundPage);
-        if (e.PropertyName == nameof(FilmPlaybackPage.ShortVideo) && playerWindow is null && boundPage is { } shortPage) SetShortVideoLayout(shortPage.ShortVideo);
-        UpdateSourceSelections();
-        if (directory is { } dialog && boundPage is { } page)
+        if (name == nameof(FilmPlaybackPage.ShortVideo) && playerWindow is null && boundPage is { } shortPage) SetShortVideoLayout(shortPage.ShortVideo);
+        if (name is nameof(FilmPlaybackPage.CanTogglePlayback) or nameof(FilmPlaybackPage.PlayerStatusText)
+            or nameof(FilmPlaybackPage.StatusText) or nameof(FilmPlaybackPage.PlayerPanVisible)
+            or nameof(FilmPlaybackPage.PlayerQualityVisible) or nameof(FilmPlaybackPage.PlayerQualityLabel)
+            or nameof(FilmPlaybackPage.PlayerSourceLabel) or nameof(FilmPlaybackPage.PlayerPanLabel)
+            or nameof(FilmPlaybackPage.ShowListLoading) or nameof(FilmPlaybackPage.ShowListMessage)
+            or nameof(FilmPlaybackPage.ListStatus) or nameof(FilmPlaybackPage.ListMessage)
+            or nameof(FilmPlaybackPage.PlayerBuffering) or nameof(FilmPlaybackPage.PlayerStatusVisible))
+            return;
+        if (!shortVideoLayoutActive &&
+            (string.IsNullOrEmpty(name) || name is nameof(FilmPlaybackPage.Sources) or nameof(FilmPlaybackPage.Lines)
+                or nameof(FilmPlaybackPage.Episodes) or nameof(FilmPlaybackPage.Candidates)
+                or nameof(FilmPlaybackPage.ShowEpisodeList) or nameof(FilmPlaybackPage.IsListLayout)
+                or nameof(FilmPlaybackPage.Seasons) or nameof(FilmPlaybackPage.EpisodeRanges)))
         {
-            if (dialog.IsCurrent(page)) dialog.RefreshCurrent();
-            else { dialog.Hide(); directory = null; }
+            UpdateSourceSelections();
+            if (directory is { } dialog && boundPage is { } page)
+            {
+                if (dialog.IsCurrent(page)) dialog.RefreshCurrent();
+                else { dialog.Hide(); directory = null; }
+            }
+            RestoreDirectory();
+            boundPage?.DirectoryView?.SyncActiveEpisode();
         }
-        RestoreDirectory(); UpdateMedia(); UpdateMediaInfo();
-        boundPage?.DirectoryView?.SyncActiveEpisode();
+        UpdateMedia();
+        if (MediaInfoPanel.Visibility == Visibility.Visible) UpdateMediaInfo();
     }
 
     private void RestoreDirectory()
@@ -748,6 +918,7 @@ public partial class FilmPlaybackView : UserControl
             if (!controlsSynced) { controlsSynced = true; UpdateControlSelections(); }
             return;
         }
+        TryCompletePendingShortVideoFirstFrame(page);
         if (!controlsSynced || controlsIdentity != page.Session.MediaIdentity)
         {
             controlsSynced = true;
@@ -756,32 +927,18 @@ public partial class FilmPlaybackView : UserControl
             CancelSeek();
             UpdateControlSelections();
         }
-        // Mount the stable composition surface before the first committed frame.
-        // In PiP mode, keep the floating window open while a transition (e.g. Next/Switch/Retry) is actively loading.
+        // Mount the stable 3-slot composition stage in VideoHost while keeping PlayerOverlay permanently at VideoPicture top-level.
         if (pip ? !page.Session.OwnsNativeMedia && !page.PlayerBusy : !IsLoaded)
         {
-            DetachControls();
             VideoHost.Content = null;
             if (!pip && !page.CanPlay) playerWindow?.Close();
         }
-        else if (page.Session.MediaView is FilmVideoSurface surface)
-        {
-            if (!ReferenceEquals(mediaSurface, surface))
-            {
-                DetachControls();
-                VideoPicture.Children.Remove(PlayerOverlay);
-                mediaSurface = surface;
-                surface.Content = PlayerOverlay;
-            }
-            if (!ReferenceEquals(VideoHost.Content, surface)) VideoHost.Content = surface;
-        }
         else
         {
-            DetachControls();
             if (!ReferenceEquals(VideoHost.Content, page.Session.MediaView)) VideoHost.Content = page.Session.MediaView;
         }
         UpdatePlayerState();
-        UpdateMediaInfo();
+        if (MediaInfoPanel.Visibility == Visibility.Visible) UpdateMediaInfo();
     }
     private void UpdateControlSelections()
     {
@@ -793,7 +950,7 @@ public partial class FilmPlaybackView : UserControl
             {
                 bool selected = button.Tag is string value && double.Parse(value, CultureInfo.InvariantCulture) == rate;
                 SetPlayerButtonActive(button, selected);
-                if (selected) { button.Background = DesktopVisual.Brush("#FF2E2E2E"); button.Foreground = DesktopVisual.Brush("#FFFFFFFF"); }
+                if (selected) { button.Background = danmakuSelectedBackground; button.Foreground = playerActiveForeground; }
                 AutomationProperties.SetItemStatus(button, selected ? "已选中" : "");
             }
             foreach (var button in AspectBox.Children.OfType<Button>())
@@ -801,7 +958,7 @@ public partial class FilmPlaybackView : UserControl
                 string? value = button.Tag as string;
                 bool selected = string.Equals(value, boundPage?.Session.PlaybackAspect ?? "default", StringComparison.Ordinal);
                 SetPlayerButtonActive(button, selected);
-                if (selected) { button.Background = DesktopVisual.Brush("#FF2E2E2E"); button.Foreground = DesktopVisual.Brush("#FFFFFFFF"); }
+                if (selected) { button.Background = danmakuSelectedBackground; button.Foreground = playerActiveForeground; }
                 AutomationProperties.SetItemStatus(button, selected ? "已选中" : "");
             }
             ShortVideoRateButton.Content = rate.ToString("0.##", CultureInfo.InvariantCulture) + "×";
@@ -1108,6 +1265,8 @@ public partial class FilmPlaybackView : UserControl
     private void OpenPlayerWindow(bool pictureInPicture)
     {
         if (boundPage is not { CanPlay: true } page || pictureInPicture && !page.Session.HasOutput) return;
+        ResetShortVideoTransitionState();
+        page.Session.VideoStage.SetShortVideoMode(false);
         ClosePlayerMenus(animateSettings: false); playerWindow?.Close();
         Grid? host = null;
         FilmPlayerWindow? dialog = null;
@@ -1116,8 +1275,8 @@ public partial class FilmPlaybackView : UserControl
         void Restore()
         {
             if (restored) return;
+            ResetShortVideoTransitionState();
             restored = true; ClosePlayerMenus(animateSettings: false); CancelPlayerInput();
-            if (boundPage is not null) boundPage.NoticeRequested -= PlaybackNotice;
             modalHost?.CloseAll(restoreFocus: false);
             if (host is not null) host.PreviewKeyDown -= PlayerWindow_KeyDown;
             host?.Children.Remove(PlayerFrame);
@@ -1133,11 +1292,13 @@ public partial class FilmPlaybackView : UserControl
                 PageScroll.Visibility = Visibility.Collapsed;
                 PlayerFrame.HorizontalAlignment = HorizontalAlignment.Stretch;
                 PlayerFrame.VerticalAlignment = VerticalAlignment.Stretch;
+                boundPage.Session.VideoStage.SetShortVideoMode(true);
             }
             else
             {
                 bool restoreShortVideoOffset = shortVideoLayoutActive;
                 shortVideoLayoutActive = false;
+                boundPage?.Session.VideoStage.SetShortVideoMode(false);
                 if (ReferenceEquals(PlayerSlot.Child, PlayerFrame)) PlayerSlot.Child = null;
                 PlayerSlot.Child = PlayerFrame;
                 ShortVideoStage.Visibility = Visibility.Collapsed;
@@ -1149,11 +1310,14 @@ public partial class FilmPlaybackView : UserControl
                     restoringPage = true;
                     PageScroll.ChangeView(null, shortVideoScrollOffset, null, true);
                     restoringPage = false;
+                    UpdateSourceSelections();
+                    RestoreDirectory();
+                    boundPage?.DirectoryView?.SyncActiveEpisode();
                 }
             }
             page.Session.RetainOwner(page, null);
             if (dialog is not null && ReferenceEquals(playerWindow, dialog)) { playerWindow = null; pip = false; }
-            if (!IsLoaded && boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.Session.PropertyChanged -= SessionChanged; }
+            if (!IsLoaded && boundPage is not null) { boundPage.PropertyChanged -= PageChanged; boundPage.Session.PropertyChanged -= SessionChanged; boundPage.NoticeRequested -= PlaybackNotice; }
             if (IsLoaded && boundPage is not null) AttachMainInput();
             UpdatePlayerWindowState(); UpdatePlayerState(); UpdateMetadataPresentation(); UpdateMedia(); ShowPlayerControls();
         }
@@ -1201,12 +1365,12 @@ public partial class FilmPlaybackView : UserControl
     }
     private async void ShortVideo_Wheel(object sender, PointerRoutedEventArgs e)
     {
-        if (boundPage is not { ShortVideo: true } page) return;
+        if (boundPage is not { ShortVideo: true }) return;
         var properties = e.GetCurrentPoint(sender as UIElement ?? PlayerOverlay).Properties;
         e.Handled = true;
         int delta = properties.MouseWheelDelta;
         if (properties.IsHorizontalMouseWheel || delta == 0) return;
-        if (page.PlayerBusy || page.Session.IsTransitioning)
+        if (!shortVideoLayoutActive || playerWindow is not null || shortVideoDragging)
         {
             wheelDeltaAccumulator = 0;
             return;
@@ -1216,12 +1380,12 @@ public partial class FilmPlaybackView : UserControl
         if (wheelDeltaAccumulator <= -120)
         {
             wheelDeltaAccumulator = 0;
-            await AnimateShortVideoStepAsync(true);
+            await AnimateShortVideoStepAsync(1);
         }
         else if (wheelDeltaAccumulator >= 120)
         {
             wheelDeltaAccumulator = 0;
-            await AnimateShortVideoStepAsync(false);
+            await AnimateShortVideoStepAsync(-1);
         }
     }
 
@@ -1330,14 +1494,6 @@ public partial class FilmPlaybackView : UserControl
         };
     }
 
-    private void DetachControls()
-    {
-        if (mediaSurface is { } surface)
-        {
-            ClosePlayerMenus(animateSettings: false); surface.Content = null; mediaSurface = null;
-        }
-        if (!VideoPicture.Children.Contains(PlayerOverlay)) VideoPicture.Children.Add(PlayerOverlay);
-    }
     private void Overlay_Loaded(object sender, RoutedEventArgs e) { InitializePlayerInput(); ShowPlayerControls(); }
     private void Overlay_Unloaded(object sender, RoutedEventArgs e)
     {
@@ -1371,9 +1527,14 @@ public partial class FilmPlaybackView : UserControl
         UpdateSwitchFeedback();
         if (becomingVisible) UpdateControlLayout();
     }
-    private void Player_MouseEnter(object sender, PointerRoutedEventArgs e) => ShowPlayerControls();
+    private void Player_MouseEnter(object sender, PointerRoutedEventArgs e)
+    {
+        if (IsShortVideoVisualTransitionActive) return;
+        ShowPlayerControls();
+    }
     private void Player_MouseMove(object sender, PointerRoutedEventArgs e)
     {
+        if (IsShortVideoVisualTransitionActive) return;
         var point = e.GetCurrentPoint(PlayerOverlay).Position;
         if (lastPointerPoint is { } previous &&
             Math.Abs(point.X - previous.X) < 1 && Math.Abs(point.Y - previous.Y) < 1) return;
@@ -1382,6 +1543,7 @@ public partial class FilmPlaybackView : UserControl
     }
     private void Player_MouseLeave(object sender, PointerRoutedEventArgs e)
     {
+        if (IsShortVideoVisualTransitionActive) return;
         controlsHovered = false;
         controlsTimer.Stop(); if (CanHidePlayerControls()) SetPlayerControls(false);
     }
@@ -1673,7 +1835,7 @@ public partial class FilmPlaybackView : UserControl
         if (IsPlayerControl(source)) return false;
         if (page.ShortVideo && key is VirtualKey.Down or VirtualKey.PageDown or VirtualKey.Up or VirtualKey.PageUp)
         {
-            if (!repeat) work = AnimateShortVideoStepAsync(key is VirtualKey.Down or VirtualKey.PageDown);
+            if (!repeat) work = AnimateShortVideoStepAsync(key is VirtualKey.Down or VirtualKey.PageDown ? 1 : -1);
             return true;
         }
         switch (key)
@@ -1790,20 +1952,40 @@ public partial class FilmPlaybackView : UserControl
         TopTitleText.Visibility = showTop && full ? Visibility.Visible : Visibility.Collapsed;
         TopControlBar.MinHeight = full ? 72 : 56;
     }
+    private void UpdateMediaInfoProgress(FilmPlaybackPage page)
+    {
+        string timeText = FormatTime(page.Session.Position);
+        if (!string.Equals(MediaInfoTime.Text, timeText, StringComparison.Ordinal))
+            MediaInfoTime.Text = timeText;
+        string durationText = FormatTime(page.Session.Duration);
+        if (!string.Equals(MediaInfoDuration.Text, durationText, StringComparison.Ordinal))
+            MediaInfoDuration.Text = durationText;
+    }
+
     private void UpdatePlayerProgress()
     {
         if (boundPage is not { } page) return;
-        SkipIntroButton.Visibility = page.Session.SkipIntroVisible ? Visibility.Visible : Visibility.Collapsed;
-        SkipOutroButton.Visibility = page.Session.SkipOutroVisible ? Visibility.Visible : Visibility.Collapsed;
-        SeekSlider.CacheFraction = ShortVideoSeek.CacheFraction = page.Session.BufferedFraction;
+        var skipIntroVis = page.Session.SkipIntroVisible ? Visibility.Visible : Visibility.Collapsed;
+        if (SkipIntroButton.Visibility != skipIntroVis) SkipIntroButton.Visibility = skipIntroVis;
+        var skipOutroVis = page.Session.SkipOutroVisible ? Visibility.Visible : Visibility.Collapsed;
+        if (SkipOutroButton.Visibility != skipOutroVis) SkipOutroButton.Visibility = skipOutroVis;
+        double cacheFraction = page.Session.BufferedFraction;
+        if (SeekSlider.CacheFraction != cacheFraction) SeekSlider.CacheFraction = cacheFraction;
+        if (ShortVideoSeek.CacheFraction != cacheFraction) ShortVideoSeek.CacheFraction = cacheFraction;
 
-        if (MediaInfoPanel.Visibility == Visibility.Visible) UpdateMediaInfo(page);
+        if (MediaInfoPanel.Visibility == Visibility.Visible) UpdateMediaInfoProgress(page);
         if (seekingPage is not null) return;
+        string progressLabel = page.Session.ProgressLabel;
         int previousLength = PlayerTime.Text.Length;
-        PlayerTime.Text = ShortVideoTime.Text = page.Session.ProgressLabel;
-        SeekSlider.Maximum = ShortVideoSeek.Maximum = Math.Max(0, page.Session.DisplayDuration);
-        SeekSlider.Value = ShortVideoSeek.Value = page.Session.DisplayPosition;
-        if (PlayerTime.Text.Length != previousLength) UpdateControlLayout();
+        if (!string.Equals(PlayerTime.Text, progressLabel, StringComparison.Ordinal)) PlayerTime.Text = progressLabel;
+        if (!string.Equals(ShortVideoTime.Text, progressLabel, StringComparison.Ordinal)) ShortVideoTime.Text = progressLabel;
+        double maxDuration = Math.Max(0, page.Session.DisplayDuration);
+        if (SeekSlider.Maximum != maxDuration) SeekSlider.Maximum = maxDuration;
+        if (ShortVideoSeek.Maximum != maxDuration) ShortVideoSeek.Maximum = maxDuration;
+        double displayPosition = page.Session.DisplayPosition;
+        if (SeekSlider.Value != displayPosition) SeekSlider.Value = displayPosition;
+        if (ShortVideoSeek.Value != displayPosition) ShortVideoSeek.Value = displayPosition;
+        if (!shortVideoMode && progressLabel.Length != previousLength) UpdateControlLayout();
     }
 
     private void UpdatePlayerState()
@@ -1811,9 +1993,16 @@ public partial class FilmPlaybackView : UserControl
         if (boundPage is not { } page) return;
         UpdatePlayerProgress();
         if (MediaInfoPanel.Visibility == Visibility.Visible) UpdateMediaInfo(page);
-        PlayerStatusPanel.Visibility = PlayerStatusShade.Visibility = page.PlayerStatusVisible ? Visibility.Visible : Visibility.Collapsed;
-        PlayerStatus.Text = page.PlayerStatusText;
-        StatusSpinner.IsActive = page.PlayerBusy;
+        bool suppressOverlay = IsShortVideoVisualTransitionActive;
+        bool statusVisible = !suppressOverlay && page.PlayerStatusVisible;
+        var statusVis = statusVisible ? Visibility.Visible : Visibility.Collapsed;
+        if (PlayerStatusPanel.Visibility != statusVis) PlayerStatusPanel.Visibility = statusVis;
+        if (PlayerStatusShade.Visibility != statusVis) PlayerStatusShade.Visibility = statusVis;
+        if (!string.Equals(PlayerStatus.Text, page.PlayerStatusText, StringComparison.Ordinal)) PlayerStatus.Text = page.PlayerStatusText;
+        bool spinnerVisible = statusVisible && page.PlayerBusy;
+        var spinnerVis = spinnerVisible ? Visibility.Visible : Visibility.Collapsed;
+        if (StatusSpinner.Visibility != spinnerVis) StatusSpinner.Visibility = spinnerVis;
+        if (StatusSpinner.IsActive != spinnerVisible) StatusSpinner.IsActive = spinnerVisible;
         projectedPan = page.PlayerPanVisible; projectedQuality = page.PlayerQualityVisible;
         projectedActions = page.ShowPlayerSwitchActions;
         PanButton.IsEnabled = page.CanPlay && page.PlayerPanOptions.Count > 0;
@@ -1822,36 +2011,36 @@ public partial class FilmPlaybackView : UserControl
         NextButton.Visibility = page.CanNext ? Visibility.Visible : Visibility.Collapsed;
         if (shortVideoLayoutActive != page.ShortVideo && playerWindow is null) SetShortVideoLayout(page.ShortVideo);
         shortVideoMode = page.ShortVideo;
+        page.Session.VideoStage.SetShortVideoMode(page.ShortVideo && playerWindow is null);
         ControlBar.Visibility = page.ShortVideo ? Visibility.Collapsed : Visibility.Visible;
-        ShortVideoChrome.Visibility = page.ShortVideo ? Visibility.Visible : Visibility.Collapsed;
+        ShortVideoChrome.Visibility = page.ShortVideo && !suppressOverlay ? Visibility.Visible : Visibility.Collapsed;
         UpdateTopControlBar();
         ShortVideoRateButton.Content = page.Session.PlaybackRate.ToString("0.##", CultureInfo.InvariantCulture) + "×";
-        if (wasPlaying != page.Session.IsPlaying || wasBusy != page.PlayerBusy || wasBuffering != page.PlayerBuffering || !page.Session.IsPlaying)
+        if (!suppressOverlay && (wasPlaying != page.Session.IsPlaying || wasBusy != page.PlayerBusy || wasBuffering != page.PlayerBuffering || !page.Session.IsPlaying))
         {
-            wasPlaying = page.Session.IsPlaying; wasBusy = page.PlayerBusy; ShowPlayerControls();
+            wasPlaying = page.Session.IsPlaying; wasBusy = page.PlayerBusy;
+            if (!shortVideoMode || !page.Session.DesiredPlaying || statusVisible)
+                ShowPlayerControls();
         }
-        bool buffering = page.PlayerBuffering;
+        bool buffering = !suppressOverlay && page.PlayerBuffering;
         if (wasBuffering != buffering)
         {
             CenterBufferRing.Visibility = buffering ? Visibility.Visible : Visibility.Collapsed;
             if (buffering) centerBufferStoryboard?.Begin(); else centerBufferStoryboard?.Stop();
         }
         wasBuffering = buffering;
-        StatusSpinner.Visibility = page.PlayerBusy && page.PlayerStatusVisible ? Visibility.Visible : Visibility.Collapsed;
-        CenterPlayButton.Visibility = page.Session.DesiredPlaying ? Visibility.Collapsed : Visibility.Visible;
+        CenterPlayButton.Visibility = !suppressOverlay && !page.Session.DesiredPlaying ? Visibility.Visible : Visibility.Collapsed;
         if (page.Session.Volume > 0) audibleVolume = page.Session.Volume;
         string muteLabel = page.Session.Volume == 0 ? "取消静音" : "静音";
         AutomationProperties.SetName(MuteButton, muteLabel);
         VolumeIcon.Kind = page.Session.Volume == 0 ? DesktopIconKind.VolumeMute : DesktopIconKind.Volume;
         PlayIcon.Kind = page.Session.DesiredPlaying ? DesktopIconKind.Pause : DesktopIconKind.Play;
         AutomationProperties.SetName(PlayButton, page.Session.DesiredPlaying ? "暂停" : "播放");
-        if (seekingPage is null)
+        if (!shortVideoLayoutActive)
         {
-            PlayerTime.Text = ShortVideoTime.Text = page.Session.ProgressLabel;
-            SeekSlider.Maximum = ShortVideoSeek.Maximum = Math.Max(0, page.Session.DisplayDuration); SeekSlider.Value = ShortVideoSeek.Value = page.Session.DisplayPosition;
+            UpdateMetadataPresentation();
+            AutomationProperties.SetName(FavoriteButton, (page.IsFavorite ? "取消收藏 " : "收藏 ") + page.Title);
         }
-        UpdateMetadataPresentation();
-        AutomationProperties.SetName(FavoriteButton, (page.IsFavorite ? "取消收藏 " : "收藏 ") + page.Title);
         UpdateControlLayout(); UpdateDanmakuSafeInsets();
         UpdateSwitchFeedback();
     }
@@ -2007,6 +2196,12 @@ public partial class FilmPlaybackView : UserControl
     private void UpdateControlLayout()
     {
         if (sizingControls || ControlsRow is null || PlayerOverlay.ActualWidth <= 0) return;
+        if (shortVideoMode)
+        {
+            PositionPlayerMenus();
+            UpdateDanmakuSafeInsets();
+            return;
+        }
         sizingControls = true;
         try
         {
