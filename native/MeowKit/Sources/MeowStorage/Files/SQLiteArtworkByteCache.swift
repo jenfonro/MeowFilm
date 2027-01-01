@@ -72,16 +72,16 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
         let updated = mb <= 0 ? 0 : Int64(mb) * 1024 * 1024
         limitBytes = updated
         guard !closed, updated > 0, database.isAvailable else { return }
-        await flushPendingTouches()
+        let touches = pendingTouches
         let expected = revision
-        let evictedFiles: [String]
+        let result: ArtworkCachePruneOutcome
         do {
-            evictedFiles = try await database.write { db in
+            result = try await database.write { db in
                 guard self.revisions.permits(expected) else { throw CancellationError() }
                 return try SQLiteDatabase.transaction(db, commit: { action in
                     try self.revisions.perform(expected, action)
                 }) { db in
-                    try self.pruneInTransaction(db, incoming: 0, limit: updated)
+                    try self.pruneInTransaction(db, incoming: 0, limit: updated, pendingTouches: touches)
                 }
             }
         } catch {
@@ -90,7 +90,10 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
             }
             return
         }
-        deleteFilesOutsideTransaction(evictedFiles, event: "setLimit.unlinkError")
+        if result.flushedTouches {
+            consumeFlushedTouches(touches)
+        }
+        deleteFilesOutsideTransaction(result.files, event: "setLimit.unlinkError")
     }
 
     public func read(_ url: URL) async -> ArtworkBytes? {
@@ -184,11 +187,11 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
         }
 
         let at = Date()
-        await flushPendingTouches()
-        let filesToDelete: [String]
+        let touches = pendingTouches
+        let result: ArtworkCachePruneOutcome
         let limit = limitBytes
         do {
-            filesToDelete = try await database.write { db in
+            result = try await database.write { db in
                 guard self.revisions.permits(expected) else { throw CancellationError() }
                 return try SQLiteDatabase.transaction(db, commit: { action in
                     try self.revisions.perform(expected, action)
@@ -198,12 +201,12 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
                         [.text(resourceKey)]
                     ) { try $0.text(0) }
                     try db.execute("DELETE FROM cached_images WHERE resource_key=?", [.text(resourceKey)])
-                    let evicted = try self.pruneInTransaction(db, incoming: data.count, limit: limit)
+                    let pruned = try self.pruneInTransaction(db, incoming: data.count, limit: limit, pendingTouches: touches)
                     try db.execute(
                         "INSERT INTO cached_images(resource_key,filename,bytes,updated_at_ms) VALUES(?,?,?,?)",
                         [.text(resourceKey), .text(newFilename), .integer(data.count), .epochMillis(at)]
                     )
-                    return previous + evicted
+                    return ArtworkCachePruneOutcome(files: previous + pruned.files, flushedTouches: pruned.flushedTouches)
                 }
             }
         } catch {
@@ -215,7 +218,13 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
             return ArtworkBytes(data: data, expiresAt: nil)
         }
 
-        for filename in Set(filesToDelete) where filename != newFilename {
+        if result.flushedTouches {
+            consumeFlushedTouches(touches)
+        } else if let touchedAt = touches[resourceKey], pendingTouches[resourceKey] == touchedAt {
+            pendingTouches.removeValue(forKey: resourceKey)
+        }
+
+        for filename in Set(result.files) where filename != newFilename {
             do {
                 try dir.remove(filename)
             } catch {
@@ -275,8 +284,7 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
         guard !closed, database.isAvailable else { return }
         try await database.transaction { db in
             try db.execute("DELETE FROM cached_images")
-            let current = try db.ownerRevision("artwork.images")
-            try db.commitOwnerRevision("artwork.images", expectedRevision: current)
+            try db.bumpOwnerRevision("artwork.images")
         }
         do {
             let dir = try ensureDirectory()
@@ -377,13 +385,43 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
 
     private func markRecovered() { recovered = true }
 
-    nonisolated private func pruneInTransaction(_ db: SQLiteConnection, incoming: Int, limit: Int64) throws -> [String] {
-        guard limit > 0 else { return [] }
+    nonisolated private static func applyPendingTouches(_ touches: [String: Int64], in db: SQLiteConnection) throws {
+        for (key, at) in touches {
+            try db.execute(
+                "UPDATE cached_images SET updated_at_ms=? WHERE resource_key=? AND updated_at_ms<?",
+                [.integer(at), .text(key), .integer(at)]
+            )
+        }
+    }
+
+    private func consumeFlushedTouches(_ touches: [String: Int64]) {
+        for (key, timestamp) in touches where pendingTouches[key] == timestamp {
+            pendingTouches.removeValue(forKey: key)
+        }
+        if pendingTouches.isEmpty {
+            touchFlushTask?.cancel()
+            touchFlushTask = nil
+        }
+    }
+
+    nonisolated private func pruneInTransaction(
+        _ db: SQLiteConnection,
+        incoming: Int,
+        limit: Int64,
+        pendingTouches: [String: Int64]
+    ) throws -> ArtworkCachePruneOutcome {
+        guard limit > 0 else { return ArtworkCachePruneOutcome(files: [], flushedTouches: false) }
         var total = try db.queryOne(
             "SELECT coalesce(sum(bytes), 0) FROM cached_images"
         ) { try $0.int64(0) } ?? 0
         let incoming64 = Int64(incoming)
-        guard total + incoming64 > limit else { return [] }
+        guard total + incoming64 > limit else { return ArtworkCachePruneOutcome(files: [], flushedTouches: false) }
+
+        var flushedTouches = false
+        if !pendingTouches.isEmpty {
+            try Self.applyPendingTouches(pendingTouches, in: db)
+            flushedTouches = true
+        }
 
         var evictedFiles: [String] = []
         do {
@@ -398,7 +436,7 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
             }
         } catch is ArtworkCacheScanComplete {}
         guard total + incoming64 <= limit else { throw SQLiteStorageError.full }
-        return evictedFiles
+        return ArtworkCachePruneOutcome(files: evictedFiles, flushedTouches: flushedTouches)
     }
 
     private func scheduleTouchFlush() {
@@ -427,15 +465,10 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
                 try SQLiteDatabase.transaction(db, commit: { action in
                     try self.revisions.perform(expected, action)
                 }) { db in
-                    for (key, at) in touches {
-                        try db.execute("UPDATE cached_images SET updated_at_ms=? WHERE resource_key=? AND updated_at_ms<?",
-                                       [.integer(at), .text(key), .integer(at)])
-                    }
+                    try Self.applyPendingTouches(touches, in: db)
                 }
             }
-            for (key, timestamp) in touches where pendingTouches[key] == timestamp {
-                pendingTouches.removeValue(forKey: key)
-            }
+            consumeFlushedTouches(touches)
         } catch {
             if !(error is CancellationError) {
                 DebugRuntime.logError(.storage, sub: "artwork.byteCache", event: "touchLRU.error", error: error)
@@ -474,3 +507,8 @@ public actor SQLiteArtworkByteCache: ArtworkByteCaching {
 }
 
 private struct ArtworkCacheScanComplete: Error {}
+
+private struct ArtworkCachePruneOutcome: Sendable {
+    let files: [String]
+    let flushedTouches: Bool
+}

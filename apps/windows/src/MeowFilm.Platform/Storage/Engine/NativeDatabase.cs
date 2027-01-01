@@ -63,8 +63,8 @@ public sealed class NativeDatabase : IStorageDatabase
 
     public NativeDatabase(string productRoot, DatabaseRole role = DatabaseRole.Data)
     {
-        if (string.IsNullOrEmpty(productRoot)) throw new StorageException(StorageError.InvalidRequest);
         if (!Enum.IsDefined(role)) throw new StorageException(StorageError.InvalidRequest);
+        if (string.IsNullOrEmpty(productRoot)) throw new StorageException(StorageError.InvalidRequest, role);
         this.productRoot = productRoot;
         this.role = role;
         new Thread(RunWriteLane) { IsBackground = true, Name = $"meowfilm native {role.ToString().ToLowerInvariant()} db write" }.Start();
@@ -117,7 +117,7 @@ public sealed class NativeDatabase : IStorageDatabase
                     committed = true;
                 }
                 if (commit is null) Commit(); else commit(Commit);
-                if (!committed) throw new StorageException(StorageError.Conflict);
+                if (!committed) throw new StorageException(StorageError.Conflict, role);
                 if (SQLitePCL.raw.sqlite3_total_changes(session.Connection.Handle) != beforeChanges)
                     commits++;
                 if (started != 0)
@@ -158,7 +158,7 @@ public sealed class NativeDatabase : IStorageDatabase
         internal abstract void Execute(DatabaseSession session);
         internal abstract void Fail(Exception error);
     }
-    private sealed class Operation<T>(Func<DatabaseSession, T> action, bool suppressSyncOutbox) : Operation
+    private sealed class Operation<T>(NativeDatabase owner, Func<DatabaseSession, T> action, bool suppressSyncOutbox) : Operation
     {
         internal TaskCompletionSource<T> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal override void Execute(DatabaseSession session)
@@ -168,7 +168,7 @@ public sealed class NativeDatabase : IStorageDatabase
             catch (OperationCanceledException error) { Result.TrySetCanceled(error.CancellationToken); }
             catch (Exception error) { Fail(error); }
         }
-        internal override void Fail(Exception error) => Result.TrySetException(Translate(error));
+        internal override void Fail(Exception error) => Result.TrySetException(owner.Translate(error));
     }
     private Task<T> EnqueueWrite<T>(Func<DatabaseSession, T> action, CancellationToken token) =>
         Enqueue(writeOperations, action, token);
@@ -179,13 +179,13 @@ public sealed class NativeDatabase : IStorageDatabase
     private Task<T> Enqueue<T>(Channel<Operation> channel, Func<DatabaseSession, T> action, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var operation = new Operation<T>(action, SyncOutboxHelper.IsApplyingRemote);
+        var operation = new Operation<T>(this, action, SyncOutboxHelper.IsApplyingRemote);
         lock (admission)
         {
             token.ThrowIfCancellationRequested();
             if (openError is not null) return Task.FromException<T>(openError);
-            if (closing) return Task.FromException<T>(new StorageException(StorageError.Closed));
-            if (!channel.Writer.TryWrite(operation)) return Task.FromException<T>(new StorageException(StorageError.Limit));
+            if (closing) return Task.FromException<T>(new StorageException(StorageError.Closed, role));
+            if (!channel.Writer.TryWrite(operation)) return Task.FromException<T>(new StorageException(StorageError.Limit, role));
             if (activeOperations++ == 0)
                 drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -249,7 +249,7 @@ public sealed class NativeDatabase : IStorageDatabase
             // Successful COMMIT results already delivered are never revoked.
             while (writeOperations.Reader.TryRead(out var operation))
             {
-                operation.Fail(failure ?? new StorageException(StorageError.Closed));
+                operation.Fail(failure ?? new StorageException(StorageError.Closed, role));
                 lock (admission)
                 {
                     if (--activeOperations == 0) drained.TrySetResult();
@@ -265,7 +265,7 @@ public sealed class NativeDatabase : IStorageDatabase
             {
                 while (readOperations.Reader.TryRead(out var readOp))
                 {
-                    readOp.Fail(failure ?? new StorageException(StorageError.Closed));
+                    readOp.Fail(failure ?? new StorageException(StorageError.Closed, role));
                     lock (admission)
                     {
                         if (--activeOperations == 0) drained.TrySetResult();
@@ -338,7 +338,7 @@ public sealed class NativeDatabase : IStorageDatabase
         {
             while (readOperations.Reader.TryRead(out var operation))
             {
-                operation.Fail(openError ?? new StorageException(StorageError.Closed));
+                operation.Fail(openError ?? new StorageException(StorageError.Closed, role));
                 lock (admission)
                 {
                     if (--activeOperations == 0) drained.TrySetResult();
@@ -372,11 +372,11 @@ public sealed class NativeDatabase : IStorageDatabase
             }.ToString());
             writeConnection.Open();
             if (SQLitePCL.raw.sqlite3_db_config(writeConnection.Handle, 1006 /* SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE */, 1, out _) != 0)
-                throw new StorageException(StorageError.Storage);
+                throw new StorageException(StorageError.Storage, role);
             var session = new DatabaseSession(writeConnection);
             SQLiteVersion = session.Scalar<string>("SELECT sqlite_version()")!;
             if (!SafeWalVersion(SQLiteVersion))
-                throw new StorageException(StorageError.UnsupportedVersion);
+                throw new StorageException(StorageError.UnsupportedVersion, role);
             session.ExecuteScript(
                 $"PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; " +
                 $"PRAGMA synchronous={SynchronousMode}; PRAGMA wal_autocheckpoint=0; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16384;");
@@ -385,7 +385,7 @@ public sealed class NativeDatabase : IStorageDatabase
             long tableCount = session.Scalar<long>("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'");
             if (identity == 0 && version == 0 && tableCount == 0)
             {
-                if (!directory.Created) throw new StorageException(StorageError.Corrupt);
+                if (!directory.Created) throw new StorageException(StorageError.Corrupt, role);
                 // The current namespace starts empty. No probes, upgrades or conversions.
                 session.Execute("PRAGMA auto_vacuum=INCREMENTAL");
                 using var transaction = writeConnection.BeginTransaction();
@@ -397,10 +397,11 @@ public sealed class NativeDatabase : IStorageDatabase
                 schemaCommitted = true;
             }
             else if (identity != ExpectedApplicationId || version != FormatVersion)
-                throw new StorageException(StorageError.UnsupportedVersion);
-            StorageSchema.Verify(session, schema);
+                throw new StorageException(StorageError.UnsupportedVersion, role);
+            else
+                StorageSchema.Verify(session, schema);
             if (session.Scalar<string>("PRAGMA journal_mode=WAL") != "wal")
-                throw new StorageException(StorageError.Storage);
+                throw new StorageException(StorageError.Storage, role);
             // Attach this long-lived connection to the WAL before another process
             // can become its only shared-memory participant and exit.
             _ = session.Scalar<long>("SELECT count(*) FROM storage_identity");
@@ -415,7 +416,7 @@ public sealed class NativeDatabase : IStorageDatabase
             }.ToString());
             readConnection.Open();
             if (SQLitePCL.raw.sqlite3_db_config(readConnection.Handle, 1006 /* SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE */, 1, out _) != 0)
-                throw new StorageException(StorageError.Storage);
+                throw new StorageException(StorageError.Storage, role);
             var readSession = new DatabaseSession(readConnection);
             readSession.ExecuteScript(
                 "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; " +
@@ -462,13 +463,13 @@ public sealed class NativeDatabase : IStorageDatabase
         {
             int error = Marshal.GetLastWin32Error();
             handle.Dispose();
-            throw new StorageException(error is 32 or 33 ? StorageError.Busy : StorageError.Storage);
+            throw new StorageException(error is 32 or 33 ? StorageError.Busy : StorageError.Storage, role);
         }
         bool acquired = false;
         try
         {
             using var completion = wait ? CreateEventW(IntPtr.Zero, true, false, null) : null;
-            if (completion is { IsInvalid: true }) throw new StorageException(StorageError.Io);
+            if (completion is { IsInvalid: true }) throw new StorageException(StorageError.Io, role);
             var overlapped = new NativeOverlapped { EventHandle = completion?.DangerousGetHandle() ?? IntPtr.Zero };
             uint flags = (exclusive ? 2u : 0u) | (wait ? 0u : 1u);
             acquired = LockFileEx(handle, flags, 0, 1, 0, &overlapped);
@@ -481,23 +482,23 @@ public sealed class NativeDatabase : IStorageDatabase
                     if (result == 0 /* WAIT_OBJECT_0 */)
                     {
                         acquired = GetOverlappedResult(handle, &overlapped, out _, false);
-                        if (!acquired) throw new StorageException(StorageError.Io);
+                        if (!acquired) throw new StorageException(StorageError.Io, role);
                     }
                     else
                     {
                         CancelIoEx(handle, &overlapped);
                         GetOverlappedResult(handle, &overlapped, out _, true);
-                        if (result != 258) throw new StorageException(StorageError.Io);
-                        if (wait) throw new StorageException(StorageError.Busy);
+                        if (result != 258) throw new StorageException(StorageError.Io, role);
+                        if (wait) throw new StorageException(StorageError.Busy, role);
                         return null;
                     }
                 }
                 else if (error == 33 /* ERROR_LOCK_VIOLATION */)
                 {
-                    if (wait) throw new StorageException(StorageError.Busy);
+                    if (wait) throw new StorageException(StorageError.Busy, role);
                     return null;
                 }
-                else throw new StorageException(StorageError.Io);
+                else throw new StorageException(StorageError.Io, role);
             }
             return handle;
         }
@@ -557,8 +558,9 @@ public sealed class NativeDatabase : IStorageDatabase
             finally { session.Execute("PRAGMA busy_timeout=5000"); }
         }
     }
-    private static Exception Translate(Exception error) => error is SqliteException sqlite
-        ? new StorageException(sqlite.SqliteErrorCode switch
+    private Exception Translate(Exception error) => error switch
+    {
+        SqliteException sqlite => new StorageException(sqlite.SqliteErrorCode switch
         {
             11 or 26 => StorageError.Corrupt,
             19 => StorageError.Constraint,
@@ -568,8 +570,10 @@ public sealed class NativeDatabase : IStorageDatabase
             8 => StorageError.ReadOnly,
             10 or 14 => StorageError.Io,
             _ => StorageError.Storage
-        })
-        : error;
+        }, role),
+        StorageException { Role: null } storage => new StorageException(storage.Error, role),
+        _ => error
+    };
 
     public ValueTask DisposeAsync()
     {

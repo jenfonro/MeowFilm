@@ -97,35 +97,57 @@ public sealed class AppSearchHistory(IStorageDatabase database) : IDesktopSearch
             string query = queryValue.GetString()!;
             incoming[query] = incoming.TryGetValue(query, out var previous) ? Math.Max(previous, usedAtMs) : usedAtMs;
         }
-        var existing = await database.ReadAsync(doc => doc.Query(
-            "SELECT query_text, used_at_ms FROM windows_app_search_history",
-            row => new DesktopSearchHistoryItem(row.GetString(0), row.GetInt64(1))), ct);
         if (array.GetArrayLength() == 0)
         {
-            result.Removed = existing.Count;
+            int removed = await database.WriteAsync(doc => doc.Execute("DELETE FROM windows_app_search_history"), ct);
+            result.Removed = removed;
             result.ExplicitlyCleared = true;
-            await database.WriteAsync(doc => { doc.Execute("DELETE FROM windows_app_search_history"); return true; }, ct);
+            items = [];
+            Changed?.Invoke(this, EventArgs.Empty);
+            return result;
         }
-        else if (incoming.Count > 0)
+        if (incoming.Count == 0) return result;
+        var (applied, unchanged, nextItems) = await database.WriteAsync(doc =>
         {
+            var existing = new Dictionary<string, long>(StringComparer.Ordinal);
+            foreach (var entry in doc.Query(
+                "SELECT query_text, used_at_ms FROM windows_app_search_history",
+                row => (Query: row.GetString(0), UsedAtMs: row.GetInt64(1))))
+            {
+                existing[entry.Query] = entry.UsedAtMs;
+            }
+            int appliedCount = 0;
+            int unchangedCount = 0;
             foreach (var item in incoming)
             {
-                var current = existing.FirstOrDefault(entry => string.Equals(entry.Query, item.Key, StringComparison.Ordinal));
-                if (current is null) result.Applied++;
-                else if (item.Value <= current.UsedAtMs) result.Unchanged++;
-                else result.Applied++;
+                if (!existing.TryGetValue(item.Key, out long currentUsedAtMs))
+                {
+                    appliedCount++;
+                    existing[item.Key] = item.Value;
+                }
+                else if (item.Value <= currentUsedAtMs)
+                {
+                    unchangedCount++;
+                    continue;
+                }
+                else
+                {
+                    appliedCount++;
+                    existing[item.Key] = item.Value;
+                }
+                doc.Execute("INSERT INTO windows_app_search_history(query_text,used_at_ms) VALUES($query,$time) ON CONFLICT(query_text) DO UPDATE SET used_at_ms=max(windows_app_search_history.used_at_ms,excluded.used_at_ms)", ("$query", item.Key), ("$time", item.Value));
             }
-            await database.WriteAsync(doc =>
-            {
-                foreach (var item in incoming)
-                    doc.Execute("INSERT INTO windows_app_search_history(query_text,used_at_ms) VALUES($query,$time) ON CONFLICT(query_text) DO UPDATE SET used_at_ms=max(windows_app_search_history.used_at_ms,excluded.used_at_ms)", ("$query", item.Key), ("$time", item.Value));
-                return true;
-            }, ct);
-        }
-        Dictionary<string, long> merged = array.GetArrayLength() == 0 ? new(StringComparer.Ordinal) : existing.ToDictionary(item => item.Query, item => item.UsedAtMs, StringComparer.Ordinal);
-        foreach (var item in incoming) merged[item.Key] = merged.TryGetValue(item.Key, out var previous) ? Math.Max(previous, item.Value) : item.Value;
-        items = merged.OrderByDescending(item => item.Value).ThenBy(item => item.Key, StringComparer.Ordinal).Select(item => new DesktopSearchHistoryItem(item.Key, item.Value)).ToArray();
-        if (incoming.Count > 0 || array.GetArrayLength() == 0) Changed?.Invoke(this, EventArgs.Empty);
+            var ordered = existing
+                .OrderByDescending(item => item.Value)
+                .ThenBy(item => item.Key, StringComparer.Ordinal)
+                .Select(item => new DesktopSearchHistoryItem(item.Key, item.Value))
+                .ToArray();
+            return (appliedCount, unchangedCount, ordered);
+        }, ct);
+        result.Applied = applied;
+        result.Unchanged = unchanged;
+        items = nextItems;
+        Changed?.Invoke(this, EventArgs.Empty);
         return result;
     });
 

@@ -102,7 +102,6 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             root = decoded
         } catch is MeowfilmSettingsTransferError { throw MeowfilmSettingsTransferError.invalidFile
         } catch { throw MeowfilmSettingsTransferError.invalidFile }
-        try validateImportRoot(root)
         guard root.string("format") == "meowfilm.settings" else { throw MeowfilmSettingsTransferError.invalidFormat }
         guard root.int("version") == 1 else { throw MeowfilmSettingsTransferError.unsupportedVersion }
         return try await applyImportRoot(root, assembly: assembly, resources: resources)
@@ -206,13 +205,6 @@ final class MeowfilmSettingsTransfer: ObservableObject {
         throw MeowfilmSettingsTransferError.invalidURL
     }
 
-    private func validateImportRoot(_ root: JSONObject.Fields) throws {
-        func isAbsent(_ value: Any?) -> Bool { value == nil || value is NSNull }
-        for key in ["general", "ios", "pan", "film", "music", "novel", "personalData"] {
-            guard isAbsent(root[key]) || root[key] is JSONObject.Fields else { throw MeowfilmSettingsTransferError.invalidFormat }
-        }
-    }
-
     private func buildExportDocument(assembly: MeowfilmAssembly, resources: MeowfilmResources, options: SettingsExportOptions) async throws -> [String: Any] {
         let appearance = assembly.appearance.exportTransferFields()
         let search = try await resources.music.preferences.exportSearchTransferFields()
@@ -277,7 +269,14 @@ final class MeowfilmSettingsTransfer: ObservableObject {
     private func applyImportRoot(_ root: JSONObject.Fields, assembly: MeowfilmAssembly, resources: MeowfilmResources) async throws -> SettingsTransferReceipt {
         var touchedDomains = Set<String>()
         var musicModeChanged = false
+        var novelLibraryTouched = false
+        var novelSourcesTouched = false
         var groups: [SettingsTransferGroupResult] = []
+        for key in ["general", "ios", "pan", "film", "music", "novel", "personalData"] {
+            if let raw = root[key], !(raw is NSNull), !(raw is JSONObject.Fields) {
+                groups.append(SettingsTransferGroupResult(domain: key, group: "section", unadopted: 1))
+            }
+        }
         func malformed(_ fields: JSONObject.Fields?, objects: [String], arrays: [String], strings: [String] = [], booleans: [String] = [], domain: String) {
             guard let fields else { return }
             let present: (String) -> Bool = { fields[$0] != nil && !(fields[$0] is NSNull) }
@@ -306,7 +305,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             }
             if touchedDomains.contains("appearance") { await assembly.appearance.reload() }
             if touchedDomains.contains("cachePreferences") {
-                await reload("cachePreferences") { try await assembly.cachePreferences.bind(database: resources.database, artworkByteCache: resources.artworkByteCache, filmVideoDiskCache: resources.filmVideoDiskCache) }
+                await reload("cachePreferences") { try await assembly.cachePreferences.reload() }
             }
             if touchedDomains.contains("volumeStore") {
                 await reload("volumeStore") { try await assembly.volumeStore.reload() }
@@ -320,7 +319,12 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             if touchedDomains.contains("music") {
                 await reload("music") { try await assembly.music?.reloadAfterSettingsImport(modeChanged: musicModeChanged) }
             }
-            if touchedDomains.contains("novel") { await assembly.novel?.preloadLocal() }
+            if touchedDomains.contains("novelLibrary") {
+                await reload("novelLibrary") { try await assembly.novel?.reloadLocal() }
+            }
+            if touchedDomains.contains("novelSources") {
+                await reload("novelSources") { try await assembly.novel?.refreshSources() }
+            }
             if throwing, let firstError { throw firstError }
         }
 
@@ -452,34 +456,38 @@ final class MeowfilmSettingsTransfer: ObservableObject {
             } else if let rawScripts = music?["scripts"], !(rawScripts is NSNull) {
                 groups.append(SettingsTransferGroupResult(domain: "music", group: "scripts", unadopted: 1))
             }
-            if touchedDomains.contains("music") { try await assembly.music?.reloadAfterSettingsImport(modeChanged: musicModeChanged) }
             let extras = ios?.fields("novelExtras")
             if let novel = root.fields("novel") {
                 let libraryReceipt = try await resources.novelLibrary.importTransferFields(novel, iosNovelExtras: extras)
                 groups.append(contentsOf: libraryReceipt.groups)
-                let novelTouched = libraryReceipt.groups.contains(where: \.touched)
+                if libraryReceipt.groups.contains(where: \.touched) {
+                    novelLibraryTouched = true
+                    touchedDomains.insert("novelLibrary")
+                }
                 if let sources = novel["sources"] as? [Any] {
                     let result = try await resources.novelSources.importTransferFields(sources)
                     groups.append(result)
-                    if result.touched { touchedDomains.insert("novel") }
+                    if result.touched {
+                        novelSourcesTouched = true
+                        touchedDomains.insert("novelSources")
+                    }
                 }
                 if let cookies = novel["cookies"] as? [Any] {
                     let result = try await NovelSourceClient(runtime: resources.novelRuntime).importCookiesTransferFields(cookies)
                     groups.append(result)
-                    if result.touched { touchedDomains.insert("novel") }
                 }
-                if novelTouched { touchedDomains.insert("novel") }
             } else if let extras {
                 let receipt = try await resources.novelLibrary.importIOSNovelExtras(extras)
                 groups.append(contentsOf: receipt.groups)
-                if receipt.groups.contains(where: \.touched) { touchedDomains.insert("novel") }
+                if receipt.groups.contains(where: \.touched) {
+                    novelLibraryTouched = true
+                    touchedDomains.insert("novelLibrary")
+                }
             }
-            if touchedDomains.contains("novel") { await assembly.novel?.preloadLocal() }
 
             var queueChanged = false
             var musicLibraryChanged = false
             var filmChanged = false
-            var novelChanged = false
             var searchHistoryChanged = false
             if let personalData = root.fields("personalData") {
                 if let fields = personalData.fields("music") {
@@ -488,6 +496,7 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                     groups.append(contentsOf: outcome.groups)
                     queueChanged = outcome.queueChanged
                     musicLibraryChanged = outcome.collectionsChanged || outcome.historyChanged
+                    if musicLibraryChanged { touchedDomains.insert("music") }
                 }
                 if let fields = personalData.fields("film") {
                     let outcome = try await FilmPersonalDataTransfer.importPersonalData(fields, database: resources.database)
@@ -500,7 +509,10 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 if let fields = personalData.fields("novel") {
                     let outcome = try await NovelPersonalDataTransfer.importPersonalData(fields, database: resources.database)
                     groups.append(contentsOf: outcome.groups)
-                    novelChanged = outcome.booksChanged
+                    if outcome.booksChanged {
+                        novelLibraryTouched = true
+                        touchedDomains.insert("novelLibrary")
+                    }
                 }
                 if let rows = personalData["searchHistory"] as? [Any] {
                     let batch = SearchHistoryRepository.parseTransferFields(rows)
@@ -520,12 +532,15 @@ final class MeowfilmSettingsTransfer: ObservableObject {
                 try await resources.music.queue.reloadFromDatabase()
                 try await assembly.music?.queue.refresh()
             }
-            if musicLibraryChanged { try await assembly.music?.reloadAfterSettingsImport(modeChanged: false) }
+            if touchedDomains.contains("music") || musicLibraryChanged {
+                try await assembly.music?.reloadAfterSettingsImport(modeChanged: musicModeChanged)
+            }
             if filmChanged {
                 try await assembly.filmLibrary.reloadFromDatabase()
                 assembly.filmHistory?.reload()
             }
-            if novelChanged { try await assembly.novel?.reloadLocal() }
+            if novelLibraryTouched { try await assembly.novel?.reloadLocal() }
+            if novelSourcesTouched { try await assembly.novel?.refreshSources() }
             if searchHistoryChanged { await assembly.music?.searchHistory.reload() }
             if cloudSyncDraft != nil { await assembly.sync?.reloadProfileAfterSettingsImport() }
             return SettingsTransferReceipt(groups: groups)

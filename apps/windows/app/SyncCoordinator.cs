@@ -213,8 +213,7 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
             {
                 await ResolveInitialCoreAsync("use_local", token).ConfigureAwait(false);
                 await TriggerSyncLockedAsync(includeShared: true, includeCookies: true, token).ConfigureAwait(false);
-                var refreshed = await client.GetProfileAsync(token).ConfigureAwait(false);
-                PublishProfile(refreshed);
+                var refreshed = profile ?? res.Profile;
                 res = res with { Enabled = refreshed.Enabled, Profile = refreshed, NeedsInitialUpload = false };
                 if (refreshed.Mode == "server")
                     _ = ObserveBackgroundAsync(() => PublishOwnValidVipMusicCookiesAsync(lifetime.Token));
@@ -275,9 +274,7 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
             {
                 // #16: joining an existing server with use_local must pull existing shared configs & VIP pool.
                 await TriggerSyncLockedAsync(includeShared: true, includeCookies: true, token).ConfigureAwait(false);
-                var refreshed = await client.GetProfileAsync(token).ConfigureAwait(false);
-                PublishProfile(refreshed);
-                res = res with { Profile = refreshed };
+                res = res with { Profile = profile ?? res.Profile };
             }
             return res;
         }
@@ -2122,7 +2119,7 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
                     ("$lang", Str("language", "zh-CN")),
                     ("$reg", Str("region", "CN")),
                     ("$ia", incAdult));
-                db.CommitRevision("tmdb", db.Revision("tmdb"));
+                db.BumpRevision("tmdb");
                 mutated = true;
             }
             if (obj.TryGetProperty("douban", out var douban) && douban.ValueKind == JsonValueKind.Object)
@@ -2142,7 +2139,7 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
                     ("$ap", Str("apiProxy", "")),
                     ("$ip", Str("imageProxy", "")),
                     ("$ck", Str("cookie", "")));
-                db.CommitRevision("douban", db.Revision("douban"));
+                db.BumpRevision("douban");
                 mutated = true;
             }
             return mutated;
@@ -2181,7 +2178,7 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
                         ("$k", listKind), ("$p", pos++), ("$v", s));
                 }
             }
-            db.CommitRevision("film.preferences", db.Revision("film.preferences"));
+            db.BumpRevision("film.preferences");
 
             if (obj.TryGetProperty("danmaku", out var dk) && dk.ValueKind == JsonValueKind.Object)
             {
@@ -2226,7 +2223,7 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
                         }
                     }
                 }
-                db.CommitRevision("film.rules", db.Revision("film.rules"));
+                db.BumpRevision("film.rules");
             }
 
             if (obj.TryGetProperty("manualMatches", out var mm) && mm.ValueKind == JsonValueKind.Array)
@@ -2382,7 +2379,7 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
                     db.Execute("INSERT INTO music_feedback_platforms(scope,platform,enabled,position) VALUES('device',$p,$en,$pos)",
                         ("$p", prop.Name), ("$en", prop.Value.GetBoolean()), ("$pos", pos++));
                 }
-                db.CommitRevision("music.feedback.v1", db.Revision("music.feedback.v1"));
+                db.BumpRevision("music.feedback.v1");
             }
 
             if (obj.TryGetProperty("searchPolicy", out var sp) && sp.ValueKind == JsonValueKind.Object)
@@ -2571,7 +2568,7 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
             }
 
             if (mutated)
-                db.CommitRevision(NovelLibrary.StorageOwner, db.Revision(NovelLibrary.StorageOwner));
+                db.BumpRevision(NovelLibrary.StorageOwner);
             return mutated;
         }, token).ConfigureAwait(false);
 

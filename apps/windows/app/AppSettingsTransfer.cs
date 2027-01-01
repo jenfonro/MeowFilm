@@ -96,7 +96,7 @@ internal sealed class AppSettingsTransfer(
             using var json = JsonDocument.Parse(text, ReadOptions);
             if (json.RootElement.ValueKind != JsonValueKind.Object)
                 throw new InvalidDataException("SETTINGS_JSON_ROOT_NOT_OBJECT");
-            PrevalidateRoot(json.RootElement);
+            ValidateRoot(json.RootElement);
             return await ApplyImportRootAsync(json.RootElement, linked.Token);
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -145,7 +145,6 @@ internal sealed class AppSettingsTransfer(
                 }
                 using var json = JsonDocument.Parse(Encoding.UTF8.GetString(buffer.ToArray()).TrimStart('\uFEFF'), ReadOptions);
                 ValidateRoot(json.RootElement);
-                PrevalidateRoot(json.RootElement);
                 return await ApplyImportRootAsync(json.RootElement, linked.Token);
             }
         }
@@ -162,14 +161,6 @@ internal sealed class AppSettingsTransfer(
             if (Uri.TryCreate(session.RuntimeBaseUrl, UriKind.Absolute, out var runtime)) ownPorts.Add(runtime.Port);
         }
         if (ownPorts.Contains(uri.Port)) throw new InvalidDataException("SETTINGS_URL_OWN_CONTROL_ENDPOINT");
-    }
-
-    private static void PrevalidateRoot(JsonElement root)
-    {
-        ValidateRoot(root);
-        foreach (var (name, kind) in new[] { ("general", JsonValueKind.Object), ("windows", JsonValueKind.Object), ("film", JsonValueKind.Object), ("pan", JsonValueKind.Object), ("music", JsonValueKind.Object), ("novel", JsonValueKind.Object), ("personalData", JsonValueKind.Object) })
-            if (root.TryGetProperty(name, out var section) && section.ValueKind is not (JsonValueKind.Null) && section.ValueKind != kind)
-                throw new InvalidDataException("SETTINGS_SECTION_INVALID:" + name);
     }
 
     private static void ValidateRoot(JsonElement root)
@@ -219,7 +210,7 @@ internal sealed class AppSettingsTransfer(
                 ["novel"] = await novel.ExportPersonalDataTransferJsonAsync(ct),
                 ["searchHistory"] = await searchHistory.ExportTransferJsonAsync(ct)
             };
-            if (CloudSyncSettingsTransfer.ExportCloudSyncJson(dataStorage) is { } cloudSync) personalData["cloudSync"] = cloudSync;
+            if (await CloudSyncSettingsTransfer.ExportCloudSyncJsonAsync(dataStorage, ct) is { } cloudSync) personalData["cloudSync"] = cloudSync;
             document["personalData"] = personalData;
         }
         return document;
@@ -230,7 +221,23 @@ internal sealed class AppSettingsTransfer(
         var receipt = new SettingsTransferReceipt();
         bool musicTouched = false;
         bool filmTouched = false;
-        bool hasPersonalData = root.TryGetProperty("personalData", out var personalValue) && personalValue.ValueKind == JsonValueKind.Object;
+        bool musicPersonalTouched = false;
+        bool filmPersonalTouched = false;
+        bool novelPersonalTouched = false;
+        bool hasPersonalData = false;
+        JsonElement personalValue = default;
+        if (root.TryGetProperty("personalData", out var rawPersonal))
+        {
+            if (rawPersonal.ValueKind == JsonValueKind.Object)
+            {
+                hasPersonalData = true;
+                personalValue = rawPersonal;
+            }
+            else if (rawPersonal.ValueKind != JsonValueKind.Null)
+            {
+                receipt.Add(new SettingsTransferGroupResult("personalData", "section").AddUnadopted("invalid_section"));
+            }
+        }
         CloudSyncTransferDraft? cloudDraft = null;
         if (hasPersonalData && personalValue.TryGetProperty("cloudSync", out var cloudValue) && cloudValue.ValueKind == JsonValueKind.Object)
         {
@@ -279,6 +286,8 @@ internal sealed class AppSettingsTransfer(
             if (winEl.TryGetProperty("desktopLyrics", out var dlInvalid) && dlInvalid.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null))
                 receipt.Add(new SettingsTransferGroupResult("windows", "desktopLyrics").AddUnadopted("invalid_section"));
         }
+        else if (root.TryGetProperty("windows", out var invalidWindows) && invalidWindows.ValueKind != JsonValueKind.Null)
+            receipt.Add(new SettingsTransferGroupResult("windows", "section").AddUnadopted("invalid_section"));
         if (SettingsTransferJson.TryGetObject(root, "general", out var genEl))
         {
             receipt.Add(await cachePreferences.ImportTransferJsonAsync(genEl));
@@ -303,47 +312,65 @@ internal sealed class AppSettingsTransfer(
             else if (genEl.TryGetProperty("playbackVolumes", out var invalidVolumes) && invalidVolumes.ValueKind is not JsonValueKind.Null)
                 receipt.Add(new SettingsTransferGroupResult("general", "playbackVolumes").AddUnadopted("invalid_section"));
         }
+        else if (root.TryGetProperty("general", out var invalidGeneral) && invalidGeneral.ValueKind != JsonValueKind.Null)
+            receipt.Add(new SettingsTransferGroupResult("general", "section").AddUnadopted("invalid_section"));
         if (SettingsTransferJson.TryGetObject(root, "pan", out var panEl))
         {
             var panResult = await panAccounts.ImportTransferJsonAsync(panEl, ct);
             receipt.Add(panResult);
             filmTouched |= panResult.Touched;
         }
+        else if (root.TryGetProperty("pan", out var invalidPan) && invalidPan.ValueKind != JsonValueKind.Null)
+            receipt.Add(new SettingsTransferGroupResult("pan", "section").AddUnadopted("invalid_section"));
         if (SettingsTransferJson.TryGetObject(root, "film", out var filmEl))
         {
             var filmResult = await film.ImportTransferJsonAsync(filmEl, ct);
             receipt.Groups.AddRange(filmResult.Groups);
             filmTouched |= filmResult.Groups.Any(group => group.Touched);
         }
+        else if (root.TryGetProperty("film", out var invalidFilm) && invalidFilm.ValueKind != JsonValueKind.Null)
+            receipt.Add(new SettingsTransferGroupResult("film", "section").AddUnadopted("invalid_section"));
         if (SettingsTransferJson.TryGetObject(root, "music", out var musicEl))
         {
             var musicResult = await music.ImportTransferJsonAsync(musicEl, ct);
             receipt.Groups.AddRange(musicResult.Groups);
             musicTouched |= musicResult.Groups.Any(group => group.Touched);
         }
+        else if (root.TryGetProperty("music", out var invalidMusic) && invalidMusic.ValueKind != JsonValueKind.Null)
+            receipt.Add(new SettingsTransferGroupResult("music", "section").AddUnadopted("invalid_section"));
         if (SettingsTransferJson.TryGetObject(root, "novel", out var novelEl))
             receipt.Groups.AddRange((await novel.ImportTransferJsonAsync(novelEl, ct)).Groups);
+        else if (root.TryGetProperty("novel", out var invalidNovel) && invalidNovel.ValueKind != JsonValueKind.Null)
+            receipt.Add(new SettingsTransferGroupResult("novel", "section").AddUnadopted("invalid_section"));
         if (hasPersonalData)
         {
             if (personalValue.TryGetProperty("music", out var musicPersonal) && musicPersonal.ValueKind == JsonValueKind.Object)
             {
                 var result = await music.ImportPersonalDataTransferJsonAsync(musicPersonal, ct);
                 receipt.Groups.AddRange(result.Groups);
-                musicTouched |= result.Groups.Any(group => group.Touched);
+                bool touched = result.Groups.Any(group => group.Touched);
+                musicTouched |= touched;
+                musicPersonalTouched |= touched;
             }
             if (personalValue.TryGetProperty("film", out var filmPersonal) && filmPersonal.ValueKind == JsonValueKind.Object)
             {
                 var result = await film.ImportPersonalDataTransferJsonAsync(filmPersonal, ct);
                 receipt.Groups.AddRange(result.Groups);
-                filmTouched |= result.Groups.Any(group => group.Touched);
+                bool touched = result.Groups.Any(group => group.Touched);
+                filmTouched |= touched;
+                filmPersonalTouched |= touched;
             }
             if (personalValue.TryGetProperty("novel", out var novelPersonal) && novelPersonal.ValueKind == JsonValueKind.Object)
-                receipt.Groups.AddRange((await novel.ImportPersonalDataTransferJsonAsync(novelPersonal, ct)).Groups);
+            {
+                var result = await novel.ImportPersonalDataTransferJsonAsync(novelPersonal, ct);
+                receipt.Groups.AddRange(result.Groups);
+                novelPersonalTouched |= result.Groups.Any(group => group.Touched);
+            }
             if (personalValue.TryGetProperty("searchHistory", out var searchHistoryPersonal) && searchHistoryPersonal.ValueKind == JsonValueKind.Array)
                 receipt.Add(await searchHistory.ImportTransferJsonAsync(searchHistoryPersonal, ct));
             if (cloudDraft is not null)
             {
-                CloudSyncSettingsTransfer.ApplyDraft(dataStorage, cloudDraft);
+                await CloudSyncSettingsTransfer.ApplyDraftAsync(dataStorage, cloudDraft, ct);
                 receipt.Add(new SettingsTransferGroupResult("personalData", "cloudSync") { Applied = 1 });
             }
         }
@@ -354,15 +381,12 @@ internal sealed class AppSettingsTransfer(
                 catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "music.refresh.failed", error: error); }
             if (filmTouched) try { await film.RefreshSettingsAfterImportAsync(); }
                 catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "film.refresh.failed", error: error); }
-            if (hasPersonalData)
-            {
-                try { await music.RefreshPersonalDataAfterImportAsync(CancellationToken.None); }
+            if (musicPersonalTouched) try { await music.RefreshPersonalDataAfterImportAsync(CancellationToken.None); }
                 catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "music.personal.refresh.failed", error: error); }
-                try { await film.RefreshPersonalDataAfterImportAsync(); }
+            if (filmPersonalTouched) try { await film.RefreshPersonalDataAfterImportAsync(); }
                 catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "film.personal.refresh.failed", error: error); }
-                try { await novel.RefreshPersonalDataAfterImportAsync(); }
+            if (novelPersonalTouched) try { await novel.RefreshPersonalDataAfterImportAsync(); }
                 catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "novel.personal.refresh.failed", error: error); }
-            }
             if (cloudDraft is not null && syncCoordinator is not null)
                 try { await syncCoordinator.ReloadProfileAfterImportAsync(CancellationToken.None); }
                 catch (Exception error) { DebugLog.Warn(DebugCategories.Storage, "settings.transfer", "sync.profile.refresh.failed", error: error); }

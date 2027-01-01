@@ -498,7 +498,11 @@ open class PageViewController: UIViewController {
         }
         let factory = {
             changes.sink { value in
-                Task { @MainActor in deliver(value) }
+                if immediateOnMain && Thread.isMainThread {
+                    MainActor.assumeIsolated { deliver(value) }
+                } else {
+                    Task { @MainActor in deliver(value) }
+                }
             }
         }
         if isPageActive { lifecycleCleanup.registerSubscription(factory()) }
@@ -507,7 +511,7 @@ open class PageViewController: UIViewController {
 
     public func observeDistinct<Value: Equatable>(
         _ changes: AnyPublisher<Value, Never>,
-        immediateOnMain: Bool = true,
+        immediateOnMain: Bool = false,
         whenVisible: Bool = false,
         update: @escaping @MainActor (Value) -> Void
     ) {

@@ -100,14 +100,28 @@ public sealed class DatabaseSession
         if (transaction is null) throw new InvalidOperationException("CommitRevision requires a transaction.");
         if (expected.Revision < 0)
             throw new StorageException(StorageError.InvalidRequest);
-        if (Revision(owner) != expected) throw new StorageException(StorageError.Conflict);
         var next = new StorageRevision(checked(expected.Revision + 1));
-        var changed = Execute("""
-            INSERT INTO owner_revisions(owner,revision) VALUES($owner,$revision)
-            ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision WHERE owner_revisions.revision=$expected
-            """, ("$owner", owner), ("$revision", next.Revision), ("$expected", expected.Revision));
+        int changed = expected.Revision == 0
+            ? Execute("""
+                INSERT INTO owner_revisions(owner,revision) VALUES($owner,1)
+                ON CONFLICT(owner) DO NOTHING
+                """, ("$owner", owner))
+            : Execute("""
+                UPDATE owner_revisions SET revision=$revision WHERE owner=$owner AND revision=$expected
+                """, ("$owner", owner), ("$revision", next.Revision), ("$expected", expected.Revision));
         if (changed != 1) throw new StorageException(StorageError.Conflict);
         return next;
+    }
+
+    public StorageRevision BumpRevision(string owner)
+    {
+        if (transaction is null) throw new InvalidOperationException("BumpRevision requires a transaction.");
+        long next = Scalar<long>("""
+            INSERT INTO owner_revisions(owner,revision) VALUES($owner,1)
+            ON CONFLICT(owner) DO UPDATE SET revision=owner_revisions.revision+1
+            RETURNING revision
+            """, ("$owner", owner));
+        return new StorageRevision(next);
     }
 
     private PreparedStatementCache.Lease Rent(string sql, (string Name, object? Value)[] parameters)

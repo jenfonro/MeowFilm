@@ -209,6 +209,13 @@ export class CatStorage {
     return work;
   }
   read() { return clone(this.disk); }
+  snapshot() { return this.disk; }
+  findScript(installationId) {
+    return this.disk.scripts.find(script => script.installationId === installationId);
+  }
+  hasHash(sourceHash, field = 'sourceHash') {
+    return this.disk.scripts.some(script => script[field] === sourceHash);
+  }
   publish(value) { this.value = clone(value); }
   async reloadSlice(change = {}) {
     const work = this.tail.then(async () => {
@@ -240,11 +247,12 @@ export class CatStorage {
         this.disk = { version: 1, port: 0, providers: { ...DEFAULT_PAN_PROVIDERS }, mappings: [], scripts: [] };
         return this.read();
       }
-      if (indices.port !== undefined) this.disk.port = results[indices.port][0]?.port ?? 0;
-      if (indices.providers !== undefined) this.disk.providers = { ...(this.mode === 'native' ? DEFAULT_PAN_PROVIDERS : {}), ...Object.fromEntries(results[indices.providers].map(row => [row.provider, Boolean(row.enabled)])) };
+      const nextDisk = { ...this.disk };
+      if (indices.port !== undefined) nextDisk.port = results[indices.port][0]?.port ?? 0;
+      if (indices.providers !== undefined) nextDisk.providers = { ...(this.mode === 'native' ? DEFAULT_PAN_PROVIDERS : {}), ...Object.fromEntries(results[indices.providers].map(row => [row.provider, Boolean(row.enabled)])) };
       if (indices.mappings !== undefined) {
         const mappings = results[indices.mappings], aliases = results[indices.mappings + 1];
-        this.disk.mappings = mappings.map(row => ({ provider: row.provider, aliases: aliases.filter(alias => alias.mapping_position === row.position).map(alias => alias.alias) }));
+        nextDisk.mappings = mappings.map(row => ({ provider: row.provider, aliases: aliases.filter(alias => alias.mapping_position === row.position).map(alias => alias.alias) }));
       }
       if (indices.scripts !== undefined) {
         const i = indices.scripts;
@@ -257,12 +265,13 @@ export class CatStorage {
             for (let t = 0; t < 6; t++) merged[t].push(...results[base + t]);
           }
           const updated = mergeScripts(merged);
-          const byId = new Map(this.disk.scripts.map(script => [script.installationId, script]));
+          const byId = new Map(nextDisk.scripts.map(script => [script.installationId, script]));
           for (const id of change.scripts) byId.delete(id);
           for (const script of updated) byId.set(script.installationId, script);
-          this.disk.scripts = ids.map(id => byId.get(id)).filter(Boolean);
-        } else this.disk.scripts = mergeScripts(results.slice(i + 1, i + 7));
+          nextDisk.scripts = ids.map(id => byId.get(id)).filter(Boolean);
+        } else nextDisk.scripts = mergeScripts(results.slice(i + 1, i + 7));
       }
+      this.disk = nextDisk;
       return this.read();
     });
     this.tail = work.catch(() => {});
@@ -320,19 +329,11 @@ export class CatStorage {
       const factIds = [...new Set([...this.disk.scripts.map(script => script.installationId).filter(id => !removedIds.includes(id)), ...facts.map(script => script.installationId)])];
       const statements = installationStatements(facts, removedIds, factIds);
       const inputGuards = upserts.map(script => ({
-        sql: `UPDATE cat_scripts SET input_revision=input_revision WHERE installation_id=? AND name=? AND source_type=? AND ${
-          script.sourceType === 'network' ? 'source_url IS ?' : 'local_path IS ? AND local_hash IS ?'
-        } AND enabled=? AND input_revision=?`,
-        params: script.sourceType === 'network'
-          ? [script.installationId, script.name, script.sourceType, script.sourceUrl ?? null, Number(script.enabled), script.inputRevision]
-          : [script.installationId, script.name, script.sourceType, script.localPath ?? null, script.localHash ?? null, Number(script.enabled), script.inputRevision],
+        sql: 'UPDATE cat_scripts SET input_revision=input_revision WHERE installation_id=? AND input_revision=?',
+        params: [script.installationId, script.inputRevision],
         expectChanges: 1,
       }));
       statements.unshift(commitOwnerRevision(this.owner, this.revision), ...inputGuards);
-      statements.push({
-        sql: 'DELETE FROM cat_installations WHERE installation_id NOT IN (SELECT installation_id FROM cat_scripts)',
-        params: [],
-      });
       try { await this.db.transaction(statements); } catch (error) { if (error.code === 'STORAGE_CONFLICT') { await this._reload(); throw fault('STORAGE_CONFLICT'); } throw fault('STORAGE_ERROR'); }
       ++this.revision;
       const byId = new Map(this.disk.scripts.map(script => [script.installationId, script]));

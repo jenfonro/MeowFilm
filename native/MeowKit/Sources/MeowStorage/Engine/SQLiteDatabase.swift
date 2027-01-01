@@ -445,18 +445,34 @@ public final class SQLiteConnection {
         guard expectedRevision >= 0 else {
             throw SQLiteStorageError.invalidValue
         }
-        let current = try ownerRevision(owner)
-        guard current == expectedRevision else {
-            throw SQLiteStorageError.conflict
+        if expectedRevision == 0 {
+            let changed = try execute(
+                "INSERT INTO owner_revisions(owner, revision) VALUES(?, 1) ON CONFLICT DO NOTHING",
+                [.text(owner)]
+            )
+            guard changed == 1 else { throw SQLiteStorageError.conflict }
+            return 1
         }
         let (nextRevision, overflow) = expectedRevision.addingReportingOverflow(1)
         guard !overflow else { throw SQLiteStorageError.invalidValue }
-        try execute("""
-            INSERT INTO owner_revisions(owner, revision) VALUES(?, ?)
-            ON CONFLICT(owner) DO UPDATE SET revision = excluded.revision
-                WHERE owner_revisions.revision = ?
-            """, [.text(owner), .integer(nextRevision), .integer(expectedRevision)])
-        guard sqlite3_changes(handle) == 1 else { throw SQLiteStorageError.conflict }
+        let changed = try execute(
+            "UPDATE owner_revisions SET revision = ? WHERE owner = ? AND revision = ?",
+            [.integer(nextRevision), .text(owner), .integer(expectedRevision)]
+        )
+        guard changed == 1 else { throw SQLiteStorageError.conflict }
+        return nextRevision
+    }
+
+    @discardableResult
+    public func bumpOwnerRevision(_ owner: String) throws -> Int64 {
+        guard !isReadOnly, isInTransaction else { throw SQLiteStorageError.conflict }
+        guard let nextRevision = try queryOne("""
+            INSERT INTO owner_revisions(owner, revision) VALUES(?, 1)
+            ON CONFLICT(owner) DO UPDATE SET revision = revision + 1
+            RETURNING revision
+            """, [.text(owner)], map: { try $0.int64(0) }) else {
+            throw SQLiteStorageError.io
+        }
         return nextRevision
     }
 
@@ -652,7 +668,6 @@ public final class SQLiteDatabase: @unchecked Sendable {
                     try SQLiteSchema.install(definition, in: db)
                 }
                 committedSchema = true
-                try SQLiteSchema.verifyStructure(of: writeDB, against: definition)
             }
 
             let readStatus = sqlite3_open_v2(url.path, &readHandle,
