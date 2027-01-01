@@ -263,10 +263,6 @@ public final class MusicPublicBrowseViewModel: ObservableObject {
               request.dailyBranch != branch else { return }
         let title = branch == .style ? "风格推荐" : "每日推荐"
         request = .homeAction(.daily(branch: branch), title: title)
-        sections = []
-        dailyStyle = nil
-        total = nil
-        loaded = false
         await refresh()
     }
 

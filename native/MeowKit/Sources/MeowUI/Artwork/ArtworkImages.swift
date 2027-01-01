@@ -25,7 +25,17 @@ public enum ArtworkLoadError: Error, Sendable, Equatable {
 /// Owns persistent byte-cache integration (`ArtworkByteCaching`) and HTTP data fetching.
 @MainActor
 public final class ArtworkImages {
-    public enum DecodeBucket: Int, Hashable, Sendable { case thumbnail = 240, card = 480, full = 720 }
+    public enum DecodeBucket: Int, Hashable, Sendable {
+        case thumbnail = 240, card = 480, full = 720
+
+        public var satisfactoryBuckets: [DecodeBucket] {
+            switch self {
+            case .thumbnail: return [.thumbnail, .card, .full]
+            case .card: return [.card, .full]
+            case .full: return [.full]
+            }
+        }
+    }
 
     public static func decodeBucket(forMaxPixelSize maxPixelSize: Int?) -> DecodeBucket {
         guard let maxPixelSize else { return .full }
@@ -224,8 +234,16 @@ public final class ArtworkImages {
         }
     }
 
+    public func cachedBucketed(_ url: URL, maxPixelSize: Int? = nil) -> (image: UIImage, bucket: DecodeBucket)? {
+        let key = Self.normalizedCacheKey(for: url)
+        for bucket in Self.decodeBucket(forMaxPixelSize: maxPixelSize).satisfactoryBuckets {
+            if let image = store.cached(Self.memoryKey(key, bucket: bucket)) { return (image, bucket) }
+        }
+        return nil
+    }
+
     public func cached(_ url: URL, maxPixelSize: Int? = nil) -> UIImage? {
-        store.cached(Self.memoryKey(Self.normalizedCacheKey(for: url), bucket: Self.decodeBucket(forMaxPixelSize: maxPixelSize)))
+        cachedBucketed(url, maxPixelSize: maxPixelSize)?.image
     }
 
     public func close() async {
@@ -242,6 +260,7 @@ public final class ArtworkImages {
     }
 
     public func read(_ url: URL, cachedData: Data? = nil, maxPixelSize: Int? = nil) async throws -> (UIImage, Data?) {
+        if cachedData == nil, let image = cached(url, maxPixelSize: maxPixelSize) { return (image, nil) }
         let cacheKey = Self.normalizedCacheKey(for: url)
         let bucket = Self.decodeBucket(forMaxPixelSize: maxPixelSize)
         let memoryKey = Self.memoryKey(cacheKey, bucket: bucket)

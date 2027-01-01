@@ -10,6 +10,8 @@ final class FilmEpisodeFocalCache {
     private var tasks: [URL: Task<CGFloat, Never>] = [:]
     private let capacity = 128
 
+    func cachedFocalY(for url: URL) -> CGFloat? { values[url] }
+
     func focalY(for url: URL, image: UIImage) async -> CGFloat {
         if let value = values[url] {
             order.removeAll { $0 == url }

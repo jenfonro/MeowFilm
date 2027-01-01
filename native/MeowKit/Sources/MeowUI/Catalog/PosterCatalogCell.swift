@@ -37,37 +37,53 @@ public struct PosterCatalogArtwork {
         self.load = load
     }
 
-    public static func url(_ url: URL?, images: ArtworkImages) -> Self {
+    public static func url(_ url: URL?, images: ArtworkImages, listImages: ArtworkListImages? = nil) -> Self {
         Self(
             id: url.map { AnyHashable($0) },
-            cached: { url.flatMap { images.cached($0, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue) } },
+            cached: {
+                guard let url else { return nil }
+                if let image = listImages?.cached(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue) { return image }
+                guard let hit = images.cachedBucketed(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue) else { return nil }
+                listImages?.keep(hit.image, for: url, bucket: hit.bucket)
+                return hit.image
+            },
             load: {
                 guard let url else { return nil }
-                return try? await images.read(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue).0
+                guard let image = try? await images.read(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue).0 else { return nil }
+                listImages?.keep(image, for: url, bucket: .card)
+                return image
             }
         )
     }
 
-    public static func urls(_ urls: [URL], images: ArtworkImages) -> Self {
+    public static func urls(_ urls: [URL], images: ArtworkImages, listImages: ArtworkListImages? = nil) -> Self {
         let ordered = urls.reduce(into: [URL]()) { result, url in
             if !result.contains(url) { result.append(url) }
         }
         return Self(
-            id: AnyHashable(ordered),
+            id: ordered.isEmpty ? nil : AnyHashable(ordered),
             cached: {
                 for url in ordered {
-                    if let image = images.cached(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue) { return image }
+                    if let image = listImages?.cached(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue) { return image }
+                    if let hit = images.cachedBucketed(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue) {
+                        listImages?.keep(hit.image, for: url, bucket: hit.bucket)
+                        return hit.image
+                    }
                 }
                 return nil
             },
             load: {
                 for url in ordered {
-                    if let image = try? await images.read(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue).0 { return image }
+                    if let image = try? await images.read(url, maxPixelSize: ArtworkImages.DecodeBucket.card.rawValue).0 {
+                        listImages?.keep(image, for: url, bucket: .card)
+                        return image
+                    }
                 }
                 return nil
             }
         )
     }
+
 }
 
 public struct PosterCatalogCard: Equatable {
@@ -236,12 +252,12 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
         if sameArtworkID && (displayedArtworkID == id || (pendingLoad != nil && loadImmediately)) { return }
         cancelPendingLoad()
         if let image = spec.cached() {
-            imageView.image = image
+            if imageView.image !== image { imageView.image = image }
             displayedArtworkID = id
             placeholder.isHidden = true
             return
         }
-        if !retainExisting {
+        if !sameArtworkID && !retainExisting {
             imageView.image = nil
             displayedArtworkID = nil
         }
@@ -315,7 +331,7 @@ public final class PosterCatalogCell: UICollectionViewCell, PageThemeable, Debug
     public func resumePendingLoad() {
         guard let spec = artworkSpec, let id = spec.id, displayedArtworkID != id, pendingLoad == nil else { return }
         if let image = spec.cached() {
-            imageView.image = image
+            if imageView.image !== image { imageView.image = image }
             displayedArtworkID = id
             placeholder.isHidden = true
             return

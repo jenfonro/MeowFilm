@@ -47,7 +47,8 @@ final class MusicBannerCarouselCell: UICollectionViewCell, UIScrollViewDelegate 
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(_ items: [MusicPublicBrowseItem], theme: PageTheme, images: MusicArtworkImages, open: @escaping (MusicPublicBrowseItem) -> Void) {
+    func configure(_ items: [MusicPublicBrowseItem], theme: PageTheme, images: MusicArtworkImages,
+                   listImages: ArtworkListImages? = nil, open: @escaping (MusicPublicBrowseItem) -> Void) {
         let changed = self.items.map(\.id) != items.map(\.id)
         self.items = items
         self.open = open
@@ -74,7 +75,7 @@ final class MusicBannerCarouselCell: UICollectionViewCell, UIScrollViewDelegate 
             }
             let item = items[index]
             tile.isHidden = false
-            tile.configure(item: item, layout: .banner, theme: theme, images: images, onPlay: { [weak self] in
+            tile.configure(item: item, layout: .banner, theme: theme, images: images, listImages: listImages, onPlay: { [weak self] in
                 guard let self, self.items.indices.contains(index) else { return }
                 self.open?(self.items[index])
             })

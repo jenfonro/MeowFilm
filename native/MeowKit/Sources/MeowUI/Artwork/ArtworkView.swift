@@ -3,11 +3,11 @@ import UIKit
 import MeowDebug
 
 /// A list retains its own displayed thumbnails independently of reusable cells
-/// and the process-wide decoded image budget. Each owner uses a single size.
+/// and the process-wide decoded image budget, retaining images by URL and decode bucket.
 @MainActor
 public final class ArtworkListImages {
     private var resources = Set<URL>()
-    private var thumbnails: [URL: UIImage] = [:]
+    private var thumbnails: [URL: [ArtworkImages.DecodeBucket: UIImage]] = [:]
     public init() {}
 
     public func retain(_ urls: Set<URL>) {
@@ -15,9 +15,46 @@ public final class ArtworkListImages {
         thumbnails = thumbnails.filter { urls.contains($0.key) }
     }
 
-    fileprivate func cached(_ url: URL) -> UIImage? { thumbnails[url] }
-    fileprivate func keep(_ image: UIImage, for url: URL) {
-        if resources.contains(url) { thumbnails[url] = image }
+    public func cachedBucketed(_ url: URL, maxPixelSize: Int? = nil) -> (image: UIImage, bucket: ArtworkImages.DecodeBucket)? {
+        for bucket in ArtworkImages.decodeBucket(forMaxPixelSize: maxPixelSize).satisfactoryBuckets {
+            if let image = thumbnails[url]?[bucket] { return (image, bucket) }
+        }
+        return nil
+    }
+
+    public func cached(_ url: URL, maxPixelSize: Int? = nil) -> UIImage? {
+        cachedBucketed(url, maxPixelSize: maxPixelSize)?.image
+    }
+
+    public func keep(_ image: UIImage, for url: URL, bucket: ArtworkImages.DecodeBucket) {
+        guard resources.contains(url) else { return }
+        if thumbnails[url]?.keys.contains(where: { $0.rawValue > bucket.rawValue }) == true { return }
+        thumbnails[url] = (thumbnails[url] ?? [:]).filter { $0.key.rawValue >= bucket.rawValue }
+        thumbnails[url, default: [:]][bucket] = image
+    }
+
+    public func keep(_ image: UIImage, for url: URL, maxPixelSize: Int?) {
+        keep(image, for: url, bucket: ArtworkImages.decodeBucket(forMaxPixelSize: maxPixelSize))
+    }
+}
+
+@MainActor
+public final class RetainedImageStore<Key: Hashable> {
+    private var resources = Set<Key>()
+    private var images: [Key: UIImage] = [:]
+    public init() {}
+    public func retain(_ keys: Set<Key>) {
+        resources = keys
+        images = images.filter { keys.contains($0.key) }
+    }
+    public func cached(_ key: Key) -> UIImage? { images[key] }
+    public func keep(_ image: UIImage, for key: Key) {
+        guard resources.contains(key) else { return }
+        images[key] = image
+    }
+    public func clear() {
+        resources.removeAll()
+        images.removeAll()
     }
 }
 
@@ -39,6 +76,7 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
     }
 
     public var decodeMaxPixelSize: Int?
+    public var defersLoadUntilListVisible: Bool = false
     public var crossfadesOnImageChange: Bool = false
     public var onImage: ((UIImage, Data?) -> Void)?
     public var onFailure: ((URL) -> Void)?
@@ -47,9 +85,12 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
     }
     public weak var listImages: ArtworkListImages?
     private var displaying = false
+    private var displayedBucket: ArtworkImages.DecodeBucket?
     open func setListVisible(_ visible: Bool) {
         displaying = visible
-        if visible, let representedURL { load(representedURL, displayIdentity: displayIdentity) }
+        if visible, defersLoadUntilListVisible, !completed, task == nil, failure == nil, let representedURL {
+            load(representedURL, displayIdentity: displayIdentity)
+        }
     }
 
     private var images: ArtworkImages?
@@ -66,7 +107,7 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
 
     public override var image: UIImage? {
         didSet {
-            if image == nil { updateContentsRect() }
+            if image == nil { displayedBucket = nil; updateContentsRect() }
         }
     }
 
@@ -97,35 +138,53 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
     }
 
     public func load(_ url: URL?, displayIdentity: String? = nil, cachedData: Data? = nil) {
-        if self.displayIdentity == displayIdentity, representedURL == url, task != nil || completed || failure != nil { return }
-        let retainImage = displayIdentity != nil && self.displayIdentity == displayIdentity
+        let target = decodeMaxPixelSize ?? (bounds.width > 0 && bounds.height > 0
+            ? Int((max(bounds.width, bounds.height) * max(traitCollection.displayScale, 2)).rounded())
+            : ArtworkImages.DecodeBucket.card.rawValue)
+        let targetBucket = ArtworkImages.decodeBucket(forMaxPixelSize: target)
+        if self.displayIdentity == displayIdentity, representedURL == url, cachedData == nil,
+           task != nil || failure != nil || (completed && (url == nil || (displayedBucket.map { $0.rawValue >= targetBucket.rawValue } ?? true))) { return }
+        if let url, representedURL == url, cachedData == nil, failure == nil,
+           let current = image, let currentBucket = displayedBucket, currentBucket.rawValue >= targetBucket.rawValue {
+            task = nil
+            self.displayIdentity = displayIdentity
+            completed = true
+            listImages?.keep(current, for: url, bucket: currentBucket)
+            didLoadImage(current, data: nil)
+            return
+        }
+        let retainImage = (displayIdentity != nil && self.displayIdentity == displayIdentity) || (url != nil && representedURL == url && image != nil)
         task = nil
         representedURL = url
         self.displayIdentity = displayIdentity
         completed = false
         failure = nil
-        if !retainImage { image = nil }
-        guard let url else { completed = true; return }
-        guard let images, listImages == nil || displaying else { return }
-        let target = decodeMaxPixelSize ?? (bounds.width > 0 && bounds.height > 0
-            ? Int((max(bounds.width, bounds.height) * max(traitCollection.displayScale, 2)).rounded())
-            : ArtworkImages.DecodeBucket.card.rawValue)
-        if cachedData == nil, let cached = listImages?.cached(url) ?? images.cached(url, maxPixelSize: target) {
-            listImages?.keep(cached, for: url)
-            image = cached
+        guard let url else {
+            if !retainImage { image = nil; displayedBucket = nil }
             completed = true
-            didLoadImage(cached, data: nil)
             return
         }
+        if cachedData == nil,
+           let hit = listImages?.cachedBucketed(url, maxPixelSize: target) ?? images?.cachedBucketed(url, maxPixelSize: target) {
+            listImages?.keep(hit.image, for: url, bucket: hit.bucket)
+            if image !== hit.image { image = hit.image }
+            displayedBucket = hit.bucket
+            completed = true
+            didLoadImage(hit.image, data: nil)
+            return
+        }
+        if !retainImage { image = nil; displayedBucket = nil }
+        guard let images, !defersLoadUntilListVisible || displaying else { return }
         var request: Task<Void, Never>?
         request = Task { [weak self, weak listImages] in
             do {
                 let (value, data) = try await images.read(url, cachedData: cachedData, maxPixelSize: target)
-                listImages?.keep(value, for: url)
+                listImages?.keep(value, for: url, bucket: targetBucket)
                 guard let self, self.task == request, self.representedURL == url else { return }
-                if self.crossfadesOnImageChange && !UIAccessibility.isReduceMotionEnabled && self.image !== value {
+                if self.crossfadesOnImageChange && !UIAccessibility.isReduceMotionEnabled && self.image != nil && self.image !== value {
                     UIView.transition(with: self, duration: 0.22, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.image = value }
                 } else { self.image = value }
+                self.displayedBucket = targetBucket
                 self.task = nil
                 self.completed = true
                 self.failure = nil
@@ -138,11 +197,8 @@ open class ArtworkView: UIImageView, DebugImageInspectable, PageThemeable {
                     self.failure = loadError.isDeterministic ? .deterministic : .retryable
                 } else {
                     switch (error as? URLError)?.code {
-                    case .badURL, .unsupportedURL, .cannotDecodeRawData, .cannotDecodeContentData,
-                         .dataLengthExceedsMaximum:
-                        self.failure = .deterministic
-                    default:
-                        self.failure = .retryable
+                    case .badURL, .unsupportedURL, .cannotDecodeRawData, .cannotDecodeContentData, .dataLengthExceedsMaximum: self.failure = .deterministic
+                    default: self.failure = .retryable
                     }
                 }
                 self.didFailImage(url, error: error)
