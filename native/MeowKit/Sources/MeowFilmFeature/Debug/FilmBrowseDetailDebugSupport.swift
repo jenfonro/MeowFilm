@@ -79,6 +79,8 @@ public extension FilmPlaybackModel {
             "stage": .optional(snapshot?.stage),
             "noSources": .bool(snapshot?.noSources == true),
             "engine": .string(mediaState.engine.rawValue),
+            "preferredEngine": .string(playerPreferences.engine.rawValue),
+            "switchingEngine": .optional(switchingEngine?.rawValue),
             "title": .string(titleStr),
             "source": .optional(snapshot?.player.activeSourceLabel.isEmpty == false ? snapshot?.player.activeSourceLabel : nil),
             "episode": .optional(snapshot?.player.activeEpisodeLabel.isEmpty == false ? snapshot?.player.activeEpisodeLabel : nil),
@@ -123,6 +125,12 @@ public extension FilmPlaybackModel {
     ) async throws -> DebugJSONValue {
         DebugRuntime.log(.filmPlayback, sub: "debug.command", event: command, data: .object(params))
         switch command {
+        case "switch_engine":
+            guard let raw = params["engine"]?.stringValue,
+                  let engine = PlaybackVideoEngine(rawValue: raw), engine == .ksplayer || engine == .aether else {
+                throw DebugAPIError.invalidArgument("switch_engine requires 'ksplayer' or 'aether'")
+            }
+            await switchEngine(to: engine)
         case "play":
             guard hasInFlightOrActivePlayback || canStartPlayback else {
                 throw DebugAPIError.invalidState("Film playback cannot be started in current state")

@@ -1,9 +1,48 @@
 #if os(iOS)
 import UIKit
+import MeowContracts
 import MeowUI
 
 @MainActor
 extension FilmPlayerViewController {
+    func configureDrawerMenuButton(_ button: UIButton, id: String) {
+        button.tintColor = .white
+        button.setTitleColor(.white, for: .normal)
+        button.setTitleColor(UIColor(PageColor(rgb: 0xA0A0A0)), for: .disabled)
+        button.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
+        button.titleLabel?.lineBreakMode = .byTruncatingTail
+        button.titleLabel?.numberOfLines = 1
+        button.contentHorizontalAlignment = .trailing
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        button.accessibilityIdentifier = "film.player.\(id)"
+    }
+
+    static func trackDisplayTitle(_ track: PlaybackVideoTrack, index: Int) -> String {
+        let name = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let codec = track.codec.trimmingCharacters(in: .whitespacesAndNewlines)
+        let language = track.language?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty {
+            let nameHasResolution = name.contains(where: { $0 == "x" || $0 == "×" })
+                || name.range(of: #"\d{3,4}p"#, options: .regularExpression) != nil
+            if track.kind == .video, !codec.isEmpty, codec.lowercased().hasPrefix(name.lowercased()), !nameHasResolution,
+               let match = codec.range(of: #"(\d{3,4})\s*[x×]\s*(\d{3,4})"#, options: .regularExpression) {
+                let height = codec[match].split(whereSeparator: { $0 == "x" || $0 == "×" }).last.map(String.init) ?? ""
+                return "\(height)p · \(name)"
+            }
+            return name
+        }
+        if let language, !language.isEmpty { return language }
+        if !codec.isEmpty { return codec }
+        return "轨道 \(index + 1)"
+    }
+
+    static func trackMenuSubtitle(_ track: PlaybackVideoTrack, title: String) -> String? {
+        let parts = [track.language, track.codec].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let subtitle = parts.joined(separator: " · ")
+        return subtitle.isEmpty || subtitle == title ? nil : subtitle
+    }
+
     func configureSettings() {
         let owner = model.preferencesStore.danmaku
         func card(_ view: UIView) -> UIView {
@@ -58,9 +97,9 @@ extension FilmPlayerViewController {
         infoSwitch.changed = { [weak self] isOn in
             self?.dispatch(.setInfo(isOn))
         }
-        defaultRateButton.tintColor = .white
-        defaultRateButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
-        defaultRateButton.setTitleColor(.white, for: .normal)
+        for (button, id) in [(defaultRateButton, "default-rate"), (videoTrackButton, "video-track"), (audioTrackButton, "audio-track"), (engineButton, "engine")] {
+            configureDrawerMenuButton(button, id: id)
+        }
         defaultRateButton.setPageMenu(options: {
             PagePopupMenu.PresentationOptions(themeOverride: PageTheme.neutralBlackDark)
         }) { [weak self] in
@@ -73,15 +112,81 @@ extension FilmPlayerViewController {
                 }
             })
         }
+        videoTrackButton.setPageMenu(options: {
+            PagePopupMenu.PresentationOptions(themeOverride: PageTheme.neutralBlackDark)
+        }) { [weak self] in
+            guard let self else { return nil }
+            let tracks = self.model.mediaState.tracks.filter { $0.kind == .video }
+            guard self.model.actualEngine == .ksplayer, self.model.canControlPlayback, tracks.count > 1 else { return nil }
+            return PageMenu(title: "视频轨", items: tracks.enumerated().map { index, track in
+                let title = Self.trackDisplayTitle(track, index: index)
+                return PageMenuItem(title: title, subtitle: Self.trackMenuSubtitle(track, title: title), isSelected: track.isEnabled) { [weak self] in
+                    guard !track.isEnabled, let self else { return }
+                    Task { @MainActor in
+                        do { try await self.model.selectTrack(id: track.id, kind: .video) }
+                        catch { self.model.reportMediaControlError(FilmPlaybackError.from(error)) }
+                    }
+                }
+            })
+        }
+        audioTrackButton.setPageMenu(options: {
+            PagePopupMenu.PresentationOptions(themeOverride: PageTheme.neutralBlackDark)
+        }) { [weak self] in
+            guard let self else { return nil }
+            let tracks = self.model.mediaState.tracks.filter { $0.kind == .audio }
+            guard self.model.canControlPlayback, tracks.count > 1 else { return nil }
+            return PageMenu(title: "音频轨", items: tracks.enumerated().map { index, track in
+                let title = Self.trackDisplayTitle(track, index: index)
+                return PageMenuItem(title: title, subtitle: Self.trackMenuSubtitle(track, title: title), isSelected: track.isEnabled) { [weak self] in
+                    guard !track.isEnabled, let self else { return }
+                    Task { @MainActor in
+                        do { try await self.model.selectTrack(id: track.id, kind: .audio) }
+                        catch { self.model.reportMediaControlError(FilmPlaybackError.from(error)) }
+                    }
+                }
+            })
+        }
+        engineButton.setPageMenu(options: {
+            PagePopupMenu.PresentationOptions(themeOverride: PageTheme.neutralBlackDark)
+        }) { [weak self] in
+            guard let self else { return nil }
+            guard self.model.switchingEngine == nil, !self.model.preferencesStore.hasLoadError else { return nil }
+            let active = self.model.canControlPlayback ? self.model.actualEngine : self.model.playerPreferences.engine
+            let playbackModel = self.model
+            return PageMenu(title: "播放内核", items: PlaybackVideoEngine.allCases.map { engine in
+                PageMenuItem(title: engine.title, isSelected: engine == active) {
+                    Task { await playbackModel.switchEngine(to: engine) }
+                }
+            })
+        }
         updateDrawerValues.append { [weak self] in
             guard let self else { return }
             infoSwitch.isOn = interaction.showsInfo
+            let model = self.model
+            let tracks = model.mediaState.tracks
+            let videos = tracks.filter { $0.kind == .video }
+            let audios = tracks.filter { $0.kind == .audio }
+            let busyText = model.playbackStatus.busy ? "加载中" : "无"
+            let videoTitle: String
+            let videoEnabled: Bool
+            if (model.canControlPlayback ? model.actualEngine : model.playerPreferences.engine) == .aether {
+                videoTitle = "当前内核不支持"; videoEnabled = false
+            } else if !model.canControlPlayback { videoTitle = busyText; videoEnabled = false }
+            else if videos.isEmpty { videoTitle = "无"; videoEnabled = false }
+            else { videoTitle = Self.trackDisplayTitle(videos.first(where: \.isEnabled) ?? videos[0], index: videos.firstIndex(where: \.isEnabled) ?? 0); videoEnabled = videos.count > 1 }
+            let audioTitle: String
+            let audioEnabled: Bool
+            if !model.canControlPlayback { audioTitle = busyText; audioEnabled = false }
+            else if audios.isEmpty { audioTitle = "无"; audioEnabled = false }
+            else { audioTitle = Self.trackDisplayTitle(audios.first(where: \.isEnabled) ?? audios[0], index: audios.firstIndex(where: \.isEnabled) ?? 0); audioEnabled = audios.count > 1 }
+            videoTrackButton.setTitle(videoTitle, for: .normal); videoTrackButton.isEnabled = videoEnabled
+            audioTrackButton.setTitle(audioTitle, for: .normal); audioTrackButton.isEnabled = audioEnabled
+            let active = model.canControlPlayback ? model.actualEngine : model.playerPreferences.engine
+            engineButton.setTitle(model.switchingEngine == nil ? active.title : "切换中…", for: .normal)
+            engineButton.isEnabled = model.switchingEngine == nil && !model.preferencesStore.hasLoadError
             let prefs = model.playerPreferences
             let title = "\(prefs.defaultRate)x"
-            if defaultRateButton.currentTitle != title {
-                defaultRateButton.setTitle(title, for: .normal)
-
-            }
+            if defaultRateButton.currentTitle != title { defaultRateButton.setTitle(title, for: .normal) }
         }
         let settings = button("弹幕设置  ›") { [weak self] in self?.showDanmakuPage(true) }
         let back = button("‹  弹幕设置") { [weak self] in self?.showDanmakuPage(false) }
@@ -94,7 +199,7 @@ extension FilmPlayerViewController {
         let headerHeight = danmakuHeader.heightAnchor.constraint(equalToConstant: 44)
         headerHeight.priority = UILayoutPriority(999)
         headerHeight.isActive = true
-        for row in [block, scaleGrid, settingRow("信息面板", infoSwitch), settings, settingRow("默认倍速", defaultRateButton)] as [UIView] {
+        for row in [block, scaleGrid, settingRow("信息面板", infoSwitch), settings, settingRow("默认倍速", defaultRateButton), settingRow("视频轨", videoTrackButton), settingRow("音频轨", audioTrackButton), settingRow("播放内核", engineButton)] as [UIView] {
             drawerMain.addArrangedSubview(card(row))
         }
         func choiceRow(title: String, values: [Int], selected: @escaping () -> Int,

@@ -1,9 +1,36 @@
 --- a/AetherEngine/AetherEngine.swift
 +++ b/AetherEngine/AetherEngine.swift
-@@ -2419,7 +2419,18 @@
-     static let nativeSeekProgressIslandFloorSeconds: Double = 1.0
- 
-     /// Native AVPlayer + AVPlayerLayer host. Non-nil between load and stop.
+@@ -1044,0 +1045 @@
++    var hostBackgroundAudioOnly = false
+@@ -1064,0 +1066,7 @@
++            if hostManagedLifecycle, pictureInPictureActive {
++                nativeHost?.setBackgroundAudioOnly(false)
++                softwareHost?.exitBackgroundAudioOnly()
++            } else if hostManagedLifecycle, hostBackgroundAudioOnly {
++                nativeHost?.setBackgroundAudioOnly(true)
++                softwareHost?.enterBackgroundAudioOnly()
++            }
+@@ -1310,0 +1319,17 @@
++    }
++    @MainActor
++    public func setHostBackgroundAudioOnly(_ enabled: Bool) {
++        guard hostManagedLifecycle, hostBackgroundAudioOnly != enabled else { return }
++        hostBackgroundAudioOnly = enabled
++        backgroundPlaybackEnabled = enabled
++        isBackgrounded = enabled
++        retainsVideoPipelineWhenBackgrounded = true
++        noteVideoPresentationToHost()
++        guard !pictureInPictureActive else { return }
++        if enabled {
++            nativeHost?.setBackgroundAudioOnly(true)
++            softwareHost?.enterBackgroundAudioOnly()
++        } else {
++            nativeHost?.setBackgroundAudioOnly(false)
++            softwareHost?.exitBackgroundAudioOnly()
++        }
+@@ -1311,0 +1337 @@
++
+@@ -2422 +2448,12 @@
 -    var nativeHost: NativeAVPlayerHost?
 +    public var onExternalPlaybackIntent: ((Bool) -> Void)?
 +    var nativeHost: NativeAVPlayerHost? {
@@ -17,43 +44,21 @@
 +            }
 +        }
 +    }
- 
-     /// Controlled host I/O boundary for integration witnesses. Production reads only the
-     /// existing KVO mirror, never AVPlayerItem's synchronous seekableTimeRanges getter.
-@@ -4545,7 +4556,11 @@
-     #endif
-     #endif
- 
+@@ -4548 +4585,5 @@
 -    public init() throws {
-+    private let hostManagedLifecycle: Bool
++    let hostManagedLifecycle: Bool
 +    private var pendingHostDrains: [Task<Void, Never>] = []
 +
 +    public init(hostManagedLifecycle: Bool = false) throws {
 +        self.hostManagedLifecycle = hostManagedLifecycle
-         // Route av_log into EngineLog before any libav* entry point so probe/load diagnostics are captured.
-         FFmpegLogBridge.install()
-         // Which FFmpeg answers is decided by the host's link, not by the package graph (AE#396).
-@@ -4554,7 +4569,7 @@
-         // The category is declared off-main at the first load, once per process (#114), and the session
-         // is never activated here: AVKit owns native playback activation (#24).
- 
+@@ -4557 +4598 @@
 -        setupLifecycleObservers()
 +        if !hostManagedLifecycle { setupLifecycleObservers() }
-     }
- 
-     /// Declare the process-wide category before a load can activate the session (#114, off-main).
-@@ -4562,6 +4577,7 @@
-     /// category again: a host that switches the mode afterwards (music playback setting `.default`)
-     /// keeps it, as it did when the declaration ran once at init. A failed attempt is retried.
-     func awaitAudioSessionCategoryConfigured() async {
+@@ -4564,0 +4606 @@
 +        guard !hostManagedLifecycle else { return }
-         #if os(iOS) || os(tvOS)
-         await SharedOutputCoordinator.shared.configureAudioSessionCategory {
-             Self.configureAudioSessionCategory()
-@@ -5387,6 +5403,21 @@
-             lastDetectedVideoCodec = detectedCodecID
-         }
- 
+@@ -5244,0 +5287 @@
++                    .withDecryptionKeys(options.decryptionKeys)
+@@ -5389,0 +5433,15 @@
 +        // A rejected HTTP probe or DASH opening already established the source's
 +        // failure. Reopening on a codec-NONE route loses that typed cause.
 +        let httpRejected: Bool
@@ -69,13 +74,7 @@
 +            throw failure
 +        }
 +
-         // Custom sources have no URL to reopen from: a failed probe is fatal.
-         if case .custom(let reader, _) = source, !probeOpened {
-             // The engine's own live HLS ingest knows why it handed the probe nothing: its playlist
-@@ -7721,6 +7752,22 @@
-         nextLoadRequestsInPlaceItemHandover = true
-     }
- 
+@@ -7723,0 +7782,16 @@
 +    /// The embedding application's media receipt stays alive until these real workers exit.
 +    public func stopAndDrain() async {
 +        stop()
@@ -92,46 +91,24 @@
 +        return 0
 +    }
 +
-     public func stop(resetDisplayCriteria: Bool = true, finalTeardown: Bool? = nil) {
-         cancelPendingAudioSelection()
-         releaseHeldPicture(reason: "stop")
-@@ -9042,7 +9089,10 @@
-             diagnostics.sessionCacheStatus = .inactive
-         }
-         stopDualLayerOutputRoute()
+@@ -7820,0 +7895 @@
++        loadedOptions.decryptionKeys = nil
+@@ -9045 +9120,4 @@
 -        nativeVideoSession?.stop(reason: cacheCleanupReason)
 +        if let session = nativeVideoSession {
 +            session.stop(reason: cacheCleanupReason)
 +            pendingHostDrains.append(Task { await session.waitForDrain() })
 +        }
-         nativeVideoSession = nil
-         nativeSubtitleRenditionsServed = false
-         dolbyVisionConversion = nil
-@@ -9078,7 +9128,7 @@
-         let scrubThumbs = scrubThumbnailExtractors
-         scrubThumbnailExtractors.removeAll()
-         for entry in scrubThumbs {
+@@ -9081 +9159 @@
 -            Task { await entry.extractor.shutdown() }
 +            pendingHostDrains.append(Task { await entry.extractor.shutdown() })
-         }
- 
-         softwareCancellables.removeAll()
-@@ -9103,7 +9153,10 @@
-             isResettingPictureInPictureForStop = false
-         }
-         softwareHost?.setVideoFrameTimeObserver(nil)
+@@ -9106 +9184,4 @@
 -        softwareHost?.stop()
 +        if let host = softwareHost {
 +            host.stop()
 +            pendingHostDrains.append(Task { await host.waitForDrain() })
 +        }
-         softwarePiPSource = nil
-         softwareHost = nil
- 
-@@ -9799,3 +9852,33 @@
-         }
-     }
- }
+@@ -9801,0 +9883,30 @@
 +
 +public extension AetherEngine {
 +    static func mediaCapabilityUnsupported(_ error: Error) -> Bool {
@@ -164,10 +141,7 @@
 +}
 --- a/AetherEngine/Video/HLSVideoEngine.swift
 +++ b/AetherEngine/Video/HLSVideoEngine.swift
-@@ -11,6 +11,14 @@
- /// segment is muxed.
- public final class HLSVideoEngine: @unchecked Sendable {
- 
+@@ -13,0 +14,8 @@
 +    private let hostDrainLock = NSLock()
 +    private var hostDrains: [Task<Void, Never>] = []
 +
@@ -176,20 +150,16 @@
 +        for drain in drains { await drain.value }
 +    }
 +
-     // MARK: - Errors
- 
-     public enum HLSVideoEngineError: Error, CustomStringConvertible, LocalizedError {
-@@ -3657,14 +3665,53 @@
- 
-         // Detached cleanup: producer waitForFinish must precede demuxer/cache/server close
-         // (pump accesses them during unwind). ownedParams released last (pump read them).
+@@ -1158,0 +1167 @@
++        decryptionKeys: String? = nil,
+@@ -1224,0 +1234 @@
++            .withDecryptionKeys(decryptionKeys)
+@@ -1480,0 +1491 @@
++            .withDecryptionKeys(openProfile.decryptionKeys)
+@@ -3660 +3671 @@
 -        BlockingWork.detached {
 +        let drain = BlockingWork.detached {
-             iFrames?.shutdown()
-             previewFrames?.shutdown()
-             previewBuilder?.close()
-             ladder?.keyframes.shutdown()
-             ladder?.builder.close()
+@@ -3666 +3677,15 @@
 -            _ = p?.waitForFinish(timeout: 3.0)
 +            // Bounded interruptible drain using monotonic clock: re-assert close flags on each slice
 +            // so a stalled upstream socket cannot hang host close(), and never free backing handles
@@ -206,7 +176,7 @@
 +                preopened?.markClosed()
 +                if ContinuousClock.now >= deadline { break }
 +            }
-             s?.stop()
+@@ -3667,0 +3693,25 @@
 +            guard producerFinished else {
 +                BlockingWork.detached {
 +                    var exited = (p == nil)
@@ -232,62 +202,54 @@
 +                }
 +                return
 +            }
-             if let c {
-                 _ = c.close(reason: reason)
-                 cacheStatusCallback?(c.status(
-@@ -3681,6 +3728,7 @@
-             preopened?.close()
-             _ = ownedParams
-         }
+@@ -3683,0 +3734 @@
 +        hostDrainLock.withLock { hostDrains.append(drain) }
-     }
- 
-     deinit {
+@@ -3763,0 +3815 @@
++        let decryptionKeys = self.openProfile.decryptionKeys
+@@ -3768 +3820 @@
+-                                 profile: .iFrameSideDemuxer)
++                                 profile: DemuxerOpenProfile.iFrameSideDemuxer.withDecryptionKeys(decryptionKeys))
+@@ -3771 +3823 @@
+-                                 profile: DemuxerOpenProfile.iFrameSideDemuxer.withRequestHeaders(headerStore),
++                                 profile: DemuxerOpenProfile.iFrameSideDemuxer.withRequestHeaders(headerStore).withDecryptionKeys(decryptionKeys),
 --- a/AetherEngine/AetherEngine+Loading.swift
 +++ b/AetherEngine/AetherEngine+Loading.swift
-@@ -1371,7 +1371,7 @@
-             // read before that and is not what routes this session.
-             try await BlockingWork.detached(priority: .userInitiated) { [session] in
-                 do { try session.prepare() }
+@@ -417,0 +418 @@
++        if hostManagedLifecycle && hostBackgroundAudioOnly && !pictureInPictureActive { host.setBackgroundAudioOnly(true) }
+@@ -923,0 +925 @@
++            decryptionKeys: loadedOptions.decryptionKeys,
+@@ -1374 +1376 @@
 -                catch { session.stop(reason: .loadFailed); throw error }
 +                catch { session.stop(reason: .loadFailed); await session.waitForDrain(); throw error }
-             }.value
-             let routesAsHDRPanel: Bool
-             do {
-@@ -1382,16 +1382,17 @@
-                 }
-             } catch {
-                 session.stop(reason: .loadFailed)
+@@ -1384,0 +1387 @@
 +                await session.waitForDrain()
-                 throw error
-             }
-             playbackURL = try await BlockingWork.detached(priority: .userInitiated) { [session] in
-                 do { return try session.serve(panelIsInHDRMode: routesAsHDRPanel) }
+@@ -1389 +1392 @@
 -                catch { session.stop(reason: .loadFailed); throw error }
 +                catch { session.stop(reason: .loadFailed); await session.waitForDrain(); throw error }
-             }.value
-         } else {
-             playbackURL = try await BlockingWork.detached(priority: .userInitiated) { [session] in
-                 do { return try session.start() }
+@@ -1394 +1397 @@
 -                catch { session.stop(reason: .loadFailed); throw error }
 +                catch { session.stop(reason: .loadFailed); await session.waitForDrain(); throw error }
-             }.value
-         }
-         // AirPlay (#86): while external playback is active, serve the loopback over the device's LAN IP so
-@@ -1403,6 +1404,7 @@
-         // Superseded while starting: stop and unwind before touching shared state.
-         if loadGeneration != generation {
-             session.stop(reason: .sourceChanged)
+@@ -1405,0 +1409 @@
 +            await session.waitForDrain()
-             try checkLoadCurrent(generation)
-         }
-         self.nativeVideoSession = session
+@@ -1481,0 +1486 @@
++        if hostManagedLifecycle && hostBackgroundAudioOnly && !pictureInPictureActive { host.setBackgroundAudioOnly(true) }
+@@ -2161,0 +2167 @@
++        if hostManagedLifecycle && hostBackgroundAudioOnly && !pictureInPictureActive { host.enterBackgroundAudioOnly() }
+@@ -2301,0 +2308 @@
++        let decryptionKeys = loadedOptions.decryptionKeys
+@@ -2309 +2316 @@
+-                try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: .playback.withProbeBudget(probesize: probesize, maxAnalyzeDuration: maxAnalyzeDuration).withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDuration).withHeldSourceConnection(heldSourceConnection).skippingAttachments().withSourceOpenPolicy(sourceOpenPolicy).withDiagnosticContext(diagnosticContext).withRequestHeaders(requestHeaders), isLive: isLive)
++                try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: .playback.withProbeBudget(probesize: probesize, maxAnalyzeDuration: maxAnalyzeDuration).withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDuration).withHeldSourceConnection(heldSourceConnection).skippingAttachments().withSourceOpenPolicy(sourceOpenPolicy).withDiagnosticContext(diagnosticContext).withRequestHeaders(requestHeaders).withDecryptionKeys(decryptionKeys), isLive: isLive)
+@@ -2394,0 +2402 @@
++        let decryptionKeys = loadedOptions.decryptionKeys
+@@ -2403 +2411 @@
+-                try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: .playback.withProbeBudget(probesize: probesize, maxAnalyzeDuration: maxAnalyzeDuration).withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDuration).withHeldSourceConnection(heldSourceConnection).skippingAttachments().withSourceOpenPolicy(sourceOpenPolicy).withDiagnosticContext(diagnosticContext).withRequestHeaders(requestHeaders))
++                try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: .playback.withProbeBudget(probesize: probesize, maxAnalyzeDuration: maxAnalyzeDuration).withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDuration).withHeldSourceConnection(heldSourceConnection).skippingAttachments().withSourceOpenPolicy(sourceOpenPolicy).withDiagnosticContext(diagnosticContext).withRequestHeaders(requestHeaders).withDecryptionKeys(decryptionKeys))
+@@ -2702,0 +2711 @@
++            .withDecryptionKeys(loadedOptions.decryptionKeys)
 --- a/AetherEngine/Native/SoftwarePacketReadAhead.swift
 +++ b/AetherEngine/Native/SoftwarePacketReadAhead.swift
-@@ -171,10 +171,19 @@
-         self.readSource = readSource
-     }
- 
+@@ -173,0 +174,8 @@
 +    private let hostDrain = DispatchGroup()
 +
 +    func waitForDrain() async {
@@ -296,30 +258,14 @@
 +        }
 +    }
 +
-     func start() {
-         condition.lock()
-         guard !started, !closed else { condition.unlock(); return }
-         started = true
+@@ -177,0 +186 @@
 +        hostDrain.enter()
-         condition.unlock()
-         // AE#519: a thread we own rather than a DispatchQueue, because a queue's QoS is fixed at
-         // creation and this producer's urgency changes INSIDE one long-running loop: elective while
-@@ -182,7 +191,7 @@
-         // blocks on `condition` whenever the store runs dry and `NSCondition` donates no priority,
-         // so a permanently demoted producer is an inversion dispatch cannot see, and one that was
-         // measured failing to drain the link it had been given.
+@@ -185 +194 @@
 -        let thread = Thread { self.produce() }
 +        let thread = Thread { defer { self.hostDrain.leave() }; self.produce() }
-         thread.name = "AetherEngine.SoftwarePacketReadAhead.producer"
-         thread.stackSize = 1 << 20
-         thread.qualityOfService = .userInitiated
-@@ -438,9 +447,15 @@
-         sourceEpoch &+= 1
-         clearSourceMetadataLocked()
-         let needsCleanup = !started
+@@ -440,0 +450 @@
 +        if needsCleanup { hostDrain.enter() }
-         condition.broadcast()
-         condition.unlock()
+@@ -443 +453,6 @@
 -        if needsCleanup { DispatchQueue.global(qos: .utility).async { try? self.fifo.close() } }
 +        if needsCleanup {
 +            DispatchQueue.global(qos: .utility).async {
@@ -327,61 +273,143 @@
 +                try? self.fifo.close()
 +            }
 +        }
-     }
- 
-     /// Consumes one packet on the consumer thread; only source EOF returns nil.
 --- a/AetherEngine/Native/NativeAVPlayerHost.swift
 +++ b/AetherEngine/Native/NativeAVPlayerHost.swift
-@@ -351,6 +351,7 @@
-     private var didSampleSettledRoute = false
-     /// Latched transport intent; the readyToPlay observer re-asserts it if play() was swallowed during a replaceCurrentItem swap (keepNativeHost reload: AVPlayer drops rate to 0 and parks at readyToPlay+paused forever).
-     private var playIntent = false
+@@ -338,0 +339,2 @@
++    private var backgroundAudioOnly = false
++    private var backgroundResumePending = false
+@@ -340,0 +343 @@
++            if pictureInPictureActive, playerLayer.player !== avPlayer { playerLayer.player = avPlayer }
+@@ -353,0 +357,26 @@
++    func setBackgroundAudioOnly(_ enabled: Bool) {
++        guard backgroundAudioOnly != enabled else { return }
++        backgroundAudioOnly = enabled
++        backgroundResumePending = false
++        if enabled && !pictureInPictureActive {
++            if let output = diagnosticVideoOutput {
++                playerItem?.remove(output)
++                diagnosticVideoOutput = nil
++                videoFrameProgress.reset()
++            }
++            playerLayer.player = nil
++            resumeBackgroundAudioIfNeeded()
++        } else if !enabled, playerLayer.player !== avPlayer {
++            playerLayer.player = avPlayer
++        }
++        if !enabled { resumeBackgroundAudioIfNeeded() }
++    }
++
++    private func resumeBackgroundAudioIfNeeded() {
++        guard sessionID != 0, playIntent, avPlayer.rate == 0, !backgroundResumePending,
++              playerItem?.status == .readyToPlay, !didReachEnd, failure == nil else { return }
++        backgroundResumePending = true
++        avPlayer.play()
++    }
++
 +    var onExternalPlaybackIntent: ((Bool) -> Void)?
-     private var rateObservation: NSKeyValueObservation?
-     private var timeControlObservation: NSKeyValueObservation?
-     /// AE#440: the waiting REASON changes without `timeControlStatus` changing. A live join goes
-@@ -493,9 +494,11 @@
-         httpHeaders: [String: String], declaresHLSPlaylist: Bool = false
-     ) -> [String: Any]? {
-         var options: [String: Any] = [:]
+@@ -495,0 +525,2 @@
 +        // Isolate per-media AVURLAsset from HTTPCookieStorage.shared (docs/common/film/playback.md).
 +        options[AVURLAssetHTTPCookiesKey] = [HTTPCookie]()
-         if !httpHeaders.isEmpty { options["AVURLAssetHTTPHeaderFieldsKey"] = httpHeaders }
-         if declaresHLSPlaylist { options[AVURLAssetOverrideMIMETypeKey] = hlsPlaylistMIMEType }
+@@ -498 +529 @@
 -        return options.isEmpty ? nil : options
 +        return options
-     }
- 
-     /// RFC 8216's type for an HLS playlist, the one AVFoundation recognizes.
-@@ -1046,6 +1049,9 @@
-                     category: .engine
-                 )
-                 self.playIntent = intent
+@@ -1048,0 +1080,9 @@
++                if rate != 0 { self.backgroundResumePending = false }
++                if reason == .appBackgrounded, self.backgroundAudioOnly,
++                   !self.pictureInPictureActive, intent, rate == 0 {
++                    if self.playerLayer.player != nil { self.playerLayer.player = nil }
++                    self.resumeBackgroundAudioIfNeeded()
++                }
 +                // Host commands set playIntent before writing rate; only an explicit
 +                // external AVKit command changes it here. Stalls and EOF keep the intent.
 +                if intent != old { self.onExternalPlaybackIntent?(intent) }
-             }
-         }
-         notificationObservers.append(rateObs)
+@@ -2036,0 +2077 @@
++        backgroundResumePending = false
+@@ -2043,0 +2085 @@
++        backgroundResumePending = false
+@@ -2365,0 +2408 @@
++        backgroundResumePending = false
+@@ -2609,0 +2653 @@
++        backgroundResumePending = false
 --- a/AetherEngine/Native/SoftwarePlaybackHost.swift
 +++ b/AetherEngine/Native/SoftwarePlaybackHost.swift
-@@ -2894,7 +2894,12 @@
-         return false
-     }
- 
+@@ -1510,0 +1511,3 @@
++            if backgroundAudioOnly, let hardware = videoDecoder as? HardwareVideoDecoder {
++                hardware.deferSessionCreation = true
++            }
+@@ -1520,0 +1524,3 @@
++            if backgroundAudioOnly, videoDecoder is any VideoSessionRebuilding {
++                videoSessionRecoveryOwed = true
++            }
+@@ -1527,0 +1534,3 @@
++            if backgroundAudioOnly, let hardware = videoDecoder as? HardwareVideoDecoder {
++                hardware.deferSessionCreation = true
++            }
+@@ -1528,0 +1538,3 @@
++            if backgroundAudioOnly, videoDecoder is any VideoSessionRebuilding {
++                videoSessionRecoveryOwed = true
++            }
+@@ -1959 +1971 @@
+-        let startsLoops = PausedFirstFrame.startsLoopsForFirstFrame(
++        let startsLoops = !backgroundAudioOnly && PausedFirstFrame.startsLoopsForFirstFrame(
+@@ -1963 +1975 @@
+-           !stopRequested {
++           !backgroundAudioOnly, !stopRequested {
+@@ -2067,0 +2080 @@
++        let wasAudioOnly = backgroundAudioOnly
+@@ -2074 +2087,4 @@
+-            if rebuilt == true { videoSessionRetry.reset() }
++            if rebuilt == true {
++                videoSessionRetry.reset()
++                videoSessionRecoveryOwed = false
++            }
+@@ -2088 +2104,8 @@
+-            if !repositioned { handleFlushTrigger(.videoQueueRequiresFlush) }
++            if !repositioned && !wasAudioOnly { handleFlushTrigger(.videoQueueRequiresFlush) }
++        }
++        if wasAudioOnly && !repositioned && !seekInFlight && !(isLive && dvrRing == nil) {
++            videoQueueFlushOwed = false
++            Task { @MainActor [weak self] in
++                guard let self, !self.stopRequested, !self.backgroundAudioOnly, !self.seekInFlight else { return }
++                await self.seek(to: self.recoveryPlayheadSeconds())
++            }
+@@ -2494,0 +2518 @@
++        let wasAudioOnly = backgroundAudioOnly
+@@ -2522 +2546 @@
+-        videoDecoder.flush()
++        if !wasAudioOnly { videoDecoder.flush() }
+@@ -2527 +2551 @@
+-        renderer.flush(removingDisplayedImage: false)
++        if !wasAudioOnly { renderer.flush(removingDisplayedImage: false) }
+@@ -2553,2 +2577,6 @@
+-        videoDecoder.skipUntilPTS = targetTime
+-        renderer.setSkipThreshold(targetTime)
++        if !wasAudioOnly {
++            videoDecoder.skipUntilPTS = targetTime
++            renderer.setSkipThreshold(targetTime)
++        } else {
++            videoQueueFlushOwed = true
++        }
+@@ -2626,2 +2654,6 @@
+-        videoDecoder.skipUntilPTS = targetTime
+-        renderer.setSkipThreshold(targetTime)
++        if !wasAudioOnly {
++            videoDecoder.skipUntilPTS = targetTime
++            renderer.setSkipThreshold(targetTime)
++        } else {
++            videoQueueFlushOwed = true
++        }
+@@ -2643 +2675 @@
+-        holdForLandedFrame(paused: !inFlightSeekResumeIntent)
++        if !wasAudioOnly { holdForLandedFrame(paused: !inFlightSeekResumeIntent) }
+@@ -2896,0 +2929,4 @@
 +    private var hostDrain: Task<Void, Never>?
 +
 +    func waitForDrain() async { await hostDrain?.value }
 +
-     func stop() {
+@@ -2897,0 +2934 @@
 +        guard hostDrain == nil else { return }
-         stopRequested = true
-         pausedBeforeFirstFrame = false
-         isPlaying = false
-@@ -2907,10 +2912,13 @@
-         timeTimer = nil
-         residentRangePublication.invalidate()
-         residentRanges = []
+@@ -2910,4 +2947,7 @@
 -        vodPacketReadAhead?.close()
 -        vodPacketReadAhead = nil
 -        directLiveReadAhead?.close()
@@ -393,13 +421,7 @@
 +        directLive?.close()
 +        vodPacketReadAhead = nil; directLiveReadAhead = nil
 +        demuxer?.markClosed()
-         renderer.subtitleCompositor.reset()
- 
-         if let extractor = stillExtractorSlot.reset() {
-@@ -2933,12 +2941,30 @@
-             aOut.detachVideoLayer(renderer.displayLayer)
-         }
-         audioOutput = nil
+@@ -2936,3 +2976,5 @@
 -        audioDecoder?.close()
 -        audioDecoder = nil
 -        videoDecoder.close()
@@ -408,7 +430,7 @@
 +        let demuxQueue = demuxQueue, feedQueue = feedQueue, seekQueue = seekQueue, stillQueue = stillQueue
 +        let renderer = renderer
 +        self.audioDecoder = nil; self.demuxer = nil
-         renderer.flush()
+@@ -2940,2 +2982,18 @@
 -        demuxer?.close()
 -        demuxer = nil
 +        // Detached off-main teardown so C/FFmpeg/decoder close never blocks the UI thread,
@@ -429,219 +451,115 @@
 +            }
 +        }
 +        _ = directLive
- 
-         isReady = false
-         // #315: the session's picture goes with the session. `flush()` above already removed it.
 --- a/AetherEngine/Diagnostics/EngineLog.swift
 +++ b/AetherEngine/Diagnostics/EngineLog.swift
-@@ -108,15 +108,18 @@
-     /// without its author knowing the redactor exists, and it covers OSLog as well as the host handler:
-     /// `.public` privacy means a Console.app capture or a sysdiagnose would otherwise carry the token
-     /// in clear text even for a host that scrubs its own log.
+@@ -110,0 +111,2 @@
 +    public static let diagnosticsEnabled = false
 +
-     private static func deliver(_ line: String, category: Category, level: Level) {
+@@ -111,0 +114,2 @@
 +        let structured = structuredHandler
 +        guard diagnosticsEnabled || structured != nil else { return }
-         switch level {
-         case .info:
-             let line = LogRedaction.redact(line)
+@@ -115,3 +119,2 @@
 -            loggers[category]?.log("\(line, privacy: .public)")
 -            handler?(line)
 -            structuredHandler?(line, category, level)
 +            if diagnosticsEnabled { loggers[category]?.log("\(line, privacy: .public)") }
 +            structured?(line, category, level)
-         case .verbose:
+@@ -119 +122 @@
 -            guard let osLog = osLogs[category], osLog.isEnabled(type: .debug) else { return }
 +            guard diagnosticsEnabled, let osLog = osLogs[category], osLog.isEnabled(type: .debug) else { return }
-             let line = LogRedaction.redact(line)
-             loggers[category]?.debug("\(line, privacy: .public)")
-         }
 --- a/AetherEngine/Demuxer/AVIOReader.swift
 +++ b/AetherEngine/Demuxer/AVIOReader.swift
-@@ -144,6 +144,9 @@
-         // No URLCache instance, kills the in-memory cache that the
-         // long-lived-session fix from fef8ef4 was working around.
-         config.urlCache = nil
+@@ -146,0 +147,3 @@
 +        config.httpShouldSetCookies = false
 +        config.httpCookieAcceptPolicy = .never
 +        config.httpCookieStorage = nil
-         return config
-     }
-     private var position: Int64 = 0
-@@ -4835,8 +4838,11 @@
-     /// handshakes, which Cloudflare-fronted origins can flag as suspicious. Distinct
-     /// from syncRequest's per-request pattern (load-bearing for chunk-fetch leak control).
-     private static let probeSession: URLSession = {
+@@ -4838 +4841 @@
 -        let config = URLSessionConfiguration.default
 +        let config = URLSessionConfiguration.ephemeral
-         config.urlCache = nil
+@@ -4839,0 +4843,3 @@
 +        config.httpShouldSetCookies = false
 +        config.httpCookieAcceptPolicy = .never
 +        config.httpCookieStorage = nil
-         config.timeoutIntervalForRequest = 20
-         return URLSession(configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: AVIOReader.makePlaybackDelegateQueue())
-     }()
 --- a/AetherEngine/Demuxer/HeldSourceConnection.swift
 +++ b/AetherEngine/Demuxer/HeldSourceConnection.swift
-@@ -224,6 +224,9 @@
-         let port = target.port ?? (secure ? 443 : 80)
- 
-         let configuration = URLSessionConfiguration.ephemeral
+@@ -226,0 +227,3 @@
 +        configuration.httpShouldSetCookies = false
 +        configuration.httpCookieAcceptPolicy = .never
 +        configuration.httpCookieStorage = nil
-         configuration.timeoutIntervalForRequest = Self.readTimeout
-         configuration.timeoutIntervalForResource = .greatestFiniteMagnitude
-         let session = URLSession(configuration: configuration,
 --- a/AetherEngine/Decoder/SidecarTextFetch.swift
 +++ b/AetherEngine/Decoder/SidecarTextFetch.swift
-@@ -38,6 +38,9 @@
- 
-     static func sessionConfiguration() -> URLSessionConfiguration {
-         let configuration = URLSessionConfiguration.ephemeral
+@@ -40,0 +41,3 @@
 +        configuration.httpShouldSetCookies = false
 +        configuration.httpCookieAcceptPolicy = .never
 +        configuration.httpCookieStorage = nil
-         configuration.timeoutIntervalForRequest = requestTimeout
-         configuration.timeoutIntervalForResource = resourceTimeout
-         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
 --- a/AetherEngine/Audio/Tap/AudioTapHLSFetcher.swift
 +++ b/AetherEngine/Audio/Tap/AudioTapHLSFetcher.swift
-@@ -33,6 +33,9 @@
-             self.session = session
-         } else {
-             let cfg = URLSessionConfiguration.ephemeral
+@@ -35,0 +36,3 @@
 +            cfg.httpShouldSetCookies = false
 +            cfg.httpCookieAcceptPolicy = .never
 +            cfg.httpCookieStorage = nil
-             cfg.timeoutIntervalForRequest = 10
-             cfg.timeoutIntervalForResource = 30
-             self.session = URLSession(
 --- a/AetherEngine/IO/DASH/DASHSourceOpener.swift
 +++ b/AetherEngine/IO/DASH/DASHSourceOpener.swift
-@@ -48,6 +48,9 @@
-         self.headers = headers
-         self.requestTimeout = requestTimeout
-         let config = URLSessionConfiguration.ephemeral
+@@ -50,0 +51,3 @@
 +        config.httpShouldSetCookies = false
 +        config.httpCookieAcceptPolicy = .never
 +        config.httpCookieStorage = nil
-         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-         session = URLSession(configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
-     }
 --- a/AetherEngine/IO/HLSIngest/HLSVODIngestReader.swift
 +++ b/AetherEngine/IO/HLSIngest/HLSVODIngestReader.swift
-@@ -85,6 +85,9 @@
-             configuration.timeoutIntervalForResource = .greatestFiniteMagnitude
-             configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-             configuration.urlCache = nil
+@@ -87,0 +88,3 @@
 +            configuration.httpShouldSetCookies = false
 +            configuration.httpCookieAcceptPolicy = .never
 +            configuration.httpCookieStorage = nil
-             self.session = URLSession(
-                 configuration: configuration, delegate: EngineTLS.sessionDelegate,
-                 delegateQueue: nil)
 --- a/AetherEngine/IO/HLSIngest/HLSCarriageProbe.swift
 +++ b/AetherEngine/IO/HLSIngest/HLSCarriageProbe.swift
-@@ -25,6 +25,9 @@
-     /// already been overtaken by the grace it was meant to replace.
-     private static let sharedSession: URLSession = {
-         let configuration = URLSessionConfiguration.ephemeral
+@@ -27,0 +28,3 @@
 +        configuration.httpShouldSetCookies = false
 +        configuration.httpCookieAcceptPolicy = .never
 +        configuration.httpCookieStorage = nil
-         configuration.timeoutIntervalForRequest = 10
-         // The request timeout is an idle timeout; without a resource ceiling an origin trickling a
-         // byte every few seconds kept a probe open for the 7-day default (audit NET-10).
 --- a/AetherEngine/IO/HLSIngest/PersistentHTTP1Transport.swift
 +++ b/AetherEngine/IO/HLSIngest/PersistentHTTP1Transport.swift
-@@ -731,6 +731,9 @@
-             return task
-         }
-         let configuration = URLSessionConfiguration.ephemeral
+@@ -733,0 +734,3 @@
 +        configuration.httpShouldSetCookies = false
 +        configuration.httpCookieAcceptPolicy = .never
 +        configuration.httpCookieStorage = nil
-         configuration.timeoutIntervalForRequest = readTimeout
-         configuration.timeoutIntervalForResource = .greatestFiniteMagnitude
-         let session = URLSession(
 --- a/AetherEngine/IO/HLSIngest/HLSLiveIngestReader.swift
 +++ b/AetherEngine/IO/HLSIngest/HLSLiveIngestReader.swift
-@@ -252,6 +252,9 @@
-         self.credentialOrigin = credentialOrigin ?? playlistURL
-         self.role = role
-         let config = URLSessionConfiguration.ephemeral
+@@ -254,0 +255,3 @@
 +        config.httpShouldSetCookies = false
 +        config.httpCookieAcceptPolicy = .never
 +        config.httpCookieStorage = nil
-         config.timeoutIntervalForRequest = 10
-         config.timeoutIntervalForResource = 30
-         // 30s resource ceiling: one-shot fetches must fail fast so the host can fall back. The c7592ed no-ceiling lesson applies to long-lived stream connections, not bounded one-shot fetches.
 --- a/AetherEngine/IO/HTTPDiscIOReader.swift
 +++ b/AetherEngine/IO/HTTPDiscIOReader.swift
-@@ -153,6 +153,9 @@
-     private static func makeSession(_ sessionConfiguration: URLSessionConfiguration?) -> URLSession {
-         let config = sessionConfiguration ?? {
-             let c = URLSessionConfiguration.ephemeral
+@@ -155,0 +156,3 @@
 +            c.httpShouldSetCookies = false
 +            c.httpCookieAcceptPolicy = .never
 +            c.httpCookieStorage = nil
-             c.requestCachePolicy = .reloadIgnoringLocalCacheData
-             return c
-         }()
 --- a/AetherEngine/Native/RemoteHLSSubtitleProxy.swift
 +++ b/AetherEngine/Native/RemoteHLSSubtitleProxy.swift
-@@ -179,6 +179,9 @@
- 
-     private static func makeSession() -> URLSession {
-         let config = URLSessionConfiguration.ephemeral
+@@ -181,0 +182,3 @@
 +        config.httpShouldSetCookies = false
 +        config.httpCookieAcceptPolicy = .never
 +        config.httpCookieStorage = nil
-         config.timeoutIntervalForRequest = budgetSeconds / 2
-         config.timeoutIntervalForResource = budgetSeconds
-         config.requestCachePolicy = .reloadIgnoringLocalCacheData
 --- a/AetherEngine/Network/HLSOriginRelay.swift
 +++ b/AetherEngine/Network/HLSOriginRelay.swift
-@@ -91,6 +91,9 @@
-         let config = URLSessionConfiguration.ephemeral
-         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-         config.urlCache = nil
+@@ -93,0 +94,3 @@
 +        config.httpShouldSetCookies = false
 +        config.httpCookieAcceptPolicy = .never
 +        config.httpCookieStorage = nil
-         config.timeoutIntervalForRequest = 30
-         config.timeoutIntervalForResource = 120
-         session = URLSession(
-@@ -121,6 +124,9 @@
-         let config = URLSessionConfiguration.ephemeral
-         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-         config.urlCache = nil
+@@ -123,0 +127,3 @@
 +        config.httpShouldSetCookies = false
 +        config.httpCookieAcceptPolicy = .never
 +        config.httpCookieStorage = nil
-         config.timeoutIntervalForRequest = trustProbeSeconds
-         config.timeoutIntervalForResource = trustProbeSeconds
-         // No trust delegate on purpose. This session must answer the way AVPlayer's own networking
 --- a/AetherEngine/AetherEngine+LiveSubtitleRenditions.swift
 +++ b/AetherEngine/AetherEngine+LiveSubtitleRenditions.swift
-@@ -212,6 +212,9 @@
-     /// endless body grew until jetsam. Ephemeral and finite, like the ingest readers' own.
-     nonisolated static func liveSubtitleRenditionSessionConfiguration() -> URLSessionConfiguration {
-         let configuration = URLSessionConfiguration.ephemeral
+@@ -214,0 +215,3 @@
 +        configuration.httpShouldSetCookies = false
 +        configuration.httpCookieAcceptPolicy = .never
 +        configuration.httpCookieStorage = nil
-         configuration.timeoutIntervalForRequest = 10
-         configuration.timeoutIntervalForResource = 30
-         return configuration
 --- a/AetherEngine/Audio/AudioAVPlayerHost.swift
 +++ b/AetherEngine/Audio/AudioAVPlayerHost.swift
-@@ -125,12 +125,11 @@
-         // Clean prior observers before swapping in a new item so a back-to-back load() doesn't leak or double-fire.
-         teardownObservers()
- 
+@@ -128,5 +128,3 @@
 -        let asset: AVURLAsset
 -        if httpHeaders.isEmpty {
 -            asset = AVURLAsset(url: url)
@@ -650,291 +568,13 @@
 +        var assetOptions: [String: Any] = [AVURLAssetHTTPCookiesKey: [HTTPCookie]()]
 +        if !httpHeaders.isEmpty {
 +            assetOptions["AVURLAssetHTTPHeaderFieldsKey"] = httpHeaders
-         }
+@@ -133,0 +132 @@
 +        let asset = AVURLAsset(url: url, options: assetOptions)
-         let item = AVPlayerItem(asset: asset)
-         AudioRatePolicy.apply(to: item)
-         // externalMetadata is unavailable on macOS (package builds there for tests/aetherctl).
---- a/AetherEngine/AetherEngine.swift
-+++ b/AetherEngine/AetherEngine.swift
-@@ -1042,6 +1042,7 @@
- 
-     /// Master enable for background playback (iOS: PiP + background audio; tvOS: PiP keepalive). Default on.
-     public var backgroundPlaybackEnabled = true
-+    var hostBackgroundAudioOnly = false
- 
-     /// Whether renderer paths activate the shared audio session during load and interruption recovery.
-     /// Disable before loading when the host owns activation across several inline players.
-@@ -1062,6 +1063,13 @@
-             #endif
-             updatePictureFit()
-             nativeHost?.pictureInPictureActive = pictureInPictureActive
-+            if hostManagedLifecycle, pictureInPictureActive {
-+                nativeHost?.setBackgroundAudioOnly(false)
-+                softwareHost?.exitBackgroundAudioOnly()
-+            } else if hostManagedLifecycle, hostBackgroundAudioOnly {
-+                nativeHost?.setBackgroundAudioOnly(true)
-+                softwareHost?.enterBackgroundAudioOnly()
-+            }
-             // SW-PiP Phase C: flip the frame compositor with the PiP state so subtitles appear in the
-             // window and never double-draw under the fullscreen host overlay.
-             softwareHost?.updateSubtitleCompositor(cues: subtitleCues + secondarySubtitleCues, enabled: pictureInPictureActive, delaySeconds: softwareSubtitleDelaySeconds)
-@@ -1309,6 +1317,24 @@
-         #endif
-         return nativeHost?.playerLayer
-     }
-+    @MainActor
-+    public func setHostBackgroundAudioOnly(_ enabled: Bool) {
-+        guard hostManagedLifecycle, hostBackgroundAudioOnly != enabled else { return }
-+        hostBackgroundAudioOnly = enabled
-+        backgroundPlaybackEnabled = enabled
-+        isBackgrounded = enabled
-+        retainsVideoPipelineWhenBackgrounded = true
-+        noteVideoPresentationToHost()
-+        guard !pictureInPictureActive else { return }
-+        if enabled {
-+            nativeHost?.setBackgroundAudioOnly(true)
-+            softwareHost?.enterBackgroundAudioOnly()
-+        } else {
-+            nativeHost?.setBackgroundAudioOnly(false)
-+            softwareHost?.exitBackgroundAudioOnly()
-+        }
-+    }
-+
-     /// True between didEnterBackground and didBecomeActive; gates the pause-while-backgrounded teardown
-     /// (iOS) and the PiP-closed-while-backgrounded teardown (tvOS). Never set on macOS.
-     private var isBackgrounded = false
-@@ -4556,7 +4582,7 @@
-     #endif
-     #endif
- 
--    private let hostManagedLifecycle: Bool
-+    let hostManagedLifecycle: Bool
-     private var pendingHostDrains: [Task<Void, Never>] = []
- 
-     public init(hostManagedLifecycle: Bool = false) throws {
---- a/AetherEngine/AetherEngine+Loading.swift
-+++ b/AetherEngine/AetherEngine+Loading.swift
-@@ -415,6 +415,7 @@
-         }
-         replayVideoNowPlayingInfo(to: host)
-         self.nativeHost = host
-+        if hostManagedLifecycle && hostBackgroundAudioOnly && !pictureInPictureActive { host.setBackgroundAudioOnly(true) }
-         // A surface bound BEFORE load ran presentCurrentLayer() while nativeHost was still nil
-         // (no-op); without this re-present nothing ever attaches host.playerLayer and AVPlayer
-         // plays audio into a black view (#120). Mirrors loadNative's post-host call.
-@@ -1481,6 +1482,7 @@
-         }
-         replayVideoNowPlayingInfo(to: host)
-         self.nativeHost = host
-+        if hostManagedLifecycle && hostBackgroundAudioOnly && !pictureInPictureActive { host.setBackgroundAudioOnly(true) }
-         startDualLayerOutputRoute(player: host.avPlayer)
-         // AE#446 round 5: an item's axis is stated by the playlist it loads, so the statement has to be
-         // keyed to the item that loaded it. Installed on the one funnel every attach passes through, so
-@@ -2161,6 +2163,7 @@
-         }
-         self.softwareHost = host
-         noteVideoPresentationToHost()
-+        if hostManagedLifecycle && hostBackgroundAudioOnly && !pictureInPictureActive { host.enterBackgroundAudioOnly() }
-         startSoftwareNowPlaying()
-         armHeldPictureRelease(onSoftwareHost: host)
-         // #311: a load builds a new host and a new renderer, so an observer installed once by the
---- a/AetherEngine/Native/NativeAVPlayerHost.swift
-+++ b/AetherEngine/Native/NativeAVPlayerHost.swift
-@@ -336,8 +336,10 @@
-     private var loadedVideoObservation: NSKeyValueObservation?
-     private var videoHealthSummaryAt: Double?
-     var onVideoPresentationRecovery: ((VideoPresentationProgress.Action, Double) -> Void)?
-+    private var backgroundAudioOnly = false
-     var pictureInPictureActive = false {
-         didSet {
-+            if pictureInPictureActive, playerLayer.player !== avPlayer { playerLayer.player = avPlayer }
-             // Detach BEFORE AVKit takes the layer, not on the first background polling tick.
-             if pictureInPictureActive, let output = diagnosticVideoOutput {
-                 playerItem?.remove(output)
-@@ -351,6 +353,21 @@
-     private var didSampleSettledRoute = false
-     /// Latched transport intent; the readyToPlay observer re-asserts it if play() was swallowed during a replaceCurrentItem swap (keepNativeHost reload: AVPlayer drops rate to 0 and parks at readyToPlay+paused forever).
-     private var playIntent = false
-+    func setBackgroundAudioOnly(_ enabled: Bool) {
-+        guard backgroundAudioOnly != enabled else { return }
-+        backgroundAudioOnly = enabled
-+        if enabled && !pictureInPictureActive {
-+            if let output = diagnosticVideoOutput {
-+                playerItem?.remove(output)
-+                diagnosticVideoOutput = nil
-+                videoFrameProgress.reset()
-+            }
-+            playerLayer.player = nil
-+        } else if !enabled, playerLayer.player !== avPlayer {
-+            playerLayer.player = avPlayer
-+        }
-+    }
-+
-     var onExternalPlaybackIntent: ((Bool) -> Void)?
-     private var rateObservation: NSKeyValueObservation?
-     private var timeControlObservation: NSKeyValueObservation?
---- a/AetherEngine/Native/SoftwarePlaybackHost.swift
-+++ b/AetherEngine/Native/SoftwarePlaybackHost.swift
-@@ -1508,6 +1508,9 @@
-             baseOnFrame, decoder: videoDecoder, frameRate: AetherEngine.detectFrameRate(stream: vStream))
- 
-         if vStream.pointee.codecpar?.pointee.codec_id == AV_CODEC_ID_VP9 {
-+            if backgroundAudioOnly, let hardware = videoDecoder as? HardwareVideoDecoder {
-+                hardware.deferSessionCreation = true
-+            }
-             let opened = try VideoDecoderOpener.openPreferredOrFallback(
-                 preferred: videoDecoder,
-                 makeFallback: {
-@@ -1518,6 +1521,9 @@
-                 stream: vStream,
-                 onFrame: onFrame)
-             videoDecoder = opened.decoder
-+            if backgroundAudioOnly, videoDecoder is any VideoSessionRebuilding {
-+                videoSessionRecoveryOwed = true
-+            }
-             renderer.setReorderDepth(SampleBufferRenderer.reorderDepth(
-                 forHardwareDecoder: videoDecoder is HardwareVideoDecoder))
-             if let reason = opened.preferredFailureDescription {
-@@ -1525,7 +1531,13 @@
-                                category: .swPlayback)
-             }
-         } else {
-+            if backgroundAudioOnly, let hardware = videoDecoder as? HardwareVideoDecoder {
-+                hardware.deferSessionCreation = true
-+            }
-             try videoDecoder.open(stream: vStream, onFrame: onFrame)
-+            if backgroundAudioOnly, videoDecoder is any VideoSessionRebuilding {
-+                videoSessionRecoveryOwed = true
-+            }
-         }
- 
-         videoDecoder.onFirstHDR10PlusDetected = { [weak self] in
-@@ -1956,11 +1968,11 @@
-         audioOutput?.setPlaybackEnabled(false)
-         pausedByHost = true
-         rate = 0
--        let startsLoops = PausedFirstFrame.startsLoopsForFirstFrame(
-+        let startsLoops = !backgroundAudioOnly && PausedFirstFrame.startsLoopsForFirstFrame(
-             loaded: isReady && failure == nil, loopsStarted: demuxLoopStarted)
-         if PausedFirstFrame.holdsForFirstFrame(loopsStarted: demuxLoopStarted, framesEnqueued: framesEnqueued)
-             || startsLoops,
--           !stopRequested {
-+           !backgroundAudioOnly, !stopRequested {
-             pausedBeforeFirstFrame = true
-             EngineLog.emit(
-                 "[SWHost] #104 paused before the first frame: the loops keep reading at a stopped clock until it presents"
-@@ -2065,13 +2077,17 @@
-     /// return, so a recovery owed from a loss seen outside audio-only mode (a PiP session, a refused
-     /// rebuild) is paid here as well.
-     func exitBackgroundAudioOnly() {
-+        let wasAudioOnly = backgroundAudioOnly
-         // A foreground return is a new episode: the retries spent before it do not count against this one.
-         videoSessionRetry.reset()
-         if backgroundAudioOnly {
-             flushVideoForRecovery(removingDisplayedImage: true)
-             let rebuilt = (videoDecoder as? any VideoSessionRebuilding)?.rebuildSession()
-             if rebuilt == false { videoSessionRecoveryOwed = true }
--            if rebuilt == true { videoSessionRetry.reset() }
-+            if rebuilt == true {
-+                videoSessionRetry.reset()
-+                videoSessionRecoveryOwed = false
-+            }
-             backgroundAudioOnly = false
-             EngineLog.emit(
-                 "[SWHost] background audio-only left, video resumes at the next keyframe"
-@@ -2085,7 +2101,14 @@
-         // the debt on purpose: that seek repositions the session anyway.
-         if videoQueueFlushOwed {
-             videoQueueFlushOwed = false
--            if !repositioned { handleFlushTrigger(.videoQueueRequiresFlush) }
-+            if !repositioned && !wasAudioOnly { handleFlushTrigger(.videoQueueRequiresFlush) }
-+        }
-+        if wasAudioOnly && !repositioned && !seekInFlight && !(isLive && dvrRing == nil) {
-+            videoQueueFlushOwed = false
-+            Task { @MainActor [weak self] in
-+                guard let self, !self.stopRequested, !self.backgroundAudioOnly, !self.seekInFlight else { return }
-+                await self.seek(to: self.recoveryPlayheadSeconds())
-+            }
-         }
-     }
- 
-@@ -2492,6 +2515,7 @@
-         didParkClockAtEnd = false
-         didEmitParkedDiag = false
-         let packetSource = vodPacketReadAhead
-+        let wasAudioOnly = backgroundAudioOnly
-         // #107 round 2: `seconds` is the SESSION axis. The demuxer, the packet
-         // store, the decoder's skip threshold and the synchronizer clock all
-         // speak the source's own timestamps, so the target is carried back over
-@@ -2519,12 +2543,12 @@
-         // pre-seek clock. Keep that order if either step moves. (The clock sample is not atomic either,
-         // see where `setRenderClock` is called; a skewed sample corrects itself within one sweep.)
-         #endif
--        videoDecoder.flush()
-+        if !wasAudioOnly { videoDecoder.flush() }
-         audioDecoder?.flush()
-         // Hold the last frame through the seek (don't blank the display) so the viewer sees the previous
-         // frame until the post-seek frame decodes, instead of a black flash (issue #90). Stop/teardown and
-         // background-return still clear via the default.
--        renderer.flush(removingDisplayedImage: false)
-+        if !wasAudioOnly { renderer.flush(removingDisplayedImage: false) }
-         audioOutput?.flush()
-         // AE#479: the flush just emptied the queue the diag marker describes, and the pump learns of
-         // this seek only at its next iteration, which a paused landing reaches only for the landed
-@@ -2550,8 +2574,12 @@
-         // taken. It then owns the newest handed-over timestamp, and the first real post-seek frame
-         // reports the entire seek distance as one inter-frame interval.
-         let targetTime = CMTime(seconds: sourceSeconds, preferredTimescale: 90000)
--        videoDecoder.skipUntilPTS = targetTime
--        renderer.setSkipThreshold(targetTime)
-+        if !wasAudioOnly {
-+            videoDecoder.skipUntilPTS = targetTime
-+            renderer.setSkipThreshold(targetTime)
-+        } else {
-+            videoQueueFlushOwed = true
-+        }
- 
-         var cacheHit = false
-         if let packetSource, let cacheGeneration {
-@@ -2623,8 +2651,12 @@
-         // Re-armed after the landing: a pre-seek frame PAST the target (a backward seek) clears the
-         // threshold on its way through, and the generation guard on the decoder callback is what
-         // stops it. Both stand, because neither alone covers both seek directions.
--        videoDecoder.skipUntilPTS = targetTime
--        renderer.setSkipThreshold(targetTime)
-+        if !wasAudioOnly {
-+            videoDecoder.skipUntilPTS = targetTime
-+            renderer.setSkipThreshold(targetTime)
-+        } else {
-+            videoQueueFlushOwed = true
-+        }
- 
-         currentTime = seconds
- 
-@@ -2640,7 +2672,7 @@
-             audioOutput?.seekClock(to: targetTime, rate: 0)
-             pausedByHost = true
-         }
--        holdForLandedFrame(paused: !inFlightSeekResumeIntent)
-+        if !wasAudioOnly { holdForLandedFrame(paused: !inFlightSeekResumeIntent) }
-         // Arm now so the demux loop doesn't re-arm at stale initialClockTime (a pre-first-audio seek snapped back to session start without this).
-         clockArmed = true
-         // The source stands at the target and the clock is anchored on it: everything the loop
 --- a/AetherEngine/Decoder/HardwareVideoDecoder.swift
 +++ b/AetherEngine/Decoder/HardwareVideoDecoder.swift
-@@ -212,6 +212,7 @@
-     /// session; `awaitingKeyframe` drops packets after a rebuild until one the new session can start
-     /// from.
-     private var sessionLost = false
+@@ -214,0 +215 @@
 +    var deferSessionCreation = false
-     private var awaitingKeyframe = false
-     private var droppedAwaitingKeyframe = 0
-     private var decoderSpecification: NSDictionary?
-@@ -412,13 +413,21 @@
-         let unmanaged = Unmanaged.passRetained(box)
-         refConBox = unmanaged
- 
+@@ -415,5 +416,14 @@
 -        let created = makeSession(formatDescription: formatDesc, refCon: unmanaged)
 -        guard let createdSession = created.session else {
 -            unmanaged.release()
@@ -954,90 +594,42 @@
 +                throw VideoDecoderError.sessionCreationFailed(status: created.status)
 +            }
 +            session = createdSession
-         }
+@@ -421 +430,0 @@
 -        session = createdSession
- 
-         attachesAV1DolbyVisionRPU = Self.decodesAV1DolbyVision(stream: stream)
-         EngineLog.emit(
---- a/AetherEngine/Native/NativeAVPlayerHost.swift
-+++ b/AetherEngine/Native/NativeAVPlayerHost.swift
-@@ -337,6 +337,7 @@
-     private var videoHealthSummaryAt: Double?
-     var onVideoPresentationRecovery: ((VideoPresentationProgress.Action, Double) -> Void)?
-     private var backgroundAudioOnly = false
-+    private var backgroundResumePending = false
-     var pictureInPictureActive = false {
-         didSet {
-             if pictureInPictureActive, playerLayer.player !== avPlayer { playerLayer.player = avPlayer }
-@@ -356,6 +357,7 @@
-     func setBackgroundAudioOnly(_ enabled: Bool) {
-         guard backgroundAudioOnly != enabled else { return }
-         backgroundAudioOnly = enabled
-+        backgroundResumePending = false
-         if enabled && !pictureInPictureActive {
-             if let output = diagnosticVideoOutput {
-                 playerItem?.remove(output)
-@@ -363,9 +365,18 @@
-                 videoFrameProgress.reset()
-             }
-             playerLayer.player = nil
-+            resumeBackgroundAudioIfNeeded()
-         } else if !enabled, playerLayer.player !== avPlayer {
-             playerLayer.player = avPlayer
-         }
-+        if !enabled { resumeBackgroundAudioIfNeeded() }
+--- a/AetherEngine/PlayerState.swift
++++ b/AetherEngine/PlayerState.swift
+@@ -431,0 +432,2 @@
++    /// ClearKey CENC keys forwarded to the FFmpeg demuxer.
++    public var decryptionKeys: String? = nil
+--- a/AetherEngine/Demuxer/Demuxer.swift
++++ b/AetherEngine/Demuxer/Demuxer.swift
+@@ -81,0 +82 @@
++    var decryptionKeys: String? = nil
+@@ -105,0 +107,6 @@
++        return copy
 +    }
 +
-+    private func resumeBackgroundAudioIfNeeded() {
-+        guard sessionID != 0, playIntent, avPlayer.rate == 0, !backgroundResumePending,
-+              playerItem?.status == .readyToPlay, !didReachEnd, failure == nil else { return }
-+        backgroundResumePending = true
-+        avPlayer.play()
-     }
- 
-     var onExternalPlaybackIntent: ((Bool) -> Void)?
-@@ -1066,6 +1077,12 @@
-                     category: .engine
-                 )
-                 self.playIntent = intent
-+                if rate != 0 { self.backgroundResumePending = false }
-+                if reason == .appBackgrounded, self.backgroundAudioOnly,
-+                   !self.pictureInPictureActive, intent, rate == 0 {
-+                    if self.playerLayer.player != nil { self.playerLayer.player = nil }
-+                    self.resumeBackgroundAudioIfNeeded()
-+                }
-                 // Host commands set playIntent before writing rate; only an explicit
-                 // external AVKit command changes it here. Stalls and EOF keep the intent.
-                 if intent != old { self.onExternalPlaybackIntent?(intent) }
-@@ -2057,6 +2074,7 @@
-     }
- 
-     func play() {
-+        backgroundResumePending = false
-         // Set intent before play() so readyToPlay observer can re-assert if the replaceCurrentItem swap swallowed it.
-         playIntent = true
-         // Call play() immediately (no defer-until-ready): item.status never advances past .unknown until AVPlayer is told to play.
-@@ -2064,6 +2082,7 @@
-     }
- 
-     func pause() {
-+        backgroundResumePending = false
-         playIntent = false
-         avPlayer.pause()
-     }
-@@ -2386,6 +2405,7 @@
-     }
- 
-     func setRate(_ value: Float) {
-+        backgroundResumePending = false
-         // Non-zero rate counts as play intent (must survive replaceCurrentItem swap like play() does).
-         playIntent = (value != 0)
-         // #436: `play()` is rate 1.0 by definition, and it is re-issued from paths no client can see:
-@@ -2630,6 +2650,7 @@
-     }
- 
-     private func unloadCurrentItem(inPlaceSwap: Bool = false) {
-+        backgroundResumePending = false
-         videoFrameTask?.cancel(); videoFrameTask = nil
-         if let output = diagnosticVideoOutput { playerItem?.remove(output) }
-         diagnosticVideoOutput = nil
++    func withDecryptionKeys(_ keys: String?) -> DemuxerOpenProfile {
++        var copy = self
++        copy.decryptionKeys = keys
+@@ -779 +786 @@
+-        Self.applyDemuxerOptions(&opts, skipAttachments: openProfile.skipsAttachments)
++        Self.applyDemuxerOptions(&opts, skipAttachments: openProfile.skipsAttachments, decryptionKeys: openProfile.decryptionKeys)
+@@ -1094 +1101,2 @@
+-                                 skipAttachments: openProfile.skipsAttachments)
++                                 skipAttachments: openProfile.skipsAttachments,
++                                 decryptionKeys: openProfile.decryptionKeys)
+@@ -1204 +1212 @@
+-    private static func applyDemuxerOptions(_ opts: inout OpaquePointer?, isLive: Bool = false, skipDurationEstimate: Bool = false, skipAttachments: Bool = false) {
++    private static func applyDemuxerOptions(_ opts: inout OpaquePointer?, isLive: Bool = false, skipDurationEstimate: Bool = false, skipAttachments: Bool = false, decryptionKeys: String? = nil) {
+@@ -1205,0 +1214,3 @@
++        if let decryptionKeys, !decryptionKeys.isEmpty {
++            av_dict_set(&opts, "decryption_keys", decryptionKeys, 0)
++        }
+@@ -3603,0 +3615 @@
++        openProfile.decryptionKeys = nil
+--- a/AetherEngine/Diagnostics/LogRedaction.swift
++++ b/AetherEngine/Diagnostics/LogRedaction.swift
+@@ -43 +43 @@
+-        "token", "pwd",
++        "token", "pwd", "cenc_decryption_keys", "decryption_keys", "decryption_key",

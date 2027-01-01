@@ -192,6 +192,7 @@ public final class PlaybackVideoLease {
     public func play(
         _ media: PlaybackVideoMediaLease, paused: Bool = false, preservePosition: Bool = false,
         initialRate: Double? = nil, showsNowPlaying: Bool = true,
+        engine: PlaybackVideoEngine? = nil, allowEngineFallback: Bool = true,
         waitForCommit: @escaping @MainActor () async throws -> Void = {},
         canCommit: @escaping @MainActor () -> Bool = { true }
     ) async throws -> PlayAttempt {
@@ -207,7 +208,7 @@ public final class PlaybackVideoLease {
 
         var candidate: PlaybackVideoLease.OutputSession
         do {
-            let decoder = try coordinator.makeVideoDecoder(engine: nil, bufferPolicy: coordinator.videoBufferPolicy)
+            let decoder = try coordinator.makeVideoDecoder(engine: engine, bufferPolicy: coordinator.videoBufferPolicy)
             candidate = PlaybackVideoLease.OutputSession(
                 media: media, input: input, decoder: decoder, initialRate: initialRate, showsNowPlaying: showsNowPlaying
             )
@@ -256,23 +257,24 @@ public final class PlaybackVideoLease {
                         guard canCommit() else { throw PlaybackVideoError.staleAttempt }
 
                         let donorActive = preservePosition && currentAttempt != nil && coordinator.hasActiveReplacementDonor
+                        var didSeek = false
+                        var alignElapsed = Duration.zero
                         if donorActive {
+                            didSeek = candidate.kernel.seekable
+                            let alignStartedAt = ContinuousClock.now
                             try await candidate.kernel.align(to: coordinator.replacementPosition)
+                            alignElapsed = alignStartedAt.duration(to: ContinuousClock.now)
                             try check(candidate: candidate)
-                            try checkDeadline(deadline)
                             guard canCommit() else { throw PlaybackVideoError.staleAttempt }
                         }
-                        try checkDeadline(deadline)
                         try await candidate.kernel.renderFirstVideoFrame()
                         try check(candidate: candidate)
-                        try checkDeadline(deadline)
                         guard canCommit() else { throw PlaybackVideoError.staleAttempt }
 
                         let effectivePaused = donorActive ? coordinator.replacementPaused : paused
                         #if os(iOS)
                         try await coordinator.prepareAudioAdmission(for: owner, paused: effectivePaused)
                         try check(candidate: candidate)
-                        try checkDeadline(deadline)
                         guard canCommit(), await coordinator.hasAudioAdmission(paused: effectivePaused) else {
                             throw PlaybackVideoError.staleAttempt
                         }
@@ -285,15 +287,21 @@ public final class PlaybackVideoLease {
                         alignAttempts += 1
                         let repeatedLanding = lastAlignedPosition.map { abs($0 - landed) < 0.05 } ?? false
                         lastAlignedPosition = landed
-                        if !delta.isFinite || delta <= 0.25 || alignAttempts >= 3 || repeatedLanding {
+                        let alignElapsedSeconds = Double(alignElapsed.components.seconds)
+                            + Double(alignElapsed.components.attoseconds) / 1_000_000_000_000_000_000
+                        let remaining = ContinuousClock.now.duration(to: deadline)
+                        let cannotConvergeWithinBudget = didSeek && (remaining <= .zero || remaining < alignElapsed)
+                        let donorDriftExceedsTolerance = didSeek && !effectivePaused && alignElapsed >= .seconds(1)
+                            && alignElapsedSeconds * max(coordinator.effectiveRate, 1.0) >= 2.0
+                        if !delta.isFinite || delta <= 0.25 || alignAttempts >= 3 || repeatedLanding
+                            || cannotConvergeWithinBudget || donorDriftExceedsTolerance {
                             break commitAdmission
                         }
                     }
-                    try checkDeadline(deadline)
                     break decoderPipeline
                 } catch {
                     let mapped = Self.error(error)
-                    guard mapped == .unsupportedFormat,
+                    guard allowEngineFallback, mapped == .unsupportedFormat,
                           candidate.kernel.engine == .aether,
                           !fallbackAttempted,
                           !closed, !Task.isCancelled else {

@@ -105,6 +105,9 @@ public class KSMEPlayer: NSObject {
         backgroundAudioOnlyRequested = options.startWithVideoDecodingPaused
         super.init()
         playerItem.delegate = self
+        playerItem.onAudioSwitchFallbackSeek = { [weak self] in
+            DispatchQueue.main.async { self?.videoOutput?.flush(removingImage: false) }
+        }
         audioOutput.onFailure = { [weak self] error in
             self?.playerItem.codecDidFail(error: error)
         }
@@ -631,10 +634,26 @@ extension KSMEPlayer: MediaPlayerProtocol {
 
     public func select(track: some MediaPlayerTrack) {
         guard !isShutdown else { return }
-        let isSeek = playerItem.select(track: track)
-        if isSeek {
+        let result = playerItem.select(track: track) { [weak self] format in
+            guard let self else { return }
+            self.audioOutput.flush()
+            if let format { self.audioOutput.prepare(audioFormat: format) }
+        }
+        switch result {
+        case .ignored, .audioSeamless:
+            break
+        case .fullSeek(let videoChanged):
             audioOutput.flush()
+            if track.mediaType == .audio, let assetTrack = track as? FFmpegAssetTrack,
+               let format = assetTrack.audioDescriptor?.audioFormat {
+                audioOutput.prepare(audioFormat: format)
+            }
             videoOutput?.flush(removingImage: false)
+            if videoChanged && playbackState == .paused && !backgroundAudioOnlyRequested {
+                Task { @MainActor [weak self] in
+                    await self?.videoOutput?.waitAndRenderSeekFrame(timeout: .seconds(5))
+                }
+            }
         }
     }
 }
