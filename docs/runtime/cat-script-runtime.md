@@ -39,7 +39,7 @@ Cat 运行器提供完整的 Node 猫源执行环境与协议面，涵盖标准 
 | `restart` | 停止并重新启动一个已启用 installation |
 | `enable/uninstall` | 持久保存启用意图，或卸载一个 installation |
 | `invoke` | 定向调用 installation/generation/site/action |
-| `probe` | 规范探测站点 `home/category/detail/play/search` 可用性（`apps/runtime/modules/cat-probe.mjs`）；返回站点动作的探测状态及解析出的播放 URL |
+| `probe` | 规范探测站点 `home/category/detail/play/search` 可用性（`apps/runtime/modules/cat-probe.mjs`）；返回分步探测状态与地址解析是否成功 |
 
 源码一次 `PUT /v1/cat/sources/{installationId}/{sourceRevision}`，body 为 `application/octet-stream`，不需要 basename；仅完整、有效的上传成为候选。`install` 指定 installationId/sourceRevision，config 直接为 object，version 缺省为 0.0.0，新安装 enabled 缺省 true，不增加 Cat revision CAS。`invoke.payload` 直接为 object，不接受 JSON 字符串替代；invoke 的 generation 可选，payload 缺省空 object。连接 pan owner 的 App 不通过公共 HTTP RPC 传递凭据；CatRuntime 在 `onAccountSaved`／`settingsChanged` 后向内部 Worker 发送 `management.sync`，由当前账号 owner 提供同步内容。
 
@@ -59,10 +59,12 @@ Cat 运行器提供完整的 Node 猫源执行环境与协议面，涵盖标准 
 | `update` | 必填 `installationId`；本地源必填 `sourceRevision`，网络源不接受 sourceRevision | 一个 instance |
 | `restart` | `installationId` | 一个 instance |
 | `uninstall` | `installationId` | `{applied,failures:[{installationId,code}]}` |
-| `probe` | 必填 `installationId,siteId,actions`；可选 `generation,siteApi` | `{result,checkedAt,playbackResolved,steps:[{operation,status,reason?}]}` |
+| `probe` | 必填 `installationId,siteId,actions`；可选 `generation,siteApi,siteName` | `{result,checkedAt,playbackResolved,steps:[{operation,status,reason?}]}` |
 | `start/status` | 空对象 | `{aggregate:{origin},routing:{providers,mappings},instances:[...]}` |
 
-`cat.script.probe`（`apps/runtime/modules/cat-probe.mjs`）由客户端以 180 秒超时调用，在选定站点依次抽样探测 `home/category/detail/play/search`（含受控目录导航）；`result` 为 `valid`/`search_error`/`category_error`/`invalid`，`playbackResolved` 表示是否成功解析到非网盘占位播放地址，`steps` 记录每步的 `{operation,status,reason?}`。执行期间遇到 `CANCELLED`、`STALE_SESSION`、`HOST_CLOSED`、`CLOSED`、`DISABLED`、`STARTING` 六个致命错误码立即中断并向上抛出失败；单个动作返回 HTTP 404 时记录为 `unsupported`，其他单步业务/网络错误记录至 `steps` 而继续剩余探测。
+`cat.script.probe`（`apps/runtime/modules/cat-probe.mjs`）由客户端以 180 秒超时调用，在选定站点依次抽样探测 `home/category/detail/play/search`（含受控目录导航）；`result` 为 `valid`/`search_error`/`category_error`/`invalid`/`skipped`，`playbackResolved` 表示是否解析到实际的播放地址，而非网盘分享占位地址，`steps` 记录每步的 `{operation,status,reason?}`。执行期间遇到 `CANCELLED`、`STALE_SESSION`、`HOST_CLOSED`、`CLOSED`、`DISABLED`、`STARTING` 六个致命错误码立即中断并向上抛出失败；单个动作返回 HTTP 404 时记录为 `unsupported`，其他单步业务/网络错误记录至 `steps` 而继续剩余探测。
+
+配置中心站点可返回 `skipped`，不将管理入口视为播放站点。支持内置接管的网盘分享可直接来自详情／导航，或由 `play` 回执返回；解析沿当前接管配置列举分享文件并取得播放地址，分开记录分享失效、提取码、账号鉴权与其他上游失败。地址解析成功不等于媒体播放验收。
 
 
 启动入口收到 `{ sites: { list: [] }, pans: { list: [] }, color: [] }`、可选远端 `.config.js`（含 `exports.default`）中的 `server` 及显式 `config`，避免覆盖脚本内置默认站点配置。网络脚本没有显式 `server.url` 时，运行器按原 `sourceUrl` 推导同路径 `.config.js`，尊重 URL userinfo 的 Basic 认证后移除 URL 凭据，并接受 JSON 对象或 CJS 配置中的 `server.url`／`server.authorization`；探测失败或未提供有效 `server.url` 时仍使用原始配置。服务监听成立后，再为入口配置对象与 Fastify `srv.config` 补齐缺失默认命名空间：`baidu/quark/uc/y115/pan123ziyuan/bili/wuming/ali/tgsou/tgchannel/muou/leijing/wogg/livetovod` 对象、`baidu.cookie`、`sites.list/pans.list/color` 与 `server.url/server.authorization`，并安装 UC DB 非空 Cookie 保护。Fastify 实例识别时即在 `preValidation` 挂载 Cat `data` 请求体形状归一化。默认对象每次启动独立创建，不复制 pan owner 的账号或 Cookie。

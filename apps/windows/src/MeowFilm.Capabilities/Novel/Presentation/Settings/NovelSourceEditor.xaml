@@ -29,6 +29,7 @@
                 SelectionChanged="ContentType_SelectionChanged"/>
       <CheckBox x:Name="EnabledCheck" Content="启用" Tag="enabled" Style="{StaticResource MeowFilm.ManagementCheck}" Click="BasicCheck_Click"/>
       <CheckBox x:Name="ExploreCheck" Content="发现" Tag="enabledExplore" Style="{StaticResource MeowFilm.ManagementCheck}" Click="BasicCheck_Click"/>
+      <CheckBox x:Name="SearchCheck" Content="搜索" Tag="enabledSearch" Style="{StaticResource MeowFilm.ManagementCheck}" Click="BasicCheck_Click"/>
       <CheckBox x:Name="CookieJarCheck" Content="CookieJar" Tag="enabledCookieJar" Style="{StaticResource MeowFilm.ManagementCheck}" Click="BasicCheck_Click"/>
      </StackPanel>
     </ScrollViewer>

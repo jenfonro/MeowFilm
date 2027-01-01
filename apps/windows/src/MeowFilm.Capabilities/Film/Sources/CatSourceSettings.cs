@@ -187,6 +187,30 @@ public sealed record FilmVideoSource(
 {
     public bool IsBuiltin => Key.IsBuiltin;
     public bool IsConfigSite => !IsBuiltin && FilmCatConfigLauncher.IsConfigSite(Key.SiteKey, Api, Actions);
+    public bool SupportsSearch => !IsBuiltin && !IsConfigSite;
+    public bool AllowsAggregateImages => SupportsSearch && Options.Enabled && Options.SearchEnabled;
+
+    internal FilmVideoSource WithOptions(FilmVideoOptions options)
+    {
+        if (!SupportsSearch) options = options with { SearchEnabled = false };
+        if (!options.Enabled || !options.SearchEnabled) options = options with { AggregateImages = false };
+        return this with { Options = options };
+    }
+
+    internal FilmVideoSource WithDetection(FilmSourceDetection detection)
+    {
+        var options = !SupportsSearch ? Options : detection.Result switch
+        {
+            "valid" => Options with { Enabled = true, HomeVisible = true, SearchEnabled = true },
+            "search_error" => new(true, true, false, false),
+            "category_error" => Options with { Enabled = true, HomeVisible = false, SearchEnabled = true },
+            "invalid" => new(false, false, false, false),
+            "skipped" => Options,
+            _ => throw new InvalidOperationException("Unknown video detection result.")
+        };
+        return WithOptions(options) with { Detection = detection };
+    }
+
 }
 
 public sealed class FilmSourceException(string code, string? message = null) : Exception(message ?? code)

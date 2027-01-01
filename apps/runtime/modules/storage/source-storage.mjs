@@ -106,14 +106,14 @@ export class SourceStorage {
 
   async catalog() {
     const [rows] = await this.db.snapshot([{
-      sql: `SELECT installation_id,position,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol
+      sql: `SELECT installation_id,position,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,enabled_search,protocol
         FROM novel_sources ORDER BY position,installation_id`,
       rows: true, maxRows: Number.MAX_SAFE_INTEGER,
     }]);
     return new Map(rows.map(row => [row.installation_id, {
       installationId: row.installation_id, position: row.position, revision: row.revision,
       name: row.name, sourceUrl: row.source_url, group: row.source_group, order: row.sort_order,
-      enabled: Boolean(row.enabled), enabledExplore: Boolean(row.enabled_explore), protocol: row.protocol,
+      enabled: Boolean(row.enabled), enabledExplore: Boolean(row.enabled_explore), enabledSearch: Boolean(row.enabled_search), protocol: row.protocol,
     }]));
   }
 

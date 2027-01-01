@@ -5,11 +5,17 @@ using System.Text.Json.Serialization;
 
 namespace MeowFilm.Capabilities;
 
+public sealed record NovelSourceProbeStep(string Operation, string State, string? Error);
+public sealed record NovelSourceDetection(string Result, long CheckedAt, IReadOnlyList<NovelSourceProbeStep> Steps);
+
 public sealed record NovelSource(string InstallationId, long Revision, string Name, string SourceUrl,
-    string Group, double Order, bool Enabled, bool EnabledExplore, string Protocol, string[] Actions,
+    string Group, double Order, bool Enabled, bool EnabledExplore, bool EnabledSearch, string Protocol, string[] Actions,
     string? ErrorCode = null, double Weight = 0, double LastUpdateTime = 0,
-    double RespondTime = 180000, bool HasExplore = false)
+    double RespondTime = 180000, bool HasExplore = false, NovelSourceDetection? Detection = null)
 {
+    public bool HasSearch => Actions.Contains("search");
+    public bool CanSearch => Enabled && EnabledSearch && HasSearch;
+    public bool CanExplore => Enabled && EnabledExplore && Actions.Contains("exploreKinds") && Actions.Contains("explore");
     public override string ToString() => Name;
 }
 public sealed record NovelAnchor(string ChapterUrl = "", string ChapterTitle = "", int ChapterIndex = 0,

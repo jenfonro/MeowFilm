@@ -14,12 +14,13 @@ public struct ExportedNovelSourceItem: Sendable, Equatable {
     public let order: Double
     public let enabled: Bool
     public let enabledExplore: Bool
+    public let enabledSearch: Bool?
     public let protocolName: String
     public let definition: String
     public init(installationId: String, revision: Int, name: String, sourceUrl: String, group: String,
-                order: Double, enabled: Bool, enabledExplore: Bool, protocolName: String, definition: String) {
+                order: Double, enabled: Bool, enabledExplore: Bool, enabledSearch: Bool? = nil, protocolName: String, definition: String) {
         self.installationId = installationId; self.revision = revision; self.name = name; self.sourceUrl = sourceUrl
-        self.group = group; self.order = order; self.enabled = enabled; self.enabledExplore = enabledExplore
+        self.group = group; self.order = order; self.enabled = enabled; self.enabledExplore = enabledExplore; self.enabledSearch = enabledSearch
         self.protocolName = protocolName; self.definition = definition
     }
 }
@@ -76,7 +77,7 @@ public actor NovelSourceConfiguration {
             let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
             normalized.append(.init(installationId: rawID, revision: item.revision,
                 name: name.isEmpty ? parsed.name : name, sourceUrl: url, group: item.group,
-                order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore,
+                order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore, enabledSearch: item.enabledSearch ?? parsed.enabledSearch,
                 protocolName: parsed.protocolName, definition: parsed.definition))
         }
         let definitions = normalized
@@ -102,7 +103,7 @@ public actor NovelSourceConfiguration {
                 }
                 guard assignedIDs.insert(id).inserted else { throw NovelError.invalidInput("书源 ID 重复") }
                 try Self.save(.init(installationId: id, revision: revision, name: item.name, sourceUrl: item.sourceUrl,
-                    group: item.group, order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore,
+                    group: item.group, order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore, enabledSearch: item.enabledSearch,
                     protocolName: item.protocolName, definition: item.definition), definition: true, db, position: index, validateDuplicate: false)
                 try SyncOutboxWriter.recordUpsert(db, domain: "novel_sources", entityKey: id)
                 changed.append(id)
@@ -142,7 +143,7 @@ public actor NovelSourceConfiguration {
                 group: item.group,
                 order: item.order,
                 enabled: item.enabled,
-                enabledExplore: item.enabledExplore,
+                enabledExplore: item.enabledExplore, enabledSearch: item.enabledSearch,
                 protocolName: parsed.protocolName,
                 definition: parsed.definition
             ))
@@ -156,6 +157,7 @@ public actor NovelSourceConfiguration {
                 }
             }
             let prior = try Self.list(db)
+            let priorByID = Dictionary(uniqueKeysWithValues: prior.map { ($0.id, $0) })
             var currentByID: [String: ExportedNovelSourceItem] = [:]
             for src in prior {
                 let def = try Self.definition(src, db, includeCustomOrder: true)
@@ -169,7 +171,13 @@ public actor NovelSourceConfiguration {
             for item in remoteUpserts {
                 remoteIDs.insert(item.installationId)
                 if !forceOverwrite, let maxSeq = dirty[item.installationId], maxSeq > (dirtySeqLimits[item.installationId] ?? 0) { continue }
-                currentByID[item.installationId] = item
+                let parsed = try Self.parse(item.definition, old: nil, order: item.order)
+                let resolved = ExportedNovelSourceItem(installationId: item.installationId, revision: item.revision,
+                    name: item.name, sourceUrl: item.sourceUrl, group: item.group, order: item.order,
+                    enabled: item.enabled, enabledExplore: item.enabledExplore,
+                    enabledSearch: item.enabledSearch ?? priorByID[item.installationId]?.enabledSearch ?? parsed.enabledSearch,
+                    protocolName: item.protocolName, definition: item.definition)
+                currentByID[item.installationId] = resolved
             }
             if fullReplace {
                 for id in Array(currentByID.keys) where !remoteIDs.contains(id) {
@@ -184,7 +192,6 @@ public actor NovelSourceConfiguration {
                 .filter { seenURLs.insert($0.sourceUrl).inserted }
             let expectedRevision = try db.ownerRevision(Self.owner)
             try db.commitOwnerRevision(Self.owner, expectedRevision: expectedRevision)
-            let priorByID = Dictionary(uniqueKeysWithValues: prior.map { ($0.id, $0) })
             try db.execute("DELETE FROM novel_sources")
             var touched = prior.map(\.id)
             for (index, item) in sorted.enumerated() {
@@ -197,7 +204,7 @@ public actor NovelSourceConfiguration {
                     group: item.group,
                     order: item.order,
                     enabled: item.enabled,
-                    enabledExplore: item.enabledExplore,
+                    enabledExplore: item.enabledExplore, enabledSearch: item.enabledSearch,
                     protocolName: item.protocolName,
                     definition: item.definition
                 ), definition: true, db, position: index, validateDuplicate: false)
@@ -209,6 +216,44 @@ public actor NovelSourceConfiguration {
             await notifySettingsChanged(.novelSources(sections: ["sources"], sources: changed))
         }
     }
+    public func recordDetection(_ source: NovelSource, detection: NovelSourceDetection) async throws -> (source: NovelSource, switchesChanged: Bool) {
+        let supportsExplore = source.actions.contains("exploreKinds") && source.actions.contains("explore")
+        let supportsSearch = source.actions.contains("search")
+        var enabled = source.enabled, enabledExplore = source.enabledExplore, enabledSearch = source.enabledSearch
+        switch detection.result {
+        case "valid": enabled = true; enabledExplore = supportsExplore; enabledSearch = supportsSearch
+        case "explore_error": enabled = true; enabledExplore = false; enabledSearch = supportsSearch
+        case "search_error": enabled = true; enabledExplore = supportsExplore; enabledSearch = false
+        case "invalid": enabled = false; enabledExplore = false; enabledSearch = false
+        default: throw NovelError.invalidResponse
+        }
+        let finalEnabled = enabled
+        let finalEnabledExplore = enabledExplore
+        let finalEnabledSearch = enabledSearch
+        let switchesChanged = finalEnabled != source.enabled || finalEnabledExplore != source.enabledExplore || finalEnabledSearch != source.enabledSearch
+        let updated = try await database.transaction { db -> NovelSource in
+            guard let current = try Self.list(db).first(where: { $0.id == source.id }), current.revision == source.revision else { throw SQLiteStorageError.conflict }
+            let revision = try db.ownerRevision(Self.owner)
+            let nextRevision = switchesChanged ? source.revision + 1 : source.revision
+            let count = try db.execute("UPDATE novel_sources SET revision=?,enabled=?,enabled_explore=?,enabled_search=?,detection_result=?,detection_checked_at_ms=? WHERE installation_id=? AND revision=?",
+                [.integer(nextRevision), .bool(finalEnabled), .bool(finalEnabledExplore), .bool(finalEnabledSearch), .text(detection.result), .integer(detection.checkedAt), .text(source.id), .integer(source.revision)])
+            guard count == 1 else { throw SQLiteStorageError.conflict }
+            try db.execute("DELETE FROM novel_source_probe_steps WHERE installation_id=?", [.text(source.id)])
+            for (index, step) in detection.steps.enumerated() {
+                try db.execute("INSERT INTO novel_source_probe_steps(installation_id,position,operation,state,error) VALUES(?,?,?,?,?)",
+                    [.text(source.id), .integer(index), .text(step.operation), .text(step.state), step.error.map(SQLiteValue.text) ?? .null])
+            }
+            try db.commitOwnerRevision(Self.owner, expectedRevision: revision)
+            if switchesChanged { try SyncOutboxWriter.recordUpsert(db, domain: "novel_sources", entityKey: source.id) }
+            return try Self.list(db).first { $0.id == source.id }!
+        }
+        if switchesChanged {
+            await notifySettingsChanged(.novelSources(sections: ["sources"], sources: [source.id]))
+            SyncOutboxWriter.notifyReady(domain: "novel_sources")
+        }
+        return (try Self.hints(updated, values: try await database.snapshot { try Self.hintValues(source.id, $0) }), switchesChanged)
+    }
+
     public func save(_ source: NovelSource, definition: String) async throws -> NovelSource {
         let item = try Self.parse(definition, old: source, order: source.order)
         try await mutate(source, item: item, definition: true)
@@ -233,8 +278,8 @@ public actor NovelSourceConfiguration {
             for (source, next, contentChanged) in changes {
                 let count: Int
                 if contentChanged {
-                    count = try db.execute("UPDATE novel_sources SET revision=?,name=?,source_group=?,sort_order=?,enabled=?,enabled_explore=? WHERE installation_id=? AND revision=?",
-                        [.integer(source.revision + 1), .text(next.name), .text(next.group), .real(next.order), .bool(next.enabled), .bool(next.enabledExplore), .text(source.id), .integer(source.revision)])
+                    count = try db.execute("UPDATE novel_sources SET revision=?,name=?,source_group=?,sort_order=?,enabled=?,enabled_explore=?,enabled_search=? WHERE installation_id=? AND revision=?",
+                        [.integer(source.revision + 1), .text(next.name), .text(next.group), .real(next.order), .bool(next.enabled), .bool(next.enabledExplore), .bool(next.enabledSearch), .text(source.id), .integer(source.revision)])
                 } else {
                     count = try db.execute("UPDATE novel_sources SET sort_order=? WHERE installation_id=? AND revision=?",
                         [.real(next.order), .text(source.id), .integer(source.revision)])
@@ -257,6 +302,7 @@ public actor NovelSourceConfiguration {
         }
         if let value = patch["enabled"] { guard case .bool(let flag) = value else { throw NovelError.invalidInput("启用状态无效") }; next.enabled = flag }
         if let value = patch["enabledExplore"] { guard case .bool(let flag) = value else { throw NovelError.invalidInput("发现状态无效") }; next.enabledExplore = flag }
+        if let value = patch["enabledSearch"] { guard case .bool(let flag) = value else { throw NovelError.invalidInput("搜索状态无效") }; next.enabledSearch = flag }
         return next
     }
     private func mutate(_ source: NovelSource?, item: ExportedNovelSourceItem, definition: Bool) async throws {
@@ -386,14 +432,14 @@ public actor NovelSourceConfiguration {
                     if let previous = batchByURL[parsed.sourceUrl]?.item {
                         parsed = .init(installationId: previous.installationId, revision: previous.revision, name: parsed.name,
                             sourceUrl: parsed.sourceUrl, group: parsed.group, order: parsed.order, enabled: parsed.enabled,
-                            enabledExplore: parsed.enabledExplore, protocolName: parsed.protocolName, definition: parsed.definition)
+                            enabledExplore: parsed.enabledExplore, enabledSearch: parsed.enabledSearch, protocolName: parsed.protocolName, definition: parsed.definition)
                     } else if old == nil {
                         var installationId = parsed.installationId
                         while usedIDs.contains(installationId) { installationId = UUID().uuidString.lowercased() }
                         if installationId != parsed.installationId {
                             parsed = .init(installationId: installationId, revision: parsed.revision, name: parsed.name,
                                 sourceUrl: parsed.sourceUrl, group: parsed.group, order: parsed.order, enabled: parsed.enabled,
-                                enabledExplore: parsed.enabledExplore, protocolName: parsed.protocolName, definition: parsed.definition)
+                                enabledExplore: parsed.enabledExplore, enabledSearch: parsed.enabledSearch, protocolName: parsed.protocolName, definition: parsed.definition)
                         }
                         usedIDs.insert(installationId)
                     }
@@ -491,15 +537,16 @@ public actor NovelSourceConfiguration {
         return .init(installationId: old?.id ?? UUID().uuidString.lowercased(), revision: (old?.revision ?? 0) + 1,
             name: name.isEmpty ? sourceURL : name, sourceUrl: sourceURL, group: value["bookSourceGroup"].string ?? old?.group ?? "", order: sort,
             enabled: try flag("enabled", old?.enabled ?? true), enabledExplore: try flag("enabledExplore", old?.enabledExplore ?? (family == "qysg" || value["exploreUrl"] != .null)),
+            enabledSearch: try flag("enabledSearch", old?.enabledSearch ?? (family == "qysg" || value["searchUrl"] != .null)),
             protocolName: family, definition: String(decoding: try RuntimeJSON.encode(value), as: UTF8.self))
     }
     private static func source(_ item: ExportedNovelSourceItem) -> NovelSource {
         .init(installationId: item.installationId, revision: item.revision, name: item.name, sourceUrl: item.sourceUrl, group: item.group,
-            order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore, protocol: item.protocolName, actions: [])
+            order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore, enabledSearch: item.enabledSearch ?? true, protocol: item.protocolName, actions: [])
     }
     private static func exported(_ source: NovelSource, definition: String) -> ExportedNovelSourceItem {
         .init(installationId: source.id, revision: source.revision, name: source.name, sourceUrl: source.sourceUrl, group: source.group,
-            order: source.order, enabled: source.enabled, enabledExplore: source.enabledExplore, protocolName: source.protocol, definition: definition)
+            order: source.order, enabled: source.enabled, enabledExplore: source.enabledExplore, enabledSearch: source.enabledSearch, protocolName: source.protocol, definition: definition)
     }
     private static let hintKeys = ["searchUrl", "exploreUrl", "ruleBookInfo", "ruleToc", "ruleContent", "ruleContent.payAction", "loginUrl", "loginUi", "login", "bookSourceUrl", "html", "weight", "lastUpdateTime", "respondTime"]
     private static func hints(_ source: NovelSource, value: RuntimeValue) -> NovelSource {
@@ -529,6 +576,7 @@ public actor NovelSourceConfiguration {
             if case .string(let action) = values["ruleContent.payAction"], !action.isEmpty { source.actions.append("payAction") }
         }
         source.hasExplore = source.protocol == "qysg" || has("exploreUrl")
+        source.hasSearch = source.protocol == "qysg" || has("searchUrl")
         source.weight = metric("weight"); source.lastUpdateTime = metric("lastUpdateTime"); source.respondTime = metric("respondTime")
         return source
         func truthy(_ key: String) -> Bool {
@@ -579,6 +627,7 @@ extension NovelSourceConfiguration {
                 "order": source.order,
                 "enabled": source.enabled,
                 "enabledExplore": source.enabledExplore,
+                "enabledSearch": source.enabledSearch,
                 "protocol": source.protocolName,
                 "definition": try JSONObject.decodeValue(Data(source.definition.utf8)),
             ]
@@ -643,11 +692,11 @@ extension NovelSourceConfiguration {
                 } ?? true
                 let contentChanged = prior.map {
                     definitionChanged || $0.name != item.name || $0.group != item.group || $0.sourceUrl != item.sourceUrl ||
-                        $0.enabled != item.enabled || $0.enabledExplore != item.enabledExplore || $0.protocolName != item.protocolName
+                        $0.enabled != item.enabled || $0.enabledExplore != item.enabledExplore || $0.enabledSearch != item.enabledSearch || $0.protocolName != item.protocolName
                 } ?? true
                 let revised = ExportedNovelSourceItem(installationId: item.installationId,
                     revision: prior.map { $0.revision + (contentChanged ? 1 : 0) } ?? 1, name: item.name, sourceUrl: item.sourceUrl,
-                    group: item.group, order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore,
+                    group: item.group, order: item.order, enabled: item.enabled, enabledExplore: item.enabledExplore, enabledSearch: item.enabledSearch,
                     protocolName: item.protocolName, definition: item.definition)
                 try Self.save(revised, definition: definitionChanged, db, parsedDefinition: definition, validateDuplicate: false)
                 if contentChanged { changedIDs.append(item.installationId) }
@@ -663,7 +712,7 @@ extension NovelSourceConfiguration {
 
     private static func ruleDefinition(_ value: RuntimeValue) -> RuntimeValue {
         guard case .object(var fields) = value else { return value }
-        for key in ["bookSourceName", "bookSourceUrl", "bookSourceGroup", "enabled", "enabledExplore", "customOrder"] {
+        for key in ["bookSourceName", "bookSourceUrl", "bookSourceGroup", "enabled", "enabledExplore", "enabledSearch", "customOrder"] {
             fields[key] = nil
         }
         return .object(fields)
@@ -709,9 +758,10 @@ extension NovelSourceConfiguration {
         let normalizedName = name.isEmpty ? url : name
         definition["bookSourceName"] = .string(normalizedName); definition["bookSourceUrl"] = .string(url)
         definition["bookSourceGroup"] = .string(group); definition["enabled"] = .bool(enabled)
-        definition["enabledExplore"] = .bool(enabledExplore); definition["customOrder"] = .number(order)
+        let enabledSearch = try flag("enabledSearch") ?? prior?.enabledSearch ?? parsed.enabledSearch ?? true
+        definition["enabledExplore"] = .bool(enabledExplore); definition["enabledSearch"] = .bool(enabledSearch); definition["customOrder"] = .number(order)
         return .init(installationId: prior?.installationId ?? (id.isEmpty ? parsed.installationId : id), revision: prior?.revision ?? 1,
-            name: normalizedName, sourceUrl: url, group: group, order: order, enabled: enabled, enabledExplore: enabledExplore,
+            name: normalizedName, sourceUrl: url, group: group, order: order, enabled: enabled, enabledExplore: enabledExplore, enabledSearch: enabledSearch,
             protocolName: parsed.protocolName, definition: String(decoding: try RuntimeJSON.encode(.object(definition)), as: UTF8.self))
     }
 
@@ -720,10 +770,18 @@ extension NovelSourceConfiguration {
 extension NovelSourceConfiguration {
     static let owner = "novel.sources"
     static func list(_ db: SQLiteConnection) throws -> [NovelSource] {
-        try db.query("SELECT installation_id,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol FROM novel_sources ORDER BY sort_order,position,installation_id") { c in
-            NovelSource(installationId: try c.text(0), revision: try c.integer(1), name: try c.text(2),
+        let stepRows = try db.query("SELECT installation_id,operation,state,error FROM novel_source_probe_steps ORDER BY installation_id,position") { row in
+            (installationId: try row.text(0), step: NovelSourceProbeStep(operation: try row.text(1), state: try row.text(2), error: try row.optionalText(3)))
+        }
+        let stepsByID = Dictionary(grouping: stepRows, by: \.installationId).mapValues { $0.map(\.step) }
+        return try db.query("SELECT installation_id,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,enabled_search,protocol,detection_result,detection_checked_at_ms FROM novel_sources ORDER BY sort_order,position,installation_id") { c in
+            let id = try c.text(0)
+            let result = try c.optionalText(10)
+            let checkedAt = try c.optionalInt64(11)
+            let detection = result.flatMap { result in checkedAt.map { NovelSourceDetection(result: result, checkedAt: $0, steps: stepsByID[id] ?? []) } }
+            return NovelSource(installationId: id, revision: try c.integer(1), name: try c.text(2),
                 sourceUrl: try c.text(3), group: try c.text(4), order: try c.double(5), enabled: try c.bool(6),
-                enabledExplore: try c.bool(7), protocol: try c.text(8), actions: [])
+                enabledExplore: try c.bool(7), enabledSearch: try c.bool(8), protocol: try c.text(9), actions: [], detection: detection)
         }
     }
     static func definition(_ source: NovelSource, _ db: SQLiteConnection, includeCustomOrder: Bool = false) throws -> String {
@@ -733,7 +791,7 @@ extension NovelSourceConfiguration {
             }
             let value = try RuntimeValue(storageTree: SQLiteValueTree.decode(rows))
             guard case .object(var object) = value else { throw NovelError.corruptStorage }
-            object["bookSourceName"] = .string(source.name); object["bookSourceUrl"] = .string(source.sourceUrl); object["bookSourceGroup"] = .string(source.group); object["enabled"] = .bool(source.enabled); object["enabledExplore"] = .bool(source.enabledExplore)
+            object["bookSourceName"] = .string(source.name); object["bookSourceUrl"] = .string(source.sourceUrl); object["bookSourceGroup"] = .string(source.group); object["enabled"] = .bool(source.enabled); object["enabledExplore"] = .bool(source.enabledExplore); object["enabledSearch"] = .bool(source.enabledSearch)
             if includeCustomOrder || source.protocol == "qysg" || object["customOrder"] != nil { object["customOrder"] = .number(source.order) }
             return String(decoding: try RuntimeJSON.encode(.object(object)), as: UTF8.self)
         } catch { throw NovelError.corruptStorage }
@@ -756,8 +814,8 @@ extension NovelSourceConfiguration {
         } else {
             position = try db.queryOne("SELECT COALESCE(MAX(position)+1,0) FROM novel_sources") { try $0.integer(0) } ?? 0
         }
-        try db.upsert("novel_sources", columns: ["installation_id", "position", "revision", "name", "source_url", "source_group", "sort_order", "enabled", "enabled_explore", "protocol"],
-            values: [.text(item.installationId), .integer(position), .integer(item.revision), .text(item.name), .text(item.sourceUrl), .text(item.group), .real(item.order), .bool(item.enabled), .bool(item.enabledExplore), .text(item.protocolName)], key: ["installation_id"])
+        try db.upsert("novel_sources", columns: ["installation_id", "position", "revision", "name", "source_url", "source_group", "sort_order", "enabled", "enabled_explore", "enabled_search", "protocol"],
+            values: [.text(item.installationId), .integer(position), .integer(item.revision), .text(item.name), .text(item.sourceUrl), .text(item.group), .real(item.order), .bool(item.enabled), .bool(item.enabledExplore), .bool(item.enabledSearch ?? true), .text(item.protocolName)], key: ["installation_id"])
         if definition {
             let value: RuntimeValue
             if let parsedDefinition { value = parsedDefinition }

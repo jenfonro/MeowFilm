@@ -1,6 +1,7 @@
 <UserControl x:Class="MeowFilm.Capabilities.NovelSettingsView"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="using:MeowFilm.Capabilities"
  xmlns:desktop="using:MeowFilm.Desktop">
  <Grid>
   <Grid Style="{StaticResource MeowFilm.SettingsPage}">
@@ -32,8 +33,29 @@
 
     </Grid>
    </Border>
-   <Grid Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}">
-    <desktop:ManagementList x:Name="SourceList" AutomationProperties.Name="书源列表"/>
+   <Grid Grid.Row="1" Style="{StaticResource MeowFilm.SettingsBody}" HorizontalAlignment="Stretch">
+    <desktop:ManagementList x:Name="SourceList" AutomationProperties.Name="书源列表" SizeChanged="SourceList_SizeChanged">
+     <desktop:ManagementList.RowTemplate>
+      <DataTemplate x:DataType="local:NovelSettingsSourceRow">
+       <Grid Loaded="SourceRow_Loaded" Unloaded="SourceRow_Unloaded" MinHeight="40">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="6,0">
+         <TextBlock Text="{x:Bind Name, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+         <TextBlock Text="{x:Bind Detail, Mode=OneWay}" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+        <desktop:ManagementStatus Grid.Column="1" Content="{x:Bind StateText, Mode=OneWay}" Tone="{x:Bind StateTone, Mode=OneWay}" IsInteractive="{x:Bind HasDetection, Mode=OneWay}" Click="SourceStatus_Click" HorizontalAlignment="Center" />
+        <CheckBox Grid.Column="2" Tag="enabled" IsChecked="{x:Bind Enabled, Mode=OneWay}" Click="SourceSwitch_Click" Style="{StaticResource MeowFilm.Switch}" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="启用书源" />
+        <CheckBox Grid.Column="3" Tag="enabledExplore" IsChecked="{x:Bind EnabledExplore, Mode=OneWay}" IsEnabled="{x:Bind CanToggleExplore, Mode=OneWay}" Click="SourceSwitch_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="启用发现" />
+        <CheckBox Grid.Column="4" Tag="enabledSearch" IsChecked="{x:Bind EnabledSearch, Mode=OneWay}" IsEnabled="{x:Bind CanToggleSearch, Mode=OneWay}" Click="SourceSwitch_Click" Style="{StaticResource MeowFilm.ManagementCheck}" Padding="0" MinHeight="0" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="启用搜索" />
+        <StackPanel Grid.Column="5" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
+         <Button Content="检测" Click="SourceDetect_Click" IsEnabled="{x:Bind CanDetect, Mode=OneWay}" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" desktop:DesktopButton.IsBusy="{x:Bind Detecting, Mode=OneWay}" />
+         <Button Content="编辑" Click="SourceEdit_Click" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" />
+         <Button Click="SourceMore_Click" Style="{StaticResource MeowFilm.ManagementRowButton}" Padding="8,0" AutomationProperties.Name="更多书源操作"><desktop:DesktopIcon Kind="More" Size="14"/></Button>
+        </StackPanel>
+       </Grid>
+      </DataTemplate>
+     </desktop:ManagementList.RowTemplate>
+    </desktop:ManagementList>
     <Grid x:Name="SearchRulePanel" Visibility="Collapsed" RowSpacing="12">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
      <CheckBox Grid.Row="0" x:Name="AutoSwitchCheck" Content="首次打开阅读器加载失败自动换源" IsChecked="True" FontWeight="Normal" Click="AutoSwitch_Click"/>

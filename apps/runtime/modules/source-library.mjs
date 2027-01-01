@@ -7,6 +7,7 @@ import { parseCookieHeader } from '@meowfilm/runtime-bridge/cookies';
 import { canonicalJSON } from './json-canonical.mjs';
 import { InstallationOperations } from './source-candidates.mjs';
 import { SourceStorage } from './storage/source-storage.mjs';
+import { runNovelSourceProbe } from './source-probe.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const emptyPrivate = () => ({ cookies: [], storage: [] });
@@ -373,12 +374,22 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       return true;
     });
   }
-  async function admitted(id, revision, signal) {
+  async function teardownDisabled(id, item, state) {
+    await operations.run(`library:${id}`, async () => {
+      if (records.get(id) !== item || states.get(id) !== state || state.activeCalls !== 0 || item.enabled) return;
+      retire(id);
+      if (live(id)) await host.uninstall(id);
+      await release(id);
+      cleanup(id);
+      states.delete(id);
+    });
+  }
+  async function admitted(id, revision, signal, { allowDisabled = false } = {}) {
     await manage(signal, refreshCatalog);
     return operations.run(`library:${id}`, async () => {
       await access(signal);
       const item = record(id, revision);
-      require(item.enabled, 'SOURCE_DISABLED');
+      if (!allowDisabled) require(item.enabled, 'SOURCE_DISABLED');
       let state = states.get(id);
       if (!state) {
         item.private = await ensurePrivateLoaded(id);
@@ -420,7 +431,10 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       let released = false;
       const releaseCall = async () => {
         if (released) return; released = true; state.activeCalls = Math.max(0, state.activeCalls - 1);
-        if (state.activeCalls === 0 && state.accepting && !lifetime.signal.aborted) await hibernate(id);
+        if (state.activeCalls === 0 && !lifetime.signal.aborted) {
+          if (!item.enabled) await teardownDisabled(id, item, state);
+          else if (state.accepting) await hibernate(id);
+        }
       };
       return { item, state, generation: current.generation, releaseCall, signal: AbortSignal.any([state.controller.signal, lifetime.signal]) };
     });
@@ -550,6 +564,24 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       const mode = explicitEmpty ? 'cleared' : skipped ? 'partial' : 'replaced';
       return { applied, cleared, unchanged, skipped, mode };
     }),
+    async 'library.probe'(params, signal) {
+      const call = await admitted(params.installationId, params.revision, signal, { allowDisabled: true });
+      try {
+        let checkKeyword = '';
+        if (disk) {
+          const definition = await disk.definition(call.item.installationId, call.item.revision);
+          const raw = definition?.ruleSearch?.checkKeyWord;
+          if (typeof raw === 'string') checkKeyword = raw.split('::')[0].trim();
+        }
+        return await runNovelSourceProbe({
+          invoke: (action, payload, activeSignal) => invoke({
+            installationId: params.installationId, revision: params.revision, action, payload,
+            ...(params.callId !== undefined ? { callId: params.callId } : {}),
+          }, activeSignal, call),
+          actions: params.actions, checkKeyword, signal: call.signal, debug,
+        });
+      } finally { await call.releaseCall(); }
+    },
     'library.invoke': invoke,
     async 'library.image'(params, signal) {
       const call = await admitted(params.installationId, params.revision, signal);

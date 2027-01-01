@@ -78,6 +78,7 @@ public sealed partial class NovelSourceEditor : UserControl
             ContentTypeBox.SelectedIndex = int.TryParse(Draft.Text(ContentType), out int type) && type is >= 0 and < 4 ? type : 0;
             EnabledCheck.IsChecked = Draft.Bool("enabled");
             ExploreCheck.IsChecked = Draft.Bool("enabledExplore");
+            SearchCheck.IsChecked = Draft.Bool("enabledSearch");
             CookieJarCheck.IsChecked = Draft.Bool("enabledCookieJar");
         }
         finally { binding = false; }

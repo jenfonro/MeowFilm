@@ -9,10 +9,25 @@ CREATE TABLE novel_sources (
     sort_order REAL NOT NULL DEFAULT 0 CHECK (sort_order = sort_order AND sort_order > -1e308 AND sort_order < 1e308),
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     enabled_explore INTEGER NOT NULL DEFAULT 1 CHECK (enabled_explore IN (0, 1)),
-    protocol TEXT NOT NULL CHECK (protocol IN ('legado', 'qysg'))
+    enabled_search INTEGER NOT NULL DEFAULT 1 CHECK (enabled_search IN (0, 1)),
+    detection_result TEXT CHECK (detection_result IS NULL OR detection_result IN ('valid', 'explore_error', 'search_error', 'invalid')),
+    detection_checked_at_ms INTEGER CHECK (detection_checked_at_ms IS NULL OR detection_checked_at_ms BETWEEN 0 AND 9007199254740991),
+    protocol TEXT NOT NULL CHECK (protocol IN ('legado', 'qysg')),
+    CHECK ((detection_result IS NULL) = (detection_checked_at_ms IS NULL))
 ) STRICT;
 
 CREATE INDEX idx_novel_sources_order ON novel_sources(position, installation_id);
+
+CREATE TABLE novel_source_probe_steps (
+    installation_id TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    operation TEXT NOT NULL,
+    state TEXT NOT NULL,
+    error TEXT,
+    PRIMARY KEY (installation_id, position),
+    FOREIGN KEY (installation_id)
+        REFERENCES novel_sources(installation_id) ON DELETE CASCADE
+) STRICT;
 
 -- Bounded third-party novel source definition value tree.
 CREATE TABLE novel_source_definition_nodes (

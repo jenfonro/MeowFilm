@@ -11,9 +11,11 @@ internal sealed record StoredNovelSourceRow(
     double Order,
     bool Enabled,
     bool EnabledExplore,
+    bool EnabledSearch,
     string Protocol,
     StorageValue? Definition,
-    NovelSource? Projection = null);
+    NovelSource? Projection = null,
+    NovelSourceDetection? Detection = null);
 
 internal static class NovelSourceStore
 {
@@ -22,8 +24,12 @@ internal static class NovelSourceStore
     internal static (StoredNovelSourceRow[] Sources, long Revision, StorageRevision StorageRevision) Load(DatabaseSession db, string owner)
     {
         var storageRevision = db.Revision(owner);
-        var sources = db.Query("""
-            SELECT installation_id,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol
+        var steps = db.Query("""
+            SELECT installation_id,operation,state,error FROM novel_source_probe_steps ORDER BY installation_id,position
+            """, row => (Id: row.GetString(0), Step: new NovelSourceProbeStep(row.GetString(1), row.GetString(2), row.GetNullableString(3))))
+            .ToLookup(row => row.Id, row => row.Step, StringComparer.Ordinal);
+        var rows = db.Query("""
+            SELECT installation_id,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,enabled_search,protocol,detection_result,detection_checked_at_ms
             FROM novel_sources
             ORDER BY position, installation_id
             """, row =>
@@ -36,12 +42,16 @@ internal static class NovelSourceStore
                 double order = row.GetDouble(5);
                 bool enabled = row.GetBool(6);
                 bool enabledExplore = row.GetBool(7);
-                string protocol = row.GetString(8);
+                bool enabledSearch = row.GetBool(8);
+                string protocol = row.GetString(9);
                 if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(url) ||
                     sourceRev is < 1 or > MaximumRevision || protocol is not ("legado" or "qysg") ||
                     !double.IsFinite(order) || order <= -1e308 || order >= 1e308)
                     throw new StorageException(StorageError.Corrupt);
-                return new StoredNovelSourceRow(id, sourceRev, name, url, group, order, enabled, enabledExplore, protocol, null);
+                var detection = row.GetNullableString(10) is { } result
+                    ? new NovelSourceDetection(result, row.GetInt64(11), Array.AsReadOnly(steps[id].ToArray())) : null;
+                return new StoredNovelSourceRow(id, sourceRev, name, url, group, order, enabled, enabledExplore,
+                    enabledSearch, protocol, null, Detection: detection);
             }).ToArray();
 
         var hints = db.Query("""
@@ -61,8 +71,9 @@ internal static class NovelSourceStore
             .ToLookup(row => row.Id, StringComparer.Ordinal);
         if (hints.SelectMany(group => group).GroupBy(row => (row.Id, row.Key)).Any(group => group.Count() > 1))
             throw new StorageException(StorageError.Corrupt);
-        sources = sources.Select(source =>
+        var sources = rows.Select(row =>
         {
+            var source = row;
             var values = hints[source.InstallationId].ToDictionary(value => value.Key, StringComparer.Ordinal);
             bool Has(string key) => values.TryGetValue(key, out var value) && (value.Kind switch
             { "null" => false, "text" => value.Text!.Length > 0, "object" => value.Children, _ => true });
@@ -94,9 +105,9 @@ internal static class NovelSourceStore
                 if (Has("loginUrl") || Has("loginUi") || Has("bookSourceUrl")) actions.Add("login");
             }
             return source with { Projection = new(source.InstallationId, source.Revision, source.Name, source.SourceUrl,
-                source.Group, source.Order, source.Enabled, source.EnabledExplore, source.Protocol, actions.ToArray(),
+                source.Group, source.Order, source.Enabled, source.EnabledExplore, source.EnabledSearch, source.Protocol, actions.ToArray(),
                 Weight: Number("weight"), LastUpdateTime: Number("lastUpdateTime"), RespondTime: Number("respondTime", 180000),
-                HasExplore: source.Protocol == "qysg" || Has("exploreUrl")) };
+                HasExplore: source.Protocol == "qysg" || Has("exploreUrl"), Detection: source.Detection) };
         }).ToArray();
         if (storageRevision == StorageRevision.Empty)
         {
@@ -118,9 +129,9 @@ internal static class NovelSourceStore
             throw new StorageException(StorageError.InvalidRequest);
         db.Execute("""
             INSERT INTO novel_sources(
-                installation_id,position,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol)
+                installation_id,position,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,enabled_search,protocol)
             VALUES($id,COALESCE((SELECT position FROM novel_sources WHERE installation_id=$id),
-                (SELECT COALESCE(MAX(position)+1,0) FROM novel_sources)),$rev,$name,$url,$grp,$ord,$enabled,$explore,$proto)
+                (SELECT COALESCE(MAX(position)+1,0) FROM novel_sources)),$rev,$name,$url,$grp,$ord,$enabled,$explore,$search,$proto)
             ON CONFLICT(installation_id) DO UPDATE SET
                 position=excluded.position,
                 revision=excluded.revision,
@@ -130,6 +141,7 @@ internal static class NovelSourceStore
                 sort_order=excluded.sort_order,
                 enabled=excluded.enabled,
                 enabled_explore=excluded.enabled_explore,
+                enabled_search=excluded.enabled_search,
                 protocol=excluded.protocol
             """,
             ("$id", source.InstallationId),
@@ -140,6 +152,7 @@ internal static class NovelSourceStore
             ("$ord", source.Order),
             ("$enabled", source.Enabled),
             ("$explore", source.EnabledExplore),
+            ("$search", source.EnabledSearch),
             ("$proto", source.Protocol));
 
         if (source.Definition is not null)

@@ -15,12 +15,12 @@ using MeowFilm.Platform.Storage;
 namespace MeowFilm.Capabilities;
 
 internal sealed record NovelSourceDefinition(string InstallationId, long Revision, string Name, string SourceUrl,
-    string Group, double Order, bool Enabled, bool EnabledExplore, string Protocol, string? Definition, NovelSource? Projection = null)
+    string Group, double Order, bool Enabled, bool EnabledExplore, bool EnabledSearch, string Protocol, string? Definition, NovelSource? Projection = null, NovelSourceDetection? Detection = null)
 {
     internal NovelSource Source() => new(InstallationId, Revision, Name, SourceUrl, Group, Order,
-        Enabled, EnabledExplore, Protocol, Projection?.Actions ?? [], Weight: Projection?.Weight ?? 0,
+        Enabled, EnabledExplore, EnabledSearch, Protocol, Projection?.Actions ?? [], Weight: Projection?.Weight ?? 0,
         LastUpdateTime: Projection?.LastUpdateTime ?? 0, RespondTime: Projection?.RespondTime ?? 180000,
-        HasExplore: Projection?.HasExplore ?? EnabledExplore);
+        HasExplore: Projection?.HasExplore ?? EnabledExplore, Detection: Detection);
 
     internal NovelSource SourceFromDefinition()
     {
@@ -60,9 +60,9 @@ internal sealed record NovelSourceDefinition(string InstallationId, long Revisio
         double Number(string key, double fallback = 0) => double.TryParse(Member(key).ToString(),
             NumberStyles.Float, CultureInfo.InvariantCulture, out double value) &&
             double.IsFinite(value) ? value : fallback;
-        return new(InstallationId, Revision, Name, SourceUrl, Group, Order, Enabled, EnabledExplore, Protocol,
+        return new(InstallationId, Revision, Name, SourceUrl, Group, Order, Enabled, EnabledExplore, EnabledSearch, Protocol,
             actions.ToArray(), Weight: Number("weight"), LastUpdateTime: Number("lastUpdateTime"),
-            RespondTime: Number("respondTime", 180000), HasExplore: Protocol == "qysg" || Has("exploreUrl"));
+            RespondTime: Number("respondTime", 180000), HasExplore: Protocol == "qysg" || Has("exploreUrl"), Detection: Detection);
     }
 }
 
@@ -157,7 +157,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         if (patch.ValueKind != JsonValueKind.Object) throw new BridgeException("INVALID_REQUEST");
         string name = old.Name, group = old.Group;
         double order = old.Order;
-        bool enabled = old.Enabled, enabledExplore = old.EnabledExplore;
+        bool enabled = old.Enabled, enabledExplore = old.EnabledExplore, enabledSearch = old.EnabledSearch;
         bool changed = false;
 
         if (patch.TryGetProperty("name", out var nameVal))
@@ -190,6 +190,12 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             bool nextExplore = exploreVal.GetBoolean();
             if (nextExplore != enabledExplore) { enabledExplore = nextExplore; changed = true; }
         }
+        if (patch.TryGetProperty("enabledSearch", out var searchVal))
+        {
+            if (searchVal.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw new BridgeException("INVALID_REQUEST");
+            bool nextSearch = searchVal.GetBoolean();
+            if (nextSearch != enabledSearch) { enabledSearch = nextSearch; changed = true; }
+        }
         if (!changed) return order == old.Order ? old : old with { Order = order };
         if (old.Revision == MaximumRevision) throw new BridgeException("LIMIT");
 
@@ -200,7 +206,8 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             Group = group,
             Order = order,
             Enabled = enabled,
-            EnabledExplore = enabledExplore
+            EnabledExplore = enabledExplore,
+            EnabledSearch = enabledSearch
         };
         return item;
     }
@@ -219,10 +226,10 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
 
             int changed = db.Execute("""
                 UPDATE novel_sources SET revision=$nextRev,name=$name,source_group=$group,sort_order=$order,
-                    enabled=$enabled,enabled_explore=$enabledExplore
+                    enabled=$enabled,enabled_explore=$enabledExplore,enabled_search=$enabledSearch
                 WHERE installation_id=$id AND revision=$expectedSourceRev
                 """, ("$nextRev", value.Revision), ("$name", value.Name), ("$group", value.Group), ("$order", value.Order),
-                ("$enabled", value.Enabled), ("$enabledExplore", value.EnabledExplore), ("$id", value.InstallationId),
+                ("$enabled", value.Enabled), ("$enabledExplore", value.EnabledExplore), ("$enabledSearch", value.EnabledSearch), ("$id", value.InstallationId),
                 ("$expectedSourceRev", expectedRevision));
             if (changed != 1) throw new BridgeException("STALE_SOURCE");
         }
@@ -275,10 +282,67 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         finally { serial.Release(); }
     }
 
+    internal async Task<NovelSource> RecordDetectionAsync(NovelSource source, NovelSourceDetection detection, CancellationToken token)
+    {
+        await serial.WaitAsync(token);
+        try
+        {
+            await LoadCoreAsync(token, reload: true);
+            var old = Require(source);
+            var current = old.Source();
+            bool supportsExplore = current.Actions.Contains("exploreKinds") && current.Actions.Contains("explore");
+            var (enabled, explore, search) = detection.Result switch
+            {
+                "valid" => (true, supportsExplore, current.HasSearch),
+                "explore_error" => (true, false, current.HasSearch),
+                "search_error" => (true, supportsExplore, false),
+                "invalid" => (false, false, false),
+                _ => throw new BridgeException("INVALID_RESPONSE")
+            };
+            bool switchesChanged = (enabled, explore, search) != (old.Enabled, old.EnabledExplore, old.EnabledSearch);
+            if (storageRevision.Revision >= MaximumRevision - 1 || switchesChanged && old.Revision == MaximumRevision)
+                throw new BridgeException("LIMIT");
+            var updated = old with
+            {
+                Revision = switchesChanged ? old.Revision + 1 : old.Revision,
+                Enabled = enabled, EnabledExplore = explore, EnabledSearch = search,
+                Projection = current with { Detection = detection }, Detection = detection
+            };
+            storageRevision = await database.WriteAsync(db =>
+            {
+                if (db.Revision(StorageOwner) != storageRevision) throw new StorageException(StorageError.Conflict);
+                int changed = db.Execute("""
+                    UPDATE novel_sources SET revision=$next,enabled=$enabled,enabled_explore=$explore,enabled_search=$search,
+                        detection_result=$result,detection_checked_at_ms=$checked
+                    WHERE installation_id=$id AND revision=$revision
+                    """, ("$next", updated.Revision), ("$enabled", enabled), ("$explore", explore), ("$search", search),
+                    ("$result", detection.Result), ("$checked", detection.CheckedAt), ("$id", old.InstallationId), ("$revision", old.Revision));
+                if (changed != 1) throw new BridgeException("STALE_SOURCE");
+                db.Execute("DELETE FROM novel_source_probe_steps WHERE installation_id=$id", ("$id", old.InstallationId));
+                for (int i = 0; i < detection.Steps.Count; i++)
+                {
+                    var step = detection.Steps[i];
+                    db.Execute("""
+                        INSERT INTO novel_source_probe_steps(installation_id,position,operation,state,error)
+                        VALUES($id,$position,$operation,$state,$error)
+                        """, ("$id", old.InstallationId), ("$position", i), ("$operation", step.Operation),
+                        ("$state", step.State), ("$error", step.Error));
+                }
+                if (switchesChanged) SyncOutboxHelper.EnqueueInTransaction(db, "novel_sources", old.InstallationId, "upsert");
+                return db.CommitRevision(StorageOwner, storageRevision);
+            }, token);
+            saved![old.InstallationId] = updated;
+            ChangedIds = switchesChanged ? [old.InstallationId] : [];
+            if (switchesChanged) SyncOutboxHelper.NotifyCommitted("novel_sources", old.InstallationId);
+            return updated.Source();
+        }
+        finally { serial.Release(); }
+    }
+
     private static NovelSourceDefinition FromRow(StoredNovelSourceRow row) => new(
         row.InstallationId, row.Revision, row.Name, row.SourceUrl, row.Group, row.Order,
-        row.Enabled, row.EnabledExplore, row.Protocol,
-        null, row.Projection);
+        row.Enabled, row.EnabledExplore, row.EnabledSearch, row.Protocol,
+        null, row.Projection, row.Detection);
 
     internal async Task<NovelSourceDefinition> ReadDefinitionAsync(NovelSource source, CancellationToken token)
     {
@@ -307,7 +371,8 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             definition = StorageValueJson.FromJsonElement(doc.RootElement);
         }
         return new(source.InstallationId, source.Revision, source.Name, source.SourceUrl, source.Group, source.Order,
-            source.Enabled, source.EnabledExplore, source.Protocol, definition);
+            source.Enabled, source.EnabledExplore, source.EnabledSearch, source.Protocol, definition,
+            source.Projection, source.Detection);
     }
     private static IEnumerable<string> Entries(string input)
     {
@@ -366,7 +431,9 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         if (old?.Revision == MaximumRevision) throw new BridgeException("LIMIT");
         var source = new NovelSourceDefinition(old?.InstallationId ?? Guid.NewGuid().ToString("N"), (old?.Revision ?? 0) + 1,
             name, sourceUrl, Text("bookSourceGroup", old?.Group ?? ""), customOrder, Bool("enabled", old?.Enabled ?? true),
-            Bool("enabledExplore", old?.EnabledExplore ?? (Member("exploreUrl").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) || protocol == "qysg")), protocol, "");
+            Bool("enabledExplore", old?.EnabledExplore ?? (Member("exploreUrl").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) || protocol == "qysg")),
+            Bool("enabledSearch", old?.EnabledSearch ?? (protocol == "qysg" || Member("searchUrl").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))),
+            protocol, "", old?.Projection, old?.Detection);
         return source with { Definition = raw.GetRawText() };
     }
     private static double ParseCustomOrder(JsonElement value)
@@ -411,7 +478,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         {
             var s = await ReadDefinitionAsync(metadata.Source(), token);
             result.Add(new(s.InstallationId, s.Revision, s.Name, s.SourceUrl, s.Group, s.Order,
-                s.Enabled, s.EnabledExplore, s.Protocol, s.Definition!));
+                s.Enabled, s.EnabledExplore, s.EnabledSearch, s.Protocol, s.Definition!));
         }
         return result;
     }
@@ -450,7 +517,8 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
                         Group = Text(item, "group", prior?.Group ?? parsed.Group),
                         Order = order,
                         Enabled = Bool(item, "enabled", prior?.Enabled ?? parsed.Enabled),
-                        EnabledExplore = Bool(item, "enabledExplore", prior?.EnabledExplore ?? parsed.EnabledExplore)
+                        EnabledExplore = Bool(item, "enabledExplore", prior?.EnabledExplore ?? parsed.EnabledExplore),
+                        EnabledSearch = Bool(item, "enabledSearch", prior?.EnabledSearch ?? parsed.EnabledSearch)
                     };
                     if (candidates.ContainsKey(id) || !urls.Add(url))
                     {
@@ -534,7 +602,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
 
     private static bool SameSourceContent(NovelSourceDefinition current, NovelSourceDefinition next) =>
         current.Name == next.Name && current.SourceUrl == next.SourceUrl && current.Group == next.Group &&
-        current.Enabled == next.Enabled && current.EnabledExplore == next.EnabledExplore && current.Protocol == next.Protocol &&
+        current.Enabled == next.Enabled && current.EnabledExplore == next.EnabledExplore && current.EnabledSearch == next.EnabledSearch && current.Protocol == next.Protocol &&
         JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(current.Definition!),
             JsonSerializer.Deserialize<JsonElement>(next.Definition!));
 
@@ -567,7 +635,8 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             Group = Text(item, "group", prior?.Group ?? parsed.Group),
             Order = order,
             Enabled = Bool(item, "enabled", prior?.Enabled ?? parsed.Enabled),
-            EnabledExplore = Bool(item, "enabledExplore", prior?.EnabledExplore ?? parsed.EnabledExplore)
+            EnabledExplore = Bool(item, "enabledExplore", prior?.EnabledExplore ?? parsed.EnabledExplore),
+            EnabledSearch = Bool(item, "enabledSearch", prior?.EnabledSearch ?? parsed.EnabledSearch)
         };
     }
 

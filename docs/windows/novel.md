@@ -53,7 +53,7 @@
 
 搜索会话以净化查询和当前有序的启用搜索来源身份／revision 为边界；每个消费者取得后独立激活、失活与释放。来源阶段、最后成功页、真实来源错误和整体准备错误在单一快照中发布；纯阶段更新不替换候选集合。来源失败不推进页码、不在同一会话重试；合法空页或全重复页结算后停止该来源分页。活动消费者全部失活时停止新页面准入并解除对应 Web 观察，在途短请求仍自然结算到原会话；来源配置变化替换事实会话并重绑现有 holder，隐藏 holder 不启动请求。书卡投影由实际显示消费者按当时候选、净化规则、显示模式与锁定封面输入计算，不写入搜索事实。查询按来源版本与清洗规则隔离缓存，各来源每次成功回页在同一事务提交候选、下一页和可继续状态；失败不删除已有页。冷命中复用已完成来源，仅补未完成来源；后续加载从各源保存的下一页继续，已耗尽来源不再派发。缓存期限 30 分钟，开库、读写清过期，写事务按最近使用限制 48 条、12 MiB。
 
-首次无历史打开即时提交 `novel-reader` 路由并在后台异步准备导读与首章（`RestoreNavigationAsync` 同样即时提交 `novel-data` 路由并异步加载分类，不阻塞导航）。`bookInfo` 规则或网络失败时，只要书籍保留目录/主页地址即可降级继续读取 `toc`。导读准备中可加入书架和手动换源；`NovelBookSession` 维护章节流窗口（`StreamChapters: IReadOnlyList<NovelStreamChapter>`）、按来源身份与 revision 绑定的会话章节缓存、单飞 `prefetchTasks` 与独立取消源 `prefetchCts`（预载任务纳入 `work` `NovelOperationLifetime`）：目录就绪后立即后台单飞预载第 1 章并挂入流窗口，相邻章预载通过 `PreloadChapterAsync`／`ActivateStreamChapter`／`PruneStreamWindow` 协同管理。`ContentAsync` 的 `backgroundPreload` 路径向 `NovelSourceService.InvokeAsync` 显式传 `allowInteractive: false` 且不调用 `ReportError`（保留失败状态供用户显式进入该章时以交互态重试）；`SetOpenTarget`、`InvalidateSources`、换源与 `PrepareShutdownAsync` 立即取消并重置 `prefetchCts`、清空失效流缓存、停止新准入，并在关停时经 `work.PauseAsync()` 物理排空全部在途预载。首选源在目录准备阶段失败且开启自动切源偏好时，才按冻结候选快照及后续流式搜索到达的同书候选按 `SourceIdentity` 去重，在 20 秒预算内最多同时探测三个备选，不限制累计候选数，任一候选完整准备成功即停止继续探测并提交导读元数据（不写进度或历史）；失败保留原封面和来源。历史打开从本地 canonical entry 恢复来源与锚点，失败直接报告错误，不搜索或自动换源。确认的同书来源候选存入独立可重建缓存库，读取时要求当前来源启用且 revision 一致；缓存不包含章节正文、书源定义或凭据，历史恢复只读缓存候选，不触发搜索。
+首次无历史打开即时提交 `novel-reader` 路由并在后台异步准备导读与首章（`RestoreNavigationAsync` 同样即时提交 `novel-data` 路由并异步加载分类，不阻塞导航）。`bookInfo` 规则或网络失败时，只要书籍保留目录/主页地址即可降级继续读取 `toc`。导读准备中可加入书架和手动换源；`NovelBookSession` 维护章节流窗口（`StreamChapters: IReadOnlyList<NovelStreamChapter>`）、按来源身份与 revision 绑定的会话章节缓存、单飞 `prefetchTasks` 与独立取消源 `prefetchCts`（预载任务纳入 `work` `NovelOperationLifetime`）：目录就绪后立即后台单飞预载第 1 章并挂入流窗口，相邻章预载通过 `PreloadChapterAsync`／`ActivateStreamChapter`／`PruneStreamWindow` 协同管理。`ContentAsync` 的 `backgroundPreload` 路径向 `NovelSourceService.InvokeAsync` 显式传 `allowInteractive: false` 且不调用 `ReportError`（保留失败状态供用户显式进入该章时以交互态重试）；`SetOpenTarget`、`InvalidateSources`、换源与 `PrepareShutdownAsync` 立即取消并重置 `prefetchCts`、清空失效流缓存、停止新准入，并在关停时经 `work.PauseAsync()` 物理排空全部在途预载。首选源在目录准备阶段失败且开启自动切源偏好时，才按冻结候选快照及后续流式搜索到达的同书候选按 `SourceIdentity` 去重，在 20 秒预算内最多同时探测三个备选，不限制累计候选数，任一候选完整准备成功即停止继续探测并提交导读元数据（不写进度或历史）；失败保留原封面和来源。历史打开从本地 canonical entry 恢复来源与锚点，失败直接报告错误，不搜索或自动换源。确认的同书来源候选存入独立可重建缓存库，读取时要求当前来源及搜索启用、声明 `search` 且 revision 一致；缓存不包含章节正文、书源定义或凭据，历史恢复只读缓存候选，不触发搜索。
 
 ## 阅读数据与生命周期
 
@@ -65,7 +65,7 @@
 
 原生源列表投影共享配置；Cookie、源变量由运行器持有。本地收藏、置顶、历史与锚点不依赖运行器就绪；书架／历史继续阅读与详情加／移书架消费原有数据。继续阅读按准确 `BookId` 恢复 entry／会话及锚点，不重新按来源或规则身份选择 canonical 条目；相同来源身份或规则身份的已有条目仍可分别保留。打开书籍、书架／历史列表展示及恢复正文不新增或改写 ReadAt／Anchor，实际阅读进度仍由既有保存路径提交。封面／书籍／正文图片调用直接按当前共享配置准入，不要求先进入首页或设置，也不会以旧书籍恢复已停用／删除的来源。章节模型以开放 JSON 保留目录字段和规则上下文，正文／购章返回的变量更新与原字段一并进入后续调用。
 
-配置列表先读取当前关系字段，管理指标或能力提示在实际需要时按单源解码定义；冷读不执行来源规则，不以提示替代宿主执行许可。缺失或损坏的单源定义报告该源存储损坏，健康兄弟仍可管理与执行。导入替换同一 `installationId` 时单源 `revision` 严格递增，搜索按启用且声明 `search` 动作的书源执行；小说专属 `search_concurrency` 偏好控制并发，默认 64。搜索／发现按当前配置和实际规则执行，管理操作不等待运行器。
+配置列表先读取当前关系字段，管理指标或能力提示在实际需要时按单源解码定义；冷读不执行来源规则，不以提示替代宿主执行许可。缺失或损坏的单源定义报告该源存储损坏，健康兄弟仍可管理与执行。导入替换同一 `installationId` 时单源 `revision` 严格递增，搜索按整源和搜索均启用且声明 `search` 动作的书源执行；小说专属 `search_concurrency` 偏好控制并发，默认 64。搜索／发现按当前配置和实际规则执行，管理操作不等待运行器。
 
 正文块按[共同阅读契约](../common/novel/reading.md#正文与全局净化)消费；失败时保留已有正文、章节、锚点和签名。
 
@@ -104,6 +104,10 @@ Web 交互由 `/v1/source/events/{sessionId}`（`after = -1`）SSE 快照驱动�
 统一搜索中的小说结果沿用共享相关度排序，原始和聚合模式均按同一规则。Windows 按稳定卡片身份增量更新，在流式回执导致已有卡片位置改变时对可见容器平滑重排；副标题仅显示作者，为空时隐藏。
 
 ## 原生书源与替换管理
+
+书源有启用整源、发现和搜索三个开关。发现要求总开关、发现开关与相应动作；小说搜索和阅读器换源要求总开关、搜索开关与 `search` 动作，候选缓存的消费边界见[共同阅读契约](../common/novel/reading.md)。已停用的书源仍可显式检测。分步诊断验证发现和搜索链取得真实书籍并可读取目录与正文，采用静默 Web 模式，不打开交互弹窗。
+
+`valid` 恢复整源并启用已声明的发现和搜索能力；`explore_error` 恢复整源与搜索、关闭发现；`search_error` 恢复整源与发现、关闭搜索；`invalid` 关闭三个开关。手动开启整源不会同时开启发现或搜索。最近一次检测可查看汇总、检测时间和各步骤；仅诊断变化不产生书源云同步或运行器配置变更。 管理列表支持单源检测和有界批量检测，可在批量菜单取消；书源编辑器也可查看详情及重新检测。
 
 管理与导入行为、当前协议字段和净化表单遵循[共同管理契约](../common/novel/reading.md#书源与替换管理)。原生书源表单仅提供 Legado 和 QYSG；独立 Cat 输入不由该表单转换。净化导入只消费当前 `pattern/isEnabled/order` 等字段，旧别名只作为普通扩展保留，不回填或改变当前规则语义。
 

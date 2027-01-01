@@ -16,7 +16,7 @@ internal sealed partial class NovelSourceDraft
     {
         Protocol = protocol;
         original = definition is null ? new JsonObject { ["bookSourceName"] = "新建书源", ["bookSourceType"] = 0, ["enabledCookieJar"] = true,
-            ["enabledExplore"] = true, ["enabled"] = true } : JsonNode.Parse(definition) switch
+            ["enabledExplore"] = true, ["enabledSearch"] = true, ["enabled"] = true } : JsonNode.Parse(definition) switch
             { JsonObject value => value, JsonValue value when protocol == "qysg" && value.TryGetValue<string>(out _) => new() { ["html"] = value.DeepClone() }, _ => throw new InvalidDataException() };
         if (definition is null) original[protocol == "legado" ? "ruleSearch" : "html"] =
             protocol == "legado" ? new JsonObject() : JsonValue.Create("");
@@ -54,7 +54,7 @@ internal sealed partial class NovelSourceDraft
     {
         get
         {
-            var known = Tabs.SelectMany(t => t.Fields).Select(f => f.Path).Concat(["bookSourceType", "enabled", "enabledExplore", "enabledCookieJar"]).ToHashSet();
+            var known = Tabs.SelectMany(t => t.Fields).Select(f => f.Path).Concat(["bookSourceType", "enabled", "enabledExplore", "enabledSearch", "enabledCookieJar"]).ToHashSet();
             var fields = new List<NovelSourceField>();
             foreach (var (key, value) in original.Where(pair => !known.Contains(pair.Key)))
             {
@@ -78,7 +78,7 @@ internal sealed partial class NovelSourceDraft
         var result = (JsonObject)original.DeepClone();
         var fields = Tabs.SelectMany(t => t.Fields).Concat(ExtensionFields).Concat([
             new("bookSourceType", "内容类型", Kind: NovelSourceFieldKind.Number), new("enabled", "启用", Kind: NovelSourceFieldKind.Bool),
-            new("enabledExplore", "发现", Kind: NovelSourceFieldKind.Bool), new("enabledCookieJar", "CookieJar", Kind: NovelSourceFieldKind.Bool)]);
+            new("enabledExplore", "发现", Kind: NovelSourceFieldKind.Bool), new("enabledSearch", "搜索", Kind: NovelSourceFieldKind.Bool), new("enabledCookieJar", "CookieJar", Kind: NovelSourceFieldKind.Bool)]);
         foreach (var field in fields)
         {
             if (!edits.TryGetValue(field.Key, out string? text)) continue;

@@ -2,7 +2,7 @@
 
 `source@0.3.0` 使用 `source.runtime.v2`，不再提供旧 `load/unload/status` 或源码上传入口；安装和更新直接消费完整候选，操作集合见下表。书架、历史、阅读锚点和排版由原生业务拥有；书源定义与管理配置只有一个持久化 owner，执行实例、Cookie 和私有变量仍由运行器拥有。
 
-双端原生书源配置 owner 直接读写共享 SQLite 的 `novel_sources` 与 `novel_source_definition_nodes`；配置关系与 `owner_revisions('novel.sources')` 同事务提交。Node 直读共享关系，独占执行实例、`source_private_*`、Reader 状态和 per-key KV，不持久复制配置。没有 `dataRoot` 的独立模块只保留会话内状态；standalone schema 只承载运行器数据，低层来源加载仍使用源码上传与执行接口。
+双端原生书源配置 owner 直接读写共享 SQLite 的 `novel_sources`、`novel_source_definition_nodes` 与 `novel_source_probe_steps`；配置关系与 `owner_revisions('novel.sources')` 同事务提交。Node 直读共享关系，独占执行实例、`source_private_*`、Reader 状态和 per-key KV，不持久复制配置。没有 `dataRoot` 的独立模块只保留会话内状态；standalone schema 只承载运行器数据，低层来源加载仍使用源码上传与执行接口。
 
 所有方法使用 `source.runtime.` 前缀，HTTP 为 `POST /v1/source/<operation>`。响应成功为 `{ok:true,contract:"source.runtime.v2",value}`，失败为 `{ok:false,contract:"source.runtime.v2",code}`，错误不携带源代码、Cookie 或底层异常。
 
@@ -13,14 +13,17 @@
 | `library.exportCookies` | `{}` | `{items:[{installationId,sourceUrl,profileSuffix,cookies}]}`（仅用于应用级设置明文导出） |
 | `library.replaceCookies` | `{items:[...]}` | `{applied:number}`（仅用于应用级设置导入离线覆盖对应书源 Cookie，保留既有 KV 存储） |
 | `library.invoke` | `{installationId,revision,action,payload}` | 动作原值 |
+| `library.probe` | `{installationId,revision,actions,callId?}` | `{result,checkedAt,steps:[{operation,state,error?}]}` |
 
 普通 RPC 只消费各操作列出的参数，额外键不参与动作或触发未知参数拒绝。`library.invoke` 按安装身份、revision 和 action 执行所选书源，value 直接返回动作结果。执行能力来自实际规则和宿主，不由原生管理指标授予。
+
+`library.probe` 允许对停用的已安装书源重新检测，仍核对当前安装身份与 revision。按声明的动作分别探测发现与搜索；取其真实候选依次验证书籍详情、目录及可读正文，不触发登录、购章或交互弹窗。`callId` 将静默 Web 待办关联到本次探测。汇总结果为 `valid`、`explore_error`、`search_error` 或 `invalid`；未声明能力不计为部分失败，均未通过即失效。该方法返回诊断，不自行修改原生配置。
 
 ## 原生配置与共享关系
 
 共享 SQLite 的格式、owner、事务与通知规则见[共享存储契约](../common/settings-storage.md)，跨端请求与撤权作用域见[三层异步生命周期](../common/design-philosophy.md)。本节定义书源专属关系与执行边界。
 
-`novel_sources` 保存 `installationId,revision,name,sourceUrl,group,order,enabled,enabledExplore,protocol` 的强类型关系；`sort_order REAL` 对应 Windows `double`／iOS `Double` 的 `order`，独立 `position` 保存关系顺序。revision 为正整数，管理或定义修改推进单源 revision，并与 `owner_revisions('novel.sources')` CAS 一并提交。`novel_source_definition_nodes` 保存原协议开放定义及精确数值；普通名称、分组、启停和排序修改只写管理列，不向定义树回灌。管理列表可按当前消费投影 `weight,lastUpdateTime,respondTime,hasExplore`，投影不能改变原始扩展值或执行许可。
+`novel_sources` 保存 `installationId,revision,name,sourceUrl,group,order,enabled,enabledExplore,enabledSearch,protocol` 的强类型关系；`sort_order REAL` 对应 Windows `double`／iOS `Double` 的 `order`，独立 `position` 保存关系顺序。revision 为正整数，管理或定义修改推进单源 revision，并与 `owner_revisions('novel.sources')` CAS 一并提交。`novel_source_definition_nodes` 保存原协议开放定义及精确数值；普通名称、分组、启停和排序修改只写管理列，不向定义树回灌。管理列表可按当前消费投影 `weight,lastUpdateTime,respondTime,hasExplore,hasSearch`，投影不能改变原始扩展值或执行许可。
 
 双端原生配置服务负责预览、导入、编辑、删除和导出，不依赖运行器就绪。导入接受当前 Legado JSON 对象或数组、`sources/bookSources/data` 数组容器、逐行 JSON，以及轻悦时光 HTML／HTML 对象。预览只下载、解析并识别候选，不执行、不写库、不创建私有数据；确认后只提交所选定义，不重复下载。同来源更新保留安装身份，取消不保存。保存与实际 JavaScript 初始化分别结算，运行失败不能回滚已完成的本地提交。独立书源导出只包含定义与管理字段，不混入 Cookie、缓存和私有变量。
 
@@ -28,7 +31,7 @@
 
 运行器不设固定数量槽位上限；书源调用归零且无在途网络、适配器或图片任务时立即受控休眠并释放 QuickJS。休眠保留已持久化的源私有 Cookie、KV、Reader 状态及会话内未撤销的图片引用，再次调用同一 revision 时重新初始化并恢复私有状态；不使用 60 秒空闲定时器。
 
-目录读取不解码全部定义。首次执行所选来源时，运行器在同一读取快照核对单源 revision、读取定义节点、归一协议并初始化；禁用源不执行，未消费的坏定义不封锁健康兄弟。单源坏定义或协议无法识别以 `CORRUPT_STORAGE` 关闭该源准入，来源脚本或远端依赖初始化失败保留实际执行／网络错误码，旧 revision 返回 `STALE_SOURCE`，实际存储 I/O 失败返回 `STORAGE_ERROR`；不写空树、不恢复旧定义，不凭私有 Cookie 或 KV 恢复已删除配置。
+目录读取不解码全部定义。首次执行所选来源时，运行器在同一读取快照核对单源 revision、读取定义节点、归一协议并初始化；普通业务调用不执行禁用源，显式检测除外，未消费的坏定义不封锁健康兄弟。单源坏定义或协议无法识别以 `CORRUPT_STORAGE` 关闭该源准入，来源脚本或远端依赖初始化失败保留实际执行／网络错误码，旧 revision 返回 `STALE_SOURCE`，实际存储 I/O 失败返回 `STORAGE_ERROR`；不写空树、不恢复旧定义，不凭私有 Cookie 或 KV 恢复已删除配置。
 
 Node 仅把 Cookie、Reader 状态、变量和 per-key KV 写入运行器私有关系，私有 KV 在读取所选键时解码。未消费的兄弟坏值不阻断健康键，覆盖某键不先解码旧值；未编辑材料保持精确原值。guest private volume 仍由现有脚本文件 capability 管理。私有字段的持久表示遵循共享存储契约。运行器关闭前排空已接受的数据库写入和真实宿主资源，仅取消信号不算清理完成。
 

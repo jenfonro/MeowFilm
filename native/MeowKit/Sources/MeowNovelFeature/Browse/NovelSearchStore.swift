@@ -17,7 +17,7 @@ struct NovelSearchStore: Sendable {
                 digest.update(data: Data("\(field.utf8.count):\(field)".utf8))
             }
             for source in sources {
-                feed(source.id); feed(String(source.revision)); feed(String(source.enabled))
+                feed(source.id); feed(String(source.revision)); feed(String(source.enabled)); feed(String(source.enabledSearch))
             }
             for rule in rules {
                 feed(rule.id); feed(rule.pattern); feed(rule.replacement); feed(String(rule.isRegex))

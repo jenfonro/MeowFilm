@@ -67,7 +67,7 @@ final class NovelSourceEditor: SettingsFormViewController {
             })
         }
         controls.addArrangedSubview(typeButton)
-        for (key, label) in [("enabled", "启用"), ("enabledExplore", "发现"), ("enabledCookieJar", "CookieJar")] {
+        for (key, label) in [("enabled", "启用"), ("enabledExplore", "发现"), ("enabledSearch", "搜索"), ("enabledCookieJar", "CookieJar")] {
             let checked: Bool
             do { checked = try draft.bool(key) } catch { enqueueError(error.localizedDescription); return }
             let check = ManagementFormView.check(label, value: checked) { [weak self] value in

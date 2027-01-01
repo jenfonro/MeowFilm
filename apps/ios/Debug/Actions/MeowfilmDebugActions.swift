@@ -24,7 +24,8 @@ extension MeowfilmDebugHost {
         .object(["videosCount": .int(videos.count), "videos": .array(videos.map { video in
             .object(["installationId": .string(video.key.installationId), "siteKey": .string(video.key.siteKey),
                 "name": .string(video.name), "enabled": .bool(video.options.enabled), "searchEnabled": .bool(video.options.searchEnabled),
-                "homeVisible": .bool(video.options.homeVisible), "aggregateImages": .bool(video.options.aggregateImages)])
+                "homeVisible": .bool(video.options.homeVisible), "aggregateImages": .bool(video.options.aggregateImages),
+                "detectionResult": .optional(video.detection?.result)])
         })])
     }
     private func importedCatJSON(_ cat: FilmCatSource, command: String) -> DebugJSONValue {

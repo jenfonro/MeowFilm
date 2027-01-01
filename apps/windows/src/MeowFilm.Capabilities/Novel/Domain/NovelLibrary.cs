@@ -71,18 +71,22 @@ public sealed class NovelLibrary(IStorageDatabase database, IStorageDatabase cac
         Changed?.Invoke(this, new NovelLibraryChangeEventArgs(appearance: true, rules: true));
     }
 
-    internal async Task<IReadOnlyList<NovelBook>> ReadCandidateCacheAsync(string identityKey, IReadOnlyList<NovelSource> currentSources, CancellationToken token)
+    internal async Task<IReadOnlyList<NovelBook>> ReadCandidateCacheAsync(string identityKey, IReadOnlyList<NovelSource> currentSources, CancellationToken token, string? primaryInstallationId = null)
     {
         var records = await cacheDatabase.ReadSnapshotAsync(db => NovelBookCandidateCacheStore.Read(db, identityKey), token);
-        var sourceById = currentSources.Where(source => source.Enabled).ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
+        var sourceById = currentSources.Where(source => source.Enabled &&
+            (source.CanSearch || source.InstallationId == primaryInstallationId))
+            .ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
         return records.Where(record => sourceById.TryGetValue(record.InstallationId, out var source) && source.Revision == record.Revision)
             .Select(FromBookRecord).ToArray();
     }
 
     internal Task<IReadOnlyList<NovelBook>> SaveCandidateCacheAsync(string identityKey, IReadOnlyList<NovelBook> incoming,
-        IReadOnlyList<NovelSource> currentSources, CancellationToken token) => cacheDatabase.WriteAsync(db =>
+        IReadOnlyList<NovelSource> currentSources, CancellationToken token, string? primaryInstallationId = null) => cacheDatabase.WriteAsync(db =>
     {
-        var sourceById = currentSources.Where(source => source.Enabled).ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
+        var sourceById = currentSources.Where(source => source.Enabled &&
+            (source.CanSearch || source.InstallationId == primaryInstallationId))
+            .ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
         var books = NovelBookCandidateCacheStore.Read(db, identityKey)
             .Where(record => sourceById.TryGetValue(record.InstallationId, out var source) && source.Revision == record.Revision)
             .Select(FromBookRecord).ToList();

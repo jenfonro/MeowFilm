@@ -1731,7 +1731,7 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
     private static JsonObject? ProjectNovelSourceObject(DatabaseSession db, string installationId)
     {
         if (!db.TryQuerySingle("""
-            SELECT installation_id,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,protocol
+            SELECT installation_id,revision,name,source_url,source_group,sort_order,enabled,enabled_explore,enabled_search,protocol
             FROM novel_sources WHERE installation_id=$id
             """, r =>
             {
@@ -1746,7 +1746,8 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
                     ["order"] = r.GetDouble(5),
                     ["enabled"] = r.GetBool(6),
                     ["enabledExplore"] = r.GetBool(7),
-                    ["protocolName"] = r.GetString(8),
+                    ["enabledSearch"] = r.GetBool(8),
+                    ["protocolName"] = r.GetString(9),
                     ["definition"] = def is null ? "{}" : StorageValueJson.ToJsonString(def)
                 };
             }, out var obj, ("$id", installationId)))

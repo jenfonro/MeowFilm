@@ -79,7 +79,7 @@ final class MusicSourceManagementViewController: ManagementPageViewController {
                 controlsEnabled: state.isActive, toggleEnabled: !state.savingOfficial,
                 toggle: { [weak state] in state?.setOfficial(platform, enabled: $0) },
                 menu: PageMenu(items: [PageMenuItem(title: "检测") { [weak state] in state?.checkOfficial(platform) }]),
-                statusBadge: badge)
+                statusBadges: [.init(status: badge.status, text: badge.text)])
         }
         allRows = officialRows + state.scripts.map { item -> ManagementListView.Row in
             let checking = state.checking.contains(item.id)
@@ -95,7 +95,7 @@ final class MusicSourceManagementViewController: ManagementPageViewController {
                     PageMenuItem(title: "检测", isEnabled: !state.isPending(item.id)) { [weak state] in state?.checkScript(item.id) },
                     PageMenuItem(title: "更新", isEnabled: !state.isPending(item.id)) { [weak self] in self?.update(item.id) }
                 ]),
-                statusBadge: badge)
+                statusBadges: [.init(status: badge.status, text: badge.text)])
         }
         applyFilteredRows()
         if let error = state.error {
