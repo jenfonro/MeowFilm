@@ -13,7 +13,7 @@ namespace MeowFilm.AppHost;
 
 public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSettingsOwner<MediaControlPreferences>, IDesktopMediaControlSettings
 {
-    public const string StorageOwner = "app.media-controls.v1";
+    public const string StorageOwner = "app.media-controls";
     private StorageRevision storageRevision = StorageRevision.Empty;
     private static readonly PropertyChangedEventArgs PreferencesChangedArgs = new(nameof(Preferences));
     private static readonly PropertyChangedEventArgs IsRecordingChangedArgs = new(nameof(IsRecording));
@@ -66,8 +66,6 @@ public sealed class AppMediaControlSettings(IStorageDatabase database) : AppSett
                 var previous = Preferences;
                 storageRevision = await database.WriteAsync(db =>
                 {
-                    if (db.Revision(StorageOwner) != expected)
-                        throw new StorageException(StorageError.Conflict);
                     db.Execute("""
                         INSERT INTO windows_app_media_controls(singleton,global_enabled,system_media_enabled)
                         VALUES(1,$global,$system)

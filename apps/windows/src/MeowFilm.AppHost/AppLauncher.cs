@@ -327,9 +327,23 @@ public static class AppLauncher
                 closePreferences = new AppClosePreferences(dataStore);
                 mediaControls = new AppMediaControlSettings(dataStore);
                 cachePreferences = new AppCachePreferences(dataStore);
-                await Task.WhenAll(
+                var loadSettingsTask = Task.WhenAll(
                     LoadSettingsAsync(appearance.LoadAsync), LoadSettingsAsync(closePreferences.LoadAsync),
                     LoadSettingsAsync(mediaControls.LoadAsync), LoadSettingsAsync(cachePreferences.LoadAsync));
+                try
+                {
+                    await loadSettingsTask;
+                }
+                catch (StorageException se)
+                {
+                    var structuralFault = loadSettingsTask.Exception?.InnerExceptions
+                        .OfType<StorageException>()
+                        .FirstOrDefault(e => e.Error is StorageError.Corrupt or StorageError.UnsupportedVersion)
+                        ?? (se.Error is StorageError.Corrupt or StorageError.UnsupportedVersion ? se : null);
+                    if (structuralFault is not null)
+                        return await EnterStorageMaintenanceAsync(structuralFault, null);
+                    throw;
+                }
                 searchHistory = new AppSearchHistory(dataStore);
                 artworkDiskStore = new SQLiteArtworkDiskStore(cacheStore, paths.Documents, cachePreferences.LimitBytes);
                 artwork = new ArtworkService(readTrusted: (reference, token) => ReadArtworkAsync(() => runtime.ReadImageAsync(reference, token)), diskStore: artworkDiskStore);
@@ -338,8 +352,36 @@ public static class AppLauncher
                 var prepareTask = PrepareModulesIsolatedAsync(modules, cancellationToken);
                 cachePreferences.AttachStores(artworkDiskStore, artwork);
                 // The shared runtime starts with the App; starting it executes no script.
-                var runtimeStartTask = runtime.StartAsync(cancellationToken);
-                await Task.WhenAll(prepareTask, runtimeStartTask);
+                using var runtimeStartCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var runtimeStartTask = runtime.StartAsync(runtimeStartCts.Token);
+                try
+                {
+                    await prepareTask;
+                }
+                catch (StorageException se)
+                {
+                    await runtimeStartCts.CancelAsync();
+                    try { await runtimeStartTask; } catch { }
+                    var storageErrors = prepareTask.Exception?.InnerExceptions.OfType<StorageException>().ToArray();
+                    if (storageErrors is null or { Length: 0 }) storageErrors = [se];
+                    Exception? moduleDataFault = null, moduleCacheFault = null;
+                    foreach (var error in storageErrors)
+                    {
+                        if (error.Error is not (StorageError.Corrupt or StorageError.UnsupportedVersion)) continue;
+                        if (error.Role == DatabaseRole.Cache) moduleCacheFault ??= error;
+                        else moduleDataFault ??= error;
+                    }
+                    if (moduleDataFault is not null || moduleCacheFault is not null)
+                        return await EnterStorageMaintenanceAsync(moduleDataFault, moduleCacheFault);
+                    throw;
+                }
+                catch
+                {
+                    await runtimeStartCts.CancelAsync();
+                    try { await runtimeStartTask; } catch { }
+                    throw;
+                }
+                await runtimeStartTask;
                 AppShutdown lifecycle = null!;
                 Task? resetTask = null;
                 bool resetRequested = false, resetReleased = false, resetCleared = false;
@@ -419,7 +461,7 @@ public static class AppLauncher
                     var globalArtwork = artwork;
                     artworkDebugRegistration = DebugCacheRegistry.Register(
                         "artwork.global",
-                        _ => Task.FromResult<object?>(globalArtwork.GetStats()),
+                        async ct => (object?)await globalArtwork.GetStatsAsync(ct),
                         clearMemory: () => globalArtwork.ClearMemory());
                 }
                 windowAttachment = attachWindow?.Invoke(shell, modules);
@@ -518,10 +560,34 @@ public static class AppLauncher
                 async Task LoadSettingsAsync(Func<CancellationToken, Task> load)
                 {
                     try { await load(cancellationToken); }
-                    catch (Exception error) when (error is not OperationCanceledException)
+                    catch (Exception error) when (error is not OperationCanceledException and not StorageException)
                     {
                         DebugLog.Warn(DebugCategories.Storage, "settings", "load.failed", error: error);
                     }
+                }
+
+                async Task<StartupOutcome> EnterStorageMaintenanceAsync(Exception? dataFault, Exception? cacheFault)
+                {
+                    Volatile.Write(ref activeShell, null);
+                    activeDebugHost = null;
+                    Volatile.Write(ref activeDataStore, null);
+                    Volatile.Write(ref activeCacheStore, null);
+                    Volatile.Write(ref activeRuntime, null);
+                    try
+                    {
+                        await Lifecycle().CloseAsync();
+                    }
+                    catch (Exception cleanupEx)
+                    {
+                        startupErrorCode = "CLEANUP_FAILED";
+                        DebugLog.Error(DebugCategories.Lifecycle, "storage", "storage.isolated.cleanup_failed",
+                            new { dataError = ToStorageFault(dataFault).ErrorCode, cacheError = ToStorageFault(cacheFault).ErrorCode }, error: cleanupEx);
+                        return StartupOutcome.CleanupFailed;
+                    }
+                    var diagnosis = new StorageStartupDiagnosis(paths.Documents, ToStorageFault(dataFault), ToStorageFault(cacheFault));
+                    DebugLog.Error(DebugCategories.Lifecycle, "storage", "storage.isolated",
+                        new { dataError = diagnosis.Data.ErrorCode, cacheError = diagnosis.Cache.ErrorCode }, error: dataFault ?? cacheFault);
+                    return await ShowMaintenanceAsync(diagnosis, cancellationToken);
                 }
 
                 async Task<StartupOutcome> ShowMaintenanceAsync(StorageStartupDiagnosis diagnosis, CancellationToken token)
@@ -795,6 +861,7 @@ public static class AppLauncher
         {
             try { await participant.PrepareStartupAsync(cancellationToken); }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (StorageException) { throw; }
             catch (Exception error)
             {
                 DebugLog.Warn(DebugCategories.Lifecycle, "app.launch", "module.prepare_failed", new { module = ((IDesktopModule)participant).Id }, error: error);

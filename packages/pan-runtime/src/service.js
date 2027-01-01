@@ -5,13 +5,13 @@ import { PanError, isAccountAuthError, requireValue } from './errors.js';
 import { createTransport } from '@meowfilm/runtime-bridge/transport';
 import { PanStore } from './store.js';
 import { object } from './values.js';
-import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { baidu } from './providers/baidu.js';
 import { tianyi } from './providers/tianyi.js';
 import { yidong } from './providers/yidong.js';
 import { quark, uc } from './providers/quark-uc.js';
 
 const providers = new Map([baidu, quark, uc, tianyi, yidong].map(value => [value.id, value]));
+const PROVIDER_NAMES = { baidu: '百度', quark: '夸克', uc: 'UC', tianyi: '天翼', yidong: '移动' };
 const clone = value => value === undefined ? undefined : cloneJSONValue(value);
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 function stable(value) {
@@ -44,6 +44,19 @@ function credentialView(provider, value) {
     .filter(key => Object.hasOwn(value, key))
     .map(key => [key, { enumerable: true,
       get: () => credentialField(provider, key, value[key], 'CORRUPT_STORAGE') }])));
+}
+function hasConfiguredCredential(provider, credentials) {
+  if (!object(credentials)) return false;
+  for (const [key, type] of Object.entries(provider.credentialFields)) {
+    if (!Object.hasOwn(credentials, key)) continue;
+    const value = credentials[key];
+    if (type === 'number') {
+      if (integer(value) && value !== 0) return true;
+    } else if (typeof value === 'string' && (key === 'password' ? value !== '' : value.trim() !== '')) {
+      return true;
+    }
+  }
+  return false;
 }
 function select(id) {
   requireValue(typeof id === 'string' && providers.has(id));
@@ -344,16 +357,16 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
   }
   function formatListResult(provider, result) {
     requireValue(object(result?.share) && typeof result.share.url === 'string' && Array.isArray(result.files), 'UPSTREAM_FORMAT');
-    const share = parseShare(result.share.url, result.share.password);
-    requireValue(share && share.provider === provider.id, 'UPSTREAM_FORMAT');
-    const providerName = { baidu: '百度', quark: '夸克', uc: 'UC', tianyi: '天翼', yidong: '移动' }[provider.id];
-    const flag = `${providerName}-${share.shareId}`;
-    const files = result.files.map(item => {
-      requireValue(object(item) && typeof item.name === 'string' && typeof item.rawName === 'string' &&
-        typeof item.path === 'string' && typeof item.playId === 'string' && item.playId.length > 0,
-      'UPSTREAM_FORMAT');
-      return item;
-    });
+    const shareId = result.share.shareId ?? result.share.id;
+    requireValue(typeof shareId === 'string' && shareId.length > 0, 'UPSTREAM_FORMAT');
+    const share = {
+      provider: provider.id,
+      shareId,
+      url: result.share.url,
+      password: result.share.password ?? '',
+    };
+    const flag = `${PROVIDER_NAMES[provider.id]}-${shareId}`;
+    const files = result.files;
     return { share, flag,
       vod_play_url: files.map(item => `${item.name}$${item.playId}`).join('#'), files };
   }
@@ -368,7 +381,7 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
     requireValue(object(result) && addresses.length > 0 && addresses.every(value => {
       try {
         const url = new URL(value);
-        return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password;
+        return ['https:', 'http:'].includes(url.protocol);
       } catch { return false; }
     }), 'UPSTREAM_FORMAT');
     const headers = result.headers ?? result.header ?? {};
@@ -576,8 +589,7 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
           const raw = await provider.list(shareParams, sCtx);
           return { ...formatListResult(provider, raw), credentialSource: 'shared', sharedRevision: sharedAccount.revision };
         };
-        const ownStatus = accountStatus(provider.id);
-        if (ownStatus.configured) {
+        if (hasConfiguredCredential(provider, account.credentials)) {
           try {
             result = await runOwnList();
           } catch (ownError) {
@@ -616,8 +628,7 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
           const raw = await provider.play({ id: params.id, flag: params.flag }, sCtx);
           return { ...formatPlayResult(raw), credentialSource: 'shared', sharedRevision: sharedAccount.revision };
         };
-        const ownStatus = accountStatus(provider.id);
-        if (ownStatus.configured) {
+        if (hasConfiguredCredential(provider, account.credentials)) {
           try {
             result = await runOwnPlay();
           } catch (ownError) {

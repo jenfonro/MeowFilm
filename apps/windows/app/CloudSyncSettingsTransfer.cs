@@ -25,16 +25,17 @@ internal static class CloudSyncSettingsTransfer
     private static readonly byte[] KdfIkm = Encoding.UTF8.GetBytes("meowfilm.sync.connect.webdav.v1.aes256gcm");
     private static readonly JsonSerializerOptions CompactJson = new() { WriteIndented = false, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    public static JsonObject? ExportCloudSyncJson(IStorageDatabase dataStorage)
+    public static async Task<JsonObject?> ExportCloudSyncJsonAsync(IStorageDatabase dataStorage, CancellationToken cancellationToken = default)
     {
-        var row = dataStorage.ReadAsync(db => db.Query("""
+        var rows = await dataStorage.ReadAsync(db => db.Query("""
             SELECT provider_kind, mode, endpoint, base_path, username, password, server_username,
                    server_password, credentials_hidden, music_sync_mode, novel_follow_server
             FROM sync_profile WHERE singleton=1
             """, value => new CloudSyncTransferDraft(
                 value.GetString(0), value.GetString(1), value.GetString(2), value.GetString(3),
                 value.GetString(4), value.GetString(5), value.GetString(6), value.GetString(7),
-                value.GetInt64(8) == 1, value.GetString(9), value.GetInt64(10) == 1))).GetAwaiter().GetResult().FirstOrDefault();
+                value.GetInt64(8) == 1, value.GetString(9), value.GetInt64(10) == 1)), cancellationToken).ConfigureAwait(false);
+        var row = rows.FirstOrDefault();
         if (row is null || (string.IsNullOrWhiteSpace(row.Endpoint) && string.IsNullOrWhiteSpace(row.Username) && string.IsNullOrWhiteSpace(row.ServerUsername))) return null;
         if (row.ProviderKind == "webdav" && row.Mode == "server" && row.CredentialsHidden)
         {
@@ -94,7 +95,6 @@ internal static class CloudSyncSettingsTransfer
                 if (string.IsNullOrWhiteSpace(draft.ServerUsername)) return new(null, "invalid_server_username");
                 return new(draft, null);
             }
-            if (value.TryGetProperty("encryptedPackage", out _)) return new(null, "unexpected_encrypted_package");
             string endpoint = NormalizeEndpoint(RequiredString(value, "endpoint"));
             string basePath = provider == "http" ? "" : NormalizeRemotePath(RequiredString(value, "basePath"));
             string username = RequiredString(value, "username").Trim();
@@ -112,10 +112,10 @@ internal static class CloudSyncSettingsTransfer
         }
     }
 
-    public static void ApplyDraft(IStorageDatabase dataStorage, CloudSyncTransferDraft draft)
+    public static async Task ApplyDraftAsync(IStorageDatabase dataStorage, CloudSyncTransferDraft draft, CancellationToken cancellationToken = default)
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        dataStorage.WriteAsync(db =>
+        await dataStorage.WriteAsync(db =>
         {
             db.Execute("""
                 INSERT INTO sync_profile(singleton, enabled, provider_kind, mode, endpoint, base_path, username, password,
@@ -138,7 +138,7 @@ internal static class CloudSyncSettingsTransfer
             db.Execute("DELETE FROM sync_outbox_events"); db.Execute("DELETE FROM sync_peer_cursors");
             db.Execute("DELETE FROM sync_domain_cursors"); db.Execute("DELETE FROM sync_tombstones");
             return true;
-        }).GetAwaiter().GetResult();
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     private static string Encrypt(object value)

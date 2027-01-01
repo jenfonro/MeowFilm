@@ -102,7 +102,6 @@ public sealed class AppCachePreferences(IStorageDatabase database) : AppSettings
                 var expected = storageRevision;
                 storageRevision = await database.WriteAsync(db =>
                 {
-                    if (db.Revision(StorageOwner) != expected) throw new StorageException(StorageError.Conflict);
                     if (filmVideo)
                         db.Execute("INSERT INTO app_cache_settings(singleton,film_video_cache_limit_mb) VALUES(1,$limitMb) ON CONFLICT(singleton) DO UPDATE SET film_video_cache_limit_mb=excluded.film_video_cache_limit_mb", ("$limitMb", limitMb));
                     else
@@ -144,7 +143,6 @@ public sealed class AppCachePreferences(IStorageDatabase database) : AppSettings
                 var expected = storageRevision;
                 storageRevision = await database.WriteAsync(db =>
                 {
-                    if (db.Revision(StorageOwner) != expected) throw new StorageException(StorageError.Conflict);
                     db.Execute("INSERT INTO app_cache_settings(singleton,film_video_memory_buffer_mb) VALUES(1,$limitMb) ON CONFLICT(singleton) DO UPDATE SET film_video_memory_buffer_mb=excluded.film_video_memory_buffer_mb", ("$limitMb", limitMb));
                     return db.CommitRevision(StorageOwner, expected);
                 });

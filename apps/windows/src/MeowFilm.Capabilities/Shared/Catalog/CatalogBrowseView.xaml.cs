@@ -63,7 +63,8 @@ public sealed partial class CatalogBrowseView : UserControl
             SyncDataScrollReset();
             UpdateFilterLabelColumnWidth();
         }
-        ApplyDataCardMetrics(DataItems.ActualWidth);
+        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(ICatalogBrowseController.CardMetrics))
+            ApplyDataCardMetrics(DataItems.ActualWidth);
     }
 
     private void UpdateFilterLabelColumnWidth()
@@ -96,10 +97,12 @@ public sealed partial class CatalogBrowseView : UserControl
         if (DataItems.ItemsPanelRoot is not ItemsWrapGrid panel || !double.IsFinite(width) || width <= 0) return;
         var metrics = controller.CardMetrics;
         var (_, cardWidth, sideMargin) = MeasuredGridView.MeasureColumns(width, metrics.MinimumCardWidth, metrics.MaximumCardWidth, metrics.CardGap);
-        DataItems.Padding = new Microsoft.UI.Xaml.Thickness(sideMargin, 0, sideMargin, 0);
-        panel.ItemWidth = cardWidth;
-        panel.ItemHeight = CatalogCard.MeasureHeight(cardWidth, true) + metrics.RowGap;
-        panel.MaximumRowsOrColumns = int.MaxValue;
+        var padding = new Microsoft.UI.Xaml.Thickness(sideMargin, 0, sideMargin, 0);
+        double itemHeight = CatalogCard.MeasureHeight(cardWidth, true) + metrics.RowGap;
+        if (DataItems.Padding != padding) DataItems.Padding = padding;
+        if (panel.ItemWidth != cardWidth) panel.ItemWidth = cardWidth;
+        if (panel.ItemHeight != itemHeight) panel.ItemHeight = itemHeight;
+        if (panel.MaximumRowsOrColumns != int.MaxValue) panel.MaximumRowsOrColumns = int.MaxValue;
     }
 
     private void SyncDataScrollReset()

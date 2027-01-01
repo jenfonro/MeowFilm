@@ -24,28 +24,24 @@ function failureReply(error, contract, moduleId) {
 }
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const plain = value => object(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
-const SETTINGS_CHANGE_SHAPES = {
-  'novel.sources': { sections: 'strings', sources: 'strings' },
-  'cat.sources': { sections: ['port', 'providers', 'mappings', 'scripts'], scripts: 'strings', providers: ['baidu', 'quark', 'uc', 'tianyi', 'yidong'] },
-  'pan.accounts': { providers: ['baidu', 'quark', 'uc', 'tianyi', 'yidong'], action: ['replace', 'clear'] },
-  tmdb: { fields: ['apiBase', 'imageBase', 'apiKey', 'accessToken', 'language', 'region', 'includeAdult'] },
-  douban: { fields: ['apiBase', 'searchBase', 'imageBase', 'apiProxy', 'imageProxy', 'cookie'] },
-  'film.rules': { groups: ['episodeCleanRegexRules', 'episodeRules', 'movieRules', 'aggregateRegexRules', 'seasonRules'] },
-  'film.preferences': { fields: ['ruleOrder', 'panOrder', 'keywords', 'siteCleanKeywords', 'metadataViewProvider'] },
-  'film.video-sources': { action: ['upsert', 'remove', 'reorder', 'sync'], keys: 'keys' },
-};
+const KNOWN_SETTINGS_BLOCKS = new Set([
+  'novel.sources', 'cat.sources', 'pan.accounts', 'tmdb', 'douban',
+  'film.rules', 'film.preferences', 'film.video-sources',
+]);
+const CAT_SECTIONS = new Set(['port', 'providers', 'mappings', 'scripts']);
+const PAN_PROVIDERS = new Set(['baidu', 'quark', 'uc', 'tianyi', 'yidong']);
+const FILM_RULE_GROUPS = new Set([
+  'episodeCleanRegexRules', 'episodeRules', 'movieRules', 'aggregateRegexRules', 'seasonRules',
+]);
 function validateSettingsChangedPayload(input) {
-  if (!plain(input) || Object.keys(input).some(key => !['block', 'sections', 'scripts', 'providers', 'action', 'fields', 'groups', 'keys', 'sources'].includes(key)) || !Object.hasOwn(SETTINGS_CHANGE_SHAPES, input.block)) invalid();
-  const allowed = SETTINGS_CHANGE_SHAPES[input.block];
-  for (const [key, value] of Object.entries(input)) {
-    if (key === 'block') continue;
-    const rule = allowed[key];
-    if (!rule) invalid();
-    if (rule === 'strings') { if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || !item.length)) invalid(); }
-    else if (rule === 'keys') { if (!Array.isArray(value) || value.some(item => !plain(item) || Object.keys(item).some(field => !['installationId', 'siteKey'].includes(field)) || !['installationId', 'siteKey'].every(field => typeof item[field] === 'string' && item[field].length))) invalid(); }
-    else if (key === 'action') { if (!rule.includes(value)) invalid(); }
-    else if (Array.isArray(rule)) { if (!Array.isArray(value) || value.some(item => !rule.includes(item))) invalid(); }
-    else invalid();
+  if (!plain(input) || !KNOWN_SETTINGS_BLOCKS.has(input.block)) invalid();
+  if (input.block === 'cat.sources') {
+    if (input.sections !== undefined && (!Array.isArray(input.sections) || input.sections.some(item => !CAT_SECTIONS.has(item)))) invalid();
+    if (input.scripts !== undefined && (!Array.isArray(input.scripts) || input.scripts.some(item => typeof item !== 'string' || !item.length))) invalid();
+  } else if (input.block === 'pan.accounts') {
+    if (input.providers !== undefined && (!Array.isArray(input.providers) || input.providers.some(item => !PAN_PROVIDERS.has(item)))) invalid();
+  } else if (input.block === 'film.rules') {
+    if (input.groups !== undefined && (!Array.isArray(input.groups) || input.groups.some(item => !FILM_RULE_GROUPS.has(item)) || new Set(input.groups).size !== input.groups.length)) invalid();
   }
 }
 

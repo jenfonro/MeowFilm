@@ -341,7 +341,6 @@ internal abstract class HistoryProviderBase : IHistoryDomainProvider
         else
         {
             await novel.Library.ClearHistoryAsync(cancellationToken);
-            await ReloadNovelAsync(cancellationToken);
         }
     }
 

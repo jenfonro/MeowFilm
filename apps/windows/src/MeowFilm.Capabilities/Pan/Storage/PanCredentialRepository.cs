@@ -61,7 +61,7 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
             """, ReadRow, ("$provider", provider)).Single();
     }, token);
 
-    internal Task<(IReadOnlyList<PanAccountRecord> Accounts, long Revision)> SaveAsync(
+    internal Task<PanAccountRecord> SaveAsync(
         string provider,
         PanCredentialsInput credentials,
         bool refresh,
@@ -69,8 +69,18 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
     {
         ValidateProvider(provider);
         var current = db.Query("SELECT account_revision,row_revision FROM pan_accounts WHERE provider=$provider", r => (r.GetInt64(0), r.GetInt64(1)), ("$provider", provider)).Single();
+        long nextAccountRevision = current.Item1 + (refresh ? 0 : 1);
+        long nextRowRevision = current.Item2 + 1;
         Save(db, provider, credentials, current.Item1, current.Item2, refresh);
-        return ReadAll(db);
+        return new PanAccountRecord(
+            provider,
+            nextAccountRevision,
+            nextRowRevision,
+            credentials.Cookie,
+            credentials.Username,
+            credentials.Password,
+            credentials.Authorization,
+            credentials.RefreshedAtMs);
     }, token);
 
     private static void Save(DatabaseSession db, string provider, PanCredentialsInput credentials,
@@ -96,10 +106,7 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
             ("$refreshedAt", credentials.RefreshedAtMs)) != 1)
             throw new StorageException(StorageError.Conflict);
         if (commitOwner)
-        {
-            var current = db.Revision(Owner);
-            db.CommitRevision(Owner, current);
-        }
+            db.BumpRevision(Owner);
         bool isEmpty = credentials.Cookie is null && credentials.Username is null &&
             credentials.Password is null && credentials.Authorization is null && credentials.RefreshedAtMs is null;
         SyncOutboxHelper.EnqueueInTransaction(db, "film_pan_accounts", provider, isEmpty ? "delete" : "upsert");
@@ -144,7 +151,7 @@ internal sealed class PanCredentialRepository(IStorageDatabase database)
             SyncOutboxHelper.EnqueueInTransaction(db, "film_pan_accounts", provider, "upsert");
             changed.Add(provider); applied++;
         }
-        if (changed.Count > 0) { var revision = db.Revision(Owner); db.CommitRevision(Owner, revision); }
+        if (changed.Count > 0) db.BumpRevision(Owner);
         return new ImportResult(changed, applied, unchanged, unadopted);
     }, token);
 

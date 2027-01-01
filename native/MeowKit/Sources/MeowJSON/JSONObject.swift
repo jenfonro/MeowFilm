@@ -36,6 +36,20 @@ public struct JSONNumber: Sendable, Equatable {
     }
 }
 
+/// Builder protocol for single-pass decoding directly into caller-owned value trees.
+public protocol JSONValueBuilder {
+    associatedtype Value
+    associatedtype ObjectBuilder
+    static func makeNull() -> Value
+    static func makeBool(_ value: Bool) -> Value
+    static func makeNumber(_ number: JSONNumber) -> Value
+    static func makeString(_ value: String) -> Value
+    static func makeArray(_ values: [Value]) -> Value
+    static func makeObjectBuilder() -> ObjectBuilder
+    static func setObjectField(_ key: String, value: Value, in builder: inout ObjectBuilder)
+    static func finishObject(_ builder: ObjectBuilder) -> Value
+}
+
 /// Dictionary JSON for external documents. Repeated members always use the
 /// last value; callers own byte budgets and validate only the fields they use.
 public enum JSONObject {
@@ -69,15 +83,41 @@ public enum JSONObject {
         }
     }
 
+    private enum AnyValueBuilder: JSONValueBuilder {
+        static func makeNull() -> Any { NSNull() }
+        static func makeBool(_ value: Bool) -> Any { NSNumber(value: value) }
+        static func makeNumber(_ number: JSONNumber) -> Any { number }
+        static func makeString(_ value: String) -> Any { value }
+        static func makeArray(_ values: [Any]) -> Any { values }
+        static func makeObjectBuilder() -> Fields { Fields() }
+        static func setObjectField(_ key: String, value: Any, in builder: inout Fields) {
+            builder[key] = value
+        }
+        static func finishObject(_ builder: Fields) -> Any { builder }
+    }
+
+    /// Single-pass strict UTF-8 JSON parser writing directly into a typed builder.
+    public static func parse<Builder: JSONValueBuilder>(
+        _ data: Data,
+        maximumDepth: Int = 511,
+        builder: Builder.Type
+    ) throws -> Builder.Value {
+        try data.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            var parser = Parser<Builder>(bytes: bytes, maximumDepth: maximumDepth)
+            if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
+                parser.offset = 3
+            }
+            let value = try parser.value(depth: 0)
+            parser.space()
+            guard parser.offset == bytes.count else { throw Error.invalidJSON }
+            return value
+        }
+    }
+
     /// Exact raw JSON, including scalar roots, numeric tokens and UTF-8 keys.
     public static func decodeValue(_ data: Data, maximumDepth: Int = 511) throws -> Any {
-        guard String(data: data, encoding: .utf8) != nil else { throw Error.invalidJSON }
-        var parser = Parser(bytes: Array(data), maximumDepth: maximumDepth)
-        if parser.bytes.starts(with: [0xEF, 0xBB, 0xBF]) { parser.offset = 3 }
-        let value = try parser.value(depth: 0)
-        parser.space()
-        guard parser.offset == parser.bytes.count else { throw Error.invalidJSON }
-        return value
+        try parse(data, maximumDepth: maximumDepth, builder: AnyValueBuilder.self)
     }
 
     /// A Foundation projection for DTO consumers. Retained documents must use
@@ -101,40 +141,103 @@ public enum JSONObject {
         return project(fields) as! [String: Any]
     }
 
+    @inline(__always)
+    private static func asciiHexLower(_ nibble: UInt8) -> UInt8 {
+        nibble < 10 ? (0x30 + nibble) : (0x61 + nibble - 10)
+    }
+
+    private static func appendEscapedBuffer(_ buffer: UnsafeBufferPointer<UInt8>, to bytes: inout Data) {
+        var spanStart = 0
+        let count = buffer.count
+        guard let base = buffer.baseAddress else { return }
+        for index in 0..<count {
+            let byte = buffer[index]
+            if byte == 0x22 || byte == 0x5C || byte < 0x20 {
+                if index > spanStart {
+                    bytes.append(base + spanStart, count: index - spanStart)
+                }
+                switch byte {
+                case 0x22: bytes.append(0x5C); bytes.append(0x22)
+                case 0x5C: bytes.append(0x5C); bytes.append(0x5C)
+                case 0x08: bytes.append(0x5C); bytes.append(0x62)
+                case 0x09: bytes.append(0x5C); bytes.append(0x74)
+                case 0x0A: bytes.append(0x5C); bytes.append(0x6E)
+                case 0x0C: bytes.append(0x5C); bytes.append(0x66)
+                case 0x0D: bytes.append(0x5C); bytes.append(0x72)
+                default:
+                    bytes.append(0x5C)
+                    bytes.append(0x75)
+                    bytes.append(0x30)
+                    bytes.append(0x30)
+                    bytes.append(asciiHexLower(byte >> 4))
+                    bytes.append(asciiHexLower(byte & 0x0F))
+                }
+                spanStart = index + 1
+            }
+        }
+        if count > spanStart {
+            bytes.append(base + spanStart, count: count - spanStart)
+        }
+    }
+
+    /// Appends a JSON-escaped UTF-8 string literal without escaping forward slashes.
+    public static func appendEscapedString(_ text: String, to bytes: inout Data) {
+        bytes.append(0x22)
+        let utf8 = text.utf8
+        if utf8.withContiguousStorageIfAvailable({ appendEscapedBuffer($0, to: &bytes) }) == nil {
+            let copy = Array(utf8)
+            copy.withUnsafeBufferPointer { appendEscapedBuffer($0, to: &bytes) }
+        }
+        bytes.append(0x22)
+    }
+
+    /// Appends a finite Double in JSON number syntax, preserving safe integers without `.0`.
+    public static func appendFiniteDouble(_ value: Double, to bytes: inout Data) throws {
+        guard value.isFinite else { throw Error.invalidJSON }
+        if value == 0 {
+            if value.sign == .minus { bytes.append(0x2D) }
+            bytes.append(0x30)
+        } else if value.rounded(.towardZero) == value, abs(value) <= 9_007_199_254_740_991 {
+            bytes.append(contentsOf: String(Int64(value)).utf8)
+        } else {
+            bytes.append(contentsOf: String(value).utf8)
+        }
+    }
+
     /// Used when forwarding parsed metadata, including opaque number literals.
     /// Own-format dictionaries can continue to use Foundation's encoder.
     public static func encode(_ value: Any) throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
         var bytes = Data()
         func write(_ value: Any, depth: Int) throws {
             // Preserve Foundation's nesting resource boundary for recursive I/O.
             guard depth < 512 else { throw Error.invalidJSON }
             if let object = value as? Fields {
-                bytes.append(123)
+                bytes.append(0x7B)
                 for (index, field) in object.sorted(by: { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }).enumerated() {
-                    if index > 0 { bytes.append(44) }
-                    bytes.append(try encoder.encode(field.key)); bytes.append(58)
+                    if index > 0 { bytes.append(0x2C) }
+                    appendEscapedString(field.key, to: &bytes)
+                    bytes.append(0x3A)
                     try write(field.value, depth: depth + 1)
                 }
-                bytes.append(125)
+                bytes.append(0x7D)
             } else if let object = value as? [String: Any] {
-                bytes.append(123)
-                for (index, key) in object.keys.sorted().enumerated() {
-                    if index > 0 { bytes.append(44) }
-                    bytes.append(try encoder.encode(key)); bytes.append(58)
+                bytes.append(0x7B)
+                for (index, key) in object.keys.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }).enumerated() {
+                    if index > 0 { bytes.append(0x2C) }
+                    appendEscapedString(key, to: &bytes)
+                    bytes.append(0x3A)
                     try write(object[key]!, depth: depth + 1)
                 }
-                bytes.append(125)
+                bytes.append(0x7D)
             } else if let array = value as? [Any] {
-                bytes.append(91)
+                bytes.append(0x5B)
                 for (index, child) in array.enumerated() {
-                    if index > 0 { bytes.append(44) }
+                    if index > 0 { bytes.append(0x2C) }
                     try write(child, depth: depth + 1)
                 }
-                bytes.append(93)
+                bytes.append(0x5D)
             } else if let text = value as? String {
-                bytes.append(try encoder.encode(text))
+                appendEscapedString(text, to: &bytes)
             } else if let number = value as? JSONNumber {
                 bytes.append(contentsOf: number.literal.utf8)
             } else if let number = value as? NSNumber {
@@ -150,95 +253,274 @@ public enum JSONObject {
         return bytes
     }
 
-    private struct Parser {
-        let bytes: [UInt8]
+    private struct Parser<Builder: JSONValueBuilder> {
+        let bytes: UnsafeBufferPointer<UInt8>
         let maximumDepth: Int
         var offset = 0
-        let decoder = JSONDecoder()
 
         mutating func space() {
-            while offset < bytes.count, [9, 10, 13, 32].contains(bytes[offset]) { offset += 1 }
+            while offset < bytes.count {
+                let b = bytes[offset]
+                if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { offset += 1 }
+                else { break }
+            }
         }
+
         mutating func take(_ byte: UInt8) -> Bool {
             space()
             guard offset < bytes.count, bytes[offset] == byte else { return false }
             offset += 1
             return true
         }
-        mutating func string() throws -> String {
-            guard take(34) else { throw Error.invalidJSON }
-            let start = offset - 1
-            var escaped = false
-            while offset < bytes.count {
-                let byte = bytes[offset]; offset += 1
-                if byte == 34 {
-                    if !escaped { return String(decoding: bytes[(start + 1)..<(offset - 1)], as: UTF8.self) }
-                    do { return try decoder.decode(String.self, from: Data(bytes[start..<offset])) }
-                    catch { throw Error.invalidJSON }
+
+        @inline(__always)
+        private func utf8SequenceLength(at index: Int) throws -> Int {
+            let b0 = bytes[index]
+            if b0 >= 0xC2 && b0 <= 0xDF {
+                guard index + 1 < bytes.count, (bytes[index + 1] & 0xC0) == 0x80 else {
+                    throw Error.invalidJSON
                 }
-                guard byte >= 32 else { throw Error.invalidJSON }
-                if byte == 92 { escaped = true; offset += 1 }
+                return 2
+            }
+            if b0 == 0xE0 {
+                guard index + 2 < bytes.count,
+                      bytes[index + 1] >= 0xA0 && bytes[index + 1] <= 0xBF,
+                      (bytes[index + 2] & 0xC0) == 0x80 else {
+                    throw Error.invalidJSON
+                }
+                return 3
+            }
+            if (b0 >= 0xE1 && b0 <= 0xEC) || (b0 >= 0xEE && b0 <= 0xEF) {
+                guard index + 2 < bytes.count,
+                      (bytes[index + 1] & 0xC0) == 0x80,
+                      (bytes[index + 2] & 0xC0) == 0x80 else {
+                    throw Error.invalidJSON
+                }
+                return 3
+            }
+            if b0 == 0xED {
+                guard index + 2 < bytes.count,
+                      bytes[index + 1] >= 0x80 && bytes[index + 1] <= 0x9F,
+                      (bytes[index + 2] & 0xC0) == 0x80 else {
+                    throw Error.invalidJSON
+                }
+                return 3
+            }
+            if b0 == 0xF0 {
+                guard index + 3 < bytes.count,
+                      bytes[index + 1] >= 0x90 && bytes[index + 1] <= 0xBF,
+                      (bytes[index + 2] & 0xC0) == 0x80,
+                      (bytes[index + 3] & 0xC0) == 0x80 else {
+                    throw Error.invalidJSON
+                }
+                return 4
+            }
+            if b0 >= 0xF1 && b0 <= 0xF3 {
+                guard index + 3 < bytes.count,
+                      (bytes[index + 1] & 0xC0) == 0x80,
+                      (bytes[index + 2] & 0xC0) == 0x80,
+                      (bytes[index + 3] & 0xC0) == 0x80 else {
+                    throw Error.invalidJSON
+                }
+                return 4
+            }
+            if b0 == 0xF4 {
+                guard index + 3 < bytes.count,
+                      bytes[index + 1] >= 0x80 && bytes[index + 1] <= 0x8F,
+                      (bytes[index + 2] & 0xC0) == 0x80,
+                      (bytes[index + 3] & 0xC0) == 0x80 else {
+                    throw Error.invalidJSON
+                }
+                return 4
             }
             throw Error.invalidJSON
         }
-        mutating func value(depth: Int) throws -> Any {
+
+        mutating func string() throws -> String {
+            guard take(0x22) else { throw Error.invalidJSON }
+            let contentStart = offset
+            while offset < bytes.count {
+                let byte = bytes[offset]
+                if byte == 0x22 {
+                    let end = offset
+                    offset += 1
+                    if contentStart == end { return "" }
+                    return String(decoding: UnsafeBufferPointer(rebasing: bytes[contentStart..<end]), as: UTF8.self)
+                }
+                if byte == 0x5C {
+                    return try escapedString(prefixStart: contentStart)
+                }
+                if byte < 0x20 { throw Error.invalidJSON }
+                if byte < 0x80 {
+                    offset += 1
+                } else {
+                    offset += try utf8SequenceLength(at: offset)
+                }
+            }
+            throw Error.invalidJSON
+        }
+
+        private mutating func escapedString(prefixStart: Int) throws -> String {
+            var out: [UInt8] = []
+            out.reserveCapacity((offset - prefixStart) + 16)
+            if offset > prefixStart {
+                out.append(contentsOf: bytes[prefixStart..<offset])
+            }
+            while offset < bytes.count {
+                let byte = bytes[offset]
+                if byte == 0x22 {
+                    offset += 1
+                    return out.isEmpty ? "" : String(decoding: out, as: UTF8.self)
+                }
+                if byte == 0x5C {
+                    offset += 1
+                    guard offset < bytes.count else { throw Error.invalidJSON }
+                    switch bytes[offset] {
+                    case 0x22: out.append(0x22); offset += 1
+                    case 0x5C: out.append(0x5C); offset += 1
+                    case 0x2F: out.append(0x2F); offset += 1
+                    case 0x62: out.append(0x08); offset += 1
+                    case 0x66: out.append(0x0C); offset += 1
+                    case 0x6E: out.append(0x0A); offset += 1
+                    case 0x72: out.append(0x0D); offset += 1
+                    case 0x74: out.append(0x09); offset += 1
+                    case 0x75:
+                        offset += 1
+                        let firstUnit = try parseHex4()
+                        let scalarValue: UInt32
+                        if (0xD800...0xDBFF).contains(firstUnit) {
+                            guard offset + 6 <= bytes.count,
+                                  bytes[offset] == 0x5C,
+                                  bytes[offset + 1] == 0x75 else {
+                                throw Error.invalidJSON
+                            }
+                            offset += 2
+                            let secondUnit = try parseHex4()
+                            guard (0xDC00...0xDFFF).contains(secondUnit) else {
+                                throw Error.invalidJSON
+                            }
+                            scalarValue = 0x10000 + ((UInt32(firstUnit - 0xD800) << 10) | UInt32(secondUnit - 0xDC00))
+                        } else if (0xDC00...0xDFFF).contains(firstUnit) {
+                            throw Error.invalidJSON
+                        } else {
+                            scalarValue = UInt32(firstUnit)
+                        }
+                        guard let scalar = Unicode.Scalar(scalarValue) else { throw Error.invalidJSON }
+                        for u8 in scalar.utf8 { out.append(u8) }
+                    default:
+                        throw Error.invalidJSON
+                    }
+                } else if byte < 0x20 {
+                    throw Error.invalidJSON
+                } else if byte < 0x80 {
+                    out.append(byte)
+                    offset += 1
+                } else {
+                    let length = try utf8SequenceLength(at: offset)
+                    out.append(contentsOf: bytes[offset..<(offset + length)])
+                    offset += length
+                }
+            }
+            throw Error.invalidJSON
+        }
+
+        private mutating func parseHex4() throws -> UInt16 {
+            guard offset + 4 <= bytes.count else { throw Error.invalidJSON }
+            var result: UInt16 = 0
+            for _ in 0..<4 {
+                let byte = bytes[offset]
+                offset += 1
+                let digit: UInt16
+                if byte >= 0x30 && byte <= 0x39 {
+                    digit = UInt16(byte - 0x30)
+                } else if byte >= 0x41 && byte <= 0x46 {
+                    digit = UInt16(byte - 0x41 + 10)
+                } else if byte >= 0x61 && byte <= 0x66 {
+                    digit = UInt16(byte - 0x61 + 10)
+                } else {
+                    throw Error.invalidJSON
+                }
+                result = (result << 4) | digit
+            }
+            return result
+        }
+
+        mutating func value(depth: Int) throws -> Builder.Value {
             space()
             // As in Foundation, bound recursive stack use, not key names or
             // node counts. The caller already bounds the whole byte buffer.
             guard depth <= maximumDepth, offset < bytes.count else { throw Error.invalidJSON }
             switch bytes[offset] {
-            case 34: return try string()
-            case 123:
+            case 0x22: return Builder.makeString(try string())
+            case 0x7B:
                 offset += 1
-                var object = Fields()
-                if take(125) { return object }
+                var object = Builder.makeObjectBuilder()
+                if take(0x7D) { return Builder.finishObject(object) }
                 repeat {
                     let key = try string()
-                    guard take(58) else { throw Error.invalidJSON }
-                    object[key] = try value(depth: depth + 1)
-                } while take(44)
-                guard take(125) else { throw Error.invalidJSON }
-                return object
-            case 91:
+                    guard take(0x3A) else { throw Error.invalidJSON }
+                    let memberValue = try value(depth: depth + 1)
+                    Builder.setObjectField(key, value: memberValue, in: &object)
+                } while take(0x2C)
+                guard take(0x7D) else { throw Error.invalidJSON }
+                return Builder.finishObject(object)
+            case 0x5B:
                 offset += 1
-                var array: [Any] = []
-                if take(93) { return array }
-                repeat { array.append(try value(depth: depth + 1)) } while take(44)
-                guard take(93) else { throw Error.invalidJSON }
-                return array
-            case 110: try literal("null"); return NSNull()
-            case 116: try literal("true"); return NSNumber(value: true)
-            case 102: try literal("false"); return NSNumber(value: false)
-            default: return try number()
+                var array: [Builder.Value] = []
+                if take(0x5D) { return Builder.makeArray(array) }
+                repeat { array.append(try value(depth: depth + 1)) } while take(0x2C)
+                guard take(0x5D) else { throw Error.invalidJSON }
+                return Builder.makeArray(array)
+            case 0x6E:
+                guard offset + 4 <= bytes.count,
+                      bytes[offset + 1] == 0x75, bytes[offset + 2] == 0x6C, bytes[offset + 3] == 0x6C else {
+                    throw Error.invalidJSON
+                }
+                offset += 4
+                return Builder.makeNull()
+            case 0x74:
+                guard offset + 4 <= bytes.count,
+                      bytes[offset + 1] == 0x72, bytes[offset + 2] == 0x75, bytes[offset + 3] == 0x65 else {
+                    throw Error.invalidJSON
+                }
+                offset += 4
+                return Builder.makeBool(true)
+            case 0x66:
+                guard offset + 5 <= bytes.count,
+                      bytes[offset + 1] == 0x61, bytes[offset + 2] == 0x6C, bytes[offset + 3] == 0x73, bytes[offset + 4] == 0x65 else {
+                    throw Error.invalidJSON
+                }
+                offset += 5
+                return Builder.makeBool(false)
+            default:
+                return Builder.makeNumber(try number())
             }
         }
-        mutating func literal(_ text: String) throws {
-            guard bytes[offset...].starts(with: text.utf8) else { throw Error.invalidJSON }
-            offset += text.utf8.count
-        }
+
         mutating func digits() -> Int {
             let start = offset
-            while offset < bytes.count, (48...57).contains(bytes[offset]) { offset += 1 }
+            while offset < bytes.count, bytes[offset] >= 0x30 && bytes[offset] <= 0x39 { offset += 1 }
             return offset - start
         }
-        mutating func number() throws -> Any {
+
+        mutating func number() throws -> JSONNumber {
             let start = offset
-            if bytes[offset] == 45 { offset += 1 }
+            if bytes[offset] == 0x2D { offset += 1 }
             guard offset < bytes.count else { throw Error.invalidJSON }
-            if bytes[offset] == 48 { offset += 1 }
+            if bytes[offset] == 0x30 { offset += 1 }
             else {
-                guard (49...57).contains(bytes[offset]), digits() > 0 else { throw Error.invalidJSON }
+                guard bytes[offset] >= 0x31 && bytes[offset] <= 0x39, digits() > 0 else { throw Error.invalidJSON }
             }
-            if offset < bytes.count, bytes[offset] == 46 {
+            if offset < bytes.count, bytes[offset] == 0x2E {
                 offset += 1
                 guard digits() > 0 else { throw Error.invalidJSON }
             }
-            if offset < bytes.count, bytes[offset] == 101 || bytes[offset] == 69 {
+            if offset < bytes.count, bytes[offset] == 0x65 || bytes[offset] == 0x45 {
                 offset += 1
-                if offset < bytes.count, bytes[offset] == 43 || bytes[offset] == 45 { offset += 1 }
+                if offset < bytes.count, bytes[offset] == 0x2B || bytes[offset] == 0x2D { offset += 1 }
                 guard digits() > 0 else { throw Error.invalidJSON }
             }
-            return JSONNumber(String(decoding: bytes[start..<offset], as: UTF8.self))
+            return JSONNumber(String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<offset]), as: UTF8.self))
         }
     }
 }

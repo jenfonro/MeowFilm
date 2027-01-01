@@ -397,7 +397,6 @@ public final class ManagementListView: UIView, UITableViewDelegate, PageThemeabl
     public override func layoutSubviews() {
         super.layoutSubviews()
         updateFooterLayout()
-        if footer.bounds.height > 0 { footer.layer.cornerRadius = footer.axis == .horizontal ? footer.bounds.height / 2 : 22 }
     }
 
     public override func didMoveToWindow() {
