@@ -17,7 +17,8 @@ internal sealed class MusicLyricApplication(MusicPreferencesService preferences,
     private bool closed;
 
     internal async Task<MusicLyricLookupResult> LookupAsync(MusicSongRecord song, string? sourceKey,
-        string? providerLabel, string? activeSourceKey, string? activePlatform, string[] priority, Func<bool> active)
+        string? providerLabel, string? activeSourceKey, string? activePlatform, string[] priority, Func<bool> active,
+        bool allowOnline = true)
     {
         MusicRules.Require(!closed, "CLOSED");
         if (sourceKey is null)
@@ -29,6 +30,8 @@ internal sealed class MusicLyricApplication(MusicPreferencesService preferences,
         if (activeSourceKey is not null && !song.Sources.Any(row => row.SourceKey == activeSourceKey) &&
             await songs.ReadSongAsync(song.SongId) is { } resolved) song = resolved;
         string policy = string.Join("-", priority) + "-" + (priority[0] == "origin" ? activePlatform : "");
+        if (!allowOnline)
+            return await ReadCachedAsync(song, sourceKey, providerLabel, policy) ?? new("none", []);
         var key = (song.SongId, MusicRules.CanonicalArray(policy, sourceKey ?? "", providerLabel ?? "",
             activeSourceKey ?? "", MusicRules.CanonicalArray(song.Sources.Select(item => item.SourceKey).ToArray())));
         var flight = reads.GetOrAdd(key, _ => new(() => LoadAsync(song, sourceKey, providerLabel, activePlatform, priority, policy, active)));
@@ -36,22 +39,28 @@ internal sealed class MusicLyricApplication(MusicPreferencesService preferences,
         finally { reads.TryRemove(new KeyValuePair<(string, string), Lazy<Task<MusicLyricLookupResult>>>(key, flight)); }
     }
 
+    private async Task<MusicLyricLookupResult?> ReadCachedAsync(MusicSongRecord song, string? selected, string? label, string policy)
+    {
+        if (await cache.ReadAsync(song.SongId) is not { } cached) return null;
+        var key = cached.SourceKey.Split(':', 4);
+        if (key.Length == 4 &&
+            (key[0] == "manual" || key[0] == policy && song.Sources.Any(row => row.SourceKey == key[3])) &&
+            (selected is null || selected == key[3]) &&
+            (label is null || label == cached.ProviderLabel))
+        {
+            var lines = cached.Lines.Select(line => new MusicLyricLineRecord(line.TimeSec, line.Text, line.Translation,
+                line.Romanization, line.EndSec, line.Words?.Select(word => new MusicLyricWordRecord(word.TimeSec,
+                word.Text, word.DurationSec, word.OffsetSec)).ToArray() ?? [])).ToArray();
+            return Result(key[3], key[1], key[2] == "official", cached.ProviderLabel, lines);
+        }
+        return null;
+    }
+
     private async Task<MusicLyricLookupResult> LoadAsync(MusicSongRecord song, string? selected, string? label,
         string? origin, string[] priority, string policy, Func<bool> active)
     {
-        if (await cache.ReadAsync(song.SongId) is { } cached)
-        {
-            var key = cached.SourceKey.Split(':', 4);
-            if ((key[0] == "manual" || key[0] == policy && song.Sources.Any(row => row.SourceKey == key[3])) &&
-                (selected is null || selected == key[3]) &&
-                (label is null || label == cached.ProviderLabel))
-            {
-                var lines = cached.Lines.Select(line => new MusicLyricLineRecord(line.TimeSec, line.Text, line.Translation,
-                    line.Romanization, line.EndSec, line.Words?.Select(word => new MusicLyricWordRecord(word.TimeSec,
-                    word.Text, word.DurationSec, word.OffsetSec)).ToArray() ?? [])).ToArray();
-                return Result(key[3], key[1], key[2] == "official", cached.ProviderLabel, lines);
-            }
-        }
+        if (await ReadCachedAsync(song, selected, label, policy) is { } cachedResult)
+            return cachedResult;
         int Score(MusicLyricLookupResult value) => priority.Aggregate(0, (rank, feature) => rank * 2 + ((feature switch
         {
             "karaoke" => value.HasKaraoke,
@@ -186,6 +195,16 @@ internal sealed class MusicLyricApplication(MusicPreferencesService preferences,
     internal object GetCacheStats() => new { inFlightCount = reads.Count, closed };
     internal Task TouchAsync(string songId, long confirmedAtMs) => cache.TouchAsync(songId, confirmedAtMs);
     internal async Task InvalidateAsync(string? platform = null)
+    {
+        await DrainAsync();
+        await cache.InvalidateAsync(platform);
+    }
+    internal async Task InvalidateScriptsAsync()
+    {
+        await DrainAsync();
+        await cache.InvalidateScriptsAsync();
+    }
+    internal async Task ClearAllAsync()
     {
         await DrainAsync();
         await cache.ClearAllAsync();

@@ -7,7 +7,7 @@ namespace MeowFilm.AppHost;
 
 public sealed class AppClosePreferences(IStorageDatabase database) : AppSettingsOwner<WindowCloseBehavior>, IDesktopClosePreferences
 {
-    public const string StorageOwner = "app.window.v1";
+    public const string StorageOwner = "app.window";
     private StorageRevision storageRevision = StorageRevision.Empty;
     public WindowCloseBehavior Behavior { get; private set; } = WindowCloseBehavior.Ask;
     public Task LoadAsync() => base.LoadAsync();
@@ -46,8 +46,6 @@ public sealed class AppClosePreferences(IStorageDatabase database) : AppSettings
                 var expected = storageRevision;
                 storageRevision = await database.WriteAsync(db =>
                 {
-                    if (db.Revision(StorageOwner) != expected)
-                        throw new StorageException(StorageError.Conflict);
                     db.Execute("""
                         INSERT INTO windows_app_window(singleton,close_behavior) VALUES(1,$behavior)
                         ON CONFLICT(singleton) DO UPDATE SET close_behavior=excluded.close_behavior

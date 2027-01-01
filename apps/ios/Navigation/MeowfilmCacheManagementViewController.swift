@@ -65,6 +65,14 @@ final class MeowfilmCacheManagementViewController: SettingsListViewController {
         render()
     }
 
+    override func pageDidBecomeVisible() {
+        super.pageDidBecomeVisible()
+        let cachePreferences = assembly.cachePreferences
+        runPageTask(key: "cache.videoStats") {
+            await cachePreferences.refreshFilmVideoCacheStatistics()
+        }
+    }
+
     private func render() {
         let busy = hasActivePageTask(key: "cache")
         let currentLimit = assembly.cachePreferences.imageCacheLimitMb

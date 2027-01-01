@@ -92,11 +92,12 @@ extension FilmPlaybackModel {
     func queueProgress(_ state: FilmMediaState, force: Bool = false) {
         guard let resolution = liveResolution, state.occurrenceID == resolution.occurrenceID,
               progressReporter.isConfirmed(for: resolution.occurrenceID) else { return }
-        // While background fast-start resolve is still in flight, avoid racing periodic
-        // fallback heartbeats against Node installing `session.playback.current`.
-        // Exit/end flushes still report via `reportProgress(force: true)` and
-        // `.offlineComplete` reports normally with `fastStartFallback: true`.
-        if fastStartState?.phase.isPending == true { return }
+        // Only `.offlineComplete` may send periodic `fastStartFallback` heartbeats without
+        // `occurrenceId`. While background fast-start resolve is pending or awaiting same-entity
+        // adoption (`fastStartFallbackMeta != nil`), defer here; adoption clears the fallback
+        // metadata and immediately reports progress with the real `occurrenceId`.
+        if let fastStartState, !fastStartState.phase.isOfflineComplete,
+           progressReporter.fastStartFallbackMeta != nil { return }
         let now = ContinuousClock.now
         if !force, progressReporter.lastPaused == state.paused,
            let lastSentAt = progressReporter.lastSentAt, lastSentAt.duration(to: now) < .seconds(2) { return }
@@ -109,6 +110,9 @@ extension FilmPlaybackModel {
         guard reportsUserProgress, let resolution = liveResolution, let sessionID, resolution.sessionID == sessionID,
               progressReporter.isConfirmed(for: resolution.occurrenceID), !released,
               resolution.occurrenceID == mediaState.occurrenceID else { return }
+        if let fastStartState, !fastStartState.phase.isOfflineComplete,
+           (!fastStartState.phase.isPending || fastStartState.hasDeferredResolution),
+           progressReporter.fastStartFallbackMeta != nil { return }
         _ = try await transport.call("play.progress", parameters: .object(progressFields(resolution, state: mediaState, ended: ended)))
         progressReporter.lastSentAt = .now; progressReporter.lastPaused = mediaState.paused
     }

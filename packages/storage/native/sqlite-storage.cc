@@ -411,17 +411,14 @@ class Storage : public std::enable_shared_from_this<Storage> {
       } else Check(app == application && current == version, "STORAGE_SCHEMA");
       auto journal = readFrom(writeSlot, "PRAGMA journal_mode=WAL");
       Check(std::get<std::string>(journal.values[0][0].second) == "wal", "STORAGE_CONFIGURATION");
-      writeSlot.Exec("PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; "
-                     "PRAGMA synchronous=" + synchronousMode + "; PRAGMA wal_autocheckpoint=0; "
+      writeSlot.Exec("PRAGMA synchronous=" + synchronousMode + "; PRAGMA wal_autocheckpoint=0; "
                      "PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16384;");
       if (empty) {
         writeSlot.Exec("BEGIN IMMEDIATE");
         try {
-          if (!intFrom(writeSlot, "SELECT count(*) FROM sqlite_schema WHERE name='storage_identity'")) {
-            writeSlot.Exec(schema);
-            writeSlot.Execute({"INSERT INTO storage_identity(singleton,schema_hash) VALUES(1,?)", {hash}});
-            writeSlot.Exec("PRAGMA application_id=" + std::to_string(application) + "; PRAGMA user_version=" + std::to_string(version));
-          }
+          writeSlot.Exec(schema);
+          writeSlot.Execute({"INSERT INTO storage_identity(singleton,schema_hash) VALUES(1,?)", {hash}});
+          writeSlot.Exec("PRAGMA application_id=" + std::to_string(application) + "; PRAGMA user_version=" + std::to_string(version));
           writeSlot.Exec("COMMIT");
           committedSchema = true;
         } catch (...) {
@@ -429,10 +426,11 @@ class Storage : public std::enable_shared_from_this<Storage> {
             sqlite3_exec(writeSlot.db, "ROLLBACK", nullptr, nullptr, nullptr);
           throw;
         }
+      } else {
+        Check(intFrom(writeSlot, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='storage_identity'") == 1, "STORAGE_SCHEMA");
+        auto rows = readFrom(writeSlot, "SELECT schema_hash FROM storage_identity WHERE singleton=1");
+        Check(rows.values.size() == 1 && std::get<std::string>(rows.values[0][0].second) == hash, "STORAGE_SCHEMA");
       }
-      Check(intFrom(writeSlot, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='storage_identity'") == 1, "STORAGE_SCHEMA");
-      auto rows = readFrom(writeSlot, "SELECT schema_hash FROM storage_identity WHERE singleton=1");
-      Check(rows.values.size() == 1 && std::get<std::string>(rows.values[0][0].second) == hash, "STORAGE_SCHEMA");
 
       // Dedicated WAL read-only connection on its own thread (`query_only=ON`).
       code = sqlite3_open_v2(path.c_str(), &readSlot.db,
@@ -441,7 +439,7 @@ class Storage : public std::enable_shared_from_this<Storage> {
       sqlite3_extended_result_codes(readSlot.db, 1); sqlite3_busy_timeout(readSlot.db, 5000);
       Check(sqlite3_db_config(readSlot.db, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, 0, nullptr) == SQLITE_OK, "STORAGE_CONFIGURATION");
       Check(sqlite3_db_config(readSlot.db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, nullptr) == SQLITE_OK, "STORAGE_CONFIGURATION");
-      readSlot.Exec("PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; "
+      readSlot.Exec("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; "
                     "PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16384; PRAGMA query_only=ON;");
 
       writeSlot.ClearStatementCache();

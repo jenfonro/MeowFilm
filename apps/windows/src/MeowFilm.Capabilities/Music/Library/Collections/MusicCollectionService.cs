@@ -60,17 +60,36 @@ public sealed partial class MusicCollectionService
             return new MusicCollectionsPage(items, total, offset, limit, library.LibraryRevision);
         }, cancellationToken);
 
+    private MusicCollectionRecord ReadSingleCollection(DatabaseSession doc, string id)
+    {
+        var c = MusicCollectionsStore.ReadCollection(doc, scope, id);
+        if (c is null && id == "favorites" && !MusicCollectionsStore.HasLibraryState(doc, scope))
+            return FreshCollection("favorites", "我的收藏", "favorites");
+        if (c is null || c.Deleted)
+            throw new MusicLibraryException("COLLECTION_NOT_FOUND");
+        return c;
+    }
+
+    private MusicCollectionRecord AtSingleCollectionRevision(DatabaseSession doc, string id, long? ifRevision)
+    {
+        MusicRules.Require(MusicRules.IsValidId(id));
+        MusicRules.Require(!MusicCollectionsStore.IsNetworkPlaylist(doc, scope, id), "READ_ONLY");
+        var c = ReadSingleCollection(doc, id);
+        if (ifRevision is { } expected)
+            MusicRules.Require(c.Revision == expected, "REVISION_CONFLICT");
+        return c;
+    }
+
     public Task<MusicCollectionDetail> GetCollectionDetailAsync(string id, long offset = 0, int limit = 50, CancellationToken cancellationToken = default) =>
         ReadAsync(doc =>
         {
             MusicRules.Require(MusicRules.IsValidId(id));
-            var library = LibraryState(doc);
-            MusicRules.Require(!library.NetworkPlaylists.Any(r => r.PlaylistId == id), "READ_ONLY");
-            var c = FindCollection(library, id);
+            MusicRules.Require(!MusicCollectionsStore.IsNetworkPlaylist(doc, scope, id), "READ_ONLY");
+            var c = ReadSingleCollection(doc, id);
             var pageIds = c.Order.Skip((int)Math.Min(offset, c.Order.Length)).Take(limit).ToArray();
             var batch = MusicSongStore.LoadSongsBatch(doc, pageIds);
             if (batch.Count != pageIds.Length) throw new MusicLibraryException("CORRUPT_LIBRARY");
-            var songs = pageIds.Select(id => MusicSongService.Project(doc, batch[id])).ToArray();
+            var songs = pageIds.Select(songId => MusicSongService.Project(doc, batch[songId])).ToArray();
             return new MusicCollectionDetail(
                 MusicCollectionSummaryRecord.FromCollection(c),
                 songs,
@@ -83,10 +102,16 @@ public sealed partial class MusicCollectionService
         ReadAsync(doc =>
         {
             MusicRules.Require(MusicRules.IsValidId(id));
-            var library = LibraryState(doc);
-            var c = FindCollection(library, id);
-            var membership = MusicCollectionsStore.GetCollectionMembership(doc, scope, id, song.SongId, song.Sources.Select(s => s.SourceKey).ToArray());
-            return membership;
+            var deleted = MusicCollectionsStore.TryReadCollectionDeleted(doc, scope, id);
+            if (deleted is null)
+            {
+                if (id == "favorites" && !MusicCollectionsStore.HasLibraryState(doc, scope))
+                    return new MusicCollectionMembership(false, null, 0);
+                throw new MusicLibraryException("COLLECTION_NOT_FOUND");
+            }
+            if (deleted.Value)
+                throw new MusicLibraryException("COLLECTION_NOT_FOUND");
+            return MusicCollectionsStore.GetCollectionMembership(doc, scope, id, song.SongId, song.Sources.Select(s => s.SourceKey).ToArray());
         }, cancellationToken);
 
     public Task<MusicLibrarySearchPage> SearchLibraryAsync(string query, long offset = 0, int limit = 50, CancellationToken cancellationToken = default) =>
@@ -140,19 +165,10 @@ public sealed partial class MusicCollectionService
     public Task<bool> RemoveCollectionAsync(string id, long ifRevision, CancellationToken cancellationToken = default) =>
         WriteAsync(doc =>
         {
-            var library = LibraryState(doc);
-            var c = AtCollectionRevision(library, id, ifRevision);
+            var c = AtSingleCollectionRevision(doc, id, ifRevision);
             MusicRules.Require(c.Kind != "favorites", "FAVORITES_PROTECTED");
-            var collections = library.Collections.ToList();
-            int idx = collections.FindIndex(x => x.CollectionId == c.CollectionId);
-            collections[idx] = c with { Deleted = true, Revision = checked(c.Revision + 1) };
-            long nextLibRev = checked(library.LibraryRevision + 1);
-            SaveLibrary(doc, library, library with
-            {
-                StateRevision = nextLibRev,
-                LibraryRevision = nextLibRev,
-                Collections = collections.ToArray()
-            });
+            var updated = c with { Deleted = true, Revision = checked(c.Revision + 1) };
+            MusicCollectionsStore.UpdateCollectionMeta(doc, scope, c, updated);
             return (true, true);
         }, cancellationToken);
 
@@ -181,25 +197,57 @@ public sealed partial class MusicCollectionService
             return (nextName, next, true);
         }, cancellationToken);
 
-    public Task<MusicCollectionSummaryRecord> AddSongsToCollectionAsync(string id, long ifRevision, IReadOnlyList<MusicSongRecord> songs,
+    public Task<MusicCollectionSummaryRecord> AddSongsToCollectionAsync(string id, long? ifRevision, IReadOnlyList<MusicSongRecord> songs,
         CancellationToken cancellationToken = default) =>
-        MutateCollectionAsync(id, ifRevision, (doc, c) =>
+        WriteAsync(doc =>
         {
             MusicRules.Require(songs is not null && songs.Count > 0, "INVALID_REQUEST");
-            var added = AdoptSongs(doc, songs).Select(s => s.SongId);
-            var next = c.Order.Concat(added).Distinct(StringComparer.Ordinal).ToArray();
-            return (c.Name, next, true);
+            var c = AtSingleCollectionRevision(doc, id, ifRevision);
+            var existingSet = new HashSet<string>(c.Order, StringComparer.Ordinal);
+            var appended = AdoptSongs(doc, songs).Select(s => s.SongId).Where(existingSet.Add).ToArray();
+            string[] nextOrder = appended.Length == 0 ? c.Order : [.. c.Order, .. appended];
+            IReadOnlyDictionary<string, MusicCollectionIntentRecord> intents = c.Intents;
+            if (appended.Length > 0)
+            {
+                var mutableIntents = new Dictionary<string, MusicCollectionIntentRecord>(c.Intents, StringComparer.Ordinal);
+                foreach (string songId in appended)
+                    mutableIntents[songId] = new MusicCollectionIntentRecord(true, true, "local", []);
+                intents = mutableIntents;
+            }
+            var updated = c with
+            {
+                Order = nextOrder,
+                ManualOrder = true,
+                Revision = checked(c.Revision + 1),
+                Intents = intents
+            };
+            MusicCollectionsStore.AppendSongs(doc, scope, c, updated, appended);
+            return (MusicCollectionSummaryRecord.FromCollection(updated), true);
         }, cancellationToken);
 
     public Task<MusicCollectionSummaryRecord> RemoveSongFromCollectionAsync(string id, long ifRevision, string songId,
         CancellationToken cancellationToken = default) =>
-        MutateCollectionAsync(id, ifRevision, (_, c) =>
+        WriteAsync(doc =>
         {
             MusicRules.Require(MusicRules.IsValidId(songId));
+            var c = AtSingleCollectionRevision(doc, id, ifRevision);
             int index = Array.IndexOf(c.Order, songId);
             MusicRules.Require(index >= 0, "SONG_NOT_FOUND");
-            var next = c.Order.Where(s => s != songId).ToArray();
-            return (c.Name, next, true);
+            var nextOrder = new string[c.Order.Length - 1];
+            if (index > 0) Array.Copy(c.Order, 0, nextOrder, 0, index);
+            if (index < nextOrder.Length) Array.Copy(c.Order, index + 1, nextOrder, index, nextOrder.Length - index);
+            var mutableIntents = new Dictionary<string, MusicCollectionIntentRecord>(c.Intents, StringComparer.Ordinal);
+            if (c.Bindings.All(b => !b.Writable)) mutableIntents.Remove(songId);
+            else mutableIntents[songId] = new MusicCollectionIntentRecord(false, true, "local", []);
+            var updated = c with
+            {
+                Order = nextOrder,
+                ManualOrder = true,
+                Revision = checked(c.Revision + 1),
+                Intents = mutableIntents
+            };
+            MusicCollectionsStore.RemoveSong(doc, scope, c, updated, index);
+            return (MusicCollectionSummaryRecord.FromCollection(updated), true);
         }, cancellationToken);
 
     public Task<MusicCollectionSummaryRecord> ReorderSongInCollectionAsync(string id, long ifRevision, string songId, string targetId,
@@ -218,24 +266,14 @@ public sealed partial class MusicCollectionService
             return (c.Name, list.ToArray(), false);
         }, cancellationToken, new MusicSyncTriggerScope.OrderOnly(id));
 
-    private static MusicCollectionRecord AtCollectionRevision(MusicLibraryAreaRecord library, string id, long ifRevision)
-    {
-        MusicRules.Require(MusicRules.IsValidId(id));
-        MusicRules.Require(!library.NetworkPlaylists.Any(r => r.PlaylistId == id), "READ_ONLY");
-        var c = FindCollection(library, id);
-        MusicRules.Require(c.Revision == ifRevision, "REVISION_CONFLICT");
-        return c;
-    }
-
     private Task<MusicCollectionSummaryRecord> MutateCollectionAsync(
         string id,
-        long ifRevision,
+        long? ifRevision,
         Func<DatabaseSession, MusicCollectionRecord, (string Name, string[] Order, bool UpdateIntents)> transform,
         CancellationToken cancellationToken, MusicSyncTriggerScope? trigger = null) =>
         WriteAsync(doc =>
         {
-            var library = LibraryState(doc);
-            var c = AtCollectionRevision(library, id, ifRevision);
+            var c = AtSingleCollectionRevision(doc, id, ifRevision);
             var (nextName, nextOrder, updateIntents) = transform(doc, c);
             IReadOnlyDictionary<string, MusicCollectionIntentRecord> intents = c.Intents;
             if (updateIntents)
@@ -268,25 +306,14 @@ public sealed partial class MusicCollectionService
                 Revision = checked(c.Revision + 1),
                 Intents = intents
             };
-            var collections = library.Collections.ToArray();
-            int idx = Array.FindIndex(collections, x => x.CollectionId == c.CollectionId);
-            collections[idx] = updated;
-            long nextLibRev = checked(library.LibraryRevision + 1);
-            SaveLibrary(doc, library, library with
-            {
-                StateRevision = nextLibRev,
-                LibraryRevision = nextLibRev,
-                Collections = collections
-            });
+            MusicCollectionsStore.UpdateCollectionMeta(doc, scope, c, updated);
             return (MusicCollectionSummaryRecord.FromCollection(updated), true);
         }, cancellationToken, trigger);
 
     /// <summary>Projects a single collection with inline song metadata inside an active SQLite session (for G6-fix2 outbox claim).</summary>
     public static System.Text.Json.JsonElement? ProjectCollectionInSession(DatabaseSession db, string collectionId)
     {
-        var library = MusicCollectionsStore.ReadRecord(db, scope);
-        if (library is null) return null;
-        var col = library.Collections.FirstOrDefault(c => c.CollectionId == collectionId);
+        var col = MusicCollectionsStore.ReadCollection(db, scope, collectionId);
         if (col is null || col.Deleted) return null;
         var songs = MusicSongStore.LoadSongsBatch(db, col.Order);
         var encoded = MusicSyncCodec.EncodeCollection(col, songs);

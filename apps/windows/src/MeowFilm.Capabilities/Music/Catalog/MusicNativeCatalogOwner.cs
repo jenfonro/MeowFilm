@@ -43,11 +43,8 @@ public sealed class MusicNativeCatalogOwner : IAsyncDisposable
     public Task<MusicDailyStyleEditor> OpenDailyStyleEditorAsync(CancellationToken cancellationToken = default) =>
         RunAsync(() => catalog.OpenDailyStyleEditorAsync(cancellationToken));
     public Task<MusicDailyStyleSaveResult> SaveDailyStyleAsync(MusicDailyStyleEditor editor,
-        MusicDailyStyleSelection selection, CancellationToken cancellationToken = default) => RunAsync(async () =>
-    {
-        var result = await catalog.SaveDailyStyleAsync(editor, selection, cancellationToken).ConfigureAwait(false);
-        return result.Readback is { } reply ? result with { Readback = await projection.AdoptAsync(reply, MusicPlatformSongShape.Page, cancellationToken).ConfigureAwait(false) } : result;
-    });
+        MusicDailyStyleSelection selection, CancellationToken cancellationToken = default) =>
+        RunAsync(() => catalog.SaveDailyStyleAsync(editor, selection, cancellationToken));
     public Task<MusicSongRecord> SongAsync(string platform, string id, bool refresh = false, CancellationToken cancellationToken = default) => RunAsync(async () =>
     {
         var value = await catalog.SongAsync(new(platform, id, refresh), cancellationToken).ConfigureAwait(false);

@@ -130,6 +130,21 @@ internal sealed class MusicHomeSnapshotStore(IStorageDatabase database) : IAsync
         }, token).ConfigureAwait(false);
     }
 
+    internal async Task AppendPageAsync(string platform, int pageIndex, HomePageRecord page, CancellationToken token = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref closed) != 0, this);
+        if (platform is not ("wy" or "kg") || pageIndex < 0) return;
+        await database.WriteAsync(db =>
+        {
+            if (!db.TryQuerySingle("SELECT platform FROM windows_music_home_state WHERE singleton=1",
+                    row => row.GetString(0), out string savedPlatform) || savedPlatform != platform)
+                return db.Revision(StorageOwner);
+            db.Execute("DELETE FROM windows_music_home_pages WHERE page_index >= $idx", ("$idx", pageIndex));
+            WritePageCore(db, pageIndex, page, token);
+            return db.CommitRevision(StorageOwner, db.Revision(StorageOwner));
+        }, token).ConfigureAwait(false);
+    }
+
     internal async Task ClearAsync(CancellationToken token = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref closed) != 0, this);
@@ -361,159 +376,164 @@ internal sealed class MusicHomeSnapshotStore(IStorageDatabase database) : IAsync
         for (int pIdx = 0; pIdx < snapshot.Pages.Count; pIdx++)
         {
             token.ThrowIfCancellationRequested();
-            var page = snapshot.Pages[pIdx];
-            db.Execute("INSERT INTO windows_music_home_pages(page_index,platform) VALUES($idx,$plat)",
-                ("$idx", pIdx), ("$plat", page.Platform));
+            WritePageCore(db, pIdx, snapshot.Pages[pIdx], token);
+        }
+    }
 
-            int seq = 0;
-            string? InsertLocator(HomeLocatorRecord? loc)
+    private static void WritePageCore(DatabaseSession db, int pIdx, HomePageRecord page, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        db.Execute("INSERT INTO windows_music_home_pages(page_index,platform) VALUES($idx,$plat)",
+            ("$idx", pIdx), ("$plat", page.Platform));
+
+        int seq = 0;
+        string? InsertLocator(HomeLocatorRecord? loc)
+        {
+            if (loc is null) return null;
+            string uid = $"p{pIdx}_l{seq++}";
+            db.Execute("""
+                INSERT INTO windows_music_home_locators(
+                    locator_uid,page_index,kind,locator_id,playlist_id,dir_id,list_id,version,total_version,creator_id,creator_list_id)
+                VALUES($uid,$pidx,$kind,$id,$pl,$dir,$lst,$ver,$tver,$cr,$crl)
+                """,
+                ("$uid", uid), ("$pidx", pIdx), ("$kind", loc.Kind), ("$id", loc.Id),
+                ("$pl", loc.PlaylistId), ("$dir", loc.DirId), ("$lst", loc.ListId),
+                ("$ver", loc.Version), ("$tver", loc.TotalVersion), ("$cr", loc.CreatorId), ("$crl", loc.CreatorListId));
+            return uid;
+        }
+
+        string? InsertAction(HomeActionRecord? act)
+        {
+            if (act is null) return null;
+            string? locUid = InsertLocator(act.Locator);
+            string uid = $"p{pIdx}_a{seq++}";
+            db.Execute("""
+                INSERT INTO windows_music_home_actions(
+                    action_uid,page_index,type,action_id,branch,page_code,provider,mode,submode,rule_id,tab_tag_id,
+                    source_type,source_name,entry,song_id,
+                    channel_id,channel_name,channel_page_code,channel_kind,channel_placement,locator_uid)
+                VALUES($uid,$pidx,$type,$id,$br,$pcode,$prov,$mode,$sub,$rule,$tag,
+                       $stype,$sname,$entry,$sid,
+                       $cid,$cname,$cpcode,$ckind,$cplace,$luid)
+                """,
+                ("$uid", uid), ("$pidx", pIdx), ("$type", act.Type), ("$id", act.Id),
+                ("$br", act.Branch), ("$pcode", act.PageCode), ("$prov", act.Provider),
+                ("$mode", act.Mode), ("$sub", act.Submode), ("$rule", act.RuleId), ("$tag", act.TabTagId),
+                ("$stype", act.SourceType), ("$sname", act.SourceName), ("$entry", act.Entry), ("$sid", act.SongId),
+                ("$cid", act.Channel?.Id), ("$cname", act.Channel?.Name), ("$cpcode", act.Channel?.PageCode),
+                ("$ckind", act.Channel?.ChannelKind), ("$cplace", act.Channel?.Placement), ("$luid", locUid));
+
+            if (act.SourceIds is { Count: > 0 } sids)
+                for (int i = 0; i < sids.Count; i++)
+                    db.Execute("INSERT INTO windows_music_home_action_items(action_uid,list_kind,position,item_value) VALUES($uid,'sourceIds',$pos,$val)",
+                        ("$uid", uid), ("$pos", i), ("$val", sids[i]));
+            if (act.Ids is { Count: > 0 } ids)
+                for (int i = 0; i < ids.Count; i++)
+                    db.Execute("INSERT INTO windows_music_home_action_items(action_uid,list_kind,position,item_value) VALUES($uid,'ids',$pos,$val)",
+                        ("$uid", uid), ("$pos", i), ("$val", ids[i]));
+            return uid;
+        }
+
+        void InsertCard(string sectionUid, string? tabUid, int cIdx, HomeCardRecord card)
+        {
+            token.ThrowIfCancellationRequested();
+            string cardUid = tabUid is null ? $"{sectionUid}_c{cIdx}" : $"{tabUid}_c{cIdx}";
+            if (card.HiddenOnly)
             {
-                if (loc is null) return null;
-                string uid = $"p{pIdx}_l{seq++}";
                 db.Execute("""
-                    INSERT INTO windows_music_home_locators(
-                        locator_uid,page_index,kind,locator_id,playlist_id,dir_id,list_id,version,total_version,creator_id,creator_list_id)
-                    VALUES($uid,$pidx,$kind,$id,$pl,$dir,$lst,$ver,$tver,$cr,$crl)
-                    """,
-                    ("$uid", uid), ("$pidx", pIdx), ("$kind", loc.Kind), ("$id", loc.Id),
-                    ("$pl", loc.PlaylistId), ("$dir", loc.DirId), ("$lst", loc.ListId),
-                    ("$ver", loc.Version), ("$tver", loc.TotalVersion), ("$cr", loc.CreatorId), ("$crl", loc.CreatorListId));
-                return uid;
+                    INSERT INTO windows_music_home_cards(card_uid,section_uid,tab_uid,card_index,display)
+                    VALUES($cuid,$suid,$tuid,$cidx,0)
+                    """, ("$cuid", cardUid), ("$suid", sectionUid), ("$tuid", tabUid), ("$cidx", cIdx));
+                return;
             }
 
-            string? InsertAction(HomeActionRecord? act)
-            {
-                if (act is null) return null;
-                string? locUid = InsertLocator(act.Locator);
-                string uid = $"p{pIdx}_a{seq++}";
-                db.Execute("""
-                    INSERT INTO windows_music_home_actions(
-                        action_uid,page_index,type,action_id,branch,page_code,provider,mode,submode,rule_id,tab_tag_id,
-                        source_type,source_name,entry,song_id,
-                        channel_id,channel_name,channel_page_code,channel_kind,channel_placement,locator_uid)
-                    VALUES($uid,$pidx,$type,$id,$br,$pcode,$prov,$mode,$sub,$rule,$tag,
-                           $stype,$sname,$entry,$sid,
-                           $cid,$cname,$cpcode,$ckind,$cplace,$luid)
-                    """,
-                    ("$uid", uid), ("$pidx", pIdx), ("$type", act.Type), ("$id", act.Id),
-                    ("$br", act.Branch), ("$pcode", act.PageCode), ("$prov", act.Provider),
-                    ("$mode", act.Mode), ("$sub", act.Submode), ("$rule", act.RuleId), ("$tag", act.TabTagId),
-                    ("$stype", act.SourceType), ("$sname", act.SourceName), ("$entry", act.Entry), ("$sid", act.SongId),
-                    ("$cid", act.Channel?.Id), ("$cname", act.Channel?.Name), ("$cpcode", act.Channel?.PageCode),
-                    ("$ckind", act.Channel?.ChannelKind), ("$cplace", act.Channel?.Placement), ("$luid", locUid));
+            string? locUid = InsertLocator(card.Locator);
+            string? actUid = InsertAction(card.Action);
+            string? pbUid = InsertAction(card.PlaybackSource);
 
-                if (act.SourceIds is { Count: > 0 } sids)
-                    for (int i = 0; i < sids.Count; i++)
-                        db.Execute("INSERT INTO windows_music_home_action_items(action_uid,list_kind,position,item_value) VALUES($uid,'sourceIds',$pos,$val)",
-                            ("$uid", uid), ("$pos", i), ("$val", sids[i]));
-                if (act.Ids is { Count: > 0 } ids)
-                    for (int i = 0; i < ids.Count; i++)
-                        db.Execute("INSERT INTO windows_music_home_action_items(action_uid,list_kind,position,item_value) VALUES($uid,'ids',$pos,$val)",
-                            ("$uid", uid), ("$pos", i), ("$val", ids[i]));
-                return uid;
-            }
+            db.Execute("""
+                INSERT INTO windows_music_home_cards(
+                    card_uid,section_uid,tab_uid,card_index,ref_song_id,card_id,card_key,
+                    title,label,subtitle,context_text,cover,cover_label,kind,page_code,channel_kind,
+                    available,error_code,requires_account,display,placement,can_play,rank_text,sales_text,relationship,
+                    item_count,play_count,presentation,day_of_month,decoration,update_frequency,
+                    cover_ref_kind,cover_ref_id,locator_uid,action_uid,playback_action_uid)
+                VALUES(
+                    $cuid,$suid,$tuid,$cidx,$rsid,$cid,$ckey,
+                    $title,$label,$sub,$ctx,$cover,$clabel,$kind,$pcode,$ckind,
+                    $avail,$err,$req,$disp,$place,$canplay,$rankt,$salest,$rel,
+                    $cnt,$pcnt,$pres,$dom,$dec,$ufreq,
+                    $crkind,$crid,$luid,$auid,$puid)
+                """,
+                ("$cuid", cardUid), ("$suid", sectionUid), ("$tuid", tabUid), ("$cidx", cIdx),
+                ("$rsid", card.RefSongId), ("$cid", card.Id), ("$ckey", card.Key),
+                ("$title", card.Title), ("$label", card.Label), ("$sub", card.Subtitle),
+                ("$ctx", card.ContextText), ("$cover", card.Cover), ("$clabel", card.CoverLabel),
+                ("$kind", card.Kind), ("$pcode", card.PageCode), ("$ckind", card.ChannelKind),
+                ("$avail", card.Available), ("$err", card.ErrorCode), ("$req", card.RequiresAccount),
+                ("$disp", card.Display), ("$place", card.Placement), ("$canplay", card.CanPlay),
+                ("$rankt", card.RankText), ("$salest", card.SalesText), ("$rel", card.Relationship),
+                ("$cnt", card.Count), ("$pcnt", card.PlayCount), ("$pres", card.Presentation),
+                ("$dom", card.DayOfMonth), ("$dec", card.Decoration), ("$ufreq", card.UpdateFrequency),
+                ("$crkind", card.CoverRefKind), ("$crid", card.CoverRefId),
+                ("$luid", locUid), ("$auid", actUid), ("$puid", pbUid));
 
-            void InsertCard(string sectionUid, string? tabUid, int cIdx, HomeCardRecord card)
+            if (card.Previews is { Count: > 0 } previews)
             {
-                token.ThrowIfCancellationRequested();
-                string cardUid = tabUid is null ? $"{sectionUid}_c{cIdx}" : $"{tabUid}_c{cIdx}";
-                if (card.HiddenOnly)
+                for (int i = 0; i < previews.Count; i++)
                 {
+                    var pr = previews[i];
                     db.Execute("""
-                        INSERT INTO windows_music_home_cards(card_uid,section_uid,tab_uid,card_index,display)
-                        VALUES($cuid,$suid,$tuid,$cidx,0)
-                        """, ("$cuid", cardUid), ("$suid", sectionUid), ("$tuid", tabUid), ("$cidx", cIdx));
-                    return;
-                }
-
-                string? locUid = InsertLocator(card.Locator);
-                string? actUid = InsertAction(card.Action);
-                string? pbUid = InsertAction(card.PlaybackSource);
-
-                db.Execute("""
-                    INSERT INTO windows_music_home_cards(
-                        card_uid,section_uid,tab_uid,card_index,ref_song_id,card_id,card_key,
-                        title,label,subtitle,context_text,cover,cover_label,kind,page_code,channel_kind,
-                        available,error_code,requires_account,display,placement,can_play,rank_text,sales_text,relationship,
-                        item_count,play_count,presentation,day_of_month,decoration,update_frequency,
-                        cover_ref_kind,cover_ref_id,locator_uid,action_uid,playback_action_uid)
-                    VALUES(
-                        $cuid,$suid,$tuid,$cidx,$rsid,$cid,$ckey,
-                        $title,$label,$sub,$ctx,$cover,$clabel,$kind,$pcode,$ckind,
-                        $avail,$err,$req,$disp,$place,$canplay,$rankt,$salest,$rel,
-                        $cnt,$pcnt,$pres,$dom,$dec,$ufreq,
-                        $crkind,$crid,$luid,$auid,$puid)
-                    """,
-                    ("$cuid", cardUid), ("$suid", sectionUid), ("$tuid", tabUid), ("$cidx", cIdx),
-                    ("$rsid", card.RefSongId), ("$cid", card.Id), ("$ckey", card.Key),
-                    ("$title", card.Title), ("$label", card.Label), ("$sub", card.Subtitle),
-                    ("$ctx", card.ContextText), ("$cover", card.Cover), ("$clabel", card.CoverLabel),
-                    ("$kind", card.Kind), ("$pcode", card.PageCode), ("$ckind", card.ChannelKind),
-                    ("$avail", card.Available), ("$err", card.ErrorCode), ("$req", card.RequiresAccount),
-                    ("$disp", card.Display), ("$place", card.Placement), ("$canplay", card.CanPlay),
-                    ("$rankt", card.RankText), ("$salest", card.SalesText), ("$rel", card.Relationship),
-                    ("$cnt", card.Count), ("$pcnt", card.PlayCount), ("$pres", card.Presentation),
-                    ("$dom", card.DayOfMonth), ("$dec", card.Decoration), ("$ufreq", card.UpdateFrequency),
-                    ("$crkind", card.CoverRefKind), ("$crid", card.CoverRefId),
-                    ("$luid", locUid), ("$auid", actUid), ("$puid", pbUid));
-
-                if (card.Previews is { Count: > 0 } previews)
-                {
-                    for (int i = 0; i < previews.Count; i++)
-                    {
-                        var pr = previews[i];
-                        db.Execute("""
-                            INSERT INTO windows_music_home_card_previews(card_uid,position,title,artist,cover,rank,last_rank,song_id)
-                            VALUES($cuid,$pos,$title,$artist,$cover,$rank,$lrank,$sid)
-                            """,
-                            ("$cuid", cardUid), ("$pos", i), ("$title", pr.Title), ("$artist", pr.Artist),
-                            ("$cover", pr.Cover), ("$rank", pr.Rank), ("$lrank", pr.LastRank), ("$sid", pr.SongId));
-                    }
+                        INSERT INTO windows_music_home_card_previews(card_uid,position,title,artist,cover,rank,last_rank,song_id)
+                        VALUES($cuid,$pos,$title,$artist,$cover,$rank,$lrank,$sid)
+                        """,
+                        ("$cuid", cardUid), ("$pos", i), ("$title", pr.Title), ("$artist", pr.Artist),
+                        ("$cover", pr.Cover), ("$rank", pr.Rank), ("$lrank", pr.LastRank), ("$sid", pr.SongId));
                 }
             }
+        }
 
-            for (int sIdx = 0; sIdx < page.Sections.Count; sIdx++)
+        for (int sIdx = 0; sIdx < page.Sections.Count; sIdx++)
+        {
+            token.ThrowIfCancellationRequested();
+            var sec = page.Sections[sIdx];
+            string sectionUid = $"p{pIdx}_s{sIdx}";
+            if (sec.HiddenOnly)
             {
-                token.ThrowIfCancellationRequested();
-                var sec = page.Sections[sIdx];
-                string sectionUid = $"p{pIdx}_s{sIdx}";
-                if (sec.HiddenOnly)
-                {
-                    db.Execute("""
-                        INSERT INTO windows_music_home_sections(section_uid,page_index,section_index,display)
-                        VALUES($uid,$pidx,$sidx,0)
-                        """, ("$uid", sectionUid), ("$pidx", pIdx), ("$sidx", sIdx));
-                    continue;
-                }
-
-                string? actUid = InsertAction(sec.Action);
                 db.Execute("""
-                    INSERT INTO windows_music_home_sections(
-                        section_uid,page_index,section_index,section_id,title,type,layout,error_code,
-                        requires_account,selected_tab,action_uid)
-                    VALUES($uid,$pidx,$sidx,$sid,$title,$type,$layout,$err,$req,$stab,$auid)
-                    """,
-                    ("$uid", sectionUid), ("$pidx", pIdx), ("$sidx", sIdx),
-                    ("$sid", sec.Id), ("$title", sec.Title), ("$type", sec.Type), ("$layout", sec.Layout),
-                    ("$err", sec.ErrorCode), ("$req", sec.RequiresAccount),
-                    ("$stab", sec.SelectedTab), ("$auid", actUid));
+                    INSERT INTO windows_music_home_sections(section_uid,page_index,section_index,display)
+                    VALUES($uid,$pidx,$sidx,0)
+                    """, ("$uid", sectionUid), ("$pidx", pIdx), ("$sidx", sIdx));
+                continue;
+            }
 
-                if (sec.Items is { } items)
-                    for (int cIdx = 0; cIdx < items.Count; cIdx++)
-                        InsertCard(sectionUid, null, cIdx, items[cIdx]);
+            string? actUid = InsertAction(sec.Action);
+            db.Execute("""
+                INSERT INTO windows_music_home_sections(
+                    section_uid,page_index,section_index,section_id,title,type,layout,error_code,
+                    requires_account,selected_tab,action_uid)
+                VALUES($uid,$pidx,$sidx,$sid,$title,$type,$layout,$err,$req,$stab,$auid)
+                """,
+                ("$uid", sectionUid), ("$pidx", pIdx), ("$sidx", sIdx),
+                ("$sid", sec.Id), ("$title", sec.Title), ("$type", sec.Type), ("$layout", sec.Layout),
+                ("$err", sec.ErrorCode), ("$req", sec.RequiresAccount),
+                ("$stab", sec.SelectedTab), ("$auid", actUid));
 
-                for (int tIdx = 0; tIdx < sec.Tabs.Count; tIdx++)
-                {
-                    var tab = sec.Tabs[tIdx];
-                    string tabUid = $"{sectionUid}_t{tIdx}";
-                    db.Execute("""
-                        INSERT INTO windows_music_home_tabs(tab_uid,section_uid,tab_index,tab_id,name)
-                        VALUES($tuid,$suid,$tidx,$tid,$name)
-                        """, ("$tuid", tabUid), ("$suid", sectionUid), ("$tidx", tIdx), ("$tid", tab.Id), ("$name", tab.Name));
-                    if (tab.Items is { } tItems)
-                        for (int cIdx = 0; cIdx < tItems.Count; cIdx++)
-                            InsertCard(sectionUid, tabUid, cIdx, tItems[cIdx]);
-                }
+            if (sec.Items is { } items)
+                for (int cIdx = 0; cIdx < items.Count; cIdx++)
+                    InsertCard(sectionUid, null, cIdx, items[cIdx]);
+
+            for (int tIdx = 0; tIdx < sec.Tabs.Count; tIdx++)
+            {
+                var tab = sec.Tabs[tIdx];
+                string tabUid = $"{sectionUid}_t{tIdx}";
+                db.Execute("""
+                    INSERT INTO windows_music_home_tabs(tab_uid,section_uid,tab_index,tab_id,name)
+                    VALUES($tuid,$suid,$tidx,$tid,$name)
+                    """, ("$tuid", tabUid), ("$suid", sectionUid), ("$tidx", tIdx), ("$tid", tab.Id), ("$name", tab.Name));
+                if (tab.Items is { } tItems)
+                    for (int cIdx = 0; cIdx < tItems.Count; cIdx++)
+                        InsertCard(sectionUid, tabUid, cIdx, tItems[cIdx]);
             }
         }
     }

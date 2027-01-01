@@ -335,7 +335,7 @@ async function readChannelPage(c, params) {
             .includes(c.errorCode(error))) throw error;
           // Filter metadata is optional; it is not authentication or song data.
         }
-        if (feedTags.length) feedTags.unshift({ id: result.selectedTag, name: '全部歌曲', group: '' });
+        if (feedTags.length) feedTags = [{ id: result.selectedTag, name: '全部歌曲', group: '' }, ...feedTags];
         const feedSelectedTag = feedTags.length ? (selectedTag || result.selectedTag) : '';
         if (offset > 0) result.sections = [];
         result.tags = browseTags([...result.tags, ...feedTags]);

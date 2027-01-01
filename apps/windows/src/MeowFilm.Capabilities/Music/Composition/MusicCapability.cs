@@ -151,17 +151,21 @@ public sealed partial class MusicCapability : MusicStateObject, IDesktopModule, 
         await Application.SongMatcher.InvalidateAsync(platform);
         await Application.Lyrics.InvalidateAsync(platform);
         await Application.SourceCache.ClearAsync(platform, default);
-        await audioFiles.ClearOfficialAsync(default); await chorus.ClearAsync(platform, default);
+        await audioFiles.ClearOfficialAsync(platform, default); await chorus.ClearAsync(platform, default);
         await homeSnapshots.ClearAsync(default); await Lyrics.RefreshLyricsAsync();
     }));
     private void ScriptChanged() => _ = dispatcher.EnqueueAsync(() => TrackChange(async () =>
-    { await Application.Lyrics.InvalidateAsync(); await Lyrics.RefreshLyricsAsync(); }));
+    {
+        await Playback.InvalidateScriptsAsync();
+        await Application.Lyrics.InvalidateScriptsAsync();
+        await Lyrics.RefreshLyricsAsync();
+    }));
     private void PersistMatches() => _ = dispatcher.EnqueueAsync(() => TrackChange(async () =>
     { await Application.Queue.FlushDurableStateAsync(); await Application.History.FlushDurableStateAsync(); await Application.SongMatcher.PersistAsync(default); }));
     internal async Task ClearAllMusicCachesAsync(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        await Application.Lyrics.InvalidateAsync(); await audioFiles.ClearAsync(token);
+        await Application.Lyrics.ClearAllAsync(); await audioFiles.ClearAsync(token);
         await chorus.ClearAsync(null, token); await homeSnapshots.ClearAsync(token);
         await Application.ClearCachesAsync(token);
     }

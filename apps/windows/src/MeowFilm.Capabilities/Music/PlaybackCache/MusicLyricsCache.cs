@@ -18,19 +18,12 @@ internal sealed class MusicLyricsCache(IStorageDatabase cacheDatabase) : IAsyncD
         {
             RequireOpen();
             var record = LyricsCacheStore.ReadRecord(db, songId);
+            if (record is null || record.Lines.Count == 0) return null;
+            if (record.UpdatedAt > Now - Ttl) return record;
             bool hasAudio = db.Query("SELECT 1 FROM windows_music_audio_files WHERE info_song_id=$song LIMIT 1",
                 row => row.GetInt32(0), ("$song", songId)).Count > 0;
-            return record is not null && (hasAudio || record.UpdatedAt > Now - Ttl) &&
-                record.StoredBytes is >= 0 and <= MaximumSingleLyricBytes &&
-                record.Lines.Count > 0 && record.Lines.All(ValidLine) &&
-                EstimateBytes(record.SourceKey, record.ProviderLabel, record.Lines) <= MaximumSingleLyricBytes ? record : null;
+            return hasAudio ? record : null;
         }, token);
-
-    private static bool ValidLine(CachedLyricLine line) => double.IsFinite(line.TimeSec) &&
-        (line.EndSec is null || double.IsFinite(line.EndSec.Value)) &&
-        (line.Words is null || line.Words.All(word => double.IsFinite(word.TimeSec) &&
-            double.IsFinite(word.DurationSec) && word.DurationSec >= 0 &&
-            (word.OffsetSec is null || double.IsFinite(word.OffsetSec.Value))));
 
     internal Task SaveAsync(string songId, string sourceKey, string providerLabel, IReadOnlyList<CachedLyricLine> lines, bool manual,
         CancellationToken token = default) => cacheDatabase.WriteAsync(db =>
@@ -84,6 +77,31 @@ internal sealed class MusicLyricsCache(IStorageDatabase cacheDatabase) : IAsyncD
     {
         RequireOpen();
         LyricsCacheStore.Touch(db, songId, confirmedAtMs);
+        return true;
+    }, token);
+
+    internal Task InvalidateAsync(string? platform = null, CancellationToken token = default) => cacheDatabase.WriteAsync(db =>
+    {
+        RequireOpen();
+        if (string.IsNullOrEmpty(platform))
+        {
+            db.Execute("DELETE FROM cached_music_lyrics WHERE source_key NOT LIKE 'manual:%'");
+        }
+        else
+        {
+            db.Execute("""
+                DELETE FROM cached_music_lyrics
+                WHERE source_key NOT LIKE 'manual:%'
+                  AND (source_key LIKE $official OR source_key LIKE $script)
+                """, ("$official", $"%:{platform}:official:%"), ("$script", $"%:{platform}:script:%"));
+        }
+        return true;
+    }, token);
+
+    internal Task InvalidateScriptsAsync(CancellationToken token = default) => cacheDatabase.WriteAsync(db =>
+    {
+        RequireOpen();
+        db.Execute("DELETE FROM cached_music_lyrics WHERE source_key NOT LIKE 'manual:%' AND source_key LIKE '%:script:%'");
         return true;
     }, token);
 

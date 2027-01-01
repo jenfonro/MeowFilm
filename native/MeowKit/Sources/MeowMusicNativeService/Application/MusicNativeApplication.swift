@@ -117,7 +117,19 @@ public actor MusicNativeApplication {
         }
         await scripts.start()
         await scripts.setOnRemoved { [weak resolver] id in try await resolver?.scriptRemoved(id) }
+        await scripts.setOnSourceInvalidated { [weak resolver] id in try await resolver?.scriptInvalidated(id) }
         preferences.setHomeSourceInvalidation { [weak catalog] in try await catalog?.clearCachedHome() }
+        preferences.setPlaybackPolicyInvalidation { [weak playbackSession, weak resolver] disabledOfficial, sourcePolicyChanged in
+            for platform in disabledOfficial {
+                await playbackSession?.revokeOfficialSourceDisabled(platform: platform)
+            }
+            if sourcePolicyChanged {
+                await resolver?.sourceConfigurationChanged()
+            }
+        }
+        exclusions.setRevocationHandler { [weak playbackSession] event in
+            await playbackSession?.revoke(exclusion: event)
+        }
         try await feedback.prepare()
         _ = try preferences.homeSourceSelectionSync()
         _ = try preferences.metadataPreferencesSync()

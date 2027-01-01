@@ -651,7 +651,7 @@ internal enum FastStartState { None, Pending, Standby, OfflineComplete }
 
 internal sealed record FastStartCacheInput(string EntityId, string Branch, string CandidateId, string RouteKey,
     string Quality, string PanProvider, string SourceKey, string SourceLabel, string SiteLabel, string LineLabel,
-    string Path, string FileName, string DisplayUrl);
+    string Path, string FileName, string DisplayUrl, bool SkipMediaResolve = false);
 
 internal sealed record FastStartMeta(string SourceKey, string CandidateId, string LineLabel, string FileName,
     int Season, int Episode, int GlobalEpisode);
@@ -659,7 +659,7 @@ internal sealed record FastStartMeta(string SourceKey, string CandidateId, strin
 internal sealed record FilmPlayResolution(Guid SessionId, string OccurrenceId, string CandidateId,
     bool CanAutoSwitch, string Mode, IReadOnlyList<MeowFilm.Media.FilmPlaybackCandidate> Candidates, FilmSourceInfo SourceInfo,
     double ResumePosition, bool Paused, FilmPlaybackSnapshot Snapshot, string? RouteKey,
-    JsonElement ProbeMeta, string? EntityId)
+    JsonElement ProbeMeta, string? EntityId, bool MediaResolved = true)
 {
     internal static FilmPlayResolution Read(JsonElement value)
     {
@@ -673,12 +673,13 @@ internal sealed record FilmPlayResolution(Guid SessionId, string OccurrenceId, s
         string candidateId = FilmJson.RequiredText(value, "candidateId");
         if (snapshot.Player.Current is not { } current || current.OccurrenceId != occurrenceId || current.CandidateId != candidateId)
             throw new FilmPlaybackException("INVALID_RESPONSE");
+        bool mediaResolved = FilmJson.Member(value, "mediaResolved").ValueKind != JsonValueKind.False;
         return new(sessionId, occurrenceId, candidateId, FilmJson.Bool(value, "canAutoSwitch"), mode,
-            PlayPayloadResolver.Read(FilmJson.Member(value, "play")),
+            mediaResolved ? PlayPayloadResolver.Read(FilmJson.Member(value, "play")) : [],
             FilmSourceInfo.Read(FilmJson.Member(value, "sourceInfo")),
             FilmJson.Number(value, "resumePosition"), current.Paused,
             snapshot, FilmJson.Text(value, "routeKey") is { Length: > 0 } routeKey ? routeKey : null,
-            FilmJson.Member(value, "probeMeta"), FilmJson.Text(value, "entityId") is { Length: > 0 } entityId ? entityId : null);
+            FilmJson.Member(value, "probeMeta"), FilmJson.Text(value, "entityId") is { Length: > 0 } entityId ? entityId : null, mediaResolved);
     }
 }
 

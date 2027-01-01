@@ -167,6 +167,7 @@ public sealed class MusicSongService(IStorageDatabase database)
             void TrackOwner(string key) { if (!ownerUndo.ContainsKey(key)) ownerUndo[key] = (tempSourceOwners.TryGetValue(key, out var owner), owner); }
             try
             {
+                var policy = ReadMetadataPolicy(db);
                 string? Owner(string key) => db.Scalar<string>("SELECT song_id FROM music_song_sources WHERE source_key=$key", ("$key", key)) ?? tempSourceOwners.GetValueOrDefault(key);
                 var result = new List<MusicSongRecord>();
                 var changed = new HashSet<string>(StringComparer.Ordinal);
@@ -209,7 +210,7 @@ public sealed class MusicSongService(IStorageDatabase database)
                         EvictTemporaryLocked();
                     }
                     if (!saved.ContentEquals(previous)) changed.Add(id);
-                    result.Add(Project(db, saved));
+                    result.Add(Project(saved, policy));
                 }
                 return (result.ToArray(), changed, Rollback);
             }

@@ -172,7 +172,6 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
     }
 
     func becameActive() {
-        Task { await assembly.appearance.reload() }
         if let pending = pendingPresentation, let model = assembly.music, !model.playback.isClosed {
             pendingPresentation = nil
             if pending.occurrence == model.queue.current?.id {

@@ -7,7 +7,7 @@ namespace MeowFilm.AppHost;
 
 public sealed class AppAppearance(IStorageDatabase database) : AppSettingsOwner<string>, IDesktopAppearance
 {
-    public const string StorageOwner = "app.appearance.v1";
+    public const string StorageOwner = "app.appearance";
     private StorageRevision storageRevision = StorageRevision.Empty;
     public string ThemeColor { get; private set; } = AppearanceColors.DefaultColor;
     public Task LoadAsync() => base.LoadAsync();
@@ -41,8 +41,6 @@ public sealed class AppAppearance(IStorageDatabase database) : AppSettingsOwner<
                 var expected = storageRevision;
                 storageRevision = await database.WriteAsync(db =>
                 {
-                    if (db.Revision(StorageOwner) != expected)
-                        throw new StorageException(StorageError.Conflict);
                     db.Execute("""
                         INSERT INTO windows_app_appearance(singleton,theme_color) VALUES(1,$color)
                         ON CONFLICT(singleton) DO UPDATE SET theme_color=excluded.theme_color

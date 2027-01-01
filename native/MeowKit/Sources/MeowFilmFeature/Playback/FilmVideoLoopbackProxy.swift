@@ -78,6 +78,14 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
         }
     }
 
+    private static func makeLoopbackParameters(port: NWEndpoint.Port) -> NWParameters {
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.noDelay = true
+        let parameters = NWParameters(tls: nil, tcp: tcpOptions)
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+        return parameters
+    }
+
     /// Starts on 127.0.0.1 and returns its ephemeral port URL.
     @discardableResult public func start() async throws -> URL {
         let pendingHealth = lock.withLock { foregroundHealthTask }
@@ -87,8 +95,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
             if stopped { throw ProxyError.closed }
             if listenerAlive, let baseURL { return (Task { baseURL }, false) }
             if let startTask { return (startTask, false) }
-            let parameters = NWParameters.tcp
-            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+            let parameters = Self.makeLoopbackParameters(port: .any)
             let listener = try NWListener(using: parameters)
             listener.newConnectionHandler = { [weak self] connection in self?.serve(connection) }
             self.listener = listener
@@ -239,8 +246,7 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
     }
 
     private func bindListener(port: NWEndpoint.Port) async throws {
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+        let parameters = Self.makeLoopbackParameters(port: port)
         let fresh = try NWListener(using: parameters)
         fresh.newConnectionHandler = { [weak self] connection in self?.serve(connection) }
         lock.withLock { listener = fresh }

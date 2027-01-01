@@ -1448,8 +1448,7 @@ enum SyncNativeStoreBridge {
                 }
             }
             if changed {
-                let rev = try db.ownerRevision("film.playback.library")
-                try db.commitOwnerRevision("film.playback.library", expectedRevision: rev)
+                try db.bumpOwnerRevision("film.playback.library")
             }
         }
     }
@@ -1473,8 +1472,7 @@ enum SyncNativeStoreBridge {
                     }
                 }
             }
-            let prefRev = try db.ownerRevision("film.preferences")
-            try db.commitOwnerRevision("film.preferences", expectedRevision: prefRev)
+            try db.bumpOwnerRevision("film.preferences")
 
             if case .object(let dm) = p["danmaku"] {
                 try db.execute(
@@ -1516,8 +1514,7 @@ enum SyncNativeStoreBridge {
                         )
                     }
                 }
-                let ruleRev = try db.ownerRevision("film.rules")
-                try db.commitOwnerRevision("film.rules", expectedRevision: ruleRev)
+                try db.bumpOwnerRevision("film.rules")
             }
             if let matches = p["manualMatches"].arrayValue {
                 try db.execute("DELETE FROM film_manual_matches")
@@ -1608,8 +1605,7 @@ enum SyncNativeStoreBridge {
                 }
             }
             if !touched.isEmpty {
-                let rev = try db.ownerRevision("cat.sources")
-                try db.commitOwnerRevision("cat.sources", expectedRevision: rev)
+                try db.bumpOwnerRevision("cat.sources")
             }
             return touched
         }
@@ -1693,8 +1689,7 @@ enum SyncNativeStoreBridge {
             }
 
             if !sections.isEmpty {
-                let rev = try db.ownerRevision("cat.sources")
-                try db.commitOwnerRevision("cat.sources", expectedRevision: rev)
+                try db.bumpOwnerRevision("cat.sources")
             }
             return (touchedScripts, touchedProviders, sections)
         }
@@ -1734,8 +1729,7 @@ enum SyncNativeStoreBridge {
                         .bool(tmdb["includeAdult"]?.boolValue ?? false),
                     ]
                 )
-                let rev = try db.ownerRevision("tmdb")
-                try db.commitOwnerRevision("tmdb", expectedRevision: rev)
+                try db.bumpOwnerRevision("tmdb")
                 tmdbChanged = true
             }
             if case .object(let douban) = p["douban"] {
@@ -1756,8 +1750,7 @@ enum SyncNativeStoreBridge {
                         .text(douban["cookie"]?.stringValue ?? ""),
                     ]
                 )
-                let rev = try db.ownerRevision("douban")
-                try db.commitOwnerRevision("douban", expectedRevision: rev)
+                try db.bumpOwnerRevision("douban")
                 doubanChanged = true
             }
         }
@@ -1815,8 +1808,7 @@ enum SyncNativeStoreBridge {
                 }
             }
             if !touched.isEmpty {
-                let rev = try db.ownerRevision("pan.accounts")
-                try db.commitOwnerRevision("pan.accounts", expectedRevision: rev)
+                try db.bumpOwnerRevision("pan.accounts")
             }
             return touched
         }

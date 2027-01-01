@@ -34,6 +34,7 @@ struct MeowfilmResources: Sendable {
     var tempRoot: URL { tempDirectory.rootURL }
     let database: SQLiteDatabase
     let cacheDatabase: SQLiteDatabase
+    let initialCacheSettings: AppCacheInitialSettings
     let music: MusicNativeApplication
     let accountSessions: MusicAccountSessionService
     let accountTransfers: MusicAccountTransferService
@@ -71,21 +72,20 @@ struct MeowfilmResources: Sendable {
         backupValues.isExcludedFromBackup = true
         try resources.setResourceValues(backupValues)
         #endif
-        let initialCacheLimits = try database.readSync { db in
-            try db.queryOne(
-                "SELECT image_cache_limit_mb, film_video_cache_limit_mb FROM app_cache_settings WHERE singleton = 1",
-                [],
-                map: { (Int(try $0.int64(0)), Int(try $0.int64(1))) }
-            ) ?? (0, 1024)
+        let initialCacheSettings = try database.readSync { db in
+            try SQLiteDatabase.readSnapshot(db) { db in
+                try AppCachePreferencesStore.readSettings(db)
+            }
         }
-        artworkByteCache = SQLiteArtworkByteCache(database: cacheDatabase, limitMegabytes: initialCacheLimits.0)
+        self.initialCacheSettings = initialCacheSettings
+        artworkByteCache = SQLiteArtworkByteCache(database: cacheDatabase, limitMegabytes: initialCacheSettings.imageCacheLimitMb)
         var filmVideoDirectory = resources.appendingPathComponent("film-video", isDirectory: true)
         try FileManager.default.createDirectory(at: filmVideoDirectory, withIntermediateDirectories: true)
         #if os(iOS)
         var filmVideoValues = URLResourceValues(); filmVideoValues.isExcludedFromBackup = true
         try filmVideoDirectory.setResourceValues(filmVideoValues)
         #endif
-        let filmVideoDiskCache = try FilmVideoDiskCache(database: cacheDatabase, directory: filmVideoDirectory, limitMb: initialCacheLimits.1)
+        let filmVideoDiskCache = try FilmVideoDiskCache(database: cacheDatabase, directory: filmVideoDirectory, limitMb: initialCacheSettings.filmVideoCacheLimitMb)
         self.filmVideoDiskCache = filmVideoDiskCache
         self.filmVideoLoopbackProxy = FilmVideoLoopbackProxy(cache: filmVideoDiskCache)
         musicPresentationCache = MusicNativePresentationCache(database: cacheDatabase)

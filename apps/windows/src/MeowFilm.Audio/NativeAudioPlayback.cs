@@ -80,7 +80,7 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
         {
             if (_isReconfiguring) return Volatile.Read(ref _stoppedPosition);
             var active = Volatile.Read(ref _session);
-            if (active?.Output is { } output)
+            if (active?.Output is { IsFlushIncomplete: false } output)
             {
                 double next = Volatile.Read(ref _basePosition) + output.MediaPositionSeconds * Volatile.Read(ref _rate);
                 double dur = Volatile.Read(ref _duration);
@@ -173,7 +173,7 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
                 RaiseStateChanged();
                 return;
             }
-            bool configure = target.Output is null;
+            bool configure = target.Output is not { IsHealthy: true };
             await ConfigureAndStartOutputAsync(target, Volatile.Read(ref _stoppedPosition), Volatile.Read(ref _rate),
                 target.Lifetime.Token, rewind: target.Decoder.CanSeek, configure: configure,
                 markDeviceUnavailable: true).ConfigureAwait(false);
@@ -376,7 +376,6 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
         lock (_authorityGate) _authority = CancellationTokenSource.CreateLinkedTokenSource(token);
         Volatile.Write(ref _basePosition, 0);
         Volatile.Write(ref _stoppedPosition, 0);
-        Volatile.Write(ref _rate, 1.0);
 
         var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_authority!.Token);
         Session? candidate = null;
@@ -537,21 +536,22 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
         finally
         {
             _isReconfiguring = false;
-            if (_session?.Output is null || PauseRequested) _isPlaying = false;
+            if (_session?.Output is not { IsHealthy: true } || PauseRequested) _isPlaying = false;
             RaiseStateChanged();
         }
     }
 
     private async Task ConfigureAndStartOutputAsync(Session target, double seconds, double requestedRate,
         CancellationToken token, bool rewind = false, Action? configured = null, bool configure = true,
-        bool start = true, bool markDeviceUnavailable = false, Func<Action, Task>? commitOnOwner = null)
+        bool start = true, bool markDeviceUnavailable = false, Func<Action, Task>? commitOnOwner = null,
+        bool forceRebuild = false)
     {
         try
         {
             token.ThrowIfCancellationRequested();
             if (configure)
             {
-                await ConfigureOutputAsync(target, seconds, requestedRate, token, rewind).ConfigureAwait(false);
+                await ConfigureOutputAsync(target, seconds, requestedRate, token, rewind, forceRebuild).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 if (configured is null && (_disposed || !ReferenceEquals(target, _session))) return;
                 if (ReferenceEquals(target, _session))
@@ -580,10 +580,42 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
     }
 
     private async Task ConfigureOutputAsync(Session target, double seconds, double requestedRate,
-        CancellationToken token, bool rewind = false)
+        CancellationToken token, bool rewind = false, bool forceRebuild = false)
     {
         bool shouldSeek = rewind || (target.Output is not null && target.Decoder.CanSeek) ||
             (seconds > 0 && target.Decoder.CanSeek);
+
+        if (!forceRebuild && target.Output is { IsHealthy: true } reusable)
+        {
+            try
+            {
+                double reusedPosition = await reusable.FlushAndReconfigureAsync(() =>
+                {
+                    if (shouldSeek || requestedRate != target.Decoder.Rate)
+                    {
+                        double resolved = target.Decoder.Reconfigure(requestedRate, shouldSeek ? seconds : null, token);
+                        return shouldSeek ? resolved : seconds;
+                    }
+                    return seconds;
+                }, token).ConfigureAwait(false);
+
+                token.ThrowIfCancellationRequested();
+                target.BasePosition = reusedPosition;
+                if (ReferenceEquals(_session, target))
+                {
+                    Volatile.Write(ref _basePosition, reusedPosition);
+                    Volatile.Write(ref _stoppedPosition, reusedPosition);
+                }
+                reusable.Volume = Volatile.Read(ref _volume);
+                return;
+            }
+            catch (PlaybackException error) when (error.Code is PlaybackError.AudioDeviceUnavailable or PlaybackError.PlaybackFailed or PlaybackError.Disposed)
+            {
+                if (DebugLog.IsEnabled)
+                    DebugLog.Warn(DebugCategories.MusicPlayback, "audiokernel", "output.flush_fallback_rebuild",
+                        new { code = error.Code, seconds = Math.Round(seconds, 3), rate = requestedRate });
+            }
+        }
 
         if (target.Output is { } old)
         {
@@ -734,7 +766,7 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
         try
         {
             await ConfigureAndStartOutputAsync(target, resumePos, Volatile.Read(ref _rate),
-                target.Lifetime.Token, rewind: target.Decoder.CanSeek, start: shouldResume).ConfigureAwait(false);
+                target.Lifetime.Token, rewind: target.Decoder.CanSeek, start: shouldResume, forceRebuild: true).ConfigureAwait(false);
             if (_disposed || !ReferenceEquals(_session, target)) return;
 
             if (DebugLog.IsEnabled)

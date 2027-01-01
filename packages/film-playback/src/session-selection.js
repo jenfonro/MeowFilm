@@ -172,7 +172,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     session.playback.paused = session.playback.current.paused;
     session.playback.duration = 0;
     session.playback.stage = 'playing';
-    if (session.playback.shortVideo) prefetchNextShortVideo(session);
     session.playback.error = null;
     session.playback.feedbackFailure = null;
     debug?.emit({
@@ -253,6 +252,48 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       session.playback.stage = 'resolving'; session.playback.error = null; runtime.publish(session);
       try {
         const resolved = await runtime.runIO(session, token, candidate.source, candidate, async () => {
+          if (token.skipMediaResolve) {
+            if (!candidates.candidateAllowed(session, candidate, { explicit, retry: ignoreHistoryExcluded }) ||
+                !runtime.isActive(session, 'playback', token)) return false;
+            session.playback.resolvingCandidate = null;
+            session.playback.preserveCurrentOnFailure = false;
+            session.playback.selectionError = null;
+            const resolvedAffinity = { sourceKey: candidate.source.key,
+              detailId: candidate.detailId ?? candidate.source.detailId, lineId: candidate.lineId };
+            session.playback.nextEpisodeAffinity = resolvedAffinity;
+            const continuation = samePlayIntent(session.playback.activePlayIntent, session.playback.playIntent);
+            const resolvedPosition = session.playback.requestedPosition !== undefined
+              ? session.playback.requestedPosition
+              : continuation ? session.playback.position
+              : (!session.playback.resumeCandidateId || session.playback.resumeCandidateId === candidate.id ? session.playback.resumePosition : 0);
+            const previous = session.playback.current;
+            if (previous) {
+              await runtime.onReplacingCurrent(session, previous);
+              await previous.release?.();
+              if (!runtime.isActive(session, 'playback', token)) return false;
+            }
+            const occurrenceId = randomUUID();
+            const cachedDanmaku = null;
+            session.playback.current = { id: occurrenceId, occurrenceId, candidate,
+              mediaResolved: false, play: null, descriptor: { danmaku: cachedDanmaku, routeCacheHit: Boolean(cachedDanmaku) },
+              routeKey: fastStartCache?.routeKey ?? null,
+              displayOverride: fastStartCache, token, hasProgress: false, explicit,
+              intent: clone(session.playback.playIntent), position: resolvedPosition, paused: Boolean(session.playback.requestedPaused) };
+            session.playback.pendingSwitchRollback = null;
+            session.playback.lockExplicitCandidate = false;
+            session.playback.requestedPosition = undefined;
+            await pruneShortVideoNeighbors(session);
+            session.playback.lastFailed = null;
+            session.playback.activePlayIntent = clone(session.playback.playIntent);
+            session.playback.position = resolvedPosition;
+            session.playback.paused = Boolean(session.playback.requestedPaused);
+            session.playback.duration = 0;
+            session.playback.stage = 'playing';
+            session.playback.error = null;
+            session.playback.feedbackFailure = null;
+            runtime.publish(session);
+            return true;
+          }
           if (refresh) await data.invalidateResolvedAddress(candidate, { canSchedule: () => runtime.isActive(session, 'playback', token) });
           const descriptor = await data.resolve(candidate, { canSchedule: () => runtime.isActive(session, 'playback', token), refresh });
           if (!candidates.candidateAllowed(session, candidate, { explicit, retry: ignoreHistoryExcluded })) {
@@ -804,6 +845,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     session.playback.pendingSwitchRollback = null;
     session.playback.lockExplicitCandidate = false;
     session.playback.requestedPosition = undefined;
+    session.playback.fastStartCache = null;
     if (session.playback.current) {
       session.playback.stage = 'playing';
       session.playback.error = null;
@@ -829,12 +871,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     preserveCurrentOnFailure = false,
     promoteEntry = null,
     fastStartCache = null,
+    skipMediaResolve = false,
   } = {}) {
     const active = session.playback.current;
     if (position === undefined && paused === false && session.playback.paused === true && active &&
         (explicitCandidateId === null || explicitCandidateId === active.candidate.id) &&
         samePlayIntent(session.playback.activePlayIntent, session.playback.playIntent) &&
-        !refresh && constraint.action === 'default') {
+        active.mediaResolved !== false && Boolean(active.play) && !refresh && constraint.action === 'default') {
       session.playback.requestedPosition = undefined;
       session.playback.activeResolution = active.token;
       active.prewarm = false;
@@ -845,14 +888,14 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       runtime.publish(session);
       return Promise.resolve();
     }
-    const requestKey = identity(nextPlayIntent ?? session.playback.playIntent, constraint, explicitCandidateId, lockExplicitCandidate, position, paused, prewarm, refresh);
+    const requestKey = identity(nextPlayIntent ?? session.playback.playIntent, constraint, explicitCandidateId, lockExplicitCandidate, position, paused, prewarm, refresh, skipMediaResolve);
     const existingWork = session.playback.resolutionWork;
     if (existingWork?.key === requestKey && existingWork.token === session.playback.activeResolution &&
         runtime.isActive(session, 'playback', existingWork.token)) return existingWork.promise;
     if (session.playback.pendingSwitchRollback?.token === session.playback.activeResolution) {
       rollbackPendingSwitch(session, session.playback.activeResolution, { restoreActiveResolution: false });
     }
-    const token = { prewarm };
+    const token = Object.freeze({ prewarm, skipMediaResolve });
     session.playback.requestedPosition = position;
     session.playback.fastStartCache = fastStartCache;
     if (manualSwitch && session.playback.current) {
@@ -895,18 +938,25 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     session.playback.stage = session.candidates.noSources ? 'unavailable' : 'cached';
     if (session.candidates.noSources) session.playback.error = 'NO_VIDEO_SOURCES';
     if (promoteEntry) {
-      const promoted = { ...promoteEntry, hasProgress: false, token, intent: clone(session.playback.playIntent), position: 0, paused: Boolean(paused) };
+      if (!skipMediaResolve && (promoteEntry.mediaResolved === false || !promoteEntry.play)) throw fail('MEDIA_UNAVAILABLE');
+      const resolvedPosition = position !== undefined
+        ? position
+        : Number.isFinite(promoteEntry.position) && promoteEntry.position > 0
+          ? promoteEntry.position
+          : Number.isFinite(session.playback.resumePosition) && session.playback.resumePosition > 0
+            ? session.playback.resumePosition : 0;
+      const promoted = { ...promoteEntry, hasProgress: false, endedRecorded: false, token, intent: clone(session.playback.playIntent), position: resolvedPosition, paused: Boolean(paused) };
       session.playback.current = promoted;
       session.playback.activePlayIntent = clone(session.playback.playIntent);
       session.playback.lastFailed = null;
-      session.playback.position = 0;
+      session.playback.requestedPosition = undefined;
+      session.playback.position = resolvedPosition;
       session.playback.paused = Boolean(paused);
       session.playback.stage = 'playing';
       session.playback.resolvingCandidate = null;
       session.playback.preserveCurrentOnFailure = false;
       session.playback.error = null;
       await pruneShortVideoNeighbors(session);
-      if (session.playback.shortVideo) prefetchNextShortVideo(session);
       runtime.publish(session);
       return Promise.resolve();
     }
@@ -1010,7 +1060,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
 
   function isNeighborCandidateValid(session, entry) {
     const candidate = entry?.candidate;
-    if (!entry || !candidate || entry.cleanerLastError?.() || !runtime.currentSource(session, candidate.source)) return false;
+    if (!entry || !candidate || entry.mediaResolved === false || !entry.play || entry.cleanerLastError?.() || !runtime.currentSource(session, candidate.source)) return false;
     const detailId = candidate.detailId ?? candidate.source.detailId;
     const blocks = library.read().blocks;
     if (isItemBlocked(blocks, session.identity.targetId, candidate.source.key, detailId) ||
@@ -1054,7 +1104,11 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
   }
 
   async function retainCurrentNeighbor(session, previous) {
-    if (!previous) return;
+    if (!previous || previous.mediaResolved === false || !previous.play) return;
+    const retainedPosition = previous.endedRecorded === true ? 0
+      : Number.isFinite(session.playback.position) && session.playback.position >= 0 ? session.playback.position
+        : Number.isFinite(previous.position) && previous.position >= 0 ? previous.position : 0;
+    previous.position = retainedPosition;
     const neighbors = session.playback.shortVideoNeighbors ??= new Map();
     const key = previous.neighborKey ?? neighborKeyFor(previous);
     previous.neighborKey = key;
@@ -1081,7 +1135,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         title: metadata.buildWorkInfo(session).title, ...(candidate.quality ? { quality: candidate.quality } : {}),
         ...(candidate.panProvider ? { pan: candidate.panProvider } : {}),
       },
-      resumePosition: 0,
+      resumePosition: Number.isFinite(entry.position) && entry.position > 0 ? entry.position : 0,
     };
   }
 
@@ -1116,7 +1170,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         await data.savePlayRoute(candidate, descriptor, cleaned);
         if (runtime.isClosed() || session.playback.released || !session.playback.shortVideo ||
             samePlayIntent(intent, session.playback.playIntent) ||
-            !isNeighborCandidateValid(session, { candidate, cleanerLastError: cleaned.lastError })) {
+            !isNeighborCandidateValid(session, { candidate, play: cleaned.play, mediaResolved: true, cleanerLastError: cleaned.lastError })) {
           await cleaned.release?.();
           return null;
         }
@@ -1132,7 +1186,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           id: occurrenceId, occurrenceId, direction, intent: clone(intent), candidate, descriptor,
           routeKey: descriptor.routeKey, probeMeta: cleaned.probeMeta ?? descriptor.probeMeta,
           entityId: cleaned.entityId ?? descriptor.entityId,
-          play: { ...cleaned.play, danmaku: descriptor.danmaku }, cleanerLastError: cleaned.lastError, release: cleaned.release, neighborKey,
+          mediaResolved: true, play: { ...cleaned.play, danmaku: descriptor.danmaku }, cleanerLastError: cleaned.lastError, release: cleaned.release, neighborKey,
         };
         neighbors.set(neighborKey, entry);
         while (neighbors.size > 2) {
@@ -1168,10 +1222,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     return buildPrefetchReceipt(session, input.sessionId, direction, entry);
   }
 
-  function prefetchNextShortVideo(session) {
-    if (!session.playback.shortVideo || session.playback.stage !== 'playing') return;
-    return runtime.tracked(prefetchPlay({ sessionId: session.identity.id, direction: 1 }));
-  }
 
   function matchesHistory(history, intent, row, globalEpisode) {
     if (!history) return false;
@@ -1280,7 +1330,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
   }
 
   return {
-    prefetchNextShortVideo,
     prefetchPlay,
     start,
     adjacent,
@@ -1337,6 +1386,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           session.playback.constraint = { action: 'default' };
           session.playback.lockExplicitCandidate = false;
           session.playback.requestedPosition = undefined;
+          session.playback.fastStartCache = null;
           if (TRANSIENT_STAGES.has(session.playback.stage)) {
             session.playback.stage = session.playback.current ? 'playing' : 'idle';
             session.playback.resolvingCandidate = null;
@@ -1373,9 +1423,11 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           }
           const canSchedule = () => !runtime.isClosed() && !session.playback.released && !signal?.aborted &&
             session.playback.current?.occurrenceId === current.occurrenceId;
-          await data.invalidatePlayRoute(current.candidate, current.routeKey);
-          await data.invalidateResolvedAddress(current.candidate, { signal, canSchedule });
-          const descriptor = await data.resolve(current.candidate, { signal, canSchedule, refresh: true });
+          if (current.mediaResolved !== false) {
+            await data.invalidatePlayRoute(current.candidate, current.routeKey);
+            await data.invalidateResolvedAddress(current.candidate, { signal, canSchedule });
+          }
+          const descriptor = await data.resolve(current.candidate, { signal, canSchedule, refresh: current.mediaResolved !== false });
           if (!canSchedule()) throw fail('STALE_SESSION');
           const addresses = (Array.isArray(descriptor.url) ? descriptor.url : [descriptor.url])
             .map(item => typeof item === 'string' ? item : item?.url)
@@ -1386,21 +1438,56 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
               return !['localhost', '127.0.0.1', '::1', '[::1]', '0.0.0.0'].includes(host);
             } catch { return false; }
           });
-          if (descriptor.drm != null || !hasDirectAddress) throw fail('MEDIA_UNAVAILABLE');
-          await data.savePlayRoute(current.candidate, descriptor, {
-            format: descriptor.format, ownerId: null, entityId: current.entityId, probeMeta: current.probeMeta,
-          });
+          const isClearKeyDrm = descriptor.drm != null && (
+            String(descriptor.drm?.type ?? '').trim().toLowerCase() === 'clearkey' ||
+            String(descriptor.drm?.keySystem ?? '').trim().toLowerCase() === 'org.w3.clearkey'
+          );
+          if ((descriptor.drm != null && !isClearKeyDrm) || !hasDirectAddress) throw fail('MEDIA_UNAVAILABLE');
+          const cleaned = descriptor.routeCacheHit && !descriptor.needsCleaner && !isClearKeyDrm
+            ? {
+              play: {
+                url: descriptor.url, headers: descriptor.headers, format: descriptor.format,
+                ...(descriptor.drm !== undefined ? { drm: descriptor.drm } : {}),
+              },
+              ownerId: null, format: descriptor.format, probeMeta: descriptor.probeMeta, entityId: descriptor.entityId,
+              lastError: () => null, release() {},
+            }
+            : await streamCleaner.cleanPlayPayload(descriptor, { scope: descriptor.scope });
+          if (!canSchedule()) { await cleaned.release?.(); throw fail('STALE_SESSION'); }
+          try {
+            await data.savePlayRoute(current.candidate, descriptor, cleaned);
+          } catch (error) {
+            await cleaned.release?.();
+            throw error;
+          }
+          if (!canSchedule()) { await cleaned.release?.(); throw fail('STALE_SESSION'); }
+          const previousRelease = current.release;
+          current.descriptor = descriptor;
+          current.play = { ...cleaned.play, danmaku: descriptor.danmaku };
+          current.mediaResolved = true;
+          current.routeKey = descriptor.routeKey;
+          current.probeMeta = cleaned.probeMeta ?? descriptor.probeMeta;
+          current.entityId = cleaned.entityId ?? descriptor.entityId;
+          current.release = cleaned.release;
+          current.cleanerLastError = cleaned.lastError;
+          if (previousRelease && previousRelease !== cleaned.release) {
+            await previousRelease();
+          }
           return {
             sessionId: session.identity.id, candidateId: current.candidate.id, routeKey: descriptor.routeKey,
-            play: playReceipt(descriptor),
+            mediaResolved: true, play: playReceipt(current.play),
           };
         }
         let resultMode = action === 'direct' ? 'direct' : 'smart';
         const fastStartCache = input.fastStartCache ?? null;
-        requireValue(fastStartCache === null || object(fastStartCache) && ['complete', 'partial'].includes(fastStartCache.branch), 'INVALID_REQUEST');
+        requireValue(fastStartCache === null || object(fastStartCache) && ['complete', 'partial'].includes(fastStartCache.branch) &&
+          (fastStartCache.skipMediaResolve === undefined || typeof fastStartCache.skipMediaResolve === 'boolean') &&
+          (fastStartCache.skipMediaResolve !== true || fastStartCache.branch === 'complete'), 'INVALID_REQUEST');
+        const skipMediaResolve = fastStartCache?.skipMediaResolve === true && !['retry', 'switch', 'undo_switch', 'pan', 'quality'].includes(action);
         let resolutionToken, promotedEntry = null;
         const invokeStart = options => {
-          const promise = start(session, { ...options, prewarm: input.prewarm, promoteEntry: promotedEntry });
+          const promise = start(session, { ...options, prewarm: input.prewarm, promoteEntry: promotedEntry,
+            skipMediaResolve: options.skipMediaResolve ?? skipMediaResolve });
           resolutionToken = session.playback.activeResolution;
           holder.work?.waiters.delete(waiter);
           holder.token = resolutionToken;
@@ -1533,7 +1620,12 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           } else if (!samePlayIntent(previousIntent, session.playback.playIntent)) {
             await retireCurrentForSwitch(session);
           }
-          await invokeStart({ explicitCandidateId: candidate.id, paused: input.paused ?? false });
+          await invokeStart({
+            explicitCandidateId: candidate.id,
+            paused: input.paused ?? false,
+            ...(input.position !== undefined ? { position: input.position } : {}),
+            ...(fastStartCache ? { fastStartCache } : {}),
+          });
         } else if (action === 'retry' && session.playback.playIntent.mode === 'direct' && session.playback.current?.candidate) {
           const candidate = session.playback.current.candidate;
           session.playback.lastFailed = { ...session.playback.current, position: session.playback.position, paused: session.playback.paused };
@@ -1549,6 +1641,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             paused: input.paused ?? session.playback.paused,
             refresh: true,
             lockExplicitCandidate: true,
+            skipMediaResolve: false,
             ...(input.position === undefined ? {} : { position: input.position }),
           });
         } else if (selectedDirect) {
@@ -1558,6 +1651,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           await invokeStart({
             explicitCandidateId: candidate.id, paused: input.paused ?? false,
             refresh: !session.playback.current?.prewarm,
+            ...(input.position !== undefined ? { position: input.position } : {}),
+            ...(fastStartCache ? { fastStartCache } : {}),
           });
         } else {
           requireValue(input.mode !== 'direct' && ['smart', 'play'].includes(input.mode ?? 'smart') &&
@@ -1745,11 +1840,12 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             constraint, paused: restorePaused, refresh: action === 'retry' || action === 'switch',
             explicitCandidateId,
             ...(fastStartCache ? { fastStartCache } : {}),
+            ...(['retry', 'switch', 'undo_switch', 'pan', 'quality'].includes(action) ? { skipMediaResolve: false } : {}),
             lockExplicitCandidate,
             ...(nextPlayIntent ? { nextPlayIntent } : {}),
             manualSwitch: !isAutoSwitch && input.failedCandidateId === undefined && ['pan', 'quality', 'switch'].includes(action),
             ...(!isAutoSwitch && input.failedCandidateId === undefined && ['pan', 'quality', 'switch'].includes(action) ? { rollbackLastFailed } : {}),
-            ...(['retry', 'undo_switch', 'switch'].includes(action) && input.position !== undefined ? { position: input.position } : {}),
+            ...(input.position !== undefined ? { position: input.position } : {}),
             preserveCurrentOnFailure: Boolean(!isAutoSwitch && session.playback.current && (action === 'undo_switch' ||
               input.failedCandidateId === undefined && (action === 'pan' || action === 'quality' || action === 'switch'))),
             ...(action === 'switch' ? {
@@ -1761,15 +1857,17 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         await waitForRun(session, signal);
         requireValue(!signal?.aborted && session.playback.activeResolution === resolutionToken, 'CANCELLED');
         const selected = session.playback.current;
-        requireValue(selected?.play && selected.candidate && selected.token === session.playback.activeResolution,
+        requireValue(selected?.candidate && selected.token === session.playback.activeResolution &&
+          (selected.mediaResolved === false ? resolutionToken?.skipMediaResolve === true : Boolean(selected.play)),
           runtime.selectionError(session, 'MEDIA_UNAVAILABLE'));
-        const play = playReceipt(selected.play);
-      
+        const play = selected.play ? playReceipt(selected.play) : null;
+
         return {
           sessionId: session.identity.id,
           occurrenceId: selected.occurrenceId,
           candidateId: selected.candidate.id,
           routeKey: selected.routeKey,
+          mediaResolved: selected.mediaResolved !== false,
           ...(selected.probeMeta ? { probeMeta: selected.probeMeta } : {}),
           ...(selected.entityId ? { entityId: selected.entityId } : {}),
           mode: resultMode,

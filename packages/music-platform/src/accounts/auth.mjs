@@ -156,17 +156,11 @@ export async function observation(c, { expectedUserId } = {}, authenticate = tru
   }
   const preparedContext = kgPrepared?.account ? c.withAccount(kgPrepared.account) : c;
   const requestContext = preparedContext;
-  let observed = await readProfile(preparedContext.withAccount(kgPrepared?.account ?? c.account), expectedUserId ?? c.account?.userId, authenticate);
-  let result = observed.profile, account = observed.account;
+  const observed = await readProfile(preparedContext.withAccount(kgPrepared?.account ?? c.account), expectedUserId ?? c.account?.userId, authenticate);
+  const result = observed.profile;
+  let account = observed.account;
   if (authenticate && c.platform === 'wy') {
-    let next = cookieFields(account.cookie);
-    if (['MUSIC_U', 'MUSIC_A', '__csrf', 'JSESSIONID'].some(key => used[key] !== next[key])) {
-      const authorized = next;
-      observed = await readProfile(preparedContext.withAccount(account), result.userId, true);
-      result = observed.profile; account = observed.account;
-      next = cookieFields(account.cookie);
-      if (['MUSIC_U', 'MUSIC_A', '__csrf', 'JSESSIONID'].some(key => authorized[key] !== next[key])) fail('VERIFICATION_REQUIRED');
-    }
+    const next = cookieFields(account.cookie);
     await c.acceptWyAccount(client, used, next);
     account = { ...account, cookie: cookieHeader(Object.fromEntries(wyCredentialKeys.filter(key => next[key] != null)
       .map(key => [key, next[key]]))) };

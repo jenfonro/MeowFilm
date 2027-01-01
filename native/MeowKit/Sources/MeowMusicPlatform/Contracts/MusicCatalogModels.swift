@@ -342,12 +342,10 @@ public struct MusicDailyStyleSelection: Sendable, Equatable {
     }
 }
 
-public struct MusicDailyStyleSave: Sendable {
-    public let page: MusicSongPage
+public struct MusicDailyStyleSave: Sendable, Equatable {
     public let saveConfirmed: Bool
-    public let selectionChanged: Bool
-    public init(page: MusicSongPage, saveConfirmed: Bool, selectionChanged: Bool) {
-        self.page = page; self.saveConfirmed = saveConfirmed; self.selectionChanged = selectionChanged
+    public init(saveConfirmed: Bool) {
+        self.saveConfirmed = saveConfirmed
     }
 }
 

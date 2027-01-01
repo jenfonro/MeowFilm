@@ -6,6 +6,12 @@ import MeowRuntime
 import MeowStorage
 import Synchronization
 
+enum MusicExclusionRevocation: Sendable {
+    case source(songID: String, provider: String, platform: String)
+    case recording(songID: String, sourceKey: String)
+    case imported
+}
+
 public final class MusicExclusionService: Sendable {
     private struct State {
         var sourceExclusions: [MusicSourceExclusion]?
@@ -14,6 +20,7 @@ public final class MusicExclusionService: Sendable {
     public var cachedSourceExclusions: [MusicSourceExclusion]? { state.withLock { $0.sourceExclusions } }
 
     private let changeObservers = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
+    private let revocationHandler = Mutex<(@Sendable (MusicExclusionRevocation) async -> Void)?>(nil)
     private let dataDatabase: SQLiteDatabase
     private let songs: MusicSongService
     private let scope: String
@@ -21,6 +28,10 @@ public final class MusicExclusionService: Sendable {
         self.dataDatabase = dataDatabase
         self.songs = songs
         self.scope = scope
+    }
+
+    func setRevocationHandler(_ handler: (@Sendable (MusicExclusionRevocation) async -> Void)?) {
+        revocationHandler.withLock { $0 = handler }
     }
 
     public func changes() -> AsyncStream<Void> {
@@ -101,6 +112,10 @@ public final class MusicExclusionService: Sendable {
         }
         try await dataDatabase.write { try self.songs.didCommit($0, ids: [song.songID]) }
         _ = try await sourceExclusions()
+        if let handler = revocationHandler.withLock({ $0 }) {
+            let normalizedProvider = MusicSourceExclusion.providerID(provider, platform: platform)
+            await handler(.source(songID: song.songID, provider: normalizedProvider, platform: platform))
+        }
         publishChange()
         SyncOutboxWriter.notifyReady(domain: "music_settings")
     }
@@ -122,7 +137,14 @@ public final class MusicExclusionService: Sendable {
             if changed { try SyncOutboxWriter.recordUpsert(db, domain: "music_settings", entityKey: "singleton") }
         }
         try await dataDatabase.write { try self.songs.didCommit($0, ids: [song.songID]) }
-        _ = try await sourceExclusions(); publishChange(); SyncOutboxWriter.notifyReady(domain: "music_settings")
+        _ = try await sourceExclusions()
+        if let handler = revocationHandler.withLock({ $0 }) {
+            for item in items {
+                let normalizedProvider = MusicSourceExclusion.providerID(item.provider, platform: item.platform)
+                await handler(.source(songID: song.songID, provider: normalizedProvider, platform: item.platform))
+            }
+        }
+        publishChange(); SyncOutboxWriter.notifyReady(domain: "music_settings")
     }
 
     public func restoreSongExclusions(songID: String) async throws {
@@ -147,6 +169,9 @@ public final class MusicExclusionService: Sendable {
         }
         try await dataDatabase.write { try self.songs.didCommit($0, ids: [song.songID]) }
         _ = try await sourceExclusions()
+        if let handler = revocationHandler.withLock({ $0 }) {
+            await handler(.recording(songID: song.songID, sourceKey: sourceKey))
+        }
         publishChange()
         SyncOutboxWriter.notifyReady(domain: "music_settings")
     }
@@ -160,6 +185,9 @@ public final class MusicExclusionService: Sendable {
         }
         try dataDatabase.writeSync { try self.songs.didCommit($0, ids: [song.songID]) }
         _ = try sourceExclusionsSync()
+        if let handler = revocationHandler.withLock({ $0 }) {
+            Task { await handler(.recording(songID: song.songID, sourceKey: sourceKey)) }
+        }
         publishChange()
         SyncOutboxWriter.notifyReady(domain: "music_settings")
     }
@@ -315,6 +343,9 @@ public final class MusicExclusionService: Sendable {
         }
         if result.1 {
             _ = try await sourceExclusions()
+            if let handler = revocationHandler.withLock({ $0 }) {
+                await handler(.imported)
+            }
             publishChange()
         }
         return result.0

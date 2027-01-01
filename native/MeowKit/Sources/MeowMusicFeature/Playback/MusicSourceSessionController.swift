@@ -314,16 +314,22 @@ public final class MusicSourceSessionController: ObservableObject {
     public func excludeRecording(_ source: MusicResolvedSource) async throws {
         let replacement: (Double, Bool)? = try await preflight {
             guard let current = queue.current else { throw MusicServiceError.notFound }
+            let matchingCurrent: (attemptId: String, position: Double, playing: Bool)?
+            if let playback, let candidate = playback.candidate,
+               source.selection.sourceKey == candidate.resolvedSelection.sourceKey {
+                matchingCurrent = (candidate.attemptId, playback.clock.position, playback.wantsPlayback)
+            } else {
+                matchingCurrent = nil
+            }
             try await services.exclusions.excludeRecordingSource(songID: current.songID, sourceKey: source.selection.sourceKey)
             let value = try await currentSession()
             try await value.reject(sourceKey: source.selection.sourceKey)
-            guard let playback, let candidate = playback.candidate,
-                  source.selection.sourceKey == candidate.resolvedSelection.sourceKey else { return nil }
-            let position = playback.clock.position
-            let playing = playback.wantsPlayback
-            playback.retireSelection(reason: .interrupt, rejecting: true)
-            try await services.playbackSession.cancel(attemptID: candidate.attemptId)
-            return (position, playing)
+            guard let matchingCurrent else { return nil }
+            if let playback, playback.candidate?.attemptId == matchingCurrent.attemptId {
+                playback.retireSelection(reason: .interrupt, rejecting: true)
+            }
+            try await services.playbackSession.cancel(attemptID: matchingCurrent.attemptId)
+            return (matchingCurrent.position, matchingCurrent.playing)
         }
         if let (position, playing) = replacement {
             try await select(.automatic, position: position, autoplay: playing)
@@ -410,7 +416,6 @@ public final class MusicSourceSessionController: ObservableObject {
             try await transport.synchronizeReplacement(media)
             try validatePrepared(candidate, prepared: media)
             guard !Task.isCancelled, accounts?.snapshots == own, queue.current?.id == occurrence else { throw MusicServiceError.cancelled }
-            try validatePrepared(candidate, prepared: media)
             playback.beginAdmission(candidate)
             let native = try transport.commitReplacement(media, autoplay: playback.wantsPlayback)
             playback.completeAdmission(candidate, native: native)

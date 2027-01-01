@@ -77,10 +77,10 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
         string action, CancellationToken token)
     {
         var parsed = ParseCredentials(provider, credentials, "INVALID_REQUEST");
-        IReadOnlyList<PanAccountRecord> savedRows;
+        PanAccountRecord savedRow;
         try
         {
-            (savedRows, _) = await repository.SaveAsync(provider, parsed, refresh: false, token).ConfigureAwait(false);
+            savedRow = await repository.SaveAsync(provider, parsed, refresh: false, token).ConfigureAwait(false);
         }
         catch (StorageException error) { throw MapStorageError(error); }
         var delivery = runtime is IRuntimeSettingsNotifications notifications
@@ -88,7 +88,7 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
             : new RuntimeSettingsDelivery.RuntimeNotStarted();
         Invalidate(provider);
         SyncOutboxHelper.NotifyCommitted("film_pan_accounts", provider);
-        return new(ToSnapshot(provider, savedRows.FirstOrDefault(r => r.Provider == provider)), delivery);
+        return new(ToSnapshot(provider, savedRow), delivery);
     }
 
     internal void SetVerified(PanAccountSnapshot account)
@@ -97,28 +97,10 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
         lock (verificationLock) verified[(account.Provider, account.Revision.Value)] = account.Status;
     }
 
-    internal static JsonElement UnwrapPanResult(JsonElement envelope)
-    {
-        try
-        {
-            string? actualContract = BridgeCodec.RequiredProperty(envelope, "contract").GetString();
-            if (BridgeCodec.RequiredProperty(envelope, "ok").GetBoolean())
-            {
-                if (actualContract != "pan.runtime.v1") throw new BridgeException("INVALID_RESPONSE");
-                return BridgeCodec.RequiredProperty(envelope, "value");
-            }
-            var code = BridgeCodec.RequiredProperty(envelope, "code").GetString();
-            if (string.IsNullOrEmpty(code)) throw new BridgeException("INVALID_RESPONSE");
-            throw new BridgeException(code);
-        }
-        catch (BridgeException) { throw; }
-        catch { throw new BridgeException("INVALID_RESPONSE"); }
-    }
-
     /// <summary>Mirrors runtime-observed expiry for the exact account revision; other statuses stay local.</summary>
     internal async Task SyncExpiredAsync(CancellationToken token)
     {
-        var value = UnwrapPanResult(await runtime.CallAsync("pan.settings.get", new { }, token).ConfigureAwait(false));
+        var value = RuntimeHttpProtocol.UnwrapModuleResult(await runtime.CallAsync("pan.settings.get", new { }, token).ConfigureAwait(false), "pan.runtime.v1");
         if (!value.TryGetProperty("accounts", out var accounts) ||
             accounts.ValueKind != JsonValueKind.Array)
             throw new BridgeException("INVALID_RESPONSE");
@@ -169,7 +151,8 @@ internal sealed class PanSettingsStore(IRuntimeClient runtime, IStorageDatabase 
                 JsonElement { ValueKind: JsonValueKind.String } el => el.GetString(),
                 _ => null
             };
-            if (text is null || text.Contains('\0') || name != "password" && text.IndexOfAny(['\r', '\n']) >= 0 || name == "password" && text.Length == 0)
+            if (text is null || text.Contains('\0')
+                || (name == "password" ? text.Length == 0 : string.IsNullOrWhiteSpace(text) || text.IndexOfAny(['\r', '\n']) >= 0))
                 throw new BridgeException(code);
             switch (name)
             {

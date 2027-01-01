@@ -6,10 +6,12 @@ import { cookieFields, hex } from '../protocols.mjs';
 import { lyricTracks, qrcLyrics } from '../lyrics.mjs';
 import { fail } from '../errors.mjs';
 
-async function details(c, id) {
-  const data = await c.tx('music.trackInfo.UniformRuleCtrl', 'CgiGetTrackInfo',
-    { ctx: 0, client: 1, types: [0], modify_stamp: [0], mids: [id] });
-  return record(array(data?.tracks)[0]);
+function details(c, id) {
+  return c.cached(['track-detail', id], async fc => {
+    const data = await fc.tx('music.trackInfo.UniformRuleCtrl', 'CgiGetTrackInfo',
+      { ctx: 0, client: 1, types: [0], modify_stamp: [0], mids: [id] });
+    return record(array(data?.tracks)[0]);
+  }, 3600000);
 }
 async function playlist(c, p) {
   const { id, page: current, limit, offset } = p;

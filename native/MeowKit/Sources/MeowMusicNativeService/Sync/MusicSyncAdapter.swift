@@ -91,7 +91,7 @@ struct MusicSyncMutation: Sendable {
 }
 
 enum MusicSyncWriteResult: Sendable {
-    case acknowledged(id: String?, name: String?)
+    case acknowledged(id: String?, name: String?, dirID: String?)
     case notDispatched(MusicServiceError)
     case rejected(MusicServiceError)
     case unconfirmed
@@ -100,6 +100,34 @@ enum MusicSyncWriteResult: Sendable {
 struct MusicSyncAdapter: Sendable {
     let accountSessions: MusicAccountSessionService
     let client: MusicPlatformClient
+
+    static func collectionRevision(for row: RuntimeValue) throws -> String {
+        let signature = RuntimeValue.object([
+            "id": row[music: "id"], "name": row[music: "name"], "kind": row[music: "kind"],
+            "writable": row[music: "writable"], "owner": row[music: "owner"],
+            "systemDefault": row[music: "systemDefault"], "locator": row[music: "locator"],
+            "members": .array(row[music: "members"].musicArray.map {
+                .object(["id": $0[music: "id"], "key": $0[music: "key"], "sort": $0[music: "sort"]])
+            })
+        ])
+        return musicSHA256Hex(try RuntimeJSON.encode(signature))
+    }
+
+    static func directoryRevision(for directory: [RuntimeValue]) throws -> String {
+        let facts = RuntimeValue.array(directory.map { row in
+            .object([
+                "id": row[music: "id"], "name": row[music: "name"],
+                "kind": row[music: "kind"], "owned": row[music: "owned"], "writable": row[music: "writable"],
+                "ownerId": row[music: "ownerId"], "count": row[music: "count"], "locator": row[music: "locator"]
+            ])
+        })
+        return musicSHA256Hex(try RuntimeJSON.encode(facts))
+    }
+
+    static func occurrenceKey(nativeID: String, occurrence: Int) throws -> String {
+        let encoded = String(decoding: try RuntimeJSON.encode(.string(nativeID)), as: UTF8.self)
+        return "[\(encoded),\(occurrence)]"
+    }
 
     func call(_ account: MusicAccountSnapshot, _ operation: String, _ parameters: RuntimeObject = [:],
               authorization: MusicQueueAuthorization) async throws -> RuntimeValue {
@@ -128,12 +156,9 @@ struct MusicSyncAdapter: Sendable {
                 MusicSyncMember(nativeID: try $0[music: "id"].musicRequiredText(), occurrenceID: try $0[music: "key"].musicRequiredText(),
                                 hasMetadata: $0[music: "hasMetadata"].musicBool, song: try MusicWireCodec.song($0[music: "song"]))
             }
-            let signature = RuntimeValue.object(["id": row[music: "id"], "name": row[music: "name"], "kind": row[music: "kind"],
-                "writable": row[music: "writable"], "owner": row[music: "owner"], "systemDefault": row[music: "systemDefault"], "locator": row[music: "locator"],
-                "members": .array(row[music: "members"].musicArray.map { .object(["id": $0[music: "id"], "key": $0[music: "key"], "sort": $0[music: "sort"]]) })])
-            return .init(id: try row[music: "id"].musicRequiredText(), name: row[music: "name"].musicText, kind: kind,
+            return .init(id: id, name: row[music: "name"].musicText, kind: kind,
                 writable: writable, canRename: writable && kind == .playlist && !row[music: "systemDefault"].musicBool, canDelete: writable && kind == .playlist,
-                canOrder: writable && account.platform != .qq, systemDefault: row[music: "systemDefault"].musicBool, members: members, revision: musicSHA256Hex(try RuntimeJSON.encode(signature)))
+                canOrder: writable && account.platform != .qq, systemDefault: row[music: "systemDefault"].musicBool, members: members, revision: try Self.collectionRevision(for: row))
         }
         let subscriptions = try value[music: "subscriptions"].musicRequiredArray().map {
             MusicSyncSubscription(remoteID: try $0[music: "remoteId"].musicRequiredText(), relationID: try $0[music: "relationId"].musicRequiredText(),
@@ -141,12 +166,9 @@ struct MusicSyncAdapter: Sendable {
                 count: $0[music: "count"].intValue)
         }
         let directory = try value[music: "directory"].musicRequiredArray()
-        let facts = RuntimeValue.array(directory.map { row in .object(["id": row[music: "id"], "name": row[music: "name"],
-            "kind": row[music: "kind"], "owned": row[music: "owned"], "writable": row[music: "writable"],
-            "ownerId": row[music: "ownerId"], "count": row[music: "count"], "locator": row[music: "locator"]]) })
         if collectionID == nil, !subscriptionsOnly, kinds.contains(.favorites), collections.filter({ $0.kind == .favorites }).count != 1 { throw MusicServiceError.upstreamInvalid }
         return .init(accountID: accountID, collections: collections, subscriptions: subscriptions,
-            revision: musicSHA256Hex(try RuntimeJSON.encode(facts)), ownedCollectionIDs: try directory.filter { $0[music: "owned"].musicBool }.map { try $0[music: "id"].musicRequiredText() }, directoryIDs: try directory.map { try $0[music: "id"].musicRequiredText() }, directory: directory,
+            revision: try Self.directoryRevision(for: directory), ownedCollectionIDs: try directory.filter { $0[music: "owned"].musicBool }.map { try $0[music: "id"].musicRequiredText() }, directoryIDs: try directory.map { try $0[music: "id"].musicRequiredText() }, directory: directory,
             includesSubscriptions: subscriptionsOnly || (collectionID == nil && kinds.contains(.playlist)), rawCollections: rawCollections,
             rawSubscriptions: value[music: "subscriptions"].musicArray)
     }
@@ -215,7 +237,11 @@ struct MusicSyncAdapter: Sendable {
         switch value[music: "status"].musicText {
         case "confirmed":
             if mutation.action == .delete, mutation.before?.systemDefault == true, !value[music: "clearedDefaultCollection"].musicBool { return .unconfirmed }
-            return .acknowledged(id: value[music: "createdId"].stringValue, name: value[music: "createdName"].stringValue)
+            return .acknowledged(
+                id: value[music: "createdId"].stringValue,
+                name: value[music: "createdName"].stringValue,
+                dirID: value[music: "createdDirId"].stringValue
+            )
         case "notSent": return .notDispatched(MusicPlatformClient.error(RuntimeHTTPError.remote(value[music: "errorCode"].musicText)))
         case "rejected": return .rejected(MusicPlatformClient.error(RuntimeHTTPError.remote(value[music: "errorCode"].musicText)))
         default: return .unconfirmed

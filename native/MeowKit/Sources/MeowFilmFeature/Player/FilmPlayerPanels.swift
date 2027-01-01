@@ -60,7 +60,6 @@ extension FilmPlayerViewController {
             button.tintColor = .white
             button.setTitle(title, for: .normal)
             button.titleLabel?.font = .systemFont(ofSize: 14, weight: .regular)
-            button.heightAnchor.constraint(equalToConstant: 40).isActive = true
             button.addAction(UIAction { _ in action() }, for: .touchUpInside)
             return button
         }
@@ -189,6 +188,7 @@ extension FilmPlayerViewController {
             if defaultRateButton.currentTitle != title { defaultRateButton.setTitle(title, for: .normal) }
         }
         let settings = button("弹幕设置  ›") { [weak self] in self?.showDanmakuPage(true) }
+        settings.heightAnchor.constraint(equalToConstant: 40).isActive = true
         let back = button("‹  弹幕设置") { [weak self] in self?.showDanmakuPage(false) }
         back.accessibilityIdentifier = "film.player.danmaku-back"
         back.contentHorizontalAlignment = .left
@@ -196,7 +196,7 @@ extension FilmPlayerViewController {
         danmakuHeader.addSubview(back)
         back.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([back.leadingAnchor.constraint(equalTo: danmakuHeader.leadingAnchor), back.trailingAnchor.constraint(equalTo: danmakuHeader.trailingAnchor), back.topAnchor.constraint(equalTo: danmakuHeader.topAnchor), back.bottomAnchor.constraint(equalTo: danmakuHeader.bottomAnchor)])
-        let headerHeight = danmakuHeader.heightAnchor.constraint(equalToConstant: 44)
+        let headerHeight = danmakuHeader.heightAnchor.constraint(equalToConstant: 40)
         headerHeight.priority = UILayoutPriority(999)
         headerHeight.isActive = true
         for row in [block, scaleGrid, settingRow("信息面板", infoSwitch), settings, settingRow("默认倍速", defaultRateButton), settingRow("视频轨", videoTrackButton), settingRow("音频轨", audioTrackButton), settingRow("播放内核", engineButton)] as [UIView] {
@@ -330,6 +330,7 @@ extension FilmPlayerViewController {
         content.translatesAutoresizingMaskIntoConstraints = false
         settingsPanel.isHidden = false
         settingsPanel.showsVerticalScrollIndicator = false
+        settingsPanel.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         settingsPanel.accessibilityIdentifier = "film.player.settings-panel"
         settingsPanel.translatesAutoresizingMaskIntoConstraints = false
         settingsPanel.addSubview(content)
@@ -339,15 +340,10 @@ extension FilmPlayerViewController {
         drawerContentStack.addArrangedSubview(settingsPanel)
         settingsDrawerContainer.addSubview(drawerContentStack)
         showDanmakuPage(false)
+        let settingsPanelWidth = settingsPanel.widthAnchor.constraint(equalToConstant: 280)
+        settingsPanelWidth.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
-            settingsDrawerContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            settingsDrawerContainer.topAnchor.constraint(equalTo: view.topAnchor),
-            settingsDrawerContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            settingsDrawerContainer.leadingAnchor.constraint(equalTo: settingsPanel.leadingAnchor, constant: -44),
-
-            drawerContentStack.trailingAnchor.constraint(equalTo: settingsDrawerContainer.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            drawerContentStack.leadingAnchor.constraint(equalTo: settingsPanel.leadingAnchor),
-            settingsPanel.widthAnchor.constraint(equalToConstant: 280),
+            settingsPanelWidth,
             content.leadingAnchor.constraint(equalTo: settingsPanel.contentLayoutGuide.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: settingsPanel.contentLayoutGuide.trailingAnchor),
             content.topAnchor.constraint(equalTo: settingsPanel.contentLayoutGuide.topAnchor),
@@ -407,6 +403,18 @@ extension FilmPlayerViewController {
         danmakuHeader.isHidden = !secondary
         settingsPanel.contentInsetAdjustmentBehavior = .never
         settingsPanel.setContentOffset(.zero, animated: false)
+        view.setNeedsLayout()
+    }
+
+    func updateSettingsDrawerAppearance(landscape: Bool) {
+        settingsDrawerGradient.isHidden = !landscape
+        settingsDrawerContainer.backgroundColor = landscape
+            ? .clear : UIColor(red: 14/255, green: 14/255, blue: 14/255, alpha: 0.94)
+        settingsDrawerContainer.layer.cornerRadius = landscape ? 0 : 18
+        settingsDrawerContainer.layer.cornerCurve = .continuous
+        settingsDrawerContainer.layer.borderWidth = landscape ? 0 : 1
+        settingsDrawerContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
+        settingsDrawerContainer.clipsToBounds = !landscape
     }
 
     func configureInfoPanel() {
@@ -469,31 +477,61 @@ extension FilmPlayerViewController {
             infoRows.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
         ])
         let safe = view.safeAreaLayoutGuide
-        standalonePanels = [
-            drawerContentStack.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
-            drawerContentStack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
-            infoPanel.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 8),
-            infoPanel.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -4),
-            infoPanel.leadingAnchor.constraint(equalTo: bottom.leadingAnchor, constant: 52),
-            infoPanel.trailingAnchor.constraint(equalTo: bottom.trailingAnchor, constant: -52)
-        ]
-        horizontalPanels = [
-            drawerContentStack.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
-            drawerContentStack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
+        func landscapeDrawer() -> [NSLayoutConstraint] {
+            [
+                settingsDrawerContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                settingsDrawerContainer.topAnchor.constraint(equalTo: view.topAnchor),
+                settingsDrawerContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                settingsDrawerContainer.leadingAnchor.constraint(equalTo: drawerContentStack.leadingAnchor, constant: -44),
+                drawerContentStack.trailingAnchor.constraint(equalTo: settingsDrawerContainer.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+                drawerContentStack.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+                drawerContentStack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8)
+            ]
+        }
+        func standaloneInfo() -> [NSLayoutConstraint] {
+            [
+                infoPanel.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 8),
+                infoPanel.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -4),
+                infoPanel.leadingAnchor.constraint(equalTo: bottom.leadingAnchor, constant: 52),
+                infoPanel.trailingAnchor.constraint(equalTo: bottom.trailingAnchor, constant: -52)
+            ]
+        }
+        landscapeStandalonePanels = landscapeDrawer() + standaloneInfo()
+        landscapeHorizontalPanels = landscapeDrawer() + [
             infoPanel.topAnchor.constraint(equalTo: drawerContentStack.topAnchor),
             infoPanel.bottomAnchor.constraint(equalTo: drawerContentStack.bottomAnchor),
             infoPanel.leadingAnchor.constraint(equalTo: bottom.leadingAnchor, constant: 52),
             infoPanel.trailingAnchor.constraint(equalTo: settingsDrawerContainer.leadingAnchor, constant: -12)
         ]
-        verticalPanels = [
-            drawerContentStack.topAnchor.constraint(equalTo: safe.centerYAnchor, constant: 6),
-            drawerContentStack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
-            infoPanel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
-            infoPanel.bottomAnchor.constraint(equalTo: drawerContentStack.topAnchor, constant: -12),
-            infoPanel.leadingAnchor.constraint(equalTo: drawerContentStack.leadingAnchor),
-            infoPanel.trailingAnchor.constraint(equalTo: drawerContentStack.trailingAnchor)
+
+        let settingsPanelContentHeight = settingsPanel.frameLayoutGuide.heightAnchor.constraint(equalTo: settingsPanel.contentLayoutGuide.heightAnchor)
+        settingsPanelContentHeight.priority = .defaultHigh
+        let portraitHeightLimit = settingsDrawerContainer.heightAnchor.constraint(lessThanOrEqualTo: safe.heightAnchor, multiplier: 0.72)
+        portraitHeightLimit.priority = UILayoutPriority(999)
+        func portraitDrawer() -> [NSLayoutConstraint] {
+            [
+                settingsDrawerContainer.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+                settingsDrawerContainer.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 12),
+                settingsDrawerContainer.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -16),
+                drawerContentStack.leadingAnchor.constraint(equalTo: settingsDrawerContainer.leadingAnchor, constant: 12),
+                drawerContentStack.trailingAnchor.constraint(equalTo: settingsDrawerContainer.trailingAnchor, constant: -12),
+                drawerContentStack.topAnchor.constraint(equalTo: settingsDrawerContainer.topAnchor, constant: 12),
+                drawerContentStack.bottomAnchor.constraint(equalTo: settingsDrawerContainer.bottomAnchor, constant: -12),
+                settingsPanelContentHeight
+            ]
+        }
+        portraitStandalonePanels = portraitDrawer() + standaloneInfo() + [
+            settingsDrawerContainer.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+            portraitHeightLimit
         ]
-        NSLayoutConstraint.activate(standalonePanels)
+        portraitVerticalPanels = portraitDrawer() + [
+            infoPanel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+            infoPanel.bottomAnchor.constraint(equalTo: safe.centerYAnchor, constant: -6),
+            infoPanel.leadingAnchor.constraint(equalTo: settingsDrawerContainer.leadingAnchor),
+            infoPanel.trailingAnchor.constraint(equalTo: settingsDrawerContainer.trailingAnchor),
+            settingsDrawerContainer.topAnchor.constraint(equalTo: infoPanel.bottomAnchor, constant: 12)
+        ]
+        NSLayoutConstraint.activate(landscapeStandalonePanels)
     }
 
     func updateInfoPanel() {

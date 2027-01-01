@@ -23,7 +23,7 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | `browse.inspect` | `{sessionId,sourceId,refresh?}` → `{sessionId,sourceId,kind,lines:[{id,label,provider,isPan,requiresPanExpand,episodeCount}],autoSelectLineId}`；仅探测具体站点或人工源线路清单，不触发 `data.expand`，不修改 `session.browsing`；接受调用方 `signal` |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
 | `session.release` | `{sessionId,keepMedia?,forceDestroy?,attachmentId?}` → `{released:true}`、`{retained:true}` 或携带旧 `attachmentId` 时 `{released:false,superseded:true}` |
-| `play.resolve` | `{sessionId,mode?:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,candidateId?,position?,paused?,prewarm?}` → `{sessionId,occurrenceId,candidateId,mode,canAutoSwitch,play,sourceInfo,resumePosition,snapshot}`；`action:'undo_switch'` 要求 `candidateId`，可带有限非负 `position`；`action:'retry'` 可带有限非负 `position`；请求中止时立即撤销当前解析令牌 |
+| `play.resolve` | `{sessionId,mode?:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,candidateId?,position?,paused?,prewarm?,fastStartCache?}` → `{sessionId,occurrenceId,candidateId,routeKey?,mediaResolved,mode,canAutoSwitch,play,sourceInfo,resumePosition,snapshot}`；`action:'undo_switch'` 要求 `candidateId`；`action:'refresh_upstream'` 要求 `candidateId` 并返回刷新后的 `{sessionId,candidateId,routeKey,mediaResolved:true,play}`；合法非负 `position` 在换集（`next`/`previous`/`episode`/`play`/`direct`）与恢复（`retry`/`switch`/`undo_switch`）中均原样透传保留；请求中止时立即撤销当前解析令牌 |
 | `play.danmaku` | `{sessionId,occurrenceId,descriptor?}` → `{sessionId,occurrenceId,items}`，见[弹幕读取](#弹幕读取) |
 | `play.progress` | `{sessionId,occurrenceId,position,duration,paused,ended?}` → snapshot；真实播放进度含 `position = 0` 也建立历史，`ended:true` 标记完播 |
 | `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
@@ -170,7 +170,7 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 清洗器接管上游播放包并返回本地回环地址时，会清空响应中的上游 `play.header`，避免原始请求头被继续用于本地代理请求。渐进式 CENC MP4 在资源作用域内仅完整拉取并解密一次；后续 Range 由解密缓冲按字节区间服务。HLS 识别不依赖文件扩展名，可依据响应内容类型或清单标记识别。DASH init 与媒体分片通过资源级单飞边界协调，媒体分片解密前确保 init 状态已完成。
 
 
-有来源即可开启 `shortvideo`，电影和剧集共用该入口；没有相邻集时不切集、不预取。停止与释放会话将 `shortVideo` 及其预热身份重置。短视频播放中可预热下一集：仅调用 `data.resolve` 使用 data 模块短效地址缓存，不调用清洗器、不改当前播放状态，也不写 `film_history`。
+有来源即可开启 `shortvideo`，电影和剧集共用该入口；没有相邻集时不切集、不预取。运行器不自动预取相邻集，预取触发权完全归属客户端。停止与释放会话将 `shortVideo` 及其预热身份重置。短视频相邻预热受端侧文件大小门控及有限解码槽位约束；服务端 `play.prefetch` 按需解析目标相邻集候选并维护 `shortVideoNeighbors` 邻居环，不改变当前播放状态，也不写 `film_history`；离集保留的相邻条目记录离开时暂停位置（仅自然完播 EOF 时归零），晋升热槽时按调用方传入 `position` 或已记录暂停位置原位续播，不强制覆写为 0。完整落盘播放经 `fastStartCache.skipMediaResolve = true` 在详情与目录元数据就绪后跳过当前集远端取址，返回 `mediaResolved: false` 与 `play: null` 并保留有效续播位置；部分缓存继续按正常取址流程处理。
 
 ### 历史目录卡片
 
@@ -207,6 +207,8 @@ B 站 XML 弹幕从 `d` 元素的 `p` 属性读取参数，属性等号两侧允
 
 剧集标题展示剥离只消费标准季度标记；末尾数字仅在连续兄弟季集合中确认为季号。电影类型优先于季号推断并保留标题原值。具体站点单季非首季目录报告其真实季号，不过滤该目录文件；单季第 1 季不创建冗余季选择。
 
-`play.resolve` 可选 `fastStartCache` 描述缓存分支（`complete` 或 `partial`）及候选、画质等缓存身份；`position` 在恢复与切换请求中保留为目标播放位置。失效切源可传 `lockQuality` 固定当前画质，并以 `excludeCandidateIds` 排除已失败候选；锁画质穷尽后以 `MEDIA_URL_EXPIRED` 结束，不降级画质。
+`play.resolve` 可选 `fastStartCache` 描述缓存分支（`complete` 或 `partial`）、候选与画质等缓存身份及可选 `skipMediaResolve`（仅 `branch === 'complete'` 且非 `retry`/`switch`/`undo_switch`/`pan`/`quality` 时生效）；调用方传入的合法非负 `position` 在切集、晋升热槽、元数据免取链及恢复请求中均作为目标播放位置保留，绝不硬编码归零。失效切源可传 `lockQuality` 固定当前画质，并以 `excludeCandidateIds` 排除已失败候选；锁画质穷尽后以 `MEDIA_URL_EXPIRED` 结束，不降级画质。
+
+`play.resolve(action:'refresh_upstream', candidateId)` 同时承接活跃路由过期刷新与 `mediaResolved === false` 实例的首次按需补链：除普通直链外，也放行合法 ClearKey CENC DRM（`type === 'clearkey'` 或 `keySystem === 'org.w3.clearkey'`），强制经 `streamCleaner` 产出实时本地 `/cenc/...` 解密流并接管生命周期与安全释放旧清洗实例（非 ClearKey DRM 或缺乏直连地址仍拒绝返回 `MEDIA_UNAVAILABLE`，ClearKey 路由不写入持久化路由表）。
 
 `session.command` 的 `upstream.activated` 将已激活的上游信息纳入当前播放投影并清除临时展示覆盖；`route.invalidate` 使对应过期路由失效。缓存先行时，`play.progress` 可带 `fastStartFallback` 与 `fastStartMeta`，用于离线完整缓存仍无远端候选时建立可用快照。`nextEpisodeAffinity` 保存后台探测所得的下一集来源亲和，不改变当前播放源；`displayOverride` 仅临时覆盖当前显示投影，直到上游激活。

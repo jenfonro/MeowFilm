@@ -278,7 +278,7 @@ export class CatRuntime {
         this.settings.publish(next);
         this.publishSettingsSnapshot(next);
         if (previous && previous !== candidate) this.serverClosure(previous);
-        if (same(next, this.settings.read())) return;
+        if (same(next, this.settings.snapshot())) return;
       }
     })();
     try { await this.gatewayPending; }
@@ -288,7 +288,7 @@ export class CatRuntime {
     if (this.closed) return;
     if (this.gatewayPending) await this.gatewayPending;
     if (this.closed) return;
-    const enabled = this.settings.read().scripts.filter(script => script.enabled);
+    const enabled = this.settings.snapshot().scripts.filter(script => script.enabled);
     if (!this.server && enabled.length === 0) return;
     const pending = (async () => {
       const previous = this.server;
@@ -311,7 +311,7 @@ export class CatRuntime {
     this.gatewayPending = pending;
     try { await pending; }
     finally { if (this.gatewayPending === pending) this.gatewayPending = null; }
-    const currentEnabled = this.settings.read().scripts.filter(script => script.enabled);
+    const currentEnabled = this.settings.snapshot().scripts.filter(script => script.enabled);
     await Promise.allSettled(currentEnabled.map(script => this.restart(script.installationId)));
     this.notifyStateChanged();
   }
@@ -679,7 +679,7 @@ export class CatRuntime {
   }
   deleteSource(sourceHash) {
     const name = this.sourceName(sourceHash);
-    if (this.nativeConfiguration && this.settings.read().scripts.some(script => script.localHash === sourceHash)) return;
+    if (this.nativeConfiguration && this.settings.hasHash(sourceHash, 'localHash')) return;
     this.privateSources.remove(name);
   }
   async apply(next, { background = false, only = null, signal } = {}) {
@@ -715,7 +715,7 @@ export class CatRuntime {
           const hashes = new Set([old?.sourceHash,
             previous.find(value => value.installationId === installationId)?.sourceHash].filter(Boolean));
           for (const sourceHash of hashes) {
-            if (this.settings.read().scripts.some(value => value.sourceHash === sourceHash)) continue;
+            if (this.settings.hasHash(sourceHash)) continue;
             try { this.deleteSource(sourceHash); }
             catch (error) { this.failures.set(installationId, safeError(error, 'STORAGE_ERROR').code); }
           }
@@ -733,7 +733,7 @@ export class CatRuntime {
       }
       await this.applyChange({ spec, existing: Boolean(state), signal });
       if (old && old.sourceHash !== spec.sourceHash && !this.failures.has(installationId) &&
-        !this.settings.read().scripts.some(value => value.sourceHash === old.sourceHash)) {
+        !this.settings.hasHash(old.sourceHash)) {
         try { this.deleteSource(old.sourceHash); }
         catch (error) { this.failures.set(installationId, safeError(error, 'STORAGE_ERROR').code); }
       }
@@ -786,14 +786,14 @@ export class CatRuntime {
       await this.startWorkerSession(id, spec, source, { contentHash: spec.sourceHash, signal });
       const sites = this.hostSites(id);
       if (!same(sites, spec.sites)) {
-        const diskScripts = this.settings.read().scripts;
+        const diskScripts = this.settings.snapshot().scripts;
         const currentScript = diskScripts.find(script => script.installationId === id);
         requireValue(currentScript && sameExecution(currentScript, spec), 'STORAGE_CONFLICT');
         const next = await this.settings.saveInstallations({
           upserts: [{ ...currentScript, sites }],
           orderedIds: diskScripts.map(script => script.installationId),
         });
-        spec.sites = sites;
+        spec = { ...spec, sites };
         this.settings.publish(next);
         this.publishSettingsSnapshot(next);
       }
@@ -841,7 +841,7 @@ export class CatRuntime {
       this.validateSource(source);
       await this.settings.reload();
       scope.assertOpen();
-      requireValue(sameExecution(this.settings.read().scripts.find(value => value.installationId === id), spec),
+      requireValue(sameExecution(this.settings.findScript(id), spec),
         'STALE_SESSION');
       await this.replaceSource({ installationId: id, source }, task, { bytes });
       this.settings.publish(this.settings.read());
@@ -860,7 +860,7 @@ export class CatRuntime {
       });
       try {
         await this.settings.reload();
-        const current = this.settings.read().scripts.find(value => value.installationId === id);
+        const current = this.settings.findScript(id);
         if (current?.inputIdentity === spec.inputIdentity && current.enabled === spec.enabled) {
           await this.saveSpec(current, { ...current, updateState: 'failed', updateError: code });
           this.failures.set(id, code);
@@ -1052,7 +1052,7 @@ export class CatRuntime {
     }
   }
   installedSpec(installationId) {
-    const spec = this.settings.read().scripts.find(script => script.installationId === installationId);
+    const spec = this.settings.findScript(installationId);
     requireValue(spec, 'NOT_FOUND');
     return spec;
   }
@@ -1222,7 +1222,7 @@ export class CatRuntime {
       if (this.nativeConfiguration) {
         await this.settings.reload();
         task.scope.assertOpen();
-        requireValue(same(this.settings.read().scripts.find(script => script.installationId === installationId), previous),
+        requireValue(same(this.settings.findScript(installationId), previous),
           'STALE_SESSION');
       }
       // The candidate has passed activation (or syntax validation if disabled).
@@ -1250,7 +1250,7 @@ export class CatRuntime {
             const currentBytes = this.privateSources.read(targetName);
             if (replacedBytes && (!currentBytes || !currentBytes.equals(replacedBytes))) {
               this.privateSources.write(targetName, replacedBytes);
-            } else if (!replacedBytes && !this.settings.read().scripts.some(script => script.sourceHash === spec.sourceHash)) {
+            } else if (!replacedBytes && !this.settings.hasHash(spec.sourceHash)) {
               this.deleteSource(spec.sourceHash);
             }
           }

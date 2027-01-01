@@ -137,10 +137,19 @@ export function createSyncWriteOperations(prepared) {
             const values = [];
             params = { dirId: protocolInteger(remote?.locator?.dirId), tid: remote?.kind === 'favorites' ? 0 : protocolInteger(id ?? remote?.id),
               bFmtUtf8: action === 'add' ? true : 1, v_songInfo: values };
-            for (const mid of ids) {
+            const byMid = new Map();
+            const unique = [...new Set(ids)];
+            for (let offset = 0; offset < unique.length; offset += 50) {
+              const batch = unique.slice(offset, offset + 50);
               const raw = await c.tx('music.trackInfo.UniformRuleCtrl', 'CgiGetTrackInfo',
-                { ctx: 0, client: 1, types: [0], modify_stamp: [0], mids: [mid] });
-              const source = rows(raw.tracks)[0];
+                { ctx: 0, client: 1, types: batch.map(() => 0), modify_stamp: batch.map(() => 0), mids: batch });
+              for (const track of rows(raw.tracks)) {
+                const mid = scalar(track?.mid);
+                if (mid) byMid.set(mid, track);
+              }
+            }
+            for (const mid of ids) {
+              const source = byMid.get(mid);
               if (!source) fail('NOT_FOUND');
               values.push({ songId: protocolInteger(required(source.id)),
                 songType: action === 'remove' ? 0 : number(required(source.type)) });
@@ -165,7 +174,9 @@ export function createSyncWriteOperations(prepared) {
         }
         if (action === 'create') {
           c.invalidateCache();
-          return { createdId: required(raw.result?.tid), createdName: text(first(raw.result?.dirName, name)) };
+          const createdDirId = scalar(first(raw.result?.dirId, raw.result?.dirid));
+          return { createdId: required(raw.result?.tid), createdName: text(first(raw.result?.dirName, name)),
+            ...(createdDirId ? { createdDirId } : {}) };
         }
       } else {
         const cookies = cookieFields(c.account.cookie), credential = { userid: c.account.userId, token: required(cookies.token) };
@@ -227,27 +238,27 @@ export function createSyncWriteOperations(prepared) {
             for (const { hash, hint } of requested) {
               const exact = hash.toUpperCase(), usable = value => value != null && value !== '' && scalar(value) !== '0';
               if (first(hint.hash, hint.songmid) && scalar(first(hint.hash, hint.songmid)).toUpperCase() !== exact) fail('REMOTE_CHANGED');
-              let source = (await kgProvider.song(c, { id: exact })).sources[0]?.musicInfo;
-              if (!source) fail('NOT_FOUND');
-              if (source.hash !== exact) fail('REMOTE_CHANGED');
-              const checkHints = value => {
-                for (const key of ['albumId', 'albumAudioId'])
-                  if (usable(hint[key]) && usable(value[key]) && scalar(hint[key]) !== value[key]) fail('REMOTE_CHANGED');
-              };
-              checkHints(source);
-              if (!source.name || source.name === '未知歌曲' || !usable(source.albumId) || !usable(source.albumAudioId)) {
-                const raw = await kgMixRow(c, exact, scalar(first(hint.albumAudioId, source.albumAudioId)));
-                const next = kgSong({ ...raw, hash: first(raw?.hash, raw?.FileHash, raw?.audio_info?.hash, raw?.audio_info?.hash_128, exact) }).sources[0].musicInfo;
-                for (const key of ['albumId', 'albumAudioId', 'audioId'])
-                  if (usable(source[key]) && usable(next[key]) && source[key] !== next[key]) fail('REMOTE_CHANGED');
-                source = { ...source, name: source.name && source.name !== '未知歌曲' ? source.name : next.name,
-                  albumId: usable(source.albumId) ? source.albumId : next.albumId,
-                  albumAudioId: usable(source.albumAudioId) ? source.albumAudioId : next.albumAudioId };
+              let nameValue = text(hint.name);
+              let albumId = usable(hint.albumId) ? scalar(hint.albumId) : '';
+              let albumAudioId = usable(hint.albumAudioId) ? scalar(hint.albumAudioId) : '';
+              if (!nameValue || nameValue === '未知歌曲' || !albumId || !albumAudioId) {
+                const source = (await kgProvider.song(c, { id: exact })).sources[0]?.musicInfo;
+                if (!source) fail('NOT_FOUND');
+                if (source.hash !== exact) fail('REMOTE_CHANGED');
+                if (text(source.name) && source.name !== '未知歌曲') nameValue = source.name;
+                if (usable(source.albumId)) albumId = scalar(source.albumId);
+                if (usable(source.albumAudioId)) albumAudioId = scalar(source.albumAudioId);
+                if (!nameValue || nameValue === '未知歌曲' || !albumId || !albumAudioId) {
+                  const mixRaw = await kgMixRow(c, exact, albumAudioId || scalar(first(hint.albumAudioId, source.albumAudioId)));
+                  const next = kgSong({ ...mixRaw, hash: first(mixRaw?.hash, mixRaw?.FileHash, mixRaw?.audio_info?.hash, mixRaw?.audio_info?.hash_128, exact) }).sources[0].musicInfo;
+                  if (text(next.name) && next.name !== '未知歌曲') nameValue = next.name;
+                  if (usable(next.albumId)) albumId = scalar(next.albumId);
+                  if (usable(next.albumAudioId)) albumAudioId = scalar(next.albumAudioId);
+                }
               }
-              checkHints(source);
-              if (!source.name || source.name === '未知歌曲' || !usable(source.albumId) || !usable(source.albumAudioId)) fail('NOT_FOUND');
-              values.push({ number: 1, name: input(source.name), hash, size: 0, sort: 0, timelen: 0, bitrate: 0,
-                album_id: protocolInteger(source.albumId), mixsongid: protocolInteger(source.albumAudioId) });
+              if (!nameValue || nameValue === '未知歌曲' || !albumId || !albumAudioId) fail('NOT_FOUND');
+              values.push({ number: 1, name: input(nameValue), hash, size: 0, sort: 0, timelen: 0, bitrate: 0,
+                album_id: protocolInteger(albumId), mixsongid: protocolInteger(albumAudioId) });
             }
             break;
           }

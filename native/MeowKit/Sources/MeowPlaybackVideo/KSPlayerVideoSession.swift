@@ -225,6 +225,11 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         return value.isFinite && value > 0 ? value : 0
     }
     public var engineVersion: String { "KSPlayer · FFmpeg 8.1.2" }
+    public var fileSizeBytes: Int64? {
+        guard let value = player?.fileSize, value.isFinite, value > 0, value < Double(Int64.max) else { return nil }
+        return Int64(value)
+    }
+
     public var duration: Double? {
         guard let value = player?.duration, value.isFinite, value > 0 else { return nil }
         return value
@@ -332,7 +337,8 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     }
 
     private func applyBufferPolicy(_ policy: PlaybackVideoBufferPolicy) {
-        if policy.isPrewarm { effectiveMaxDuration = 10; effectiveMaxBytes = 16 * 1_048_576 }
+        if policy.isPrewarm && policy.diskCacheEnabled { effectiveMaxDuration = 4; effectiveMaxBytes = 8 * 1_048_576 }
+        else if policy.isPrewarm { effectiveMaxDuration = 10; effectiveMaxBytes = 16 * 1_048_576 }
         else if policy.diskCacheEnabled { effectiveMaxDuration = 20; effectiveMaxBytes = 64 * 1_048_576 }
         else { effectiveMaxDuration = 0; effectiveMaxBytes = policy.memoryBufferBytes }
     }
@@ -520,6 +526,8 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     public func commit(rate: Float, volume: Float) {
         guard !cancelled, hasPresentedFirstFrame || hasAudioReadyForBackgroundCommit, failure == nil, let player else { return }
         committed = true
+        seekOperation?.pausedSeekFrameTask?.cancel()
+        seekOperation?.pausedSeekFrameTask = nil
         player.isMuted = false
         self.volume = volume
         refreshActiveSubtitleTrack()

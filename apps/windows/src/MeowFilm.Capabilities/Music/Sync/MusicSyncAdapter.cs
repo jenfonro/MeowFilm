@@ -91,7 +91,7 @@ internal sealed record SyncRemote(string Id, string Name, string Kind, bool Writ
 internal sealed record SyncSubscription(string Id, string Name, string Cover, long Count, SyncLocator Locator);
 internal sealed record SyncDirectoryEntry(string Id, bool Owned, string Kind, string Name, bool Writable,
     string OwnerId, bool SystemDefault, long? Count);
-internal sealed record SyncCreation(string? Id, string? Name);
+internal sealed record SyncCreation(string? Id, string? Name, string? DirId = null);
 internal sealed record SyncDirectory(string AccountId, IReadOnlyList<SyncRemote> Collections,
     IReadOnlyList<SyncSubscription> Subscriptions, IReadOnlyList<SyncDirectoryEntry> Directory);
 
@@ -120,6 +120,17 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
     internal static string? OptionalStr(JsonElement obj, string key) =>
         obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString() : null;
+
+    internal static string? OptionalScalar(JsonElement obj, string key)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(key, out var v)) return null;
+        return v.ValueKind switch
+        {
+            JsonValueKind.String => v.GetString(),
+            JsonValueKind.Number => v.GetRawText(),
+            _ => null
+        };
+    }
 
     private static string Str(JsonElement obj, string key) => OptionalStr(obj, key) ?? "";
 
@@ -205,7 +216,7 @@ internal sealed class MusicSyncAdapter(MusicPlatformSession session, MusicPlatfo
     internal async Task<SyncCreation> CreateAsync(string name)
     {
         var result = await Write(new { action = "create", name }).ConfigureAwait(false);
-        return new(OptionalStr(result, "createdId"), OptionalStr(result, "createdName"));
+        return new(OptionalStr(result, "createdId"), OptionalStr(result, "createdName"), OptionalScalar(result, "createdDirId"));
     }
 
     internal async Task DeleteAsync(SyncRemote remote)
