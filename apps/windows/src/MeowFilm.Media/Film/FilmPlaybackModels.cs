@@ -18,7 +18,7 @@ public sealed class FilmPlaybackFailedEventArgs(string errorCode, bool duringUse
 }
 
 public sealed record FilmPlaybackCandidate(string Id, Uri Address,
-    IReadOnlyDictionary<string, string> Headers);
+    IReadOnlyDictionary<string, string> Headers, Uri? DisplayAddress = null);
 
 public sealed record FilmOutputObservation(ulong SubmittedPictures,
     bool NativeHdr, bool ToneMapped, bool DolbyVision, bool HardwareDecoding, bool AudioDegraded);

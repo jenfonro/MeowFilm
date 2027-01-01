@@ -1026,18 +1026,18 @@ export function createStreamCleaner({ debug, isProtectedUrl: protectedUrl = url 
         outputEntries.push({ name, url, headers: playableHeaders(headers) });
       } else if (!isClearKey && format === 'hls') {
         const id = addResource(owner, { url, format: 'hls', headers }, 'hls', 'pl');
-        outputEntries.push({ name: name || '清洗m3u8', url: `${origin}/hls/${owner.id}/${id}/index.m3u8`, headers: {} },
+        outputEntries.push({ name: name || '清洗m3u8', url: `${origin}/hls/${owner.id}/${id}/index.m3u8`, upstreamUrl: url, headers: {} },
           { name: 'raw', url, headers: playableHeaders(headers) });
       } else if (!isClearKey && format === 'unknown') {
         outputEntries.push({ name: name || '未知流', url, headers: playableHeaders(headers) });
       } else if (isClearKey && format === 'dash') {
         const id = addResource(owner, { url, format: 'dash', headers }, 'cenc-manifest', 'mpd');
-        outputEntries.push({ name: name || '解密流', url: `${origin}/cenc/${owner.id}/${id}/manifest.mpd`, headers: {} },
+        outputEntries.push({ name: name || '解密流', url: `${origin}/cenc/${owner.id}/${id}/manifest.mpd`, upstreamUrl: url, headers: {} },
           { name: 'raw', url, headers: playableHeaders(headers) });
       } else {
         const id = addResource(owner, { url, headers, progressiveStream: null }, 'cenc', 'stream');
         owner.resources.get(id).renditionId = id;
-        outputEntries.push({ name: name || '解密流', url: `${origin}/cenc/${owner.id}/${id}/stream.mp4`, headers: {} },
+        outputEntries.push({ name: name || '解密流', url: `${origin}/cenc/${owner.id}/${id}/stream.mp4`, upstreamUrl: url, headers: {} },
           { name: 'raw', url, headers: playableHeaders(headers) });
       }
     }

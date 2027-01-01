@@ -64,7 +64,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     private volatile MpvDiagnostics? lastDiagnostics;
     private volatile FilmOutputObservation? output;
     private volatile string engineVersion = "";
-    private volatile Uri? currentAddress;
+    private volatile Uri? currentAddress, currentDisplayAddress;
     private Task? disposal;
     private IDisposable? leaseRegistration;
 
@@ -126,6 +126,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     public double VideoFps => Volatile.Read(ref videoFps);
     public string EngineVersion => engineVersion;
     public Uri? CurrentAddress => currentAddress;
+    public Uri? CurrentDisplayAddress => currentDisplayAddress;
     public FilmOutputObservation? Output => output;
     public FilmMediaTracks? Tracks => tracks;
     public IReadOnlyList<FilmMediaChapter> Chapters => chapters;
@@ -335,16 +336,17 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                         current = session;
                         pending = null;
                         identity = occurrenceId;
-                        hasOutput = true;
                     }
                     double initialPos = TryReadNumber(session.Handle, "time-pos") is >= 0 and var confirmed ? confirmed : startPosition;
                     currentAddress = session.SelectedCandidate?.Address;
+                    currentDisplayAddress = session.SelectedCandidate?.DisplayAddress ?? session.SelectedCandidate?.Address;
                     lastError = null;
                     Volatile.Write(ref videoWidth, session.Width);
                     Volatile.Write(ref videoHeight, session.Height);
                     Volatile.Write(ref position, initialPos);
                     Volatile.Write(ref lastConfirmedPosition, initialPos);
                     Volatile.Write(ref duration, Math.Max(0, ReadNumber(session.Handle, "duration")));
+                    hasOutput = true;
                     Volatile.Write(ref bufferedUntil, Math.Max(initialPos, ReadNumber(session.Handle, "demuxer-cache-time")));
                     paused = desiredPaused;
                     buffering = ReadFlag(session.Handle, "paused-for-cache") != 0;
@@ -1191,6 +1193,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         Volatile.Write(ref videoHeight, 0);
         Volatile.Write(ref videoFps, 0);
         currentAddress = null;
+        currentDisplayAddress = null;
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 

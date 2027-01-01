@@ -819,10 +819,13 @@ internal sealed record FilmPlayerSnapshot(bool ShortVideo, bool CanPrevious, boo
     string Mode, bool CanRetry, string ConstraintAction, string ConstraintProvider, string ConstraintQuality,
     IReadOnlyList<FilmPlayerOption> AvailableQualities, IReadOnlyList<FilmPlayerOption> AvailablePans, FilmPlayerCurrent? Current)
 {
+    internal int? ActiveSeason { get; init; }
+    internal int? ActiveEpisode { get; init; }
+    internal (double Position, double Duration)? ResumePreview { get; init; }
     internal static FilmPlayerSnapshot Read(JsonElement value)
     {
         var constraint = FilmJson.Member(value, "constraint");
-        return new(FilmJson.Bool(value, "shortVideo"), FilmJson.Bool(value, "canPrevious"), FilmJson.Bool(value, "canNext"),
+        return new FilmPlayerSnapshot(FilmJson.Bool(value, "shortVideo"), FilmJson.Bool(value, "canPrevious"), FilmJson.Bool(value, "canNext"),
             FilmJson.Bool(value, "canSwitchSource"), FilmJson.Bool(value, "canAutoSwitch"), FilmJson.Bool(value, "canBlockSource"), FilmJson.Text(value, "activeSourceLabel"),
             FilmJson.Text(value, "activeEpisodeLabel"), FilmJson.Text(value, "activeQuality"), FilmJson.Text(value, "activePan"),
             FilmJson.Text(value, "mode"), FilmJson.Bool(value, "canRetry"), FilmJson.Text(constraint, "action"),
@@ -830,12 +833,19 @@ internal sealed record FilmPlayerSnapshot(bool ShortVideo, bool CanPrevious, boo
             FilmJson.Array(value, "availableQualities").Select(option => new FilmPlayerOption(FilmJson.RequiredText(option, "key"),
                 FilmJson.Text(option, "label"), FilmJson.Bool(option, "active"))).ToArray(),
             FilmJson.Array(value, "availablePans").Select(option => new FilmPlayerOption(FilmJson.RequiredText(option, "provider"),
-                FilmJson.Text(option, "label"), FilmJson.Bool(option, "active"))).ToArray(), FilmPlayerCurrent.Read(FilmJson.Member(value, "current")));
+                FilmJson.Text(option, "label"), FilmJson.Bool(option, "active"))).ToArray(), FilmPlayerCurrent.Read(FilmJson.Member(value, "current"))) with
+        { ActiveSeason = FilmJson.Integer(value, "activeSeason"), ActiveEpisode = FilmJson.Integer(value, "activeEpisode"), ResumePreview = ReadResumePreview(value) };
+    }
+    private static (double Position, double Duration)? ReadResumePreview(JsonElement value)
+    {
+        var preview = FilmJson.Member(value, "resumePreview");
+        if (preview.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return null;
+        return (FilmJson.Number(preview, "position"), FilmJson.Number(preview, "duration"));
     }
     internal bool SamePresentation(FilmPlayerSnapshot other) =>
-        (ShortVideo, CanPrevious, CanNext, CanSwitchSource, CanAutoSwitch, CanBlockSource, ActiveSourceLabel, ActiveEpisodeLabel, ActiveQuality,
+        (ShortVideo, ActiveSeason, ActiveEpisode, ResumePreview, CanPrevious, CanNext, CanSwitchSource, CanAutoSwitch, CanBlockSource, ActiveSourceLabel, ActiveEpisodeLabel, ActiveQuality,
             ActivePan, Mode, CanRetry, ConstraintAction, ConstraintProvider, ConstraintQuality) ==
-        (other.ShortVideo, other.CanPrevious, other.CanNext, other.CanSwitchSource, other.CanAutoSwitch, other.CanBlockSource, other.ActiveSourceLabel, other.ActiveEpisodeLabel,
+        (other.ShortVideo, other.ActiveSeason, other.ActiveEpisode, other.ResumePreview, other.CanPrevious, other.CanNext, other.CanSwitchSource, other.CanAutoSwitch, other.CanBlockSource, other.ActiveSourceLabel, other.ActiveEpisodeLabel,
             other.ActiveQuality, other.ActivePan, other.Mode, other.CanRetry, other.ConstraintAction, other.ConstraintProvider, other.ConstraintQuality) &&
         AvailableQualities.SequenceEqual(other.AvailableQualities) && AvailablePans.SequenceEqual(other.AvailablePans) &&
         Current?.OccurrenceId == other.Current?.OccurrenceId && Current?.CandidateId == other.Current?.CandidateId;

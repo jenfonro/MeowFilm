@@ -52,6 +52,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         }
         Item = item with { Entry = Entry };
         Changed(nameof(ShortVideoTitle));
+        Changed(nameof(PlayerTopTitle));
         Changed("");
     }
 
@@ -205,14 +206,23 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool ShortVideo => snapshot?.Player.ShortVideo == true;
     public bool IsMovie => string.Equals(snapshot?.Work.Kind ?? Entry.Kind, "movie", StringComparison.Ordinal) || string.Equals(DirectoryMode, "movies", StringComparison.Ordinal);
     public bool CanShortVideo => HasExecution && !NoSources;
-    public string ShortVideoTitle => !string.IsNullOrWhiteSpace(Title) && !string.IsNullOrWhiteSpace(PlayerEpisodeLabel) &&
-        !string.Equals(Title, PlayerEpisodeLabel, StringComparison.Ordinal) ? $"{Title}·{PlayerEpisodeLabel}" :
-        !string.IsNullOrWhiteSpace(Title) ? Title : PlayerEpisodeLabel;
+    public string ShortVideoTitle
+    {
+        get
+        {
+            string episodeLabel = snapshot?.Player.ActiveEpisode is int episode && episode > 0
+                ? $"第{episode:D2}集" : PlayerEpisodeLabel;
+            return !string.IsNullOrWhiteSpace(Title) && !string.IsNullOrWhiteSpace(episodeLabel)
+                ? $"{Title}·{episodeLabel}" : !string.IsNullOrWhiteSpace(Title) ? Title : episodeLabel;
+        }
+    }
+    public string PlayerTopTitle => !string.IsNullOrWhiteSpace(Title) && !string.IsNullOrWhiteSpace(PlayerEpisodeLabel)
+        ? $"{Title}·{PlayerEpisodeLabel}" : Title;
+
     public bool HasCurrent => HasExecution && Session.CurrentOccurrenceId is { Length: > 0 };
     public string PlayerSourceLabel => snapshot?.Player.ActiveSourceLabel is { Length: > 0 } source
         ? source : snapshot?.Player.Current?.SourceLabel ?? "";
-    public string PlayerEpisodeLabel => snapshot?.Player.ActiveEpisodeLabel is { Length: > 0 } episode
-        ? episode : snapshot?.Player.Current?.EpisodeLabel ?? "";
+    public string PlayerEpisodeLabel => snapshot?.Player.ActiveEpisodeLabel ?? "";
 
     public string StatusText =>
         ExecutionFailed ? FilmPlaybackError.Message(Session.ExecutionError, "播放状态提交失败") :
@@ -273,6 +283,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             var previous = snapshot;
             string previousTitle = Title;
             string previousEpisodeLabel = PlayerEpisodeLabel;
+            int? previousActiveEpisode = previous?.Player.ActiveEpisode;
             var previousWork = workInfo;
 
             bool cachedLoading = usingCachedPresentation && (value.EntryResolution == "loading" ||
@@ -362,7 +373,9 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             if (previous is null || previous.SourceMenu.LoadingMore != value.SourceMenu.LoadingMore) Changed(nameof(SearchingMore));
             if (previous?.ReportError != value.ReportError) Changed(nameof(ReportFailed));
             if (previous is null || previous.Player.ShortVideo != value.Player.ShortVideo) Changed(nameof(ShortVideo));
-            if (previous is null || previousTitle != Title || previousEpisodeLabel != PlayerEpisodeLabel) Changed(nameof(ShortVideoTitle));
+            if (previous is null || previousTitle != Title || previousEpisodeLabel != PlayerEpisodeLabel || previousActiveEpisode != value.Player.ActiveEpisode) Changed(nameof(ShortVideoTitle));
+            if (previousActiveEpisode != value.Player.ActiveEpisode) Changed(nameof(PlayerTopTitle));
+            if (previous is null || previousTitle != Title || previousEpisodeLabel != PlayerEpisodeLabel) Changed(nameof(PlayerTopTitle));
             if (CanShortVideo != oldCanShortVideo) Changed(nameof(CanShortVideo));
             if (oldCanLoadMore != CanLoadMoreEpisodes) Changed(nameof(CanLoadMoreEpisodes));
             if (IsMovie != oldIsMovie) Changed(nameof(IsMovie));

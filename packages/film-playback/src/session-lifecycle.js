@@ -1074,6 +1074,31 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       await Promise.all(batches);
     }
     const entryIntent = await ingestEntryContext(session, rawEntry, searchEntry, { isReentry: false });
+    const previousHistory = await library.history(session.identity.targetId);
+    if (previousHistory) {
+      session.entry.initialHistory = previousHistory;
+      if (!hydrate && !session.identity.kindExplicit && !session.metadata.tmdbSlot && !session.metadata.doubanSlot) {
+        const historyKind = previousHistory.tmdb?.kind ?? previousHistory.douban?.kind ?? previousHistory.kind;
+        if (historyKind === 'movie' || historyKind === 'tv') {
+          session.identity.kind = historyKind;
+          if (historyKind === 'movie') session.playback.playIntent = { mode: 'smart', kind: 'movie' };
+        }
+      }
+      if (!hydrate && session.identity.kind === 'movie') {
+        session.playback.resumePosition = historyPosition(previousHistory);
+      } else if (!hydrate && session.identity.kind === 'tv' && previousHistory.episode?.episode > 0) {
+        const requestedMatches = session.identity.requestedEpisode !== undefined &&
+          session.identity.requestedEpisode === previousHistory.episode.episode &&
+          (session.identity.requestedSeason === undefined || session.identity.requestedSeason === previousHistory.episode.season);
+        if (session.identity.requestedEpisode === undefined || requestedMatches) {
+          session.playback.playIntent = { ...session.playback.playIntent, mode: 'smart', kind: 'tv',
+            season: previousHistory.episode.season, episode: previousHistory.episode.episode,
+            ...(previousHistory.episode.globalEpisode !== undefined ? { globalEpisode: previousHistory.episode.globalEpisode } : {}) };
+          session.browsing.season = previousHistory.episode.season ?? session.browsing.season;
+          session.playback.resumePosition = historyPosition(previousHistory);
+        }
+      }
+    }
     session.candidates.noSources = computeNoSources(session);
     sessions.set(session.identity.id, session);
     sessionsByKey.set(registryKey, session);

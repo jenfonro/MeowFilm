@@ -4,7 +4,7 @@ import { compareCandidates, isItemBlocked, isLineBlocked } from './policy.js';
 import { providerFamily, qualityKey } from './rules.js';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { clone, codeOf, fail, fields, identity, isIdentifier, object, requireValue, text } from './identity.js';
-import { historyPosition, manualIdentity, raceBudget, replaceLine, samePlayIntent } from './session-helpers.js';
+import { formatEpisodeLabel, historyPosition, manualIdentity, raceBudget, replaceLine, samePlayIntent } from './session-helpers.js';
 
 const PLAYBACK_SEARCH_TIMEOUT_MS = 15_000;
 const TRANSIENT_STAGES = new Set(['cached', 'searching', 'history', 'manual', 'resolving']);
@@ -15,13 +15,7 @@ function sourceLabel(candidate) {
   return site && line && line !== site ? `${site} · ${line}` : site || line;
 }
 
-function episodeLabel(intent, candidate) {
-  const season = candidate?.season ?? intent?.season;
-  const episode = candidate?.episode ?? intent?.episode;
-  if (episode > 0) return season > 1 ? `第${season}季 第${String(episode).padStart(2, '0')}集`
-    : `第${String(episode).padStart(2, '0')}集`;
-  return text(candidate?.fileName ?? candidate?.name);
-}
+
 
 function isUnexpandedHostedShare(candidate) {
   return Boolean(candidate?.share && parseShare(candidate.playId) !== null);
@@ -126,8 +120,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       session.playback.playIntent = {
         ...session.playback.playIntent,
         kind: 'tv',
-        season: candidate.season ?? session.playback.playIntent.season ?? 1,
-        episode: candidate.episode,
+        season: session.playback.playIntent.season ?? candidate.season ?? 1,
+        episode: session.playback.playIntent.episode ?? candidate.episode,
         ...(candidate.globalEpisode !== undefined ? { globalEpisode: candidate.globalEpisode } : {}),
       };
     }
@@ -968,6 +962,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         candidateId: nextCand.id,
         ...(nextCand.season ? { season: nextCand.season } : {}),
         ...(nextCand.episode ? { episode: nextCand.episode } : {}),
+        ...(nextCand.globalEpisode ? { globalEpisode: nextCand.globalEpisode } : {}),
+        ...(nextCand.fileName ? { fileName: nextCand.fileName } : {}),
       },
       candidateId: nextCand.id,
     };
@@ -1068,7 +1064,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       sourceInfo: {
         sourceKey: candidate.source.key, detailId: candidate.detailId ?? candidate.source.detailId,
         ...(candidate.lineId !== undefined ? { lineId: candidate.lineId } : {}),
-        sourceLabel: sourceLabel(candidate), episodeLabel: episodeLabel(intent, candidate),
+        sourceLabel: sourceLabel(candidate), episodeLabel: formatEpisodeLabel(intent, { hasTmdb: Boolean(session.metadata.tmdbSlot || session.metadata.sources.some(row => row.provider === 'tmdb')), directTarget: intent?.mode === 'direct' ? candidate : null }),
         title: metadata.buildWorkInfo(session).title, ...(candidate.quality ? { quality: candidate.quality } : {}),
         ...(candidate.panProvider ? { pan: candidate.panProvider } : {}),
       },
@@ -1187,7 +1183,11 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     const globalEpisode = itemId.startsWith('ep:') ? Number(itemId.split(':')[3]) : (candidate?.globalEpisode ?? row.globalEpisode);
     const nextIntent = candidateId || row.direct
       ? { mode: 'direct', kind: session.identity.kind, itemId,
-        ...(candidateId ? { candidateId } : {}), ...(row.direct ? { direct: row.direct } : {}) }
+        ...(candidateId ? { candidateId } : {}), ...(row.direct ? { direct: row.direct } : {}),
+        ...(row.season ?? candidate?.season ? { season: row.season ?? candidate.season } : {}),
+        ...(row.episode ?? candidate?.episode ? { episode: row.episode ?? candidate.episode } : {}),
+        ...(row.globalEpisode ?? candidate?.globalEpisode ? { globalEpisode: row.globalEpisode ?? candidate.globalEpisode } : {}),
+        ...((row.fileName ?? candidate?.fileName ?? candidate?.name) ? { fileName: row.fileName ?? candidate.fileName ?? candidate.name } : {}) }
       : { mode: 'smart', kind: 'tv', season: row.season, episode: row.episode,
         ...(globalEpisode > 0 ? { globalEpisode } : {}) };
 
@@ -1511,7 +1511,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             ...(itemId ? { itemId } : {}),
             ...(candidate.season ? { season: candidate.season } : {}),
             ...(candidate.episode ? { episode: candidate.episode } : {}),
-            ...(candidate.globalEpisode ? { globalEpisode: candidate.globalEpisode } : {}) };
+            ...(candidate.globalEpisode ? { globalEpisode: candidate.globalEpisode } : {}),
+            ...(candidate.fileName ? { fileName: candidate.fileName } : {}) };
           if (selectedDirect) {
             if (session.playback.resumeCandidateId) session.playback.resumeCandidateId = candidate.id;
           } else if (!samePlayIntent(previousIntent, session.playback.playIntent)) {
@@ -1613,11 +1614,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           }
           if ((action === 'switch' || action === 'pan' || action === 'quality') && session.playback.playIntent.mode === 'direct') {
             const active = session.playback.current?.candidate ?? session.playback.actionCurrent ?? session.playback.lastFailed?.candidate;
-            nextPlayIntent = active?.episode > 0
-              ? { mode: 'smart', kind: 'tv', season: active.season ?? session.playback.playIntent.season ?? 1,
-                episode: active.episode,
-                ...(active.globalEpisode ?? session.playback.playIntent.globalEpisode
-                  ? { globalEpisode: active.globalEpisode ?? session.playback.playIntent.globalEpisode } : {}) }
+            const intent = session.playback.playIntent;
+            const season = intent.season ?? active?.season;
+            const episode = intent.episode ?? active?.episode;
+            const globalEpisode = intent.globalEpisode ?? active?.globalEpisode;
+            nextPlayIntent = episode > 0
+              ? { mode: 'smart', kind: 'tv', season: season ?? 1, episode,
+                ...(globalEpisode ? { globalEpisode } : {}) }
               : { mode: 'smart', kind: session.identity.kind };
           }
           if (action === 'undo_switch') session.playback.lastFailed = null;
@@ -1737,7 +1740,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             detailId: selected.candidate.detailId ?? selected.candidate.source.detailId,
             lineId: selected.candidate.lineId,
             sourceLabel: sourceLabel(selected.candidate),
-            episodeLabel: episodeLabel(selected.intent, selected.candidate),
+            episodeLabel: formatEpisodeLabel(selected.intent, { hasTmdb: Boolean(session.metadata.tmdbSlot || session.metadata.sources.some(row => row.provider === 'tmdb')), directTarget: selected.intent?.mode === 'direct' ? selected.candidate : null }),
             title: metadata.buildWorkInfo(session).title,
             ...(selected.candidate.quality ? { quality: selected.candidate.quality } : {}),
             ...(selected.candidate.panProvider ? { pan: selected.candidate.panProvider } : {}),

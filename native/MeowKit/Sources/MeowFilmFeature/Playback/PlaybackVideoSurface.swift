@@ -7,7 +7,7 @@ import MeowPlayback
 /// player or changes the playback owner. PiP retains the core's display layer.
 @MainActor
 public final class PlaybackVideoSurface: UIView {
-    public enum Aspect: Sendable { case fit, fill, stretch }
+    public enum Aspect: Sendable { case fit, fill, stretch, aspect16x9, aspect4x3 }
     public var aspect: Aspect = .fit { didSet { reapplyGravity() } }
     private var activeView: UIView?
     private var candidateView: UIView?
@@ -23,8 +23,8 @@ public final class PlaybackVideoSurface: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        activeView?.frame = bounds
-        candidateView?.frame = bounds
+        activeView?.frame = targetFrame(in: bounds)
+        candidateView?.frame = targetFrame(in: bounds)
     }
 
     public func stage(_ output: any PlaybackVideoOutput) {
@@ -35,7 +35,7 @@ public final class PlaybackVideoSurface: UIView {
         display.alpha = 0
         if let activeView { insertSubview(display, belowSubview: activeView) }
         else { addSubview(display) }
-        display.frame = bounds
+        display.frame = targetFrame(in: bounds)
         output.setVideoGravity(currentGravity)
     }
 
@@ -61,7 +61,7 @@ public final class PlaybackVideoSurface: UIView {
         activeOutput = output
         display.translatesAutoresizingMaskIntoConstraints = true
         addSubview(display)
-        display.frame = bounds
+        display.frame = targetFrame(in: bounds)
         display.alpha = 1
         applyGravity(to: output)
     }
@@ -77,7 +77,26 @@ public final class PlaybackVideoSurface: UIView {
         display.removeFromSuperview()
     }
 
+    public func displayRect(in container: CGRect, videoSize: CGSize) -> CGRect {
+        let scale: FilmVideoScale
+        switch aspect {
+        case .fit: scale = .fit
+        case .fill: scale = .fill
+        case .stretch: scale = .stretch
+        case .aspect16x9: scale = .aspect16x9
+        case .aspect4x3: scale = .aspect4x3
+        }
+        return scale.displayRect(in: container, videoSize: videoSize)
+    }
+
+    public func targetFrame(in container: CGRect) -> CGRect {
+        let scale: FilmVideoScale
+        switch aspect { case .fit: scale = .fit; case .fill: scale = .fill; case .stretch: scale = .stretch; case .aspect16x9: scale = .aspect16x9; case .aspect4x3: scale = .aspect4x3 }
+        return scale == .aspect16x9 || scale == .aspect4x3 ? scale.displayRect(in: container, videoSize: CGSize(width: 16, height: 9)) : container
+    }
+
     public func reapplyGravity() {
+        setNeedsLayout()
         let gravity = currentGravity
         activeOutput?.setVideoGravity(gravity)
         candidateOutput?.setVideoGravity(gravity)
@@ -87,7 +106,7 @@ public final class PlaybackVideoSurface: UIView {
         switch aspect {
         case .fit: return .resizeAspect
         case .fill: return .resizeAspectFill
-        case .stretch: return .resize
+        case .stretch, .aspect16x9, .aspect4x3: return .resize
         }
     }
 }

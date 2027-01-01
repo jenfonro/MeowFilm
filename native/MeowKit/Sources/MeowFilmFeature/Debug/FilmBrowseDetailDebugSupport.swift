@@ -8,7 +8,7 @@ import MeowUI
 
 @MainActor
 public extension FilmPlaybackModel {
-    func debugPlaybackState(activePanel: String = "none", controlsVisible: Bool = false, panOptions: [String] = [], qualityOptions: [String] = [], seekPreview: DebugJSONValue = .null) -> DebugJSONValue {
+    func debugPlaybackState(activePanel: String = "none", controlsVisible: Bool = false, panOptions: [String] = [], qualityOptions: [String] = [], seekPreview: DebugJSONValue = .null, infoPanel: DebugJSONValue = .null, header: DebugJSONValue = .null) -> DebugJSONValue {
         let stateStr: String
         switch playbackStatus {
         case .idle: stateStr = "stopped"
@@ -64,6 +64,10 @@ public extension FilmPlaybackModel {
         } ?? .null
         let lastErrorCode = actionError?.code ?? observationError?.code
             ?? mediaStopError?.code ?? sessionReleaseError?.code ?? snapshot?.error
+        let display = displayProgress
+        let progressConfirmed = liveResolution.map { progressReporter.isConfirmed(for: $0.occurrenceID) } ?? false
+        let videoScale = playerPreferences.videoScale.rawValue
+        let effectiveScale = media.effectiveVideoScale.rawValue
         return .object([
             "state": .string(stateStr),
             "backgroundPlaybackEnabled": .bool(playerPreferences.backgroundPlayback),
@@ -80,6 +84,12 @@ public extension FilmPlaybackModel {
             "episode": .optional(snapshot?.player.activeEpisodeLabel.isEmpty == false ? snapshot?.player.activeEpisodeLabel : nil),
             "positionSec": .number(mediaState.position),
             "durationSec": .number(mediaState.duration),
+            "displayPositionSec": .number(display.position),
+            "displayDurationSec": .number(display.duration),
+            "progressConfirmed": .bool(progressConfirmed),
+            "videoScale": .string(videoScale),
+            "effectiveVideoScale": .string(effectiveScale),
+            "infoPanel": infoPanel, "header": header,
             "bufferedSec": .number(mediaState.bufferedPosition),
             "canSeek": .bool(mediaState.canSeek),
             "paused": .bool(mediaState.paused),
@@ -175,7 +185,7 @@ public extension FilmPlaybackModel {
         case "aspect":
             let raw = (params["aspect"] ?? params["scale"] ?? params["value"])?.stringValue?.lowercased() ?? ""
             guard let scale = FilmVideoScale(rawValue: raw) else {
-                throw DebugAPIError.invalidArgument("Provide 'aspect' as fit, fill, or stretch")
+                throw DebugAPIError.invalidArgument("Provide 'aspect' as fit, fill, stretch, 16:9, or 4:3")
             }
             guard sessionID != nil else {
                 throw DebugAPIError.invalidState("No active film playback session for aspect")

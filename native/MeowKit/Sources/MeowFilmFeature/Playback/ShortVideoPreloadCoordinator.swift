@@ -78,7 +78,7 @@ public final class ShortVideoPreloadCoordinator {
             cache.insert(payload, for: neighbor.occurrenceID)
         }
         var lastError: Error = FilmPlaybackError(code: "MEDIA_UNAVAILABLE")
-        let inputs = try await model.playbackInputs(for: payload, routeKey: neighbor.routeKey,
+        let inputs: [FilmPreparedVideoInput] = try await model.playbackInputs(for: payload, routeKey: neighbor.routeKey,
                                                     probeMeta: neighbor.probeMeta)
         for rawInput in inputs {
             try Task.checkCancellation()

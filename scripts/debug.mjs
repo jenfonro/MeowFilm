@@ -600,7 +600,7 @@ Commands:
   search <query> [--domain music|film|novel] [--tab <t>] [--wait-idle] [--timeout <ms>]
   action <actionName> [--param k=v] [--json '<obj>'|@<file>|@-] [--wait-idle] [--timeout <ms>]
   wait <condition> [--timeout <ms>] [--param k=v] [--json '<obj>'|@<file>|@-]
-  playback [state|play|pause|toggle|stop|next|prev|seek <sec>|rate <r>|volume <v>|mute [bool]|aspect <a>|pip <start|stop>|fullscreen [bool]|panel <settings|pan|quality|none>|select_video_track <id>|select_audio_track <id>|select_subtitle_track <id|off>|<cmd>] [--domain music|film] [--param k=v] [--json '<obj>'|@<file>|@-]
+  playback [state|play|pause|toggle|stop|next|prev|seek <sec>|rate <r>|volume <v>|mute [bool]|aspect <a>|pip <start|stop>|fullscreen [bool]|panel <settings|danmaku|info|pan|quality|rate|none>|select_video_track <id>|select_audio_track <id>|select_subtitle_track <id|off>|<cmd>] [--domain music|film] [--param k=v] [--json '<obj>'|@<file>|@-]
   novel <command> [--param k=v] [--json '<obj>'|@<file>|@-]
   logs [cat] [-n 50] [--since-seq <n>] [--level <l>] [--sub <s>] [--event <e>] [--op <id>] [--trace <id>] [--q <str>] [--follow]
        [--session <id>]
@@ -897,7 +897,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       }
       let normalized = sub === 'prev' ? 'previous' : sub;
       const cmdParams = buildParamsMap(params, payloadJson ?? getOpt('json-params'));
-      if (normalized === 'panel') { const panel = args[1]; if (!['settings', 'pan', 'quality', 'rate', 'none'].includes(panel)) throw new CliError('playback panel expects settings|pan|quality|rate|none'); cmdParams.panel = panel; normalized = 'panel'; }
+      if (normalized === 'panel') { const panel = args[1]; if (!['settings', 'danmaku', 'info', 'pan', 'quality', 'rate', 'none'].includes(panel)) throw new CliError('playback panel expects settings|danmaku|info|pan|quality|rate|none'); cmdParams.panel = panel; normalized = 'panel'; }
       const posArg = args[1];
       if (normalized === 'pip' && posArg !== undefined) {
         const lowered = posArg.toLowerCase();

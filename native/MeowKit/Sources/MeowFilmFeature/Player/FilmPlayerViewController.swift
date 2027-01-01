@@ -150,6 +150,35 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         if quality.isSelected { return "quality" }
         return "none"
     }
+    public var debugInfoPanelState: DebugJSONValue {
+        guard isViewLoaded, interaction.showsInfo else { return .object(["visible": .bool(false)]) }
+        let url = model.mediaState.displayURL
+        return .object(["visible": .bool(true), "urlPresent": .bool(url != nil),
+            "urlIsLoopback": .bool(url?.host == "127.0.0.1"), "transportIsLoopback": .bool(model.mediaState.activeURL?.host == "127.0.0.1"),
+            "urlScheme": .optional(url?.scheme), "urlHost": .optional(url?.host), "urlLength": .int(url?.absoluteString.count ?? 0),
+            "urlTruncated": .bool(videoAddress.isTruncated), "urlExpanded": .bool(videoAddress.isExpanded),
+            "urlToggleVisible": .bool(videoAddress.isTruncated), "urlToggleLabel": .optional(videoAddress.toggleLabel),
+            "urlRenderedLines": .int(videoAddress.renderedLineCount), "urlTotalLines": .int(videoAddress.totalLineCount)])
+    }
+    public func debugShowVolumeHUD(_ value: Double) { dispatch(.volumeChanged(value: value)) }
+    public var debugHeaderState: DebugJSONValue {
+        .object(["title": .string(titleLabel.text ?? ""), "subtitle": .optional(sourceLabel.text), "subtitleHidden": .bool(sourceLabel.isHidden)])
+    }
+    public func debugToggleInfoURL(_ expanded: Bool?) throws {
+        guard videoAddress.isTruncated else { throw DebugAPIError.invalidState("Video address is not truncated") }
+        videoAddress.setExpanded(expanded)
+    }
+    public func debugCopyInfoURL() -> DebugJSONValue {
+        let copied = videoAddress.copyAddress()
+        let url = model.mediaState.displayURL
+        let clipboard = UIPasteboard.general.string
+        return .object([
+            "copied": .bool(copied),
+            "clipboardMatchesDisplayedUrl": .bool(copied && clipboard == url?.absoluteString),
+            "clipboardIsLoopback": .bool(clipboard.flatMap { URL(string: $0) }?.host == "127.0.0.1"),
+        ])
+    }
+
     public var debugSeekPreview: DebugJSONValue {
         guard case .seeking(let target, let cancelling) = interaction.seek else { return .null }
         return .object(["target": .number(target), "duration": .number(model.mediaState.duration), "cancelling": .bool(cancelling)])
@@ -269,11 +298,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     let settingsDrawerGradient = CAGradientLayer()
     var settingsDrawerOpen = false
     let settingsPanel = UIScrollView()
+    let danmakuHeader = UIView()
     let scaleGrid = UIStackView()
+    let scaleRowTop = UIStackView(), scaleRowBottom = UIStackView()
+    let drawerContentStack = UIStackView()
     var scaleGridButtons: [UIButton] = []
     let danmaku = FilmDanmakuOverlayView()
     let danmakuButton = SlashedToggleButton(frame: .zero)
-    let infoSwitch = UISwitch()
+    let infoSwitch = CompactSettingsSwitch()
     let defaultRateButton = UIButton(type: .system)
     let drawerMain = UIStackView(), drawerDanmaku = UIStackView()
     var updateDrawerValues: [() -> Void] = []
@@ -514,6 +546,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         ])
         configureSettings()
         configureInfoPanel()
+        videoAddress.onCopy = { [weak self] in self?.enqueueNotice(title: "已复制播放地址") }
         let owner = model.preferencesStore.danmaku
         observeDistinct(owner.$preferences.eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) { [weak self] _ in self?.render() }
         observeDistinct(owner.$personMask.eraseToAnyPublisher(), immediateOnMain: false, whenVisible: true) { [weak self] _ in self?.render() }
@@ -965,14 +998,15 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func renderPlaybackProgress(state: FilmMediaState) {
-        seek.duration = state.duration
+        let display = model.displayProgress
+        seek.duration = display.duration
         seek.buffered = state.bufferedPosition
-        if !scrubbing { seek.value = panInteraction?.previewPosition ?? state.position }
-        let seekValue = model.playbackTime(seek.value) + " / " + model.playbackTime(state.duration)
+        if !scrubbing { seek.value = panInteraction?.previewPosition ?? display.position }
+        let seekValue = model.playbackTime(seek.value) + " / " + model.playbackTime(display.duration)
         if seek.accessibilityValue != seekValue { seek.accessibilityValue = seekValue }
-        let positionText = model.playbackTime(panInteraction?.previewPosition ?? (scrubbing ? seek.value : state.position))
+        let positionText = model.playbackTime(panInteraction?.previewPosition ?? (scrubbing ? seek.value : display.position))
         if position.text != positionText { position.text = positionText }
-        let durationText = model.playbackTime(state.duration)
+        let durationText = model.playbackTime(display.duration)
         if duration.text != durationText { duration.text = durationText }
         if shortVideoTimeLabel.text != positionText { shortVideoTimeLabel.text = positionText }
         if !infoPanel.isHidden { updateInfoPanel() }
@@ -1000,6 +1034,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             video.insertSubview(surface, at: 0); surface.pinEdges(to: video)
         }
         let state = model.mediaState, snapshot = model.snapshot
+        let displaySnapshot = snapshot ?? model.presentation
         if case .seeking(let target, let cancelling) = interaction.seek, state.duration > 0 {
             seekPreview.show(time: model.playbackTime(target) + " / " + model.playbackTime(state.duration), cancelling: cancelling)
         } else { seekPreview.isHidden = true }
@@ -1032,15 +1067,13 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             bottom.directionalLayoutMargins = .init(top: short ? 2 : 8, leading: 10, bottom: short ? 2 : 8, trailing: 10)
         }
         let title = model.presentation?.work.title ?? snapshot?.work.title ?? ""
-        let nextTitle = short ? shortVideoHeaderTitle(snapshot: snapshot) : title
+        let nextTitle = short ? shortVideoHeaderTitle(snapshot: displaySnapshot) : title
         if titleLabel.text != nextTitle { titleLabel.text = nextTitle }
         let activeSource = model.executionStage == nil ? nil : snapshot?.current
-        let nextSource: String? = if let snap = snapshot, model.executionStage != nil {
-            [snap.player.activeSourceLabel, snap.player.activeEpisodeLabel].filter { !$0.isEmpty }.joined(separator: " · ")
-        } else {
-            nil
-        }
+        let episodeLabel = displaySnapshot?.player.activeEpisodeLabel
+        let nextSource = episodeLabel.flatMap { $0.isEmpty ? nil : $0 }
         if sourceLabel.text != nextSource { sourceLabel.text = nextSource }
+        sourceLabel.isHidden = short || nextSource == nil
         let drawerOpen = interaction.panel == .settings
         if settingsDrawerOpen != drawerOpen {
             setSettingsDrawerOpen(drawerOpen, animated: isPageRendered && !dismissing)
@@ -1093,6 +1126,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         quality.isEnabled = playable && !quality.optionValues.isEmpty
         change.isEnabled = playable && snapshot?.player.canSwitchSource == true
         block.isEnabled = playable && snapshot?.player.canBlockSource == true
+        block.alpha = block.isEnabled ? 1 : 0.38
         let panTitle = provider.flatMap(FilmPanProvider.init(rawValue:))?.shortTitle ?? "网盘"
         let selectedQuality = snapshot?.player.availableQualities.first(where: { $0.active })?.key
             ?? snapshot?.player.activeQuality
@@ -1224,10 +1258,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func shortVideoHeaderTitle(snapshot: FilmPlaybackSnapshot?) -> String {
         guard snapshot?.work.kind != .movie else { return "" }
-        let activeItem = snapshot?.directory.items.first(where: \.active)
+        if let episode = snapshot?.player.activeEpisode, episode > 0 { return "第\(episode)集" }
         if let episode = snapshot?.current?.episode, episode > 0 { return "第\(episode)集" }
-        if let episode = activeItem?.episode, episode > 0 { return "第\(episode)集" }
-        return activeItem?.numberLabel ?? ""
+        return snapshot?.player.activeEpisodeLabel ?? ""
     }
 
     private func renderSwitchFeedback(_ state: FilmSwitchFeedbackState, controlsVisible: Bool) {
@@ -1332,7 +1365,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     private func updateSettingsGrids(state: FilmMediaState) {
         if interaction.panel == .settings { updateDrawerValues.forEach { $0() } }
-        applyOptionPanel(FilmVideoScale.allCases, buttons: &scaleGridButtons, rows: [scaleGrid], columns: 3,
+        applyOptionPanel(FilmVideoScale.allCases, buttons: &scaleGridButtons, rows: [scaleRowTop, scaleRowBottom], columns: 3,
                          title: { $0.title }, id: { "scale-\($0.rawValue)" }, selected: { scaleMode == $0 }) { [weak self] mode in
             guard let self else { return }
             self.model.setVideoScale(mode); self.showControls()
@@ -1345,13 +1378,12 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         button.accessibilityLabel = title
         var configuration = UIButton.Configuration.plain()
         configuration.title = title
-        configuration.cornerStyle = .fixed
-        configuration.background.cornerRadius = 0
+        configuration.cornerStyle = .capsule
         configuration.background.strokeWidth = 0
         configuration.contentInsets = .init(top: 0, leading: 4, bottom: 0, trailing: 4)
         configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
             var next = attributes
-            next.font = .systemFont(ofSize: 12, weight: .regular)
+            next.font = .systemFont(ofSize: 13, weight: .regular)
             return next
         }
         button.configuration = configuration
@@ -1360,9 +1392,9 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             let selected = button.isSelected
             let highlighted = button.isHighlighted
             configuration.background.backgroundColor = selected
-                ? UIColor(PageTheme.neutralBlackDark.chip)
-                : UIColor(PageColor(rgb: highlighted ? 0x242424 : 0x121212))
-            configuration.baseForegroundColor = UIColor.white.withAlphaComponent(0.92)
+                ? UIColor(PageColor(rgb: 0x2E2E2E))
+                : UIColor(PageColor(rgb: highlighted ? 0x242424 : 0x1A1A1A))
+            configuration.baseForegroundColor = .white
             button.configuration = configuration
         }
         button.updateConfiguration()
@@ -1465,7 +1497,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
 
     func settingRow(_ title: String, _ control: UIView) -> UIStackView {
         let label = UILabel()
-        label.text = title; label.textColor = .lightGray; label.font = .systemFont(ofSize: 14, weight: .regular)
+        label.text = title; label.textColor = .white; label.font = .systemFont(ofSize: 14, weight: .regular)
         let stack = row([label, UIView(), control])
         stack.heightAnchor.constraint(equalToConstant: 44).isActive = true
         return stack
@@ -1811,7 +1843,7 @@ private final class FilmAdjustmentHUDCapsuleView: UIView {
             heightAnchor.constraint(equalToConstant: 36),
             icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20),
             track.widthAnchor.constraint(equalToConstant: 110), track.heightAnchor.constraint(equalToConstant: 4),
-            percent.widthAnchor.constraint(equalToConstant: 36),
+            percent.widthAnchor.constraint(greaterThanOrEqualToConstant: 42),
             content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             content.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -1877,38 +1909,134 @@ private final class FilmBufferRingView: UIView {
 }
 
 /// Draw directly: ordinary text controls are exported by debug view inspection.
+@MainActor
 final class FilmVideoAddressView: UIView {
     var address: String? {
         didSet {
             guard address != oldValue else { return }
-            invalidateIntrinsicContentSize()
-            setNeedsDisplay()
+            expanded = false
+            recalculate()
         }
     }
+    var onCopy: (() -> Void)?
+    private var expanded = false
     private var measuredWidth: CGFloat = 0
-    private var text: NSAttributedString {
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byCharWrapping
-        return NSAttributedString(string: address ?? "—", attributes: [
-            .font: UIFont.systemFont(ofSize: 14), .foregroundColor: UIColor.white, .paragraphStyle: style,
-        ])
+    private var totalLines = 1
+    private var renderedLines = 1
+    private let canvas = AddressCanvasView()
+    private let toggle = UIButton(type: .system)
+    private let lineHeight = UIFont.systemFont(ofSize: 14, weight: .regular).lineHeight
+    var totalLineCount: Int { totalLines }
+    var isTruncated: Bool { totalLines > 2 }
+    var isExpanded: Bool { expanded }
+    var renderedLineCount: Int { renderedLines }
+    var toggleLabel: String? { isTruncated ? (expanded ? "收起" : "更多") : nil }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        canvas.onTap = { [weak self] in self?.copyAddress() }
+        addSubview(canvas)
+        toggle.setTitleColor(UIColor(PageColor(rgb: 0x60A5FA)), for: .normal)
+        toggle.titleLabel?.font = .systemFont(ofSize: 13, weight: .regular)
+        toggle.contentHorizontalAlignment = .left
+        toggle.accessibilityIdentifier = "film.player.info.url.toggle"
+        toggle.addTarget(self, action: #selector(toggleExpanded), for: .touchUpInside)
+        addSubview(toggle)
+        recalculate()
     }
+    required init?(coder: NSCoder) { fatalError() }
+
     override var intrinsicContentSize: CGSize {
-        let size = CGSize(width: max(1, measuredWidth), height: .greatestFiniteMagnitude)
-        let height = text.boundingRect(with: size, options: .usesLineFragmentOrigin, context: nil).height
-        return CGSize(width: UIView.noIntrinsicMetric, height: ceil(height))
+        CGSize(width: UIView.noIntrinsicMetric, height: ceil(CGFloat(renderedLines) * lineHeight + (isTruncated ? 44 : 0)))
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        if measuredWidth != bounds.width {
+        if abs(measuredWidth - bounds.width) > 0.5 {
             measuredWidth = bounds.width
-            invalidateIntrinsicContentSize()
-            setNeedsDisplay()
+            recalculate()
         }
+        let canvasHeight = CGFloat(renderedLines) * lineHeight
+        canvas.frame = CGRect(x: 0, y: 0, width: bounds.width, height: canvasHeight)
+        toggle.frame = CGRect(x: 0, y: canvasHeight, width: bounds.width, height: isTruncated ? 44 : 0)
     }
+    private func attributed(_ text: String) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byCharWrapping
+        return NSAttributedString(string: text, attributes: [
+            .font: UIFont.systemFont(ofSize: 14, weight: .regular),
+            .foregroundColor: UIColor.white,
+            .paragraphStyle: paragraph,
+        ])
+    }
+    private func lineCount(for text: String) -> Int {
+        guard measuredWidth > 0 else { return 1 }
+        let storage = NSTextStorage(attributedString: attributed(text))
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: measuredWidth, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        var count = 0
+        manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { _, _, _, _, _ in count += 1 }
+        return max(1, count)
+    }
+    private func collapsedText(_ source: String) -> String {
+        let characters = Array(source)
+        var low = 0, high = characters.count
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if lineCount(for: String(characters.prefix(mid)) + "…") <= 2 { low = mid } else { high = mid - 1 }
+        }
+        return String(characters.prefix(low)) + "…"
+    }
+    private func recalculate() {
+        let source = address.flatMap { $0.isEmpty || $0 == "-" ? nil : $0 } ?? "—"
+        totalLines = lineCount(for: source)
+        if totalLines <= 2 { expanded = false }
+        renderedLines = expanded || totalLines <= 2 ? totalLines : 2
+        canvas.text = expanded || totalLines <= 2 ? source : collapsedText(source)
+        toggle.isHidden = !isTruncated
+        toggle.setTitle(toggleLabel, for: .normal)
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+    }
+    func setExpanded(_ value: Bool?) {
+        guard isTruncated else { return }
+        if let value { expanded = value } else { expanded.toggle() }
+        recalculate()
+    }
+    func copyAddress() -> Bool {
+        guard let address, !address.isEmpty, address != "-" else { return false }
+        UIPasteboard.general.string = address
+        onCopy?()
+        return true
+    }
+    @objc private func toggleExpanded() { setExpanded(nil) }
+}
+
+@MainActor
+private final class AddressCanvasView: UIView {
+    var text = "" { didSet { setNeedsDisplay() } }
+    var onTap: (() -> Void)?
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        clearsContextBeforeDrawing = true
+        contentMode = .redraw
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        addGestureRecognizer(tap)
+    }
+    required init?(coder: NSCoder) { fatalError() }
     override func draw(_ rect: CGRect) {
-        text.draw(with: bounds, options: .usesLineFragmentOrigin, context: nil)
+        let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byCharWrapping
+        NSAttributedString(string: text, attributes: [
+            .font: UIFont.systemFont(ofSize: 14, weight: .regular),
+            .foregroundColor: UIColor.white,
+            .paragraphStyle: paragraph,
+        ]).draw(with: bounds, options: [.usesLineFragmentOrigin], context: nil)
     }
+    @objc private func tapped() { onTap?() }
 }
 
 /// Custom popup menu trigger button tracking selection metadata for video overlay controls.

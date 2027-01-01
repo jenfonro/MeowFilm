@@ -84,7 +84,7 @@ JSON 的交换用途与内部关系持久化边界遵循[共享 SQLite 契约](.
 
 ## iOS 专属 Schema 与故障边界
 
-`ios_film_player_preferences.video_scale` 取 `fit`、`fill` 或 `stretch`，`auto_picture_in_picture` 与 `background_playback` 均为默认 `0` 的布尔开关，并以 `CHECK (0, 1)` 约束保存；`ios_music_sync_selections` 的 `overwrite_favorites_digest` 与 `overwrite_playlists_digest` 分别记录收藏和歌单的一次性覆盖摘要，`approved_confirmation_token` 按平台行绑定账号与作用域。`ios_music_sync_state.confirmation_*` 保存当前单槽待确认信息；围栏 `from_overwrite` 区分需结算后关闭通道的覆盖写。主动修复清空覆盖摘要、待确认信息及各平台批准令牌。iOS 专属表的关系、部分唯一索引、过期／淘汰索引和 `#RRGGBB` 文本值域均在当前 v1 Schema 中一次性声明，生成 SQL 与资源镜像保持一致，不提供旧格式兼容。
+`ios_film_player_preferences.video_scale` 取 `fit`、`fill`、`stretch`、`16:9` 或 `4:3`，`auto_picture_in_picture` 与 `background_playback` 均为默认 `0` 的布尔开关，并以 `CHECK (0, 1)` 约束保存；`ios_music_sync_selections` 的 `overwrite_favorites_digest` 与 `overwrite_playlists_digest` 分别记录收藏和歌单的一次性覆盖摘要，`approved_confirmation_token` 按平台行绑定账号与作用域。`ios_music_sync_state.confirmation_*` 保存当前单槽待确认信息；围栏 `from_overwrite` 区分需结算后关闭通道的覆盖写。主动修复清空覆盖摘要、待确认信息及各平台批准令牌。iOS 专属表的关系、部分唯一索引、过期／淘汰索引和 `#RRGGBB` 文本值域均在当前 v1 Schema 中一次性声明，生成 SQL 与资源镜像保持一致，不提供旧格式兼容。
 
 `commitOwnerRevision` 在事务内以 `WHERE revision = ?` 执行 CAS，校验整数溢出并在冲突时返回真实错误；`SQLiteDebugQuery` 仅接受 `sqlite3_stmt_readonly` 判定为只读的语句。`PlaybackVolumeStore.onPersistenceError` 将音量持久化失败交给装配层通知，不把内存音量伪装为已保存值。
 

@@ -5,7 +5,7 @@ CREATE TABLE ios_film_player_preferences (
     default_rate REAL NOT NULL CHECK (default_rate > 0),
     danmaku_person_mask INTEGER NOT NULL DEFAULT 0 CHECK (danmaku_person_mask IN (0, 1)),
     seek_step REAL NOT NULL CHECK (seek_step > 0),
-    video_scale TEXT NOT NULL DEFAULT 'fit' CHECK (video_scale IN ('fit', 'fill', 'stretch')),
+    video_scale TEXT NOT NULL DEFAULT 'fit' CHECK (video_scale IN ('fit', 'fill', 'stretch', '16:9', '4:3')),
     shows_control_center INTEGER NOT NULL CHECK (shows_control_center IN (0, 1)),
     recognizes_chapters INTEGER NOT NULL CHECK (recognizes_chapters IN (0, 1)),
     single_tap_center TEXT NOT NULL,
