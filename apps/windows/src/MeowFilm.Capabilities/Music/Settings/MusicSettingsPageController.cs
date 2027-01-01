@@ -6,6 +6,8 @@ using MeowFilm.Capabilities.Scripting;
 using MeowFilm.Threading;
 using MeowFilm.Core.Debug;
 using MeowFilm.Platform.Storage;
+using MeowFilm.Capabilities.Platforms;
+using MeowFilm.Capabilities.Accounts;
 using Microsoft.UI.Xaml.Media;
 
 namespace MeowFilm.Capabilities;
@@ -17,6 +19,10 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
     private readonly MusicExclusionService exclusions;
     private readonly MusicQueueService queue;
     private readonly MusicSongService songs;
+    private readonly MusicPlatformCatalog? platformCatalog;
+    private readonly MusicAccountOwner? accounts;
+    private readonly MusicCollectionService? collections;
+    private readonly MusicHistoryService? history;
     private readonly Func<Task> clearPlaybackCache;
     private MusicPreferencesSnapshot? snapshot;
     private long? exclusionsRevision;
@@ -28,9 +34,11 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
         MusicQueueService queue, MusicSongService songs, MusicScriptOwner scripts,
         Func<string, Task> revokeSource, Func<Task> clearPlaybackCache,
         Func<string, Task<MusicOfficialCheckResult>> checkOfficialSource, OwnerDispatcher dispatcher,
-        IRuntimeRecovery? runtimeRecovery)
+        IRuntimeRecovery? runtimeRecovery, MusicPlatformCatalog? platformCatalog = null, MusicAccountOwner? accounts = null,
+        MusicCollectionService? collections = null, MusicHistoryService? history = null)
     {
         this.preferences = preferences; this.exclusions = exclusions; this.queue = queue; this.songs = songs;
+        this.platformCatalog = platformCatalog; this.accounts = accounts; this.collections = collections; this.history = history;
         this.clearPlaybackCache = clearPlaybackCache; this.dispatcher = dispatcher;
         Sources = new(preferences, scripts, revokeSource, checkOfficialSource, runtimeRecovery);
         preferences.AppearanceChanged += OnAppearanceChanged; preferences.CatalogSourceChanged += OnCatalogSourceChanged;
@@ -47,16 +55,14 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
     public ObservableCollection<MusicQualityRow> QualityCategories { get; } = [];
     public ObservableCollection<MusicQualityRow> SpatialQualities { get; } = [];
     public ObservableCollection<MusicSourceExclusionRow> SourceExclusions { get; } = [];
-    public ObservableCollection<MusicExclusionOption> ExclusionSongs { get; } = [];
-    public ObservableCollection<MusicExclusionOption> ExclusionProviders { get; } = [];
-    public IReadOnlyList<MusicExclusionOption> ExclusionPlatforms { get; } = MusicSourceRow.AllPlatforms.Select(p => new MusicExclusionOption(p, MusicSourceRow.PlatformName(p))).ToArray();
+    public ObservableCollection<MusicExcludedSongGroup> ExcludedSongGroups { get; } = [];
+    public bool HasSourceExclusions => ExcludedSongGroups.Count > 0;
     public string[] PlaybackQualityOptions { get; } = ["auto", "128k", "192k", "320k", "flac", "flac24bit", "master"];
     public MusicCatalogChoice[] CatalogSourceChoices { get; } = [new("wy", "网易云"), new("kg", "酷狗")];
     public MusicCatalogChoice[] ColorModes { get; } = [new("song", "跟随歌曲"), new("fixed", "固定配色")];
     public MusicCatalogChoice[] PlaylistViews { get; } = [new("grid", "封面网格"), new("list", "封面列表")];
     public MusicCatalogChoice[] DesktopLayouts { get; } = [new("single", "单行"), new("double", "双行")];
     public bool CanEdit => snapshot is not null;
-    public bool HasSourceExclusions => SourceExclusions.Count > 0;
     public bool CanClearPlaybackCache => true;
     public string CatalogSourcePlatform => snapshot?.CatalogSource.Platform ?? "wy";
     public string PlaybackQualityRequest => snapshot?.QualityPolicy.Request ?? "auto";
@@ -87,14 +93,6 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
         try { await Sources.EnsureLoadedAsync(); }
         catch (OperationCanceledException) { }
         catch (Exception error) { DebugLog.Warn(DebugCategories.MusicPlayback, "settings", "sources.background_load_failed", error: error); }
-    }
-    internal async Task RefreshExclusionOptionsAsync()
-    {
-        await Sources.EnsureLoadedAsync();
-        var currentQueue = await queue.ReadQueueAsync();
-        var songRecords = await songs.ReadSongsAsync(currentQueue.Entries.Select(e => e.SongId).Distinct().ToArray());
-        Reconcile(ExclusionSongs, songRecords.Values.Select(s => new MusicExclusionOption(s.SongId, s.Title, s.Artist)).ToArray(), r => r.Key);
-        Reconcile(ExclusionProviders, new[] { new MusicExclusionOption("official", "官方音源") }.Concat(Sources.Items.Where(s => s.IsScript).Select(s => new MusicExclusionOption(s.InstallationId!, s.Name))).ToArray(), r => r.Key);
     }
     public async Task ReadPreferencesAsync() { snapshot = await preferences.ExportAsync(); Apply(); }
     public Task DeactivateSettingsAsync() => Task.CompletedTask;
@@ -199,19 +197,95 @@ public sealed class MusicSettingsPageController : INotifyPropertyChanged, IDispo
     public Task ClearPlaybackCacheAsync() => clearPlaybackCache();
     public async Task ReloadExclusionsAsync()
     {
+        await Sources.EnsureLoadedAsync();
         var result = await exclusions.ListSourceExclusionsAsync();
         exclusionsRevision = result.Revision;
-        Reconcile(SourceExclusions, result.Items.Select(r => new MusicSourceExclusionRow(r.SongId, r.Provider, r.Platform, r.Title, r.Artist, r.ProviderName, r.SourceKey is null ? MusicSourceExclusionTier.ProviderPlatform : MusicSourceExclusionTier.Recording, recordingSourceKey: r.SourceKey)).ToArray(), r => (r.SongId, r.Provider, r.Platform, r.RecordingSourceKey));
+        string Resolved(string provider, string persisted) =>
+            Sources.Items.FirstOrDefault(row => row.IsScript && row.InstallationId == provider)?.Name ??
+            (persisted.Length > 0 ? persisted : provider == MusicExclusionService.OfficialProvider ? "官方音源" : "已移除脚本源");
+        var rows = result.Items.Select(record => new MusicSourceExclusionRow(record.SongId, record.Provider,
+            record.Platform, record.Title, record.Artist, record.ProviderName, Resolved(record.Provider, record.ProviderName),
+            record.SourceKey is null ? MusicSourceExclusionTier.ProviderPlatform : MusicSourceExclusionTier.Recording,
+            record.SourceKey)).ToArray();
+        Reconcile(SourceExclusions, rows, row => (row.SongId, row.Provider, row.Platform, row.RecordingSourceKey));
+        var ids = rows.Select(row => row.SongId).Distinct(StringComparer.Ordinal).ToArray();
+        var songsById = ids.Length == 0 ? new Dictionary<string, MusicSongRecord>(StringComparer.Ordinal) :
+            (await songs.ReadSongsAsync(ids)).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        var groups = rows.GroupBy(row => row.SongId, StringComparer.Ordinal).Select(group =>
+        {
+            songsById.TryGetValue(group.Key, out var song);
+            var first = group.First();
+            var item = new MusicExcludedSongGroup(group.Key, song?.Title ?? first.Title, song?.Artist ?? first.Artist, song?.CoverUrl ?? "");
+            item.SetItems(group.ToArray());
+            return item;
+        }).ToArray();
+        Reconcile(ExcludedSongGroups, groups, group => group.SongId);
         PropertyChanged?.Invoke(this, new(nameof(HasSourceExclusions)));
     }
-    public async Task AddExclusionAsync(MusicExclusionOption song, MusicExclusionOption provider, MusicExclusionOption platform)
+
+    public async Task<IReadOnlyList<MusicExclusionSearchSongItem>> SearchSongsForExclusionAsync(string keyword,
+        string sourceTab, CancellationToken token = default)
     {
-        await exclusions.AddSourceExclusionAsync(song.Key, provider.Key, platform.Key, provider.Name, song.Name, song.Detail, CancellationToken.None); await ReloadExclusionsAsync();
+        await Sources.EnsureLoadedAsync();
+        if (sourceTab == "queue")
+        {
+            var (_, records) = await queue.ReadQueueWithSongsAsync(token);
+            return records.Values.Where(song => keyword.Length == 0 || (song.Title + " " + song.Artist).Contains(keyword, StringComparison.CurrentCultureIgnoreCase)).Select(ToSearchItem).ToArray();
+        }
+        if (sourceTab == "library") return (await songs.SearchLocalSongsAsync(keyword, 100, token)).Select(ToSearchItem).ToArray();
+        if (platformCatalog is null || keyword.Trim().Length == 0) return [];
+        var platforms = Sources.Items.Where(row => row.IsBuiltIn && row.Enabled && row.Platform is not null).Select(row => row.Platform!).Distinct(StringComparer.Ordinal).ToArray();
+        var attempts = platforms.Select(async platform =>
+        {
+            try
+            {
+                var reply = await platformCatalog.SearchAsync(new MusicSearchRequest(platform, keyword.Trim(), MusicSearchKind.Songs, Limit: 30), token);
+                var adopted = await new MusicCatalogSongs(songs).AdoptAsync(reply, MusicPlatformSongShape.Page, token);
+                return (Rows: MusicCatalogDto.Rows(MusicCatalogDto.Field(adopted, "items")).Select(node => MusicNodeSongCodec.ReadSong(node)).ToArray(), Failed: false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { return (Rows: Array.Empty<MusicSongRecord>(), Failed: true); }
+        }).ToArray();
+        var results = await Task.WhenAll(attempts);
+        if (results.Length > 0 && results.All(result => result.Failed)) throw new InvalidOperationException("所有音乐平台搜索均失败");
+        return (await songs.AdoptSongsAsync(results.SelectMany(result => result.Rows).ToArray(), durable: false, token: token)).Select(ToSearchItem).ToArray();
+    }
+    private static MusicExclusionSearchSongItem ToSearchItem(MusicSongRecord song) =>
+        new(song.SongId, song.Title, song.Artist, song.Album, song.CoverUrl, song);
+
+    public async Task<IReadOnlyList<MusicExclusionSourceChoice>> BuildExclusionSourceChoicesAsync(string songId)
+    {
+        await Sources.EnsureLoadedAsync();
+        var excluded = SourceExclusions.Where(row => row.SongId == songId).Select(row => (row.Provider, row.Platform)).ToHashSet();
+        var choices = new List<MusicExclusionSourceChoice>();
+        foreach (string platform in MusicSourceRow.AllPlatforms)
+            choices.Add(new(MusicExclusionService.OfficialProvider, platform, "官方音源", $"官方音源 · {MusicSourceRow.PlatformName(platform)}", "官方音源", excluded.Contains((MusicExclusionService.OfficialProvider, platform))));
+        foreach (var source in Sources.Items.Where(row => !row.IsBuiltIn && row.Enabled))
+        {
+            string provider = source.InstallationId ?? "";
+            string[] platforms = source.Platforms.Select(value => value.Platform).Distinct(StringComparer.Ordinal).ToArray();
+            if (platforms.Length == 0) platforms = MusicSourceRow.AllPlatforms;
+            foreach (string platform in platforms) choices.Add(new(provider, platform, source.Name, $"{source.Name} · {MusicSourceRow.PlatformName(platform)}", source.Name, excluded.Contains((provider, platform))));
+        }
+        return choices;
+    }
+    public async Task AddSongExclusionsAsync(MusicExclusionSearchSongItem song, IReadOnlyList<MusicExclusionSourceChoice> choices)
+    {
+        var selected = choices.Where(choice => choice.IsSelected && !choice.AlreadyExcluded)
+            .Select(choice => (choice.Provider, choice.Platform, choice.ProviderName)).ToArray();
+        if (selected.Length == 0) return;
+        await exclusions.AddSourceExclusionsAsync(song.SongId, selected, song.Title, song.Artist, CancellationToken.None);
+        await ReloadExclusionsAsync();
     }
     public async Task RestoreExclusionAsync(MusicSourceExclusionRow row)
     {
         if (row.RecordingSourceKey is { } key) await exclusions.RemoveRecordingExclusionAsync(row.SongId, row.Provider, key, row.Platform, CancellationToken.None);
         else await exclusions.RemoveSourceExclusionAsync(row.SongId, row.Provider, row.Platform, CancellationToken.None);
+        await ReloadExclusionsAsync();
+    }
+    public async Task RestoreSongExclusionsAsync(string songId)
+    {
+        await exclusions.RemoveSongExclusionsAsync(songId, CancellationToken.None);
         await ReloadExclusionsAsync();
     }
     private void OnAppearanceChanged(MusicAppearanceRecord value) => Queue(() => { if (snapshot is not null) { snapshot = snapshot with { Appearance = value }; Apply(); } });

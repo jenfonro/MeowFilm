@@ -292,6 +292,8 @@ private final class RuntimeSupervisorChannel: @unchecked Sendable {
 }
 
 /// A launcher owns one App runtime lifetime; the supervisor owns the process-wide executor.
+public enum RuntimeConnectKind: Sendable, Equatable { case reused, rebound, restarted }
+
 public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
     public typealias Start = @Sendable (_ arguments: [String]) -> Int32
     private let supervisor: RuntimeEmbeddedSupervisor
@@ -321,11 +323,11 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
                   dataDirectory: dataDirectory, debugHandshake: debugHandshake)
     }
 
-    public func connect(forceRebind: Bool = false) async throws -> RuntimeHTTPClient {
+    public func connect(forceRebind: Bool = false) async throws -> (client: RuntimeHTTPClient, kind: RuntimeConnectKind) {
         let state = try beginConnect()
         if let existingSessionID = state.sessionID {
             if !forceRebind, let existingEndpoint = state.endpoint {
-                do { return try await connect(to: existingEndpoint, timeout: 2) }
+                do { return (try await connect(to: existingEndpoint, timeout: 2), .reused) }
                 catch let error as RuntimeHTTPError where error.disconnected {
                     DebugRuntime.logError(.runtimeBridge, sub: "launcher", event: "endpoint.disconnected", error: error)
                 }
@@ -333,7 +335,7 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
             do {
                 let reboundURL = try await rebindSession(sessionID: existingSessionID).value
                 recordEndpoint(reboundURL)
-                return try await connect(to: reboundURL)
+                return (try await connect(to: reboundURL), .rebound)
             } catch let error as RuntimeHTTPError where (error.disconnected || error == .closed) && isRecoverable {
                 DebugRuntime.logError(.runtimeBridge, sub: "launcher", event: "rebind.fallback_restart", error: error)
                 // Keep ownership of the old session until startSession replaces it.
@@ -357,7 +359,7 @@ public final class RuntimeEmbeddedLauncher: @unchecked Sendable {
         let configuration = try RuntimeJSON.encode(.object(fields))
         let baseURL = try await startSession(sessionID: nextSessionID, configuration: configuration).value
         try recordSession(sessionID: nextSessionID, endpoint: baseURL)
-        return try await connect(to: baseURL)
+        return (try await connect(to: baseURL), .restarted)
     }
 
     private func startSession(sessionID: String, configuration: Data) throws -> Task<URL, Error> {

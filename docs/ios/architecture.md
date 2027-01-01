@@ -33,7 +33,7 @@ App 总设置与音乐／影视／小说全部设置页共用 `MeowUI/Settings/`
 
 跨页共享控件的现行契约：`SettingsStatusBadge.Status` 为五档（中性／信息蓝／成功／警告／错误），左侧统一 6×6 圆点胶囊；`SettingsTheme.info` 提供信息蓝语义色。`ManagementListView.Row.statusBadge` 由管理表行复用该五档圆点胶囊并纳入 diff 显示签名，猫源、视频源、书源与音源管理表统一消费。`SettingsSwitch` 与搜索工具栏的 `CompactSettingsSwitch` 分别以 0.78 倍和 0.72 倍显示原生开关，保留 44×44pt 触达区。异步操作转圈统一下沉到触发按钮内部：`SettingsActionButton.isBusy`、`PageHeaderButton.isBusy`、`PageHeaderTextButton.isBusy` 在忙碌时隐藏自身文字／图标、保持宽度并禁用点击（`SettingsActionButton` 同时提供紧凑胶囊与无底纯文本内联样式）；`ManagementDialog.submit` 的确认按钮内嵌转圈并在真实回执结算前保持浮窗打开，出错时留在窗内提示。`FloatingCardDialogController` 默认卡片按原生手机比例（圆角 16、标题 17pt、关闭 13pt）。`PagePopupMenu.PresentationOptions.themeOverride` 允许宿主显式指定深色主题，不受锚点所处页面配色限制。`ArtworkView.portraitCropFocus` 在竖图装入横框时基于偏上焦点计算一次裁切，避免切掉人物头部。`SearchResultContent.trailingAccessoryView` 使结果页可把辅助控件挂在分类 Tab 行右侧末尾。`CircularPlayButton`、`SelectionCardTableCell`、`LoadMoreTableFooterView` 与 `PageUnderlineTabsView` 作为通用 UIKit 组件跨业务页复用。网盘与音乐账号登录浮窗在页签切换时保留未过期二维码与草稿，切回直接续轮询。
 
-根「设置」只承载 `[通用, 音乐, 影视, 小说]` 四类入口；「通用」进入二级页 `[偏好设置, 缓存管理, 数据管理, 云同步]`，由各自 owner 处理页面和操作。「数据管理」导出全部数据时确认是否包含音乐平台账号；「云同步」支持 HTTP 服务、OpenList 与 WebDAV 三后端及单人／服务器模式、连接包导出导入与管理员用户管理。外部 `meowfilm.settings` 交换经 `MeowJSON.JSONObject.decodeValue` 保留实际字段及精确数字材料；小说来源、背景图和规则字段遵循[共享存储交换契约](../common/settings-storage.md#共享设置直读与变更通知)，不以整份 JSON 作为内部设置模型。
+根「设置」只承载 `[通用, 音乐, 影视, 小说]` 四类入口；「通用」进入二级页 `[偏好设置, 缓存管理, 数据管理, 云同步]`，由各自 owner 处理页面和操作。「数据管理」导出全部数据时提供「个人数据」（含云同步可迁移设置，默认勾选）与「音乐平台账号」（默认不勾选）两个复选框；「云同步」支持 HTTP 服务、OpenList 与 WebDAV 三后端及单人／服务器模式、连接包导出导入与管理员用户管理。外部 `meowfilm.settings` 交换经 `MeowJSON.JSONObject.decodeValue` 保留实际字段及精确数字材料；小说来源、背景图和规则字段遵循[共享存储交换契约](../common/settings-storage.md#共享设置直读与变更通知)，不以整份 JSON 作为内部设置模型。
 
 全部设置子页以设置首页的文字角色为基准：主标签和操作为系统 Body Regular，次要资料和分组标题为 Subheadline Regular，继续响应 Dynamic Type。普通单行和单行输入框以 42pt 为基础高度；菜单、开关和数字附件使用紧凑视觉高度，不额外撑大普通行，触达区与视觉尺寸分离。共享开关保护 44pt 横向占位，填充分配不能移动其共同右边缘。两行账号及真实多行表单可按内容增长。同级主文字字号一致，分组标题不采用系统 increased／加粗样式；首内容外边界以搜索净化页为基准，由 `SettingsVisualMetrics.contentTopSpacing` 统一为 20pt。有首节标题时标题是首内容；没有标题时取首卡，供应商切换和管理搜索同样取实际可见边界。设置表首节 header、手动滚动及整体表单统一消费共同度量，后续组间距、表单内部边距和公共页头高度不变。
 
@@ -97,6 +97,8 @@ iOS 端所有页面、设置表单、浮窗、列表、播放器与阅读器均�
 底部迷你播放器在各主栏与子页面共用渐隐背景，不在非首页显示不透明底板；底部导航及安全区仍由不透明底色承托。胶囊播放器背景与页面内容平滑衔接。
 
 `PageViewController` 的 `modalCovered` 仅表达底层页面被不透明模态页（全屏不透明转场、`.fullScreen`、`.pageSheet`、`.formSheet` 与系统文档／照片选择器等）视觉遮挡并可安全停用渲染，在呈现与退场过渡态不提前置位，并沿 `presentedViewController` 链完整核对；系统文档选择器关闭或选择完成后统一重新核对窗口模态覆盖状态，避免遗留不可见状态。半透明浮层（`FloatingCardDialogController`、`UIAlertController`、`.overFullScreen`／`.overCurrentContext` 与 `FixedSheetTransition` 局部遮罩抽屉）不改变底层页面的 `modalCovered` 与可见渲染生命周期，防重复弹窗继续由 `presentedViewController` 门禁承担。居中浮卡由 `FloatingCardDialogController` 提供；固定高度列表通过自定义主体容器承载虚拟列表，避免嵌套滚动。管理输入弹窗采用无贯穿分隔线的 Reader 式卡片，输入使用圆角描边字段；居中胶囊菜单可对齐触发锚点。动态播放指示统一由 `MeowUI.Appearance.PlayingBarsView` 提供，并在播放队列、歌单详情与搜索结果等播放场景复用。
+
+应用生命周期按导航可见性、应用活跃态与后台续跑分离。`PageViewController.isPageVisible` 表示导航呈现，`isApplicationActive` 表示前台活跃，`isPageRendered` 是二者及遮挡状态的派生结果；失活不等于离页。`MeowfilmAssembly` 持有唯一 `AppBackgroundContinuationController`，只在影视后台收口、小说待刷盘或三域有在途工作时申请系统后台配额；结算即归还，配额到期同步暂停可恢复的搜索订阅，不终止运行器。回前台先由 `RuntimeSession` 对 `-1005` 单飞探活并区分健康、端口重绑、会话重建与不可用，再由业务 owner 恢复。
 
 ### 模块目录分层
 

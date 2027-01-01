@@ -20,6 +20,7 @@ protocol PlayerItemTrackProtocol: CapacityProtocol, AnyObject {
     func canSeekInBuffer(to targetSeconds: TimeInterval) -> Bool
     func seekInBuffer(to targetSeconds: TimeInterval) -> Bool
     func putPacket(packet: Packet)
+    func setDecodingPaused(_ paused: Bool)
 //    func getOutputRender<Frame: ObjectQueueItem>(where predicate: ((Frame) -> Bool)?) -> Frame?
     func shutdown()
     func shutdownAndWait()
@@ -32,6 +33,55 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
     private var lastPacketMap = [Int32: Packet]()
     private let stateLock = NSLock()
     private var decodeGeneration: UInt64 = 0
+    private var decodingPaused = false
+    private var releaseDecoderOnFlush = false
+
+    fileprivate var isDecodingPaused: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return decodingPaused
+    }
+
+    fileprivate func admits(_ packet: Packet) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return !decodingPaused && packet.decodeGeneration == decodeGeneration && codecState != .closed && codecState != .failed
+    }
+
+    func setDecodingPaused(_ paused: Bool) {
+        stateLock.lock()
+        guard codecState != .closed, codecState != .failed else {
+            stateLock.unlock()
+            return
+        }
+        decodingPaused = paused
+        if paused {
+            releaseDecoderOnFlush = true
+            codecState = .flush
+            isEndOfFile = false
+            isLoopModel = false
+        }
+        stateLock.unlock()
+        if paused { outputRenderQueue.flush() }
+    }
+
+    fileprivate func flushDecoder() {
+        stateLock.lock()
+        let release = releaseDecoderOnFlush
+        releaseDecoderOnFlush = false
+        stateLock.unlock()
+        if release {
+            decoderMap.values.forEach { $0.shutdown() }
+            decoderMap.removeAll()
+            lastPacketMap.removeAll()
+            appliedGeneration = 0
+        } else {
+            decoderMap.values.forEach { $0.doFlushCodec() }
+        }
+        stateLock.lock()
+        if codecState == .flush, !releaseDecoderOnFlush { codecState = .decoding }
+        stateLock.unlock()
+    }
     var generation: UInt64 {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -152,11 +202,8 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
     }
 
     func putPacket(packet: Packet) {
-        guard packet.decodeGeneration == generation else { return }
-        if state == .flush {
-            decoderMap.values.forEach { $0.doFlushCodec() }
-            state = .decoding
-        }
+        guard admits(packet) else { return }
+        if state == .flush { flushDecoder() }
         if state == .decoding {
             doDecode(packet: packet)
         }
@@ -207,7 +254,7 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
     private var appliedGeneration: UInt64 = 0
     var bitrate = Double(0)
     fileprivate func doDecode(packet: Packet) {
-        guard packet.decodeGeneration == generation, state == .decoding else { return }
+        guard admits(packet), state == .decoding else { return }
         if appliedGeneration != packet.decodeGeneration {
             decoderMap.values.forEach { $0.doFlushCodec() }
             lastPacketMap.removeAll()
@@ -254,7 +301,7 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
     }
 
     private func receive(_ result: Result<MEFrame, Error>, from packet: Packet, decoder: DecodeProtocol) {
-        guard packet.decodeGeneration == generation, state == .decoding else { return }
+        guard admits(packet), state == .decoding else { return }
         do {
 //                if packet.assetTrack.mediaType == .video {
 //                    print("[video] decode time: \(CACurrentMediaTime()-startTime)")
@@ -353,12 +400,22 @@ final class AsyncPlayerItemTrack<Frame: MEFrame>: SyncPlayerItemTrack<Frame> {
     }
 
     override func putPacket(packet: Packet) {
-        guard packet.decodeGeneration == generation, state != .closed, state != .failed else { return }
+        guard admits(packet) else { return }
         if isLoopModel {
             loopPacketQueue?.push(packet)
         } else {
             packetQueue.push(packet)
         }
+    }
+
+    override func setDecodingPaused(_ paused: Bool) {
+        super.setDecodingPaused(paused)
+        if paused {
+            packetQueue.flush()
+            loopPacketQueue = nil
+        }
+        packetQueue.wake()
+        if !paused, decodeOperation?.isFinished == true { decode() }
     }
 
     override func decode() {
@@ -383,7 +440,7 @@ final class AsyncPlayerItemTrack<Frame: MEFrame>: SyncPlayerItemTrack<Frame> {
             decoderMap.removeAll()
         }
         guard state != .closed else { return }
-        state = .decoding
+        if state == .idle { state = .decoding }
         decoderMap.values.forEach { $0.decode() }
         outerLoop: while decodeOperation?.isCancelled == false {
             switch state {
@@ -396,9 +453,12 @@ final class AsyncPlayerItemTrack<Frame: MEFrame>: SyncPlayerItemTrack<Frame> {
                 // loop swap or shutdown wakes it; no frame/packet is consumed.
                 _ = packetQueue.pop(wait: true, where: { _, _ in false })
             case .flush:
-                decoderMap.values.forEach { $0.doFlushCodec() }
-                state = .decoding
+                flushDecoder()
             case .decoding:
+                if isDecodingPaused {
+                    _ = packetQueue.pop(wait: true)
+                    continue
+                }
                 if isEndOfFile, packetQueue.count == 0 {
                     finishDecoding()
                 } else {

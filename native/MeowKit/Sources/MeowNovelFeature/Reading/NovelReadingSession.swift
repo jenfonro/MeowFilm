@@ -129,6 +129,15 @@ public final class NovelReadingSession: ObservableObject {
     private var lastDisplayedAnchor: NovelAnchor?
     private var positionDirty = false
     private var positionSave: Task<Bool, Never>?
+    private var settlementWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    public var hasPendingFlush: Bool { positionDirty || positionSave != nil }
+    public var hasActiveWork: Bool { !closed && !suspended && loading }
+    public func waitForBackgroundWorkSettlement() async {
+        guard hasActiveWork else { return }; let id = UUID()
+        await withTaskCancellationHandler { await withCheckedContinuation { continuation in if !hasActiveWork { continuation.resume() } else { settlementWaiters[id] = continuation } } } onCancel: { Task { @MainActor [weak self] in self?.settlementWaiters.removeValue(forKey: id)?.resume() } }
+    }
+    private func wakeSettlementWaiters() { guard !hasActiveWork else { return }; let values = settlementWaiters.values; settlementWaiters.removeAll(); for value in values { value.resume() } }
+    deinit { for value in settlementWaiters.values { value.resume() } }
     let fallbackCoverBook: NovelBook?
     var contentSource: NovelSource? { activeSource ?? activeLoadingSource ?? (try? feature.source(for: book)) }
     var fallbackCover: (book: NovelBook, source: NovelSource)? {
@@ -1198,7 +1207,7 @@ public final class NovelReadingSession: ObservableObject {
             #if os(iOS)
             retainImagesForStream()
             #endif
-            operationTarget = nil; pending = nil; loading = false; releaseWebOwner(); automatic = false; error = "当前书源已更新或停用，请重新载入"
+            operationTarget = nil; pending = nil; loading = false; wakeSettlementWaiters(); releaseWebOwner(); automatic = false; error = "当前书源已更新或停用，请重新载入"
         }
     }
     public func flush() async {
@@ -1221,7 +1230,7 @@ public final class NovelReadingSession: ObservableObject {
     public func pauseAutomatic() { automatic = false; savePosition() }
     public func suspend() {
         suspended = true; prefetchAdmissionOpen = false; pauseAutomatic(); releaseWebOwner(); releaseAllPrefetchOwners()
-        operationTarget = nil; pending = nil; loading = false; activeLoadingSource = nil
+        operationTarget = nil; pending = nil; loading = false; activeLoadingSource = nil; wakeSettlementWaiters()
     }
     public func resume() {
         guard !closed else { return }
@@ -1262,7 +1271,7 @@ public final class NovelReadingSession: ObservableObject {
                 running[taskID] = nil
                 if webOwner == taskID {
                     releaseWebOwner()
-                    operationTarget = nil; pending = nil; loading = false; activeLoadingSource = nil; automatic = automatic && resumeAutomatic && succeeded
+                    operationTarget = nil; pending = nil; loading = false; activeLoadingSource = nil; wakeSettlementWaiters(); automatic = automatic && resumeAutomatic && succeeded
                     // Confirmation, ambiguity or a failed source operation may
                     // leave the old body retained while settings have changed.
                     if reprocessOnCompletion, appliedInput != processingInput { reprocess() }
@@ -1314,7 +1323,7 @@ public final class NovelReadingSession: ObservableObject {
         releaseWebOwner()
     }
     public func leave() async {
-        closed = true; imageAdmissionOpen = false; prefetchAdmissionOpen = false
+        closed = true; wakeSettlementWaiters(); imageAdmissionOpen = false; prefetchAdmissionOpen = false
         initialLoad = nil; operationTarget = nil; pending = nil
         releaseWebOwner(); releaseAllPrefetchOwners()
         await flush()
@@ -1346,7 +1355,7 @@ public final class NovelReadingSession: ObservableObject {
     }
     public func close() async {
         if let closeTask { await closeTask.value; return }
-        suspend(); closed = true; imageAdmissionOpen = false; prefetchAdmissionOpen = false
+        suspend(); closed = true; wakeSettlementWaiters(); imageAdmissionOpen = false; prefetchAdmissionOpen = false
         initialLoad = nil; cancel()
         let activePrefetches = Array(prefetchTasks.values)
         let prefetchDrains = Array(drainingPrefetches.values)

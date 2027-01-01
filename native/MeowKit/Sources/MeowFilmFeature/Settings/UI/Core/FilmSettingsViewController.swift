@@ -7,11 +7,13 @@ import Combine
 public final class FilmSettingsViewController: SettingsListViewController {
     let model: FilmSettingsModel
     public let isServerStandardUser: Bool
+    let images: ArtworkImages?
 
     public override var avoidsKeyboard: Bool { false }
 
-    public init(model: FilmSettingsModel, themeProvider: any PageThemeProviding, isServerStandardUser: Bool = false) {
+    public init(model: FilmSettingsModel, images: ArtworkImages? = nil, themeProvider: any PageThemeProviding, isServerStandardUser: Bool = false) {
         self.model = model
+        self.images = images
         self.isServerStandardUser = isServerStandardUser
         super.init(themeProvider: themeProvider)
         pageTitle = "影视设置"
@@ -65,7 +67,7 @@ public final class FilmSettingsViewController: SettingsListViewController {
             page = FilmPanInterceptionViewController(model: model, themeProvider: themeProvider)
         case .preferences:
             guard let playback = model.playback else { enqueueError("播放设置暂不可用"); return }
-            page = FilmSmartPlaybackSettingsController(owner: playback, themeProvider: themeProvider)
+            page = FilmSmartPlaybackSettingsController(owner: playback, images: images, themeProvider: themeProvider)
         case .danmaku:
             page = FilmDanmakuSettingsController(owner: model.player.danmaku, themeProvider: themeProvider)
         case .player:
@@ -230,9 +232,11 @@ final class FilmSmartMatchingViewController: SettingsListViewController {
 final class FilmSmartPlaybackSettingsController: SettingsListViewController {
     override var avoidsKeyboard: Bool { false }
     private let owner: FilmPlaybackSettingsModel
+    private let images: ArtworkImages?
 
-    init(owner: FilmPlaybackSettingsModel, themeProvider: any PageThemeProviding) {
+    init(owner: FilmPlaybackSettingsModel, images: ArtworkImages? = nil, themeProvider: any PageThemeProviding) {
         self.owner = owner
+        self.images = images
         super.init(themeProvider: themeProvider)
         pageTitle = "智能播放设置"
     }
@@ -257,14 +261,14 @@ final class FilmSmartPlaybackSettingsController: SettingsListViewController {
             SettingsListRow(id: "film.smartPlayback.manual", title: "Manual 匹配源管理", accessory: .disclosure, action: { [weak self] in
                 guard let self else { return }
                 navigationController?.pushViewController(
-                    FilmPlaybackLibraryController(owner: owner, area: .manual, themeProvider: themeProvider),
+                    FilmPlaybackLibraryController(owner: owner, area: .manual, images: images, themeProvider: themeProvider),
                     animated: true
                 )
             }),
             SettingsListRow(id: "film.smartPlayback.blocks", title: "匹配禁用管理", accessory: .disclosure, action: { [weak self] in
                 guard let self else { return }
                 navigationController?.pushViewController(
-                    FilmPlaybackLibraryController(owner: owner, area: .blocks, themeProvider: themeProvider),
+                    FilmPlaybackLibraryController(owner: owner, area: .blocks, images: images, themeProvider: themeProvider),
                     animated: true
                 )
             }),

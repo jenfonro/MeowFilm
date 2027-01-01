@@ -272,6 +272,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     }
     private var seekOperation: SeekOperation?
     #if os(iOS)
+    private var backgroundProgressTimer: Timer?
     private var displayLink: CADisplayLink?
     private var displayLinkProxy: DisplayLinkProxy?
     #else
@@ -281,6 +282,10 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     private var lastPausedProgressEmitUptime: TimeInterval = 0
     private var confirmedPosition: Double = 0
     private var lastPublishedRate: Float = 0
+    private var backgroundAudioOnly = false
+    private var hasAudioReadyForBackgroundCommit = false
+    private var needsForegroundVideoResync = false
+    private var foregroundResyncTask: Task<Void, Never>?
     private var backgroundSuspended = false
     private var isSeeking = false
     private var committed = false
@@ -308,10 +313,12 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     }
 
     nonisolated deinit {
+        foregroundResyncTask?.cancel()
         #if os(iOS)
         if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver) }
         if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
         displayLink?.invalidate()
+        backgroundProgressTimer?.invalidate()
         #else
         progressTimer?.invalidate()
         #endif
@@ -353,11 +360,12 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             }
         }
         foregroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in guard let self, !self.cancelled, !self.backgroundSuspended, self.committed else { return }; self.player?.restorePausedFrameIfNeeded() }
+            Task { @MainActor [weak self] in guard let self, !self.cancelled, !self.backgroundSuspended, self.committed, !self.backgroundAudioOnly, self.foregroundResyncTask == nil else { return }; self.player?.restorePausedFrameIfNeeded() }
         }
         #endif
         let opts = KSOptions()
         self.options = opts
+        opts.startWithVideoDecodingPaused = backgroundAudioOnly
         opts.isAccurateSeek = true
         opts.inputFormat = format
         opts.maxBufferDuration = effectiveMaxDuration
@@ -441,33 +449,46 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         try check()
         guard let player else { throw PlaybackVideoError.outputFailed }
         guard player.isReadyToPlay else { throw PlaybackVideoError.outputFailed }
-        if hasPresentedFirstFrame { return }
-        do {
-            try await player.waitForFirstVideoFrame()
+        while true {
             try check()
-            hasPresentedFirstFrame = true
-        } catch is CancellationError {
-            throw PlaybackVideoError.cancelled
-        } catch let frameError as FrameOutputError {
-            switch frameError {
-            case .cancelled: throw PlaybackVideoError.cancelled
-            case .finished: throw PlaybackVideoError.inputFailed
-            case .failed: throw PlaybackVideoError.outputFailed
-            case .timedOut: throw PlaybackVideoError.timedOut
-            case .presentationUnavailable: throw PlaybackVideoError.outputFailed
+            if hasPresentedFirstFrame { return }
+            let audioOnly = backgroundAudioOnly
+            if audioOnly, hasAudioReadyForBackgroundCommit { return }
+            do {
+                if audioOnly { try await player.waitForFirstAudioReady() }
+                else { try await player.waitForFirstVideoFrame() }
+                try check()
+                if audioOnly != backgroundAudioOnly { continue }
+                if audioOnly {
+                    hasAudioReadyForBackgroundCommit = true
+                    needsForegroundVideoResync = true
+                } else {
+                    hasPresentedFirstFrame = true
+                }
+                return
+            } catch is CancellationError {
+                throw PlaybackVideoError.cancelled
+            } catch let frameError as FrameOutputError {
+                if case .cancelled = frameError, audioOnly != backgroundAudioOnly, !cancelled, !backgroundSuspended, failure == nil { continue }
+                switch frameError {
+                case .cancelled: throw PlaybackVideoError.cancelled
+                case .finished: throw PlaybackVideoError.inputFailed
+                case .failed, .presentationUnavailable: throw PlaybackVideoError.outputFailed
+                case .timedOut: throw PlaybackVideoError.timedOut
+                }
             }
         }
     }
 
     public func validateForCommit() throws {
         try check()
-        guard hasPresentedFirstFrame, player?.isReadyToPlay == true else {
+        guard hasPresentedFirstFrame || hasAudioReadyForBackgroundCommit, player?.isReadyToPlay == true else {
             throw PlaybackVideoError.outputFailed
         }
     }
 
     public func commit(rate: Float, volume: Float) {
-        guard !cancelled, hasPresentedFirstFrame, failure == nil, let player else { return }
+        guard !cancelled, hasPresentedFirstFrame || hasAudioReadyForBackgroundCommit, failure == nil, let player else { return }
         committed = true
         player.isMuted = false
         self.volume = volume
@@ -475,14 +496,46 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         updateSubtitleOverlay()
         try? setRate(rate)
         startClockLoop()
+        if !backgroundAudioOnly, needsForegroundVideoResync { scheduleForegroundVideoResync() }
     }
 
+    public func setBackgroundAudioOnly(_ enabled: Bool) {
+        guard backgroundAudioOnly != enabled else { return }
+        backgroundAudioOnly = enabled
+        stopClockLoop()
+        if enabled {
+            foregroundResyncTask?.cancel()
+            foregroundResyncTask = nil
+            needsForegroundVideoResync = true
+            player?.setVideoOutputPaused(true)
+            seekOperation?.pausedSeekFrameTask?.cancel()
+            if committed, !cancelled, !backgroundSuspended, player?.isPlaying == true { startClockLoop() }
+        } else if !committed {
+            player?.setVideoOutputPaused(false)
+        } else if !cancelled, !backgroundSuspended, !isSeeking {
+            scheduleForegroundVideoResync()
+        }
+    }
+
+    private func scheduleForegroundVideoResync() {
+        guard let player, needsForegroundVideoResync else { return }
+        foregroundResyncTask = Task { @MainActor [weak self] in
+            await player.resyncVideoForForeground()
+            guard let self, !Task.isCancelled, !self.cancelled, !self.backgroundAudioOnly else { return }
+            self.foregroundResyncTask = nil
+            self.needsForegroundVideoResync = false
+            self.updateSubtitleOverlay()
+            if player.isPlaying { self.startClockLoop() }
+        }
+    }
 
     public func setBackgroundSuspended(_ suspended: Bool) {
         backgroundSuspended = suspended
         if !suspended, !cancelled, committed { player?.restorePausedFrameIfNeeded() }
         (player?.view as? MetalPlayView)?.setBackgroundSuspended(suspended)
         guard suspended else { return }
+        foregroundResyncTask?.cancel()
+        foregroundResyncTask = nil
         stopClockLoop()
         player?.cancelPendingFrame()
         player?.pause()
@@ -522,6 +575,10 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         guard seekable, position.isFinite, position >= 0, let player else {
             throw PlaybackVideoError.seekFailed
         }
+        foregroundResyncTask?.cancel()
+        foregroundResyncTask = nil
+        let restoresVideo = !backgroundAudioOnly && needsForegroundVideoResync
+        if restoresVideo { needsForegroundVideoResync = false }
         if let previous = seekOperation {
             previous.pausedSeekFrameTask?.cancel()
             previous.pausedSeekFrameTask = nil
@@ -542,16 +599,17 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             let landed: Double = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     operation.continuation = continuation
-                    player.seek(time: position) { [weak self] finished in
+                    player.seek(time: position, resumeVideoDecoding: restoresVideo) { [weak self] finished in
                         Task { @MainActor [weak self] in
                             guard let self, self.seekOperation === operation, let cont = operation.continuation else { return }
                             if !finished || self.cancelled || self.failure != nil {
                                 operation.continuation = nil
                                 cont.resume(throwing: PlaybackVideoError.seekFailed)
-                            } else if !wasPlaying {
+                            } else if !wasPlaying, !self.backgroundAudioOnly {
                                 operation.pausedSeekFrameTask = Task { @MainActor [weak self] in
                                     await player.presentCurrentFrameIfPaused()
-                                    guard let self, self.seekOperation === operation, !Task.isCancelled, !self.cancelled, self.failure == nil else { return }
+                                    guard let self, self.seekOperation === operation, !self.cancelled, self.failure == nil,
+                                          !Task.isCancelled || self.backgroundAudioOnly else { return }
                                     player.pause()
                                     operation.continuation = nil
                                     operation.pausedSeekFrameTask = nil
@@ -586,7 +644,10 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             if committed, wasPlaying {
                 try? setRate(activeRate)
             }
-            updateSubtitleOverlay()
+            if !backgroundAudioOnly {
+                if needsForegroundVideoResync { scheduleForegroundVideoResync() }
+                else { updateSubtitleOverlay() }
+            }
             return landed
         } catch {
             // Decision 4: preserve confirmedPosition and hold paused on seek failure/cancellation.
@@ -595,6 +656,11 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             isSeeking = false
             confirmedPosition = previousConfirmed
             if (error as? PlaybackVideoError) != .cancelled { player.pause() }
+            if !cancelled, !backgroundSuspended, !backgroundAudioOnly,
+               needsForegroundVideoResync || restoresVideo {
+                needsForegroundVideoResync = true
+                scheduleForegroundVideoResync()
+            }
             publishRateIfChanged()
             throw error
         }
@@ -633,6 +699,8 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         guard !cancelled else { return }
         cancelled = true
         committed = false
+        foregroundResyncTask?.cancel()
+        foregroundResyncTask = nil
         stopClockLoop()
         finishPreparation(.failure(PlaybackVideoError.cancelled))
         if let operation = seekOperation {
@@ -738,7 +806,21 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
 
     private func startClockLoop() {
         #if os(iOS)
-        guard displayLink == nil, !cancelled, committed else { return }
+        guard !cancelled, committed else { return }
+        if backgroundAudioOnly {
+            guard backgroundProgressTimer == nil else { return }
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.publishRateIfChanged()
+                    self.onProgress?(self.position)
+                }
+            }
+            backgroundProgressTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+            return
+        }
+        guard displayLink == nil else { return }
         let proxy = DisplayLinkProxy(owner: self)
         displayLinkProxy = proxy
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick))
@@ -755,6 +837,8 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
 
     private func stopClockLoop() {
         #if os(iOS)
+        backgroundProgressTimer?.invalidate()
+        backgroundProgressTimer = nil
         displayLink?.invalidate()
         displayLink = nil
         displayLinkProxy = nil
@@ -790,6 +874,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     }
 
     private func updateSubtitleOverlay() {
+        guard !backgroundAudioOnly else { return }
         guard let track = activeSubtitleTrack else {
             containerView.clearSubtitle()
             return

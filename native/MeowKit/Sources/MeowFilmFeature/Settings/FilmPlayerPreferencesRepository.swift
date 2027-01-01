@@ -7,7 +7,7 @@ enum FilmPlayerPreferencesRepository {
         "engine", "default_rate", "danmaku_person_mask", "seek_step", "shows_control_center", "recognizes_chapters",
         "single_tap_center", "single_tap_sides", "double_tap_center", "double_tap_sides",
         "swipe_volume", "swipe_brightness", "swipe_seek", "swipe_episodes",
-        "haptic_hold", "haptic_brightness", "haptic_volume", "haptic_seek", "video_scale", "auto_picture_in_picture",
+        "haptic_hold", "haptic_brightness", "haptic_volume", "haptic_seek", "video_scale", "auto_picture_in_picture", "background_playback",
     ]
 
     static func load(_ db: SQLiteConnection) throws -> FilmPlayerPreferences {
@@ -15,7 +15,7 @@ enum FilmPlayerPreferencesRepository {
             "SELECT engine, default_rate, danmaku_person_mask, seek_step, shows_control_center, recognizes_chapters, " +
             "single_tap_center, single_tap_sides, double_tap_center, double_tap_sides, " +
             "swipe_volume, swipe_brightness, swipe_seek, swipe_episodes, " +
-            "haptic_hold, haptic_brightness, haptic_volume, haptic_seek, video_scale, auto_picture_in_picture " +
+            "haptic_hold, haptic_brightness, haptic_volume, haptic_seek, video_scale, auto_picture_in_picture, background_playback " +
             "FROM ios_film_player_preferences WHERE singleton=1"
         , map: { cursor in
             guard let engine = PlaybackVideoEngine(rawValue: try cursor.text(0)),
@@ -47,6 +47,7 @@ enum FilmPlayerPreferencesRepository {
             prefs.hapticVolume = try cursor.bool(16)
             prefs.hapticSeek = try cursor.bool(17)
             prefs.autoPictureInPicture = try cursor.bool(19)
+            prefs.backgroundPlayback = try cursor.bool(20)
             try prefs.normalize()
             return prefs
         }) else {
@@ -78,6 +79,7 @@ enum FilmPlayerPreferencesRepository {
             .bool(value.hapticSeek),
             .text(value.videoScale.rawValue),
             .bool(value.autoPictureInPicture),
+            .bool(value.backgroundPlayback),
         ]
         try db.upsert(
             "ios_film_player_preferences",

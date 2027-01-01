@@ -52,6 +52,9 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
             page = PanAccountsViewController(model: model.pan, themeProvider: themeProvider)
         case "pan-routing":
             page = FilmPanInterceptionViewController(model: model, themeProvider: themeProvider)
+        case "manual", "blocks":
+            guard let playback = model.playback else { throw DebugAPIError.invalidState("Film playback library unavailable") }
+            page = FilmPlaybackLibraryController(owner: playback, area: section == "manual" ? .manual : .blocks, images: images, themeProvider: themeProvider)
         case "preferences":
             guard let playback = model.playback else {
                 throw DebugAPIError.invalidState("Film smart playback settings unavailable")
@@ -85,7 +88,7 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
     public var debugErrorText: String? { model.loadError }
 
     public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
-        var visibleSections = ["rules", "search-rules", "season-rules", "cats", "videos", "metadata", "pan", "pan-routing", "preferences", "preferences-detail", "site-clean", "auto-prepare", "player", "danmaku"]
+        var visibleSections = ["rules", "search-rules", "season-rules", "cats", "videos", "metadata", "pan", "pan-routing", "preferences", "preferences-detail", "site-clean", "auto-prepare", "manual", "blocks", "player", "danmaku"]
         if isServerStandardUser {
             visibleSections.removeAll { $0 == "metadata" }
         }
@@ -103,6 +106,7 @@ extension FilmSettingsViewController: DebugSettingsListConfigurable {
                     "danmaku": model.player.danmaku.debugValues,
                     "playerEngine": .string(String(describing: model.player.preferences.engine)),
                     "autoPictureInPicture": .bool(model.player.preferences.autoPictureInPicture),
+                    "backgroundPlayback": .bool(model.player.preferences.backgroundPlayback),
                     "playbackAvailable": .bool(model.playback != nil),
                     "homeVideosCount": .int(model.snapshot?.homeVideos.count ?? 0),
                     "isServerStandardUser": .bool(isServerStandardUser)
@@ -431,6 +435,22 @@ extension FilmPlayerSettingsController: DebugSettingsListConfigurable {
                 await owner.set(\.engine, engine)
                 update()
                 return .object(["key": .string("engine"), "value": .string(engine.rawValue)])
+            case "backgroundPlayback", "film.player.backgroundPlayback",
+                 "autoPictureInPicture", "film.player.autoPictureInPicture",
+                 "showsControlCenter", "film.player.showsControlCenter":
+                guard let enabled = request.params["value"]?.boolValue else {
+                    throw DebugAPIError.invalidArgument("\(key) must be bool")
+                }
+                let name = String(key.split(separator: ".").last!)
+                let path: WritableKeyPath<FilmPlayerPreferences, Bool>
+                switch name {
+                case "backgroundPlayback": path = \.backgroundPlayback
+                case "autoPictureInPicture": path = \.autoPictureInPicture
+                default: path = \.showsControlCenter
+                }
+                let saved = await owner.set(path, enabled)
+                update()
+                return .object(["key": .string(name), "value": .bool(enabled), "saved": .bool(saved)])
             default:
                 throw DebugAPIError.invalidArgument("Unsupported setting key '\(key)' on FilmPlayerSettingsController")
             }
@@ -451,5 +471,71 @@ extension FilmPlaybackPreferencesController: DebugSettingsListConfigurable {
         }
     }
 
+}
+
+extension FilmPlaybackLibraryController: DebugPageInspectable, DebugPageActionable, DebugPageRefreshable {
+    public var debugPageStatus: DebugPageStatus {
+        DebugPageStatus(target: area == .manual ? "settings.film.manual" : "settings.film.blocks", moduleId: "film", route: "settings/film/\(area == .manual ? "manual" : "blocks")", title: pageTitle ?? "影视匹配")
+    }
+    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        let values = debugGroups.prefix(maxItems).enumerated().map { index, item in
+            DebugContentItem(index: index, id: item.id, kind: area == .manual ? "manual-group" : "block-group", title: item.title, badge: String(item.count), actions: ["open"])
+        }
+        let section = DebugContentSection(index: 0, id: "groups", title: "影片", kind: "list", layout: "list", hasMore: debugGroups.count > values.count, itemCount: debugGroups.count, items: values)
+        return DebugContentSnapshot(target: area == .manual ? "settings.film.manual" : "settings.film.blocks", kind: "sections", sections: [section], extra: ["filter": .string(debugFilter)])
+    }
+    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        switch request.action {
+        case "refresh", "setting.action": debugRefresh(); return .object(["refreshed": .bool(true)])
+        case "add": debugOpenAdd(); return .object(["opened": .bool(true)])
+        case "search":
+            guard let query = request.params["query"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing query") }
+            debugFilter(query); return .object(["filter": .string(query)])
+        case "group.open":
+            guard let id = request.params["targetId"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing targetId") }
+            debugOpenGroup(id); return .object(["targetId": .string(id)])
+        default: throw DebugAPIError.invalidArgument("Unsupported film library action")
+        }
+    }
+}
+
+extension FilmManualMatchDetailController: DebugSettingsListConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.film.manual.detail", moduleId: "film", route: "settings/film/manual/detail", fallbackTitle: "人工匹配明细", domain: "film", section: "manual") }
+    public func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue] {
+        ["domain": .string("film"), "section": .string("manual"), "targetTitle": .string(debugTarget),
+         "items": .array(debugItems.prefix(maxItems).map { .object(["id": .string($0.id), "site": .string($0.title), "detail": .string($0.detail), "enabled": .bool($0.enabled), "failures": .int($0.failures)]) })]
+    }
+}
+extension FilmMatchBlocksDetailController: DebugSettingsListConfigurable {
+    public var debugSettingsSpec: DebugSettingsPageSpec { .init(target: "settings.film.blocks.detail", moduleId: "film", route: "settings/film/blocks/detail", fallbackTitle: "匹配禁用明细", domain: "film", section: "blocks") }
+    public func debugSettingsPayload(maxItems: Int) -> [String: DebugJSONValue] {
+        ["domain": .string("film"), "section": .string("blocks"), "targetTitle": .string(debugTarget),
+         "items": .array(debugItems.prefix(maxItems).map { .object(["id": .string($0.id), "site": .string($0.title), "detail": .string($0.detail)]) })]
+    }
+}
+
+extension FilmManualMatchEditor: DebugPageInspectable, DebugPageActionable {
+    public var debugPageStatus: DebugPageStatus { DebugPageStatus(target: "settings.film.manual.editor", moduleId: "film", route: "settings/film/manual/editor", title: pageTitle ?? "人工匹配编辑") }
+    public func debugContent(maxItems: Int, includeRaw: Bool) -> DebugContentSnapshot {
+        DebugContentSnapshot(target: "settings.film.manual.editor", kind: "form", extra: ["kind": .string(debugKind), "targetTitle": .string(debugTargetTitle), "selectedSource": .string(debugSourceName), "hasTarget": .bool(debugHasTarget)])
+    }
+    public func debugPerformAction(_ request: DebugActionRequest) async throws -> DebugJSONValue {
+        switch request.action {
+        case "save": debugSave(); return .object(["saving": .bool(true)])
+        case "target.select":
+            guard let id = request.params["targetId"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing targetId") }
+            debugChooseTarget(id, title: request.params["title"]?.stringValue); return .object(["targetId": .string(id)])
+        case "target.search":
+            guard let query = request.params["query"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing query") }
+            return .array(try await debugSearchTMDB(query))
+        case "site.search":
+            guard let sourceKey = request.params["sourceKey"]?.stringValue, let query = request.params["query"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing sourceKey or query") }
+            return .array(try await debugSearchSite(sourceKey: sourceKey, query: query))
+        case "setting.set":
+            guard let field = request.params["field"]?.stringValue, let value = request.params["value"]?.stringValue else { throw DebugAPIError.invalidArgument("Missing field or value") }
+            debugSet(field, value); return .object(["field": .string(field)])
+        default: throw DebugAPIError.invalidArgument("Unsupported manual editor action")
+        }
+    }
 }
 #endif

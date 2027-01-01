@@ -232,7 +232,51 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
     } else {
       for (const [key, name] of instanceSites) if (needed.has(key) && name) names.set(key, name);
     }
+    const missing = [...needed].filter(key => !names.has(key));
+    if (missing.length) {
+      const rows = await db.query('SELECT installation_id,site_key,site_name FROM cat_installation_sites', []);
+      for (const row of rows) {
+        const key = sourceIdentity({ engine: 'cat', installationId: row.installation_id, siteId: row.site_key });
+        const name = text(row.site_name);
+        if (needed.has(key) && name && !names.has(key)) names.set(key, name);
+      }
+    }
     return names;
+  }
+
+  async function catalogSources({ signal } = {}) {
+    const live = await liveSources({ signal });
+    const [configured, sites] = await db.snapshot([
+      { sql: 'SELECT installation_id,site_key,name,enabled,search_enabled,position,sort_order FROM film_video_sources ORDER BY sort_order,position,installation_id,site_key', rows: true },
+      { sql: 'SELECT installation_id,site_key,site_name,position FROM cat_installation_sites ORDER BY installation_id,position,site_key', rows: true },
+    ]);
+    const byKey = new Map();
+    for (const row of configured) {
+      const sourceKey = sourceIdentity({ engine: 'cat', installationId: row.installation_id, siteId: row.site_key });
+      if (deletedSources.has(sourceKey)) continue;
+      byKey.set(sourceKey, { sourceKey, installationId: row.installation_id, siteId: row.site_key,
+        name: text(row.name), enabled: row.enabled === 1, searchable: row.search_enabled === 1, live: false,
+        order: Number(row.sort_order) * 100000 + Number(row.position) });
+    }
+    for (const row of sites) {
+      const sourceKey = sourceIdentity({ engine: 'cat', installationId: row.installation_id, siteId: row.site_key });
+      if (deletedSources.has(sourceKey)) continue;
+      if (!byKey.has(sourceKey)) byKey.set(sourceKey, { sourceKey, installationId: row.installation_id,
+        siteId: row.site_key, name: text(row.site_name), enabled: false, searchable: false, live: false,
+        order: 100000000 + Number(row.position) });
+    }
+    for (const source of live) {
+      const item = byKey.get(source.key) ?? { sourceKey: source.key, installationId: source.installationId,
+        siteId: source.siteId, name: source.name, enabled: source.enabled !== false,
+        searchable: source.searchable === true, live: false, order: 200000000 + source.order };
+      item.name ||= source.name;
+      item.enabled = source.enabled !== false;
+      item.searchable = source.searchable === true;
+      item.live = true;
+      byKey.set(source.key, item);
+    }
+    return [...byKey.values()].sort((a, b) => a.order - b.order || a.sourceKey.localeCompare(b.sourceKey))
+      .map(({ order, ...item }) => item);
   }
 
   return {
@@ -240,6 +284,7 @@ export function createFilmSourceRegistry({ providerPorts, dataRoot, openDatabase
     liveSources,
     liveSourcesState,
     historySourceNames,
+    catalogSources,
     panMappingsInfo,
     panInterceptionInfo,
     catRoutingInfo,

@@ -85,6 +85,7 @@ iOS `POST /debug/v1/ui/action` 通过 `capabilities.actions` 声明自定义弹�
 | `music.archives` | 打开 `MusicQueueViewController` 并切至历史歌单卡片（空历史时落回 `songs`） | 对应已播队列记录 |
 | `music.personal` / `music.favorites` | 映射至 `MusicLibraryViewController` 或收藏歌单 `MusicCollectionViewController` | 归并展示于曲库 |
 | `settings.film` 各子页 + `cache` | 逐一推入对应子控制器并上报精确 `settingsSection` | 覆盖 `search-rules`、`rules`、`cats`、`videos`、`metadata`、`pan`、`pan-routing`、`preferences`、`preferences-detail`、`site-clean`、`auto-prepare`、`player`、`cache` |
+| `settings.film` 播放器设置 | `setting.set` 接受 `backgroundPlayback`、`autoPictureInPicture`、`showsControlCenter` 布尔键 | |
 | `settings.cache` / `settings.general`（`section: "cache"`） | 映射至 `MeowfilmCacheManagementViewController`（实现 `DebugPageInspectable` / `DebugPageActionable`） | 支持 `setting.set`（`imageCacheLimitMb`）与 `setting.action`（`clear_artwork_cache`） |
 
 ### 弹窗与 Sheet 操控（无私有 API）

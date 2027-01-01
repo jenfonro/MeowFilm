@@ -8,6 +8,9 @@
 import AVFoundation
 import Combine
 import CoreMedia
+#if os(iOS)
+import UIKit
+#endif
 import IOSurface
 #if canImport(MetalKit)
 import MetalKit
@@ -28,6 +31,8 @@ public protocol VideoOutput: FrameOutput {
     func finish()
     func readNextFrame()
     func flush(removingImage: Bool)
+    @MainActor func setVideoOutputPaused(_ paused: Bool)
+    @MainActor func recoverDisplayLayerIfNeeded()
     @MainActor func cancelPendingFrame()
     @MainActor func waitForFirstFrame() async throws
     @MainActor func waitAndRenderSeekFrame(timeout: Duration) async
@@ -109,9 +114,12 @@ public final class MetalPlayView: UIView, VideoOutput {
         displayLink = CADisplayLink(target: self, selector: #selector(renderFrame))
         // 一定要用common。不然在视频上面操作view的话，那就会卡顿了。
         displayLink.add(to: .main, forMode: .common)
+        videoOutputPaused = options.startWithVideoDecodingPaused
         pause()
     }
 
+    private var videoOutputPaused = false
+    private var needsMetalClearOnForeground = false
     private var backgroundSuspended = false
     private var needsForegroundRestore = false
 
@@ -123,12 +131,34 @@ public final class MetalPlayView: UIView, VideoOutput {
             pause()
             cancelPendingFrame()
         } else {
+            if needsMetalClearOnForeground {
+                needsMetalClearOnForeground = false
+                metalView?.clear()
+            }
             restorePausedFrameIfNeeded()
         }
     }
 
+    @MainActor
+    public func setVideoOutputPaused(_ paused: Bool) {
+        videoOutputPaused = paused
+        if paused {
+            pause()
+            cancelPendingFrame()
+        } else if needsMetalClearOnForeground {
+            needsMetalClearOnForeground = false
+            metalView?.clear()
+        }
+    }
+
+    @MainActor
+    public func recoverDisplayLayerIfNeeded() {
+        if displayLayer.requiresFlushToResumeDecoding { displayLayer.flush() }
+        if displayLayer.status == .failed { rebuildDisplayView() }
+    }
+
     public func play() {
-        guard !backgroundSuspended else { return }
+        guard !backgroundSuspended, !videoOutputPaused else { return }
         if let timebase = displayLayer.controlTimebase { CMTimebaseSetRate(timebase, rate: Double(playbackRate)) }
         displayLink.isPaused = false
     }
@@ -216,7 +246,12 @@ public final class MetalPlayView: UIView, VideoOutput {
             displayView.displayLayer.flushAndRemoveImage()
             pixelBuffer = nil
             needsForegroundRestore = false
-            metalView?.clear()
+            if !backgroundSuspended && !videoOutputPaused {
+                metalView?.clear()
+            } else {
+                metalView?.isHidden = true
+                needsMetalClearOnForeground = true
+            }
         } else {
             displayView.displayLayer.flush()
         }
@@ -242,7 +277,7 @@ public final class MetalPlayView: UIView, VideoOutput {
     }
 
     public func readNextFrame() {
-        guard !invalidated else { return }
+        guard !invalidated, !videoOutputPaused else { return }
         draw(force: true)
     }
 
@@ -256,7 +291,7 @@ public final class MetalPlayView: UIView, VideoOutput {
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
         while true {
             try Task.checkCancellation()
-            guard !invalidated, generation == outputGeneration, wait == waitGeneration else { throw FrameOutputError.cancelled }
+            guard !invalidated, !videoOutputPaused, generation == outputGeneration, wait == waitGeneration else { throw FrameOutputError.cancelled }
             guard !failed, displayLayer.status != .failed else { throw FrameOutputError.failed }
             if lastAcceptedFrame == nil {
                 readNextFrame()
@@ -309,7 +344,7 @@ public final class MetalPlayView: UIView, VideoOutput {
         let gen = outputGeneration
         let wait = waitGeneration
         let deadline = ContinuousClock.now.advanced(by: timeout)
-        while !invalidated, gen == outputGeneration, !failed, !finished, !Task.isCancelled, wait == waitGeneration, ContinuousClock.now < deadline {
+        while !invalidated, !videoOutputPaused, gen == outputGeneration, !failed, !finished, !Task.isCancelled, wait == waitGeneration, ContinuousClock.now < deadline {
             readNextFrame()
             if lastAcceptedFrame != nil || lastPresentedFrame != nil {
                 return
@@ -320,7 +355,7 @@ public final class MetalPlayView: UIView, VideoOutput {
 
     @MainActor
     public func restorePausedFrameIfNeeded() {
-        guard !invalidated, !failed, !finished else { return }
+        guard !invalidated, !videoOutputPaused, !failed, !finished else { return }
         let missing: Bool
         if #available(iOS 17.4, macOS 14.4, tvOS 17.4, visionOS 1.1, *) {
             missing = displayLayer.sampleBufferRenderer.displayedPixelBuffer() == nil
@@ -382,7 +417,7 @@ extension MetalPlayView {
     }
 
     private func draw(force: Bool) {
-        guard !invalidated, !backgroundSuspended else { return }
+        guard !invalidated, !backgroundSuspended, !videoOutputPaused else { return }
         autoreleasepool {
             guard let frame = renderSource?.getVideoOutputRender(force: force) else {
                 return
@@ -496,6 +531,9 @@ class MetalView: UIView {
     }
 
     func clear() {
+        #if os(iOS)
+        guard UIApplication.shared.applicationState != .background else { return }
+        #endif
         if let drawable = metalLayer.nextDrawable() {
             render.clear(drawable: drawable)
         }
@@ -503,6 +541,9 @@ class MetalView: UIView {
 
     func draw(pixelBuffer: PixelBufferProtocol, display: DisplayEnum, size: CGSize,
               onPresented: (() -> Void)? = nil) -> Bool {
+        #if os(iOS)
+        guard UIApplication.shared.applicationState != .background else { return false }
+        #endif
         metalLayer.drawableSize = size
         metalLayer.pixelFormat = KSOptions.colorPixelFormat(bitDepth: pixelBuffer.bitDepth)
         let colorspace = pixelBuffer.colorspace

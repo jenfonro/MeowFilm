@@ -32,6 +32,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     private readonly FilmSettingsView settings;
     private readonly FilmDebugAdapter debugAdapter;
     private readonly FilmRuleService rules;
+    private readonly FilmPersonalDataTransfer personalDataTransfer;
     private readonly FilmSourceService sources;
     private readonly FilmSearchService search;
     private readonly FilmMetadataService metadata;
@@ -69,6 +70,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         ArgumentNullException.ThrowIfNull(cacheStorage);
 
         this.dispatcher = dispatcher;
+        personalDataTransfer = new FilmPersonalDataTransfer(storage, runtime);
         this.rules = rules;
         this.sources = sources;
         this.metadata = metadata;
@@ -154,6 +156,17 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
     internal void RequestSettings() => SettingsRequested?.Invoke(this, EventArgs.Empty);
     internal void RequestHome() => _ = RequestNavigationAsync(HomeRoute);
     public string Route => route;
+
+    public Task<JsonObject> ExportPersonalDataTransferJsonAsync(CancellationToken ct = default) => personalDataTransfer.ExportAsync(ct);
+
+    public Task<SettingsTransferReceipt> ImportPersonalDataTransferJsonAsync(JsonElement block, CancellationToken ct = default) => personalDataTransfer.ImportAsync(block, ct);
+
+    public Task RefreshPersonalDataAfterImportAsync(CancellationToken ct = default)
+    {
+        library.NotifyFavoritesReloaded();
+        library.InvalidateHistory();
+        return Task.CompletedTask;
+    }
 
     public async Task PrepareStartupAsync(CancellationToken cancellationToken = default)
     {

@@ -22,12 +22,14 @@ public interface IDesktopGeneralSettingsSource
 }
 
 /// <summary>App-owned plaintext settings import/export coordinator for General → Data Management.</summary>
+public readonly record struct SettingsExportOptions(bool IncludePersonalData = true, bool IncludeMusicAccounts = false);
+
 public interface IDesktopDataManagement
 {
     bool IsBusy { get; }
-    Task<bool> ExportAsync(FrameworkElement owner, bool includeMusicAccounts = true);
+    Task<bool> ExportAsync(FrameworkElement owner, SettingsExportOptions options);
     Task<SettingsTransferReceipt?> ImportAsync(FrameworkElement owner);
-    Task ExportToFileAsync(string path, bool includeMusicAccounts = true, CancellationToken cancellationToken = default);
+    Task ExportToFileAsync(string path, SettingsExportOptions options, CancellationToken cancellationToken = default);
     Task<SettingsTransferReceipt> ImportFromFileAsync(string path, CancellationToken cancellationToken = default);
     Task<SettingsTransferReceipt> ImportFromUrlAsync(string url, CancellationToken cancellationToken = default);
 }

@@ -39,6 +39,7 @@ public final class MusicSearchResultsModel: ObservableObject {
         var ranks: [String: Double] = [:]
         var pages: [MusicSongPage] = []
         var lastPage = 0
+        var remainingPagesInRound = 0
         var next: Int? = 1
         var failure: MusicSearchPlatformFailure?
     }
@@ -120,12 +121,15 @@ public final class MusicSearchResultsModel: ObservableObject {
         }
     }
 
-    private enum ReadMode { case initial, more, retry }
+    private enum ReadMode { case initial, more, retry, resumeBackground }
     private let catalog: MusicCatalogService
     private let repository: MusicSongService
     private let matcher: MusicSongMatcher
     private let accounts: MusicAccountAccessStore
     private let cache: MusicSearchResultsCache.Storage
+    private let activity: MusicSearchActivityTracker?
+    private var pausedForBackgroundExpiration = false
+    private var pendingBackgroundResumeSections: Set<MusicSearchSection> = []
     private var states: [MusicSearchSection: SectionResults] = [:]
     private var tasks: [MusicSearchSection: Task<Void, Never>] = [:]
     private var rounds: [MusicSearchSection: Int] = [:]
@@ -138,15 +142,18 @@ public final class MusicSearchResultsModel: ObservableObject {
     })
 
     init(catalog: MusicCatalogService, songs: MusicSongService, matcher: MusicSongMatcher,
-         accounts: MusicAccountAccessStore, cache: MusicSearchResultsCache.Storage) {
+         accounts: MusicAccountAccessStore, cache: MusicSearchResultsCache.Storage, activity: MusicSearchActivityTracker? = nil) {
         self.catalog = catalog
         repository = songs
         self.matcher = matcher
         self.accounts = accounts
         self.cache = cache
+        self.activity = activity
         accountSnapshot = accounts.snapshots
+        activity?.register(self)
     }
 
+    public var isActivelyLoading: Bool { !pausedForBackgroundExpiration && visible && (songsLoading || playlistsLoading) }
     public var moreSongs: Bool { states[.songs]?.providers.values.contains { $0.next != nil } == true }
     public var morePlaylists: Bool { states[.playlists]?.providers.values.contains { $0.next != nil } == true }
     public var songPlatformsEmpty: Bool { preferences.songPlatforms.isEmpty }
@@ -165,6 +172,7 @@ public final class MusicSearchResultsModel: ObservableObject {
 
     public func appear() {
         visible = true
+        activity?.changed()
         observeSongs()
         if !songsCancelled { load(.songs, mode: .initial) }
         if !playlistsCancelled { load(.playlists, mode: .initial) }
@@ -172,7 +180,10 @@ public final class MusicSearchResultsModel: ObservableObject {
 
     public func disappear() {
         visible = false
+        pausedForBackgroundExpiration = false
+        pendingBackgroundResumeSections.removeAll()
         holdPagination()
+        activity?.changed()
     }
 
     public func holdPagination() { automaticPaginationHeld = true }
@@ -191,6 +202,8 @@ public final class MusicSearchResultsModel: ObservableObject {
     }
 
     public func clear() {
+        pausedForBackgroundExpiration = false
+        pendingBackgroundResumeSections.removeAll()
         tasks = [:]
         states = [:]
         rounds = [:]
@@ -207,15 +220,21 @@ public final class MusicSearchResultsModel: ObservableObject {
         playlistsLoaded = false
         automaticPaginationHeld = false
         projection.close()
+        activity?.changed()
     }
 
     public func cancel(_ section: MusicSearchSection, byUser: Bool = true) {
-        if tasks.removeValue(forKey: section) != nil, let active = states[section] {
+        pendingBackgroundResumeSections.remove(section)
+        tasks[section] = nil
+        if let active = states[section] {
             let retained = SectionResults(order: active.order)
             retained.providers = active.providers
             retained.songs = active.songs
             retained.playlists = active.playlists
             states[section] = retained
+        }
+        if let state = states[section] {
+            for platform in state.order { state.providers[platform]?.remainingPagesInRound = 0 }
         }
         if section == .songs {
             songsLoading = false
@@ -224,6 +243,7 @@ public final class MusicSearchResultsModel: ObservableObject {
             playlistsLoading = false
             playlistsCancelled = byUser
         }
+        activity?.changed()
     }
 
     public func more(_ section: MusicSearchSection, automatic: Bool = false) {
@@ -234,6 +254,23 @@ public final class MusicSearchResultsModel: ObservableObject {
     }
 
     public func retry(_ section: MusicSearchSection) { load(section, mode: .retry) }
+
+    public func pauseForBackgroundExpiration() {
+        guard isActivelyLoading else { return }
+        pausedForBackgroundExpiration = true
+        for section in tasks.keys { pendingBackgroundResumeSections.insert(section) }
+        activity?.changed()
+    }
+
+    public func resumeFromBackgroundExpiration() {
+        guard pausedForBackgroundExpiration else { return }
+        pausedForBackgroundExpiration = false
+        for section in Array(pendingBackgroundResumeSections) where tasks[section] == nil {
+            pendingBackgroundResumeSections.remove(section)
+            load(section, mode: .resumeBackground)
+        }
+        activity?.changed()
+    }
 
     public func refreshTrack(_ row: MusicSearchSong, variant: MusicSong? = nil) async throws -> MusicSong {
         guard isCurrentQuery(query), songs.contains(where: { $0.id == row.id }) else {
@@ -249,7 +286,11 @@ public final class MusicSearchResultsModel: ObservableObject {
     }
 
     private func load(_ section: MusicSearchSection, mode: ReadMode) {
-        guard visible, isCurrentQuery(query), tasks[section] == nil else { return }
+        guard visible, isCurrentQuery(query) else { return }
+        guard tasks[section] == nil else {
+            if mode == .resumeBackground { pendingBackgroundResumeSections.insert(section) }
+            return
+        }
         guard let results = states[section] else { return }
         let order = results.order
         let platforms = order.filter { platform in
@@ -258,6 +299,7 @@ public final class MusicSearchResultsModel: ObservableObject {
             case .initial: return state.lastPage == 0 && state.failure == nil
             case .more: return true
             case .retry: return state.failure != nil || state.lastPage == 0 || (section == .songs ? songsCancelled : playlistsCancelled)
+            case .resumeBackground: return state.next != nil && state.remainingPagesInRound > 0 && state.failure == nil
             }
         }
         guard !platforms.isEmpty else {
@@ -267,12 +309,14 @@ public final class MusicSearchResultsModel: ObservableObject {
             return
         }
         let initial = mode == .initial && rounds[section] == nil
-        if mode != .initial || initial { rounds[section, default: 0] += 1 }
+        if (mode != .initial && mode != .resumeBackground) || initial { rounds[section, default: 0] += 1 }
         let request = query
         let access = accountSnapshot
         let settings = section == .songs ? preferences.songs : preferences.playlists
+        if mode != .resumeBackground { for platform in platforms { results.providers[platform]?.remainingPagesInRound = settings.pages } }
         if section == .songs { songsLoading = true; songsCancelled = false }
         else { playlistsLoading = true; playlistsCancelled = false }
+        activity?.changed()
         var work: Task<Void, Never>?
         work = Task { [weak self] in
             guard let self else { return }
@@ -302,12 +346,12 @@ public final class MusicSearchResultsModel: ObservableObject {
             }
             guard accepts(section, request: request, access: access, work: active) else { return }
             let round = rounds[section]!
-            let first = initial && remaining.count == platforms.count
+            let first = mode == .resumeBackground ? false : initial && remaining.count == platforms.count
             await withTaskGroup(of: Void.self) { group in
                 for platform in remaining {
                     group.addTask { @MainActor in
                         await self.read(section, platform: platform, settings: settings, first: first, results: results,
-                            request: request, access: access, work: active, key: key, round: round)
+                            request: request, access: access, work: active, key: key, round: round, pages: mode == .resumeBackground ? (results.providers[platform]?.remainingPagesInRound ?? 0) : settings.pages)
                     }
                 }
             }
@@ -325,6 +369,10 @@ public final class MusicSearchResultsModel: ObservableObject {
             self.publish(section, results: results)
             self.tasks[section] = nil
             if section == .songs { self.songsLoading = false } else { self.playlistsLoading = false }
+            self.activity?.changed()
+            if !self.pausedForBackgroundExpiration, self.pendingBackgroundResumeSections.remove(section) != nil {
+                self.load(section, mode: .resumeBackground)
+            }
         }
         tasks[section] = work
     }
@@ -336,7 +384,7 @@ public final class MusicSearchResultsModel: ObservableObject {
 
     private func read(_ section: MusicSearchSection, platform: MusicPlatformID, settings: MusicSearchPreferences.Kind,
                       first: Bool, results: SectionResults, request: String, access: [MusicAccountPlatform: MusicAccountSnapshot],
-                      work: Task<Void, Never>?, key: MusicSearchStore.Key, round: Int) async {
+                      work: Task<Void, Never>?, key: MusicSearchStore.Key, round: Int, pages: Int) async {
         guard accepts(section, request: request, access: access, work: work),
               let start = results.providers[platform]?.next else { return }
         let trace = MusicRequestTrace(section == .songs ? .search : .playlist, platform: platform)
@@ -347,9 +395,10 @@ public final class MusicSearchResultsModel: ObservableObject {
         let account = MusicAccountPlatform(rawValue: platform.rawValue)
         let cacheAccess = MusicWireCodec.canonicalStrings([platform.rawValue, String(account.flatMap { access[$0]?.generation } ?? 0)])
         do {
-            try await MusicSearchRoundReader.read(platform: platform, start: start, pages: settings.pages,
+            try await MusicSearchRoundReader.read(platform: platform, start: start, pages: pages,
                 concurrency: settings.concurrency, load: { range in
-                    guard self.visible, self.accepts(section, request: request, access: access, work: work) else {
+                    guard self.visible, !self.pausedForBackgroundExpiration, !Task.isCancelled,
+                          self.accepts(section, request: request, access: access, work: work) else {
                         throw MusicServiceError.cancelled
                     }
                     return try await cache.value(for: .init(kind: section, platform: platform, query: request, access: cacheAccess, request: range),
@@ -363,7 +412,7 @@ public final class MusicSearchResultsModel: ObservableObject {
                         }
                     }
                 }, accept: { range, value in
-                    guard self.accounts.snapshots == access else { throw MusicServiceError.cancelled }
+                    guard !Task.isCancelled, self.accounts.snapshots == access else { throw MusicServiceError.cancelled }
                     var state = results.providers[platform]!
                     let offset = max(Double(range.page - 1) * Double(range.limit), state.ranks.values.max() ?? 0)
                     switch value {
@@ -384,6 +433,8 @@ public final class MusicSearchResultsModel: ObservableObject {
                         state.next = page.nextPage
                     }
                     state.lastPage = range.page
+                    state.remainingPagesInRound = max(0, state.remainingPagesInRound - 1)
+                    if state.next == nil { state.remainingPagesInRound = 0 }
                     results.providers[platform] = state
                     results.merge(section, first: first)
                     if self.accepts(section, request: request, access: access, work: work) {
@@ -410,6 +461,7 @@ public final class MusicSearchResultsModel: ObservableObject {
             guard accepts(section, request: request, access: access, work: work) else { return }
             let failure = MusicServiceError.sanitized(error)
             if !failure.isCancellationError {
+                results.providers[platform]?.remainingPagesInRound = 0
                 results.providers[platform]?.failure = .init(platform: platform, error: failure, diagnosticID: trace.logicalID)
             }
         }

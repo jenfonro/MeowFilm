@@ -18,6 +18,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     public const string HomeRoute = "novel-home", DataRoute = "novel-data", ReaderRoute = "novel-reader";
     private readonly NovelDiscoveryController discovery;
     private readonly IStorageDatabase searchDatabase;
+    private readonly IStorageDatabase personalDataDatabase;
     private bool applyingReaderSettings;
     internal NovelDiscoveryController Discovery => discovery;
     internal bool IsStopping => stopping || disposed;
@@ -39,6 +40,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     private string route = HomeRoute, publishedRoute = HomeRoute;
     public NovelCapability(IRuntimeClient runtime, IStorageDatabase store, IStorageDatabase cacheStorage, string? tempRoot = null)
     {
+        personalDataDatabase = store;
         Sources = new NovelSourceService(runtime, store);
         (runtime as IRuntimeRecovery)?.RegisterRecoveryScope(Sources);
         Library = new NovelLibrary(store, cacheStorage);
@@ -668,6 +670,14 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         await Library.InitializeAsync(ct);
         return new JsonObject { ["reading"] = Library.ExportReadingTransferJson(), ["rules"] = Library.ExportRulesTransferJson(), ["sources"] = await Sources.ExportSourcesTransferJsonAsync(ct), ["cookies"] = await Sources.ExportCookiesTransferJsonAsync(ct) };
     }
+    public Task<JsonObject> ExportPersonalDataTransferJsonAsync(CancellationToken ct = default) =>
+        new NovelPersonalDataTransfer(personalDataDatabase).ExportAsync(ct);
+
+    public Task<SettingsTransferReceipt> ImportPersonalDataTransferJsonAsync(JsonElement block, CancellationToken ct = default) =>
+        new NovelPersonalDataTransfer(personalDataDatabase).ImportAsync(block, ct);
+
+    public Task RefreshPersonalDataAfterImportAsync(CancellationToken ct = default) => Library.ReloadAfterSyncAsync(ct);
+
     public async Task<SettingsTransferReceipt> ImportTransferJsonAsync(JsonElement block, CancellationToken ct = default)
     {
         var receipt = new SettingsTransferReceipt();

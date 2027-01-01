@@ -684,6 +684,11 @@ internal sealed class FilmDebugAdapter(FilmCapability capability) : IDebugModule
         var sources = capability.Sources;
         var metadata = capability.Metadata;
         var cmd = (DebugParams.GetString(parameters, "command") ?? "").Trim().ToLowerInvariant();
+        if (cmd.StartsWith("manual.", StringComparison.Ordinal) || cmd.StartsWith("block.", StringComparison.Ordinal))
+        {
+            var playbackResult = await fsv.TryDebugPlaybackSettingsActionAsync(cmd, parameters, cancellationToken);
+            if (playbackResult is not null) return new { executed = true, domain = "film", command = cmd, result = playbackResult };
+        }
         if (cmd == "video.list") {
             var installationId = DebugParams.GetString(parameters, "installationId");
             await sources.InitializeAsync(cancellationToken);

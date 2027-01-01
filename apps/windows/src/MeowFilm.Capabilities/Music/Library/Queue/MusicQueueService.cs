@@ -25,6 +25,18 @@ public sealed class MusicQueueService(IStorageDatabase database, MusicSongServic
         recommendationSession = MusicRecommendationStore.ReadSession(db, scope);
         checkpoints = MusicRecommendationStore.ReadCheckpoints(db, scope).ToDictionary(row => row.CheckpointId, StringComparer.Ordinal);
     }
+    public async Task ReloadFromDatabaseAsync(CancellationToken ct = default)
+    {
+        var loaded = await database.ReadSnapshotAsync(db =>
+        {
+            queue = null;
+            recommendationSession = null;
+            checkpoints = new(StringComparer.Ordinal);
+            Load(db);
+            return queue!;
+        }, ct).ConfigureAwait(false);
+        QueueChanged?.Invoke(loaded);
+    }
     public Task<MusicQueueStateRecord> ReadQueueAsync(CancellationToken token = default) => database.ReadSnapshotAsync(db => { Load(db); return queue!; }, token);
     public Task<(MusicQueueStateRecord Queue, IReadOnlyDictionary<string, MusicSongRecord> Songs)> ReadQueueWithSongsAsync(CancellationToken token = default) =>
         database.ReadSnapshotAsync(db =>

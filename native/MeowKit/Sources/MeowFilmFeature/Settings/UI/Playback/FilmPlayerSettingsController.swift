@@ -60,6 +60,7 @@ final class FilmPlayerSettingsController: SettingsListViewController {
                               options: { _ in FilmPlayerPreferences.seekSteps }, title: { "\(Int($0)) 秒" }),
                     switchRow("控制中心显示", id: "showsControlCenter", keyPath: \.showsControlCenter),
                     switchRow("自动画中画", id: "autoPictureInPicture", keyPath: \.autoPictureInPicture),
+                    switchRow("后台播放", id: "backgroundPlayback", keyPath: \.backgroundPlayback),
                     switchRow("自动识别片头片尾", id: "recognizesChapters", keyPath: \.recognizesChapters),
                 ]),
                 SettingsListSection(id: "singleTap", title: "单击手势", rows: [

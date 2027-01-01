@@ -117,7 +117,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
          preferences: MusicSearchPreferencesStore, cache: MusicSearchResultsCache.Storage, query: String, appearance: MusicAppearancePreferencesStore,
          themeProvider: any PageThemeProviding, router: (any MusicUIRouting)?, history: SearchHistoryStore,
          primaryTarget: SearchTargetOption = .init(id: "music", title: "音乐", placeholder: "搜索歌曲、歌手、歌单"),
-         additionalCategories: [SearchResultCategory] = [], initialTargetID: String? = nil) {
+         additionalCategories: [SearchResultCategory] = [], initialTargetID: String? = nil,
+         searchActivity: MusicSearchActivityTracker? = nil) {
         self.catalog = catalog
         self.accounts = accounts
         self.library = library
@@ -135,7 +136,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         self.additionalCategories = additionalCategories
         submittedKeyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         selected = additionalCategories.first { $0.target.id == initialTargetID }.map { .additional($0.target.id) } ?? (preferences.preferences.searchPlaylists ? .all : .songs)
-        results = .init(catalog: catalog, songs: songs, matcher: matcher, accounts: accounts, cache: cache)
+        results = .init(catalog: catalog, songs: songs, matcher: matcher, accounts: accounts, cache: cache, activity: searchActivity)
         super.init(themeProvider: themeProvider, query: query)
         searchTargets = [primaryTarget] + additionalCategories.map(\.target)
         syncSearchTarget(initialTargetID ?? primaryTarget.id)
@@ -266,6 +267,8 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         _ = results.syncAccess()
         runPageTask { [preferences] in await preferences.reload() }
     }
+    public override func pageApplicationWillResignActive() { updateVisiblePlayback() }
+    public override func pageApplicationDidBecomeActive() { updateVisiblePlayback() }
     public override func pageDidBecomeVisible() {
         updateVisiblePlayback()
         activateSelectedContent()
@@ -655,7 +658,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
         let active = queue.current?.songID == song.track.songID
         cell.configure(song: song, active: active,
             favorite: library.isFavorite(song.track), enabled: true, theme: theme,
-            playing: isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase),
+            playing: isPageRendered && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase),
             onPlay: { [weak self] in
                 guard let self, self.results.isCurrentQuery(request) else { return }
                 if self.queue.current?.songID == song.track.songID { self.perform { try await self.playback.togglePlayback() } }
@@ -683,7 +686,7 @@ public final class MusicSearchResultsViewController: SearchPageViewController, U
                 guard let cell = page.table.cellForRow(at: path) else { continue }
                 if case .song(let key)? = page.dataSource.itemIdentifier(for: path), let row = songRows[key], let songCell = cell as? MusicSearchSongCell {
                     let active = queue.current?.songID == row.song.track.songID
-                    songCell.setPlayback(active: active, playing: isPageVisible && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase), theme: theme)
+                    songCell.setPlayback(active: active, playing: isPageRendered && active && MusicPlaybackMatch.isActivelyPlaying(playback.phase), theme: theme)
                 } else if case .heading(0)? = page.dataSource.itemIdentifier(for: path), let header = cell as? MusicSearchSectionHeaderCell {
                     header.setPlaying(MusicPlaybackMatch.matchesSearchBatch(query: results.query, queue: queue) && MusicPlaybackMatch.isActivelyPlaying(playback.phase))
                 } else if let playlists = cell as? MusicSearchPlaylistCell {

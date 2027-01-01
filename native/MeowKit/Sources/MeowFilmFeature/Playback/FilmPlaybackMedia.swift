@@ -63,6 +63,9 @@ public enum FilmMediaEvent: Sendable {
     case failed(occurrenceID: String, error: FilmPlaybackError)
     case seekFailed(occurrenceID: String, error: FilmPlaybackError)
     case ended(occurrenceID: String)
+    case stopped(occurrenceID: String)
+    case externalIntentChanged(occurrenceID: String, playing: Bool)
+    case pictureInPictureClosedInBackground(occurrenceID: String)
     case systemOwnerEnded(occurrenceID: String)
 }
 
@@ -529,7 +532,14 @@ public final class FilmPlaybackMedia {
             record.receive(.state(record.state)); record.receive(.started(occurrenceID: occurrenceID))
         case .progress, .paused: break
         case .stopped:
-            if current === record { current = nil; lastAttempt = nil }
+            if current === record {
+                current = nil; lastAttempt = nil
+                record.receive(.stopped(occurrenceID: occurrenceID))
+            }
+        case .externalIntentChanged:
+            if current === record {
+                record.receive(.externalIntentChanged(occurrenceID: occurrenceID, playing: event.wantsPlayback))
+            }
         case .failed:
             if current === record {
                 let error = event.error ?? .outputFailed
@@ -549,6 +559,9 @@ public final class FilmPlaybackMedia {
                 record.receive(.ended(occurrenceID: occurrenceID))
             }
         case .pictureInPictureChanged:
+            if event.pictureInPicture == .starting || event.pictureInPicture == .active {
+                record.model.pictureInPictureDidStart()
+            }
             if event.pictureInPicture == .failed {
                 record.model.reportMediaControlError(FilmPlaybackError.from(PlaybackVideoError.pictureInPictureFailed))
                 #if os(iOS)
@@ -557,10 +570,22 @@ public final class FilmPlaybackMedia {
                 }
                 #endif
             }
-        case .systemOwnerEnded:
+        case .systemOwnerEnded(let reason):
+            #if os(iOS)
+            if reason == .stopped, UIApplication.shared.applicationState == .background {
+                record.receive(.pictureInPictureClosedInBackground(occurrenceID: occurrenceID))
+            }
+            #endif
             record.receive(.systemOwnerEnded(occurrenceID: occurrenceID))
         }
     }
+
+    func setBackgroundAudioOnly(_ enabled: Bool, sessionID: UUID?) {
+        guard sessionID == current?.sessionID || sessionID == pending?.sessionID || current == nil else { return }
+        playback.setBackgroundAudioOnly(enabled)
+    }
+
+    func clearBackgroundAudioOnlyPolicy() { playback.clearBackgroundAudioOnlyPolicy() }
 
     func pauseForBackground(sessionID: UUID) {
         guard current?.sessionID == sessionID, let attempt = lastAttempt else { return }

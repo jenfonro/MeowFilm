@@ -51,7 +51,7 @@
 - **影视权限与猫源派生**：服务器模式普通用户隐藏刮削设置入口，保留网盘账号入口；仅同步猫源（`film_cat_sources`），不上传 `film_video_sources`，应用后由原生站点对账派生新增视频源。
 - **音乐模式与共享 VIP 作用域**：服务器模式区分「服务器模式（默认：同步管理员音源 + VIP Cookie 共享）」与「共享模式（仅 VIP Cookie 共享）」。三后端共享 VIP 统一采用每用户整集快照 `{ ownerUsername, updatedAtMs, deviceId, accounts }` 按 `(updatedAtMs, deviceId)` 替换；换号或登出重置 `share_enabled = 0`。他人共享 VIP Cookie 经 `music.platform.request` 显式白名单严格限定于播放取链（`audio` / `audio.options`），搜索、目录、歌单、歌词及播放反馈必须使用本人会话。
 - **小说权限**：仅由「书源是否跟随服务器」控制是否应用管理员共享 `novel_sources`；书架、阅读进度与排版设置归用户个人空间。
-- **导出全部数据过滤**：导出全部数据时询问是否包含音乐平台账号；选不包含时省略 `music.accounts`，与 omit-preserve 导入语义一致。
+- **导出全部数据过滤**：导出确认提供「个人数据」与「音乐平台账号」两个勾选项；个人数据默认勾选，包含云同步可迁移连接设置，音乐平台账号默认不勾选。未勾选个人数据时不导出 `personalData` 或任何云同步设置，导入省略块按 omit-preserve 保留目标数据。勾选个人数据时只交换可迁移连接设置，隔离 `device_id`、令牌、游标、迁移态及四张 `sync_*` 运行态表；WebDAV 隐藏凭据通过 `meowfilm-sync-v1:` AES-256-GCM 密文包承载。导入先校验，再排空并断开现有连接，写入草稿态配置，由首次连接屏障接管。`music_accounts.share_enabled` 永不导出。
 
 ## 5. 强类型脏指针出箱与精准同步触发
 
