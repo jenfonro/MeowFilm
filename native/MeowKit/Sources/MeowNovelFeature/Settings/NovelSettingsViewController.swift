@@ -11,6 +11,7 @@ public final class NovelSettingsViewController: SettingsListViewController {
     public override func viewDidLoad() {
         super.viewDidLoad(); view.accessibilityIdentifier = "novel.settings"
         applySettingsRows()
+        observeDistinct(feature.$local.map(\.preferences).eraseToAnyPublisher()) { [weak self] _ in self?.applySettingsRows() }
     }
 
     private func applySettingsRows() {
@@ -30,8 +31,38 @@ public final class NovelSettingsViewController: SettingsListViewController {
             SettingsListRow(id: "search-concurrency", title: "搜索并发",
                             accessory: .value(String(feature.preferences.searchConcurrency), disclosure: true)) { [weak self] in
                 self?.editSearchConcurrency()
+            },
+            SettingsListRow(id: "auto-switch-source", title: "自动换源",
+                            accessory: .toggle(isOn: feature.preferences.autoSwitchSource) { [weak self] enabled in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    var preferences = feature.preferences
+                    preferences.autoSwitchSource = enabled
+                    do { try await feature.savePreferences(preferences) } catch { enqueueError(error.localizedDescription) }
+                }
+            }),
+            SettingsListRow(id: "auto-switch-concurrency", title: "自动换源并发",
+                            accessory: .value(String(feature.preferences.autoSwitchConcurrency), disclosure: true), enabled: feature.preferences.autoSwitchSource) { [weak self] in
+                self?.editAutoSwitchConcurrency()
             }
         ])])
+    }
+
+    private func editAutoSwitchConcurrency() {
+        let input = ManagementDialog.input(placeholder: "自动换源并发")
+        input.keyboardType = .numberPad
+        input.text = String(feature.preferences.autoSwitchConcurrency)
+        let dialog = ManagementDialog(title: "自动换源并发", action: "保存", themeProvider: themeProvider)
+        dialog.addInput(input, title: "自动换源并发")
+        dialog.submit = { [feature, weak input] in
+            guard let raw = input?.text, let value = Int(raw), value > 0 else { throw NovelError.invalidInput("自动换源并发必须为正整数") }
+            var preferences = feature.preferences
+            preferences.autoSwitchConcurrency = value
+            try await feature.savePreferences(preferences)
+            return true
+        }
+        dialog.accepted = { [weak self] in self?.applySettingsRows() }
+        presentPageModal(dialog)
     }
 
     private func editSearchConcurrency() {

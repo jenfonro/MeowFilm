@@ -175,6 +175,9 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     sourceId = readerSession.Book.InstallationId,
                     chapterIndex = readerSession.Chapter?.Index,
                     introStage = readerSession.IntroStage,
+                    introNoAvailableSource = readerSession.IntroNoAvailableSource,
+                    bottomNotice = readerSession.BottomInlineNotice,
+                    isAutoSwitchingNextChapter = readerSession.IsAutoSwitchingNextChapter,
                     chapterTitle = readerSession.Chapter?.Name ?? readerSession.ContentTitle,
                     chapterCount = readerSession.Chapters.Count,
                     pageStatus = capability.DebugView.DebugReaderPageStatus,
@@ -440,6 +443,9 @@ internal sealed class NovelDebugAdapter(NovelCapability capability) : IDebugModu
                     "mode" when val.ValueKind == JsonValueKind.String => current with { Mode = val.GetString()! },
                     "conversion" when val.ValueKind == JsonValueKind.String => current with { Conversion = val.GetString()! },
                     "fontweight" when val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out var weight) && weight is >= 100 and <= 900 => current with { FontWeight = weight },
+                    "autoswitchsource" when val.ValueKind is JsonValueKind.True or JsonValueKind.False => current with { AutoSwitchSource = val.GetBoolean() },
+                    "searchconcurrency" when val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out var searchConcurrency) && searchConcurrency >= 1 => current with { SearchConcurrency = searchConcurrency },
+                    "autoswitchconcurrency" when val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out var autoSwitchConcurrency) && autoSwitchConcurrency >= 1 => current with { AutoSwitchConcurrency = autoSwitchConcurrency },
                     _ => throw DebugApiException.InvalidArgument($"Unsupported novel setting key/value for '{key}'.")
                 }, cancellationToken);
                 return new { saved = true, domain = "novel", key, appearance = capability.Library.Appearance };

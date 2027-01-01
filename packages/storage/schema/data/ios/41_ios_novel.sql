@@ -1,7 +1,8 @@
 CREATE TABLE ios_novel_preferences (
     singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
     auto_switch_source INTEGER NOT NULL DEFAULT 1 CHECK (auto_switch_source IN (0, 1)),
-    search_concurrency INTEGER NOT NULL DEFAULT 64 CHECK (search_concurrency >= 1)
+    search_concurrency INTEGER NOT NULL DEFAULT 64 CHECK (search_concurrency >= 1),
+    auto_switch_concurrency INTEGER NOT NULL DEFAULT 10 CHECK (auto_switch_concurrency >= 1)
 ) STRICT;
 
 CREATE TABLE ios_novel_search_purify_rules (

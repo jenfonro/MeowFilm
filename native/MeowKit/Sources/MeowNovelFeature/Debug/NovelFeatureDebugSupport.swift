@@ -211,7 +211,10 @@ extension NovelReaderViewController: DebugPageInspectable, DebugPageActionable {
             "scrollY": .number(Double(offsetY)), "sublineRatio": .number(anchor?.sublineRatio ?? 0),
             "inTitleZone": .bool(anchor?.inTitleZone ?? false),
             "awaitingSourceConfirmation": .bool(session.sourceConfirmation != nil),
-            "awaitingSourceSelection": .bool(session.sourceSelection != nil)
+            "awaitingSourceSelection": .bool(session.sourceSelection != nil),
+            "introNoAvailableSource": .bool(session.introNoAvailableSource),
+            "bottomNotice": .optional(session.nextChapterNoSourceIndex == nil ? nil : "暂无可用书源"),
+            "isAutoSwitchingNextChapter": .bool(session.isAutoSwitchingNextChapter)
         ]
         reader["anchor"] = anchor.map { value in
             .object(["chapterUrl": .string(value.chapterUrl), "chapterTitle": .string(value.chapterTitle),
@@ -304,7 +307,10 @@ extension NovelSettingsViewController: DebugSettingsListConfigurable {
                 "domain": .string("novel"), "section": .string("root"),
                 "sections": .array(["sources", "rules", "clean"].map(DebugJSONValue.string)),
                 "sources": .array(sources), "rulesCount": .int(feature.local.rules.count),
-                "booksCount": .int(feature.local.entries.count)
+                "booksCount": .int(feature.local.entries.count),
+            "autoSwitchSource": .bool(feature.preferences.autoSwitchSource),
+            "searchConcurrency": .int(feature.preferences.searchConcurrency),
+            "autoSwitchConcurrency": .int(feature.preferences.autoSwitchConcurrency)
             ]
     }
 }

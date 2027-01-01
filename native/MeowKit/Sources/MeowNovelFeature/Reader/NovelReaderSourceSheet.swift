@@ -239,7 +239,7 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
                 let search = try await session.feature.searchSession(forQuery: session.book.name)
                 guard let self, request != nil, self.search == nil else { return }
                 self.search = search
-                search.attach()
+                search.setConsumerActive(true, owner: self)
                 updateGroupMenu()
                 subscription = search.$cards.combineLatest(search.$loading)
                     .receive(on: RunLoop.main).sink { [weak self] _ in self?.update() }
@@ -253,10 +253,10 @@ final class NovelReaderSourceSheet: NovelReaderSheet, UITableViewDelegate {
     func stop() {
         request = nil; matching = nil; subscription = nil
         spinner.stopAnimating()
-        search?.detach(); search = nil
+        search?.detach(self); search = nil
     }
     private func refresh() {
-        if let search { search.submit(search.query, force: true) } else { start() }
+        if let search { search.refresh() } else { start() }
     }
     private func update() {
         guard let search else { return }

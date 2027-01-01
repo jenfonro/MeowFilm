@@ -149,7 +149,7 @@ public final class NovelFeature: ObservableObject {
         searchSessions[key] = session
         searchSessionLRU.removeAll { $0 == key }
         searchSessionLRU.append(key)
-        session.submit(key)
+        session.prepare(key)
         await evictIdleSearchSessions()
         return session
     }
@@ -161,7 +161,7 @@ public final class NovelFeature: ObservableObject {
     }
 
     private func evictIdleSearchSessions() async {
-        var idle = searchSessionLRU.filter { searchSessions[$0]?.consumerCount == 0 }
+        var idle = searchSessionLRU.filter { searchSessions[$0]?.hasConsumers == false }
         while idle.count > 4 {
             let key = idle.removeFirst()
             guard let session = searchSessions.removeValue(forKey: key) else { continue }
