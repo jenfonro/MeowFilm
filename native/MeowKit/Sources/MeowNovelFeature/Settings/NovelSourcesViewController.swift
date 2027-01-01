@@ -124,7 +124,6 @@ final class NovelSourcesViewController: NovelManagementPage {
             self.detecting.removeAll(); self.stopDetection = false; self.render()
         }) { [weak self, feature] in
             guard let self else { return }
-            defer { self.detecting.removeAll(); self.stopDetection = false; self.render() }
             var iterator = selected.makeIterator()
             await withTaskGroup(of: (NovelSource, Result<NovelSourceDetection, Error>).self) { group in
                 for _ in 0..<min(4, selected.count) {

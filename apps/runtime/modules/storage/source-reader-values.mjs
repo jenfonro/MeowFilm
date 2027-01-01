@@ -1,6 +1,6 @@
 import { isRawJSON, rawJSON } from '@meowfilm/runtime-bridge/json';
 import { encodeValueNodes, decodeValueNodes } from '@meowfilm/storage/values';
-import { nodeInserts } from '@meowfilm/storage/statements';
+import { commitOwnerRevision, nodeInserts } from '@meowfilm/storage/statements';
 
 const numbers = { isRawJSON, rawJSON };
 
@@ -31,11 +31,35 @@ export async function readReaderValues(database, id) {
 
 export async function applyReaderValues(database, id, patch, owner, ownerRevision) {
   const { revision, variable, entries } = patch;
-  const changes = [{
-    sql: `UPDATE source_reader_state SET revision=revision+1${variable === undefined ? '' : ',variable=?'}
-      WHERE installation_id=? AND revision=? AND EXISTS (SELECT 1 FROM owner_revisions WHERE owner=? AND revision=?)`,
-    params: [...(variable === undefined ? [] : [units(variable)]), id, revision, owner, ownerRevision], expectChanges: 1,
-  }];
+  const changes = [];
+  if (revision === 0) {
+    const variableParam = variable === undefined ? null : units(variable);
+    if (ownerRevision === 0) {
+      changes.push(
+        commitOwnerRevision(owner, 0),
+        {
+          sql: 'INSERT INTO source_reader_state(installation_id,revision,variable) VALUES(?,1,?) ON CONFLICT(installation_id) DO NOTHING',
+          params: [id, variableParam],
+          expectChanges: 1,
+        },
+      );
+    } else {
+      changes.push({
+        sql: `INSERT INTO source_reader_state(installation_id,revision,variable)
+          SELECT ?,1,? WHERE EXISTS (SELECT 1 FROM owner_revisions WHERE owner=? AND revision=?)
+          ON CONFLICT(installation_id) DO NOTHING`,
+        params: [id, variableParam, owner, ownerRevision],
+        expectChanges: 1,
+      });
+    }
+  } else {
+    changes.push({
+      sql: `UPDATE source_reader_state SET revision=revision+1${variable === undefined ? '' : ',variable=?'}
+        WHERE installation_id=? AND revision=? AND EXISTS (SELECT 1 FROM owner_revisions WHERE owner=? AND revision=?)`,
+      params: [...(variable === undefined ? [] : [units(variable)]), id, revision, owner, ownerRevision],
+      expectChanges: 1,
+    });
+  }
   for (const [key, value] of entries) {
     const scope = [id, units(key)];
     changes.push({ sql: 'DELETE FROM source_reader_value_nodes WHERE installation_id=? AND entry_key=?', params: scope });

@@ -28,9 +28,33 @@ internal sealed record NovelEntryRecord(
 
 internal static class NovelLibraryStore
 {
-    internal static (NovelEntryRecord[] Entries, NovelAppearance Appearance, NovelRule[] Rules) LoadAll(DatabaseSession db)
+    internal static NovelEntryRecord[] LoadEntries(DatabaseSession db)
     {
-        var entries = db.Query("""
+        var groupedVariables = new Dictionary<string, List<TypedValueNodes.NodeRow>>(StringComparer.Ordinal);
+        foreach (var (bookId, row) in db.Query("""
+            SELECT book_id,node_id,parent_id,prop_key,item_index,kind,bool_value,int_value,real_value,text_value
+            FROM novel_book_variables
+            ORDER BY book_id, node_id
+            """, r => (BookId: r.GetString(0), Row: TypedValueNodes.ReadRow(r, 1))))
+        {
+            if (!groupedVariables.TryGetValue(bookId, out var list))
+            {
+                list = [];
+                groupedVariables[bookId] = list;
+            }
+            list.Add(row);
+        }
+
+        var extrasByBookId = new Dictionary<string, StorageValue>(groupedVariables.Count, StringComparer.Ordinal);
+        foreach (var (bookId, list) in groupedVariables)
+        {
+            var decoded = TypedValueNodes.Decode(list);
+            if (decoded is null || decoded.Kind != StorageValueKind.Object)
+                throw new StorageException(StorageError.Corrupt);
+            extrasByBookId[bookId] = decoded;
+        }
+
+        return db.Query("""
             SELECT b.book_id,b.identity_key,b.on_shelf,b.added_at_ms,b.pinned_at_ms,e.chapter_count,e.content_signature,
                    b.installation_id,e.book_revision,b.book_url,b.name,b.author,b.cover_url,b.intro,b.toc_url,b.latest_chapter_title,
                    p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms,e.subline_ratio,e.in_title_zone
@@ -38,15 +62,15 @@ internal static class NovelLibraryStore
             LEFT JOIN windows_novel_book_extras e ON e.book_id=b.book_id
             LEFT JOIN novel_progress p ON p.book_id=b.book_id
             ORDER BY e.position, b.book_id
-            """, row => ReadEntry(row, null)).ToArray();
-        // Variables are loaded in one pass per retained book so extras survive a full reload.
-        entries = entries.Select(entry => entry with { Book = entry.Book with {
-            Extras = TypedValueNodes.ReadObject(db, "novel_book_variables", [("book_id", entry.BookId)])
-        }}).ToArray();
+            """, row => ReadEntry(row, extrasByBookId.GetValueOrDefault(row.GetString(0)))).ToArray();
+    }
 
-        var appearance = ReadAppearance(db) ?? new NovelAppearance();
+    internal static (NovelEntryRecord[] Entries, NovelAppearance? PersistedAppearance, NovelRule[] Rules) LoadAll(DatabaseSession db)
+    {
+        var entries = LoadEntries(db);
+        var persistedAppearance = ReadAppearance(db);
         var rules = ReadRules(db);
-        return (entries, appearance, rules);
+        return (entries, persistedAppearance, rules);
     }
 
     internal static NovelEntryRecord? FindEntry(DatabaseSession db, string bookId)
@@ -65,28 +89,8 @@ internal static class NovelLibraryStore
             : null;
     }
 
-    internal static NovelEntryRecord[] FindConflictingEntries(DatabaseSession db, NovelEntryRecord entry) =>
-        db.Query("""
-            SELECT b.book_id,b.identity_key,b.on_shelf,b.added_at_ms,b.pinned_at_ms,e.chapter_count,e.content_signature,
-                   b.installation_id,e.book_revision,b.book_url,b.name,b.author,b.cover_url,b.intro,b.toc_url,b.latest_chapter_title,
-                   p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms,e.subline_ratio,e.in_title_zone
-            FROM novel_books b
-            LEFT JOIN windows_novel_book_extras e ON e.book_id=b.book_id
-            LEFT JOIN novel_progress p ON p.book_id=b.book_id
-            WHERE b.book_id<>$bookId
-              AND ((b.installation_id=$inst AND b.book_url=$bookUrl)
-                   OR ($identity<>'' AND b.identity_key=$identity))
-            ORDER BY COALESCE(p.read_at_ms, 0) DESC, b.added_at_ms ASC, b.book_id ASC
-            """,
-            row => ReadEntry(row, null),
-            ("$bookId", entry.BookId),
-            ("$inst", entry.Book.InstallationId),
-            ("$bookUrl", entry.Book.BookUrl),
-            ("$identity", entry.IdentityKey)).ToArray();
-
-    internal static (NovelEntryRecord Saved, string[] RemovedIds) UpsertEntry(DatabaseSession db, NovelEntryRecord entry)
+    internal static NovelEntryRecord UpsertEntry(DatabaseSession db, NovelEntryRecord entry, StorageValue? previousExtras)
     {
-        var removedIds = Array.Empty<string>();
         bool hadProgressBefore = db.Scalar<long?>("SELECT 1 FROM novel_progress WHERE book_id=$id", ("$id", entry.BookId)) is not null;
         var prevShelf = db.TryQuerySingle(
             "SELECT on_shelf, pinned_at_ms FROM novel_books WHERE book_id=$id",
@@ -186,7 +190,8 @@ internal static class NovelLibraryStore
             throw new StorageException(StorageError.InvalidRequest);
         }
 
-        TypedValueNodes.Replace(db, "novel_book_variables", [("book_id", entry.BookId)], entry.Book.Extras);
+        if (!StorageValue.StructuralEquals(previousExtras, entry.Book.Extras))
+            TypedValueNodes.Replace(db, "novel_book_variables", [("book_id", entry.BookId)], entry.Book.Extras);
 
         // Same-transaction dirty pointer write (F7 + G6-fix2):
         // - First reading history or shelf/pin change -> available_at_ms = 0 (immediate push)
@@ -203,7 +208,7 @@ internal static class NovelLibraryStore
             SyncOutboxHelper.EnqueueInTransaction(db, "novel_book", entry.BookId, "upsert", availableAtMs: 0);
         }
 
-        return (entry, removedIds);
+        return entry;
     }
 
     internal static bool DeleteEntry(DatabaseSession db, string bookId)
@@ -274,7 +279,18 @@ internal static class NovelLibraryStore
         return value with { ClickZones = NovelClickZones.FromArrays(three, nine) };
     }
 
-    internal static void SaveAppearance(DatabaseSession db, NovelAppearance value)
+    internal static bool BytesEqual(byte[]? left, byte[]? right) =>
+        ReferenceEquals(left, right) || (left is not null && right is not null && left.AsSpan().SequenceEqual(right));
+
+    internal static bool AppearanceEquals(NovelAppearance? left, NovelAppearance? right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left is null || right is null) return false;
+        return (left with { BackgroundImage = null }) == (right with { BackgroundImage = null }) &&
+               BytesEqual(left.BackgroundImage, right.BackgroundImage);
+    }
+
+    internal static void SaveAppearance(DatabaseSession db, NovelAppearance value, NovelAppearance? previous)
     {
         db.Execute("""
             INSERT INTO windows_novel_preferences(singleton,auto_switch_source,animate_ms,brightness,top_margin,bottom_margin,stage_color,popup_color,auto_read_mode,click_area_mode,search_concurrency,auto_switch_concurrency)
@@ -305,64 +321,104 @@ internal static class NovelLibraryStore
             ("$auto_switch_concurrency", value.AutoSwitchConcurrency));
 
         var zones = value.ClickZones ?? NovelClickZones.Default;
-        var three = zones.ThreeZoneArray();
-        for (int i = 0; i < 3; i++)
+        var prevZones = previous?.ClickZones ?? NovelClickZones.Default;
+        if (previous is null || !Equals(prevZones, zones))
         {
-            string dbAction = three[i] == "previous" ? "prev" : three[i];
-            db.Execute("""
-                INSERT INTO windows_novel_click_area_actions(mode,zone_index,action)
-                VALUES('three-zone',$idx,$action)
-                ON CONFLICT(mode,zone_index) DO UPDATE SET action=excluded.action
-                """, ("$idx", i), ("$action", dbAction));
-        }
-        var nine = zones.NineGridArray();
-        for (int i = 0; i < 9; i++)
-        {
-            string dbAction = nine[i] == "previous" ? "prev" : nine[i];
-            db.Execute("""
-                INSERT INTO windows_novel_click_area_actions(mode,zone_index,action)
-                VALUES('nine-grid',$idx,$action)
-                ON CONFLICT(mode,zone_index) DO UPDATE SET action=excluded.action
-                """, ("$idx", i), ("$action", dbAction));
+            var three = zones.ThreeZoneArray();
+            for (int i = 0; i < 3; i++)
+            {
+                string dbAction = three[i] == "previous" ? "prev" : three[i];
+                db.Execute("""
+                    INSERT INTO windows_novel_click_area_actions(mode,zone_index,action)
+                    VALUES('three-zone',$idx,$action)
+                    ON CONFLICT(mode,zone_index) DO UPDATE SET action=excluded.action
+                    """, ("$idx", i), ("$action", dbAction));
+            }
+            var nine = zones.NineGridArray();
+            for (int i = 0; i < 9; i++)
+            {
+                string dbAction = nine[i] == "previous" ? "prev" : nine[i];
+                db.Execute("""
+                    INSERT INTO windows_novel_click_area_actions(mode,zone_index,action)
+                    VALUES('nine-grid',$idx,$action)
+                    ON CONFLICT(mode,zone_index) DO UPDATE SET action=excluded.action
+                    """, ("$idx", i), ("$action", dbAction));
+            }
         }
 
-        db.Execute("""
-            INSERT INTO novel_reading_settings(
-                singleton,mode,font_size,font_weight,font_family,line_spacing,paragraph_spacing,margin,content_width,
-                conversion,theme,foreground,background,auto_speed,background_image_blob)
-            VALUES(
-                1,$mode,$fontSize,$fontWeight,$fontFamily,$lineSpacing,$paragraphSpacing,$margin,$contentWidth,
-                $conversion,$theme,$foreground,$background,$autoSpeed,$backgroundImage)
-            ON CONFLICT(singleton) DO UPDATE SET
-                mode=excluded.mode,
-                font_size=excluded.font_size,
-                font_weight=excluded.font_weight,
-                font_family=excluded.font_family,
-                line_spacing=excluded.line_spacing,
-                paragraph_spacing=excluded.paragraph_spacing,
-                margin=excluded.margin,
-                content_width=excluded.content_width,
-                conversion=excluded.conversion,
-                theme=excluded.theme,
-                foreground=excluded.foreground,
-                background=excluded.background,
-                auto_speed=excluded.auto_speed,
-                background_image_blob=excluded.background_image_blob
-            """,
-            ("$mode", value.Mode),
-            ("$fontSize", value.FontSize),
-            ("$fontWeight", (long)value.FontWeight),
-            ("$fontFamily", value.FontFamily),
-            ("$lineSpacing", value.LineHeight),
-            ("$paragraphSpacing", value.ParagraphSpacing),
-            ("$margin", value.Margin),
-            ("$contentWidth", value.ContentWidth),
-            ("$conversion", value.Conversion),
-            ("$theme", value.Theme),
-            ("$foreground", value.Foreground),
-            ("$background", value.Background),
-            ("$autoSpeed", value.AutoSpeed),
-            ("$backgroundImage", value.BackgroundImage));
+        if (previous is null || !BytesEqual(previous.BackgroundImage, value.BackgroundImage))
+        {
+            db.Execute("""
+                INSERT INTO novel_reading_settings(
+                    singleton,mode,font_size,font_weight,font_family,line_spacing,paragraph_spacing,margin,content_width,
+                    conversion,theme,foreground,background,auto_speed,background_image_blob)
+                VALUES(
+                    1,$mode,$fontSize,$fontWeight,$fontFamily,$lineSpacing,$paragraphSpacing,$margin,$contentWidth,
+                    $conversion,$theme,$foreground,$background,$autoSpeed,$backgroundImage)
+                ON CONFLICT(singleton) DO UPDATE SET
+                    mode=excluded.mode,
+                    font_size=excluded.font_size,
+                    font_weight=excluded.font_weight,
+                    font_family=excluded.font_family,
+                    line_spacing=excluded.line_spacing,
+                    paragraph_spacing=excluded.paragraph_spacing,
+                    margin=excluded.margin,
+                    content_width=excluded.content_width,
+                    conversion=excluded.conversion,
+                    theme=excluded.theme,
+                    foreground=excluded.foreground,
+                    background=excluded.background,
+                    auto_speed=excluded.auto_speed,
+                    background_image_blob=excluded.background_image_blob
+                """,
+                ("$mode", value.Mode),
+                ("$fontSize", value.FontSize),
+                ("$fontWeight", (long)value.FontWeight),
+                ("$fontFamily", value.FontFamily),
+                ("$lineSpacing", value.LineHeight),
+                ("$paragraphSpacing", value.ParagraphSpacing),
+                ("$margin", value.Margin),
+                ("$contentWidth", value.ContentWidth),
+                ("$conversion", value.Conversion),
+                ("$theme", value.Theme),
+                ("$foreground", value.Foreground),
+                ("$background", value.Background),
+                ("$autoSpeed", value.AutoSpeed),
+                ("$backgroundImage", value.BackgroundImage));
+        }
+        else
+        {
+            db.Execute("""
+                UPDATE novel_reading_settings SET
+                    mode=$mode,
+                    font_size=$fontSize,
+                    font_weight=$fontWeight,
+                    font_family=$fontFamily,
+                    line_spacing=$lineSpacing,
+                    paragraph_spacing=$paragraphSpacing,
+                    margin=$margin,
+                    content_width=$contentWidth,
+                    conversion=$conversion,
+                    theme=$theme,
+                    foreground=$foreground,
+                    background=$background,
+                    auto_speed=$autoSpeed
+                WHERE singleton = 1
+                """,
+                ("$mode", value.Mode),
+                ("$fontSize", value.FontSize),
+                ("$fontWeight", (long)value.FontWeight),
+                ("$fontFamily", value.FontFamily),
+                ("$lineSpacing", value.LineHeight),
+                ("$paragraphSpacing", value.ParagraphSpacing),
+                ("$margin", value.Margin),
+                ("$contentWidth", value.ContentWidth),
+                ("$conversion", value.Conversion),
+                ("$theme", value.Theme),
+                ("$foreground", value.Foreground),
+                ("$background", value.Background),
+                ("$autoSpeed", value.AutoSpeed));
+        }
         SyncOutboxHelper.EnqueueInTransaction(db, "novel_settings", "singleton", "upsert", availableAtMs: 0);
     }
 

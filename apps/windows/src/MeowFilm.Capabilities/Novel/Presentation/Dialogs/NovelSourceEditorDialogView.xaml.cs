@@ -109,7 +109,7 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
                 ? await module.Sources.SaveDraftAsync(Editor.Draft.Protocol, text, token)
                 : await module.Sources.SaveAsync(source, text, token);
             source = NovelJson.Decode<NovelSource>(result.GetProperty("source"));
-            Editor.Draft.MarkSaved(text);
+            Editor.MarkSaved(text);
             UpdateDetectionMenu();
             module.Notify("书源已保存");
             return true;
@@ -243,9 +243,8 @@ public sealed partial class NovelSourceEditorDialogView : UserControl
             }
             await module.Sources.ProbeAsync(source!, token);
             var latest = module.Sources.Sources.Single(item => item.InstallationId == source!.InstallationId);
-            var result = await module.Sources.GetAsync(latest, token);
             source = latest;
-            Editor.Load(latest.Protocol, NovelJson.Text(result, "definition"));
+            Editor.SyncSwitches(latest.Enabled, latest.EnabledExplore, latest.EnabledSearch);
             UpdateDetectionMenu();
             module.Notify($"{latest.Name}：{DetectionLabel(latest.Detection?.Result)}");
         }

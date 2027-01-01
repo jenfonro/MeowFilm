@@ -34,7 +34,7 @@ public sealed class NovelRuleProgram(IRuntimeClient runtime) : IAsyncDisposable
             var snapshot = NovelJson.Value(request);
             return work.Run(async ct =>
             {
-                var envelope = await runtime.CallAsync("source.runtime.rules.process", new { request = snapshot }, TimeSpan.FromSeconds(30), ct);
+                var envelope = await runtime.CallAsync("source.runtime.rules.process", new { request = snapshot }, Timeout.InfiniteTimeSpan, ct);
                 ct.ThrowIfCancellationRequested();
                 if (!envelope.GetProperty("ok").GetBoolean())
                     throw new BridgeException(envelope.GetProperty("code").GetString()!);
@@ -43,7 +43,9 @@ public sealed class NovelRuleProgram(IRuntimeClient runtime) : IAsyncDisposable
         }
     }
     public async Task<string> CleanSearchAsync(string text, IReadOnlyList<NovelSearchCleanRule> rules, CancellationToken token = default) =>
-        (await InvokeAsync(new { operation = "cleanSearch", text, rules }, token)).GetProperty("text").GetString()!;
+        rules.Any(rule => rule.Enabled)
+            ? (await InvokeAsync(new { operation = "cleanSearch", text, rules }, token)).GetProperty("text").GetString()!
+            : text.Trim();
 
     public async Task<string> IdentityAsync(NovelBook book, CancellationToken token = default) =>
         NovelJson.Text(await InvokeAsync(new { operation = "identity", book = book.Json() }, token), "key");
@@ -101,8 +103,7 @@ public sealed class NovelRuleProgram(IRuntimeClient runtime) : IAsyncDisposable
         InvokeAsync(new
         {
             operation = "transform", title, blocks, book = book.Json(),
-            source = new { installationId = source.InstallationId, sourceUrl = source.SourceUrl,
-                name = source.Name },
+            source = new { installationId = source.InstallationId, sourceUrl = source.SourceUrl },
             rules = rules.Select(rule => new
             {
                 pattern = rule.Pattern, replacement = rule.Replacement, isRegex = rule.IsRegex,

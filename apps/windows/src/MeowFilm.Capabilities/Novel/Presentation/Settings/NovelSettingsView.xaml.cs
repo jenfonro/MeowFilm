@@ -18,9 +18,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     private FrameworkElement? activeDialogSurface;
     private NovelSourceEditor? activeSourceEditor;
     private readonly Dictionary<string, NovelSettingsSourceRow> sourceRows = new(StringComparer.Ordinal);
-    private readonly HashSet<Grid> sourceRowGrids = [];
     private CancellationTokenSource? batchDetection;
-    private bool? sourceWide;
     private static readonly ManagementColumn[] SourceColumns =
     [
         new("书源名称", new(1.8, GridUnitType.Star), 120, Alignment: HorizontalAlignment.Left),
@@ -34,7 +32,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
     private string tab = "sources", sourceQuery = "", ruleQuery = "";
     private string? sourceGroup, sourceProtocol, ruleGroup;
     private int sourceStatus, sort;
-    private bool reverse, ungroupedRules, disposed, shuttingDown, switchingTab, admitting = true;
+    private bool reverse, ungroupedRules, disposed, shuttingDown, switchingTab, admitting = true, initialLoadReady;
     private CancellationTokenSource pending = new();
     private Task? activeRun;
     private readonly IDisposable visibility;
@@ -95,7 +93,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         SearchRuleList.Delete += () => Run(ct => RemoveSearchRulesAsync(module.Library.SearchCleanRules.Where(r => SearchRuleList.Selected.Contains(r.Id)).ToArray(), ct));
         SourceList.Delete += () => Run(ct => RemoveSourcesAsync(module.Sources.Sources.Where(s => SourceList.Selected.Contains(s.InstallationId)).ToArray(), ct));
         RuleList.Delete += () => Run(ct => RemoveRulesAsync(module.Library.Rules.Where(r => RuleList.Selected.Contains(r.Id)).ToArray(), ct));
-        SyncSourceColumns(SourceList.ActualWidth);
+        SourceList.SetColumns(SourceColumns);
         InitSourceMenus();
         InitRuleMenus();
         ApplyTabVisuals();
@@ -105,7 +103,19 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             if (!visible) { admitting = false; batchDetection?.Cancel(); return; }
             admitting = true; Resume();
             RefreshActiveTab();
-            Run(async ct => { await module.Library.InitializeAsync(ct); await module.Sources.EnsureReadyAsync(ct); RefreshActiveTab(); }, waitPrevious: true);
+            if (!initialLoadReady)
+            {
+                Run(async ct =>
+                {
+                    var libraryTask = module.Library.InitializeAsync(ct);
+                    var sourcesTask = module.Sources.EnsureReadyAsync(ct);
+                    bool neededLoad = !libraryTask.IsCompletedSuccessfully || !sourcesTask.IsCompletedSuccessfully;
+                    await libraryTask;
+                    await sourcesTask;
+                    initialLoadReady = true;
+                    if (neededLoad) RefreshActiveTab();
+                }, waitPrevious: true);
+            }
         });
     }
 
@@ -246,18 +256,9 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
             allSources.Count == 0 ? "暂无书源" : "没有匹配的书源");
     }
 
-    private void SourceList_SizeChanged(object sender, SizeChangedEventArgs e) => SyncSourceColumns(e.NewSize.Width);
+    private void SourceList_SizeChanged(object sender, SizeChangedEventArgs e) { }
 
-    private void SyncSourceColumns(double width)
-    {
-        bool wide = width >= 720;
-        if (wide == sourceWide) return;
-        sourceWide = wide;
-        SourceList.SetColumns(wide ? SourceColumns : SourceColumns);
-        foreach (var grid in sourceRowGrids) SyncRow(grid, wide);
-    }
-
-    private static void SyncRow(Grid grid, bool wide)
+    private static void SyncRow(Grid grid)
     {
         for (int i = 0; i < SourceColumns.Length; i++)
         {
@@ -266,14 +267,9 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         }
     }
 
-    private void SourceRow_Loaded(object sender, RoutedEventArgs e)
-    {
-        var grid = (Grid)sender;
-        sourceRowGrids.Add(grid);
-        SyncRow(grid, sourceWide == true);
-    }
+    private void SourceRow_Loaded(object sender, RoutedEventArgs e) => SyncRow((Grid)sender);
 
-    private void SourceRow_Unloaded(object sender, RoutedEventArgs e) => sourceRowGrids.Remove((Grid)sender);
+    private void SourceRow_Unloaded(object sender, RoutedEventArgs e) { }
 
     private void SourceEdit_Click(object sender, RoutedEventArgs e)
     {

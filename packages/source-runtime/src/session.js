@@ -721,7 +721,20 @@ export class SourceSession {
   async start() {
     sourceRequire(this.live && !this.adapter, 'STALE_SESSION');
     try {
-      const normalized = normalizeSourceDefinition(this.input, this.requestedProtocol);
+      let normalized;
+      if (this.metadata?.preNormalized === true && typeof this.input === 'string' &&
+          (this.requestedProtocol === 'legado' || this.requestedProtocol === 'qysg')) {
+        let parsed;
+        try { parsed = JSON.parse(this.input); }
+        catch { throw sourceFault('INVALID_ARGUMENT'); }
+        normalized = {
+          protocol: this.requestedProtocol,
+          source: sourceObject(parsed),
+          importedProtocol: this.requestedProtocol,
+        };
+      } else {
+        normalized = normalizeSourceDefinition(this.input, this.requestedProtocol);
+      }
       const Adapter = adapters[normalized.protocol];
       sourceRequire(Adapter, 'UNSUPPORTED_PROTOCOL');
       this.protocol = normalized.protocol;

@@ -21,7 +21,6 @@ final class NovelSourceDetailController: SettingsListViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         observeDistinct(feature.$sources.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
-        observeDistinct(feature.$local.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.render() }
     }
     override func pageDidBecomeVisible() {
         super.pageDidBecomeVisible()

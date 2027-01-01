@@ -82,40 +82,48 @@ public final class NovelFeature: ObservableObject {
     }
     public func setShelf(_ book: NovelBook, present: Bool) async throws {
         await progressSave?.value
-        let entries = try await library.snapshot().entries
         try Task.checkCancellation(); guard !closed else { throw NovelError.closed }
-        if let existing = NovelLibrary.find(in: entries, book: book, identity: "") {
-            try await library.setShelf(existing.id, present: present)
-            try await reloadLocal()
+        if let existing = NovelLibrary.find(in: local.entries, book: book, identity: "") {
+            let outcome = try await library.setShelfEntry(existing.id, present: present)
+            guard !closed else { return }
+            local.applyShelf(existing.id, present: present, pruned: outcome.pruned, addedAt: outcome.addedAt)
             return
         }
         let key = try await rules.identity(book)
         try Task.checkCancellation(); guard !closed else { throw NovelError.closed }
-        let latest = try await library.snapshot().entries
-        try Task.checkCancellation(); guard !closed else { throw NovelError.closed }
-        if let existing = NovelLibrary.find(in: latest, book: book, identity: key) {
-            try await library.setShelf(existing.id, present: present)
-            try await reloadLocal()
+        if let existing = NovelLibrary.find(in: local.entries, book: book, identity: key) {
+            let outcome = try await library.setShelfEntry(existing.id, present: present)
+            guard !closed else { return }
+            local.applyShelf(existing.id, present: present, pruned: outcome.pruned, addedAt: outcome.addedAt)
         } else if present {
-            _ = try await library.retain(book, identity: key, shelf: true)
-            try await reloadLocal()
+            let retained = try await library.retainEntry(book, identity: key, shelf: true)
+            guard !closed else { return }
+            local.applyRetained(retained.entry, removedConflictIDs: retained.removedConflictIDs)
         }
     }
     public func clearHistory() async throws {
         for session in sessions.values { session.cancelPendingPositionSave() }
         await progressSave?.value
         try await library.clearHistory()
-        try await reloadLocal()
+        guard !closed else { return }
+        local.applyClearHistory()
     }
     public func updateSettings(_ update: @escaping @Sendable (inout NovelReadingSettings) throws -> Void) async throws {
-        try await library.updateSettings(update); try await reloadLocal()
+        let next = try await library.updateSettingsReturning(update)
+        guard !closed else { return }
+        local.settings = next
         for session in sessions.values { session.reprocess() }
     }
     public func saveSettings(_ settings: NovelReadingSettings) async throws {
-        try await updateSettings { $0 = settings }
+        try await library.saveSettings(settings)
+        guard !closed else { return }
+        local.settings = settings
+        for session in sessions.values { session.reprocess() }
     }
     public func saveRules(_ value: [NovelRule]) async throws {
-        try await library.saveRules(value); try await reloadLocal()
+        try await library.saveRules(value)
+        guard !closed else { return }
+        local.rules = value
         for session in sessions.values { session.reprocess() }
     }
     public var preferences: NovelPreferences { local.preferences }
@@ -137,7 +145,22 @@ public final class NovelFeature: ObservableObject {
         guard !closed, sources.contains(where: { $0.id == source.id && $0.revision == source.revision && $0.errorCode != "CORRUPT_STORAGE" }) else { throw NovelError.noSource }
         let detection = try await sourcesClient.probe(source)
         let result = try await sourcesConfig.recordDetection(source, detection: detection)
-        try await refreshSources()
+        guard !closed else { return result.source.detection ?? detection }
+        if let index = sources.firstIndex(where: { $0.id == result.source.id }) {
+            if sources[index] != result.source {
+                var next = sources
+                next[index] = result.source
+                sources = next
+                if result.switchesChanged {
+                    #if os(iOS)
+                    images.invalidate(activeSources: sources)
+                    #endif
+                    for session in sessions.values { session.sourcesChanged() }
+                }
+            }
+        } else {
+            try await refreshSources()
+        }
         return result.source.detection ?? detection
     }
 
@@ -188,9 +211,9 @@ public final class NovelFeature: ObservableObject {
         let write = Task { [library] in
             await previous?.value
             do {
-                let entry = try await library.record(book, identity: identity, anchor: anchor)
-                local.updateProgress(entry)
-                return entry.id
+                let recorded = try await library.record(book, identity: identity, anchor: anchor)
+                local.updateProgress(recorded.entry, removedConflictIDs: recorded.removedConflictIDs)
+                return recorded.entry.id
             } catch {
                 self.error = "阅读进度保存失败：" + error.localizedDescription
                 throw error

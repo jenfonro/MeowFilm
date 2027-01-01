@@ -27,6 +27,7 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     private readonly Dictionary<string, CancellationTokenSource> webRequests = [];
     private readonly Guid webSessionId = Guid.NewGuid();
     private IReadOnlyList<NovelSource> sources = [];
+    private IReadOnlyDictionary<string, NovelSource> sourcesById = new Dictionary<string, NovelSource>(StringComparer.Ordinal);
     private CancellationTokenSource? webObservation;
     private readonly HashSet<string> cancellingWebRequestIds = [];
     private readonly SemaphoreSlim webPresentation = new(1, 1);
@@ -66,8 +67,9 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
             prior.Revision == s.Revision && prior.Order == s.Order && prior.EnabledSearch == s.EnabledSearch &&
             prior.Detection == s.Projection?.Detection ? prior : s.Source()).OrderBy(s => s.Order)
             .ThenBy(s => s.Name, StringComparer.CurrentCulture).ThenBy(s => s.InstallationId, StringComparer.Ordinal).ToArray();
-        initialized = true;
         var activeById = sources.ToDictionary(source => source.InstallationId, StringComparer.Ordinal);
+        sourcesById = activeById;
+        initialized = true;
         var retired = previous.Where(p => !activeById.TryGetValue(p.InstallationId, out var active) || active.Revision != p.Revision || p.Enabled && !active.Enabled)
             .Select(p => p.InstallationId).ToHashSet(StringComparer.Ordinal);
         Changed?.Invoke(this, new NovelSourceProjectionChange(retired));
@@ -89,23 +91,23 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         }
         catch { ApplyFailed?.Invoke(this, "书源配置已保存，运行器暂未生效"); throw; }
     }
-    public NovelSource Require(NovelBook book) => sources.FirstOrDefault(s => s.InstallationId == book.InstallationId && s.Enabled)
-        ?? throw new BridgeException("SOURCE_DISABLED");
+    public NovelSource Require(NovelBook book) => sourcesById.TryGetValue(book.InstallationId, out var current) && current.Enabled
+        ? current : throw new BridgeException("SOURCE_DISABLED");
     internal async Task<NovelSource> RequireAsync(NovelBook book, CancellationToken token)
     { await EnsureReadyAsync(token); return await ReadSourceAsync(Require(book), token); }
     private Task<NovelSource> ReadSourceAsync(NovelSource source, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!IsCurrent(source)) throw new BridgeException("STALE_SOURCE");
-        return Task.FromResult(sources.First(value => value.InstallationId == source.InstallationId));
+        if (!sourcesById.TryGetValue(source.InstallationId, out var current) || current.Revision != source.Revision || !current.Enabled)
+            throw new BridgeException("STALE_SOURCE");
+        return Task.FromResult(current);
     }
-    public bool IsCurrent(NovelSource source) => sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal).TryGetValue(source.InstallationId, out var current) && current.Revision == source.Revision && current.Enabled;
+    public bool IsCurrent(NovelSource source) => sourcesById.TryGetValue(source.InstallationId, out var current) && current.Revision == source.Revision && current.Enabled;
 
     public Task<JsonElement> InvokeAsync(NovelSource source, string action, object payload, CancellationToken token = default, bool allowInteractive = true) => work.Run(async ct =>
     {
         await EnsureReadyAsync(ct);
         if (!IsCurrent(source)) throw new BridgeException("STALE_SOURCE");
-        await ReadSourceAsync(source, ct);
         ct.ThrowIfCancellationRequested();
         var result = await InvokePhysicalAsync(source, action, payload, ct, allowInteractive);
         ct.ThrowIfCancellationRequested();
@@ -116,7 +118,6 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     {
         await EnsureReadyAsync(ct);
         if (!IsCurrent(source) || !source.CanSearch) throw new BridgeException("STALE_SOURCE");
-        await ReadSourceAsync(source, ct);
         admissionAndWebToken.ThrowIfCancellationRequested();
         return await InvokePhysicalAsync(source, "search", new { keyword = query, page }, admissionAndWebToken, allowInteractive: false);
     }, CancellationToken.None);
@@ -399,13 +400,13 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
         EditAsync(async ct =>
         {
             var saved = await configuration.SaveAsync(source, source.Protocol, definition, ct);
-            return NovelJson.Value(new { source = saved.SourceFromDefinition() });
+            return NovelJson.Value(new { source = saved.Source() });
         }, token);
     public Task<JsonElement> SaveDraftAsync(string protocol, string definition, CancellationToken token = default) =>
         EditAsync(async ct =>
         {
             var saved = await configuration.SaveAsync(null, protocol, definition, ct);
-            return NovelJson.Value(new { source = saved.SourceFromDefinition() });
+            return NovelJson.Value(new { source = saved.Source() });
         }, token);
     public Task<JsonElement> UpdateAsync(NovelSource source, object patch, CancellationToken token = default) =>
         EditAsync(async ct => { await configuration.UpdateAsync(source, NovelJson.Value(patch), ct);
@@ -419,12 +420,14 @@ public sealed class NovelSourceService(IRuntimeClient runtime, IStorageDatabase 
     public Task<JsonElement> ExportAsync(string[] ids, CancellationToken token = default) => work.Run(async ct =>
     {
         await configuration.LoadAsync(ct);
-        var definitions = new List<NovelSourceDefinition>();
+        var byId = configuration.Sources.ToDictionary(s => s.InstallationId, StringComparer.Ordinal);
+        var targets = new List<NovelSourceDefinition>(ids.Length);
         foreach (string id in ids)
         {
-            var metadata = configuration.Sources.FirstOrDefault(s => s.InstallationId == id) ?? throw new BridgeException("SOURCE_NOT_FOUND");
-            definitions.Add(await configuration.ReadDefinitionAsync(metadata.Source(), ct));
+            if (!byId.TryGetValue(id, out var metadata)) throw new BridgeException("SOURCE_NOT_FOUND");
+            targets.Add(metadata);
         }
+        var definitions = await configuration.ReadDefinitionsAsync(targets, ct);
         using var stream = new MemoryStream(); using (var writer = new Utf8JsonWriter(stream)) { writer.WriteStartArray(); foreach (var definition in definitions) EditableDefinition(definition).WriteTo(writer); writer.WriteEndArray(); }
         string text = Encoding.UTF8.GetString(stream.ToArray());
         return NovelJson.Value(new { text });

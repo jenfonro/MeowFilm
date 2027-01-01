@@ -10,6 +10,9 @@ final class NovelReaderSettingsSheet: UIView {
     private lazy var hairline = addNovelReaderHairline(to: self)
     private var contentHeightConstraint: NSLayoutConstraint?
     private var refreshers: [() -> Void] = []
+    private var lastBackgroundData: Data?
+    private var hasDecodedBackgroundThumbnail = false
+    private var cachedThumbnail: UIImage?
     var onChange: ((NovelReadingSettings) -> Void)?
     var onPanel: ((NovelReaderPanel) -> Void)?
     var onPhoto: (() -> Void)?
@@ -230,10 +233,17 @@ final class NovelReaderSettingsSheet: UIView {
             preview.heightAnchor.constraint(equalToConstant: 42).isActive = true
             preview.layer.cornerRadius = 9
         }
+        photo.clipsToBounds = true
         refreshers.append { [weak self, weak empty, weak photo] in
-            guard let self else { return }; empty?.backgroundColor = NovelReaderPalette(settings: draft).paperColor
-            empty?.layer.borderColor = tintColor.cgColor; empty?.layer.borderWidth = draft.backgroundImage == nil ? 2 : 0.5
-            photo?.isHidden = draft.backgroundImage == nil; photo?.setBackgroundImage(draft.backgroundImage.flatMap { UIImage(data: $0) }, for: .normal); photo?.clipsToBounds = true
+            guard let self else { return }
+            empty?.backgroundColor = NovelReaderPalette(settings: draft).paperColor
+            empty?.layer.borderColor = tintColor.cgColor
+            empty?.layer.borderWidth = draft.backgroundImage == nil ? 2 : 0.5
+            photo?.isHidden = draft.backgroundImage == nil
+            let thumbnail = self.backgroundThumbnail(for: draft.backgroundImage)
+            if photo?.backgroundImage(for: .normal) !== thumbnail {
+                photo?.setBackgroundImage(thumbnail, for: .normal)
+            }
         }
         row(rows, "背景", horizontal([empty, photo, custom, UIView()]))
         let modes: [NovelReadingMode] = [.cover, .slide, .scroll, .instant]
@@ -252,6 +262,22 @@ final class NovelReaderSettingsSheet: UIView {
         row(rows, "翻页", segmented)
         row(rows, "其他", horizontal([button("间距设置") { [weak self] in self?.show(.spacing, animated: true) }, button("更多 ›") { [weak self] in self?.show(.more, animated: true) }], equal: true))
     }
+    private func backgroundThumbnail(for data: Data?) -> UIImage? {
+        if hasDecodedBackgroundThumbnail && lastBackgroundData == data {
+            return cachedThumbnail
+        }
+        lastBackgroundData = data
+        hasDecodedBackgroundThumbnail = true
+        guard let data, !data.isEmpty else {
+            cachedThumbnail = nil
+            return nil
+        }
+        let scale = max(traitCollection.displayScale, 2)
+        let maxPixelSize = Int((max(76, 42) * scale).rounded(.up))
+        cachedThumbnail = ArtworkImageDecoder.decode(data, maxPixelSize: maxPixelSize, requireCompleteContainer: false)
+        return cachedThumbnail
+    }
+
     private func buildFont() {
         let rows = page(.font, title: "字体设置"), fonts = horizontal([])
         for (title, name) in Self.fonts {

@@ -35,6 +35,8 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
   const memoryReaderValues = disk ? null : new Map();
   let knownPrivateIds = new Set();
   let privateRecords = new Map();
+  let catalogLoaded = false;
+  let catalogLoading = null;
 
   let readFailure, imageBytes = 0, startupBytes = 0;
 
@@ -150,9 +152,15 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
     }
     try {
-      const normalized = normalizeSourceDefinition(stringifyJSONValue(definition), item.protocol);
-      require(normalized.importedProtocol === item.protocol, 'CORRUPT_STORAGE');
-      if (object(definition)) normalized.source = definition;
+      let normalized;
+      if (object(definition) && (item.protocol === 'legado' || item.protocol === 'qysg')) {
+        normalized = { protocol: item.protocol, source: definition, importedProtocol: item.protocol };
+      } else {
+        normalized = normalizeSourceDefinition(stringifyJSONValue(definition), item.protocol);
+        require(normalized.importedProtocol === item.protocol, 'CORRUPT_STORAGE');
+      }
+      const rawKeyword = normalized.source?.ruleSearch?.checkKeyWord;
+      item.checkKeyword = typeof rawKeyword === 'string' ? rawKeyword.split('::')[0].trim() : '';
       return normalized;
     } catch { throw fail('CORRUPT_STORAGE'); }
   }
@@ -251,7 +259,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
     const source = stringifyJSONValue(normalized.source);
     const spec = { installationId: item.installationId, protocol: normalized.protocol,
       source, contentHash: hash(source), version: '1.0.0',
-      metadata: { importedProtocol: normalized.importedProtocol, persistentSource: true },
+      metadata: { importedProtocol: normalized.importedProtocol, persistentSource: true, preNormalized: true },
       permissions: { storage: [] }, enabled: true };
     const prior = live(item.installationId);
     if (prior && prior.state !== 'ready') await host.uninstall(item.installationId);
@@ -291,8 +299,23 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
   function manage(signal, body) {
     return operations.run(LIBRARY_LOCK, async () => { await access(signal); return body(); });
   }
+  async function ensureCatalogLoaded(signal) {
+    assertOpen(signal);
+    if (catalogLoaded) return;
+    if (!catalogLoading) {
+      catalogLoading = manage(lifetime.signal, async () => {
+        if (!catalogLoaded) await refreshCatalog();
+      }).finally(() => { catalogLoading = null; });
+      catalogLoading.catch(() => {});
+    }
+    await catalogLoading;
+    assertOpen(signal);
+  }
   async function refreshCatalog() {
-    if (!disk) return;
+    if (!disk) {
+      catalogLoaded = true;
+      return;
+    }
     let next;
     try { next = await disk.catalog(); }
     catch (error) { throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR'); }
@@ -336,6 +359,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
         });
       }
     }
+    catalogLoaded = true;
   }
   async function hibernate(id) {
     return operations.run(`library:${id}`, async () => {
@@ -385,7 +409,12 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
     });
   }
   async function admitted(id, revision, signal, { allowDisabled = false } = {}) {
-    await manage(signal, refreshCatalog);
+    if (!catalogLoaded) await ensureCatalogLoaded(signal);
+    if (records.get(id)?.revision !== revision) {
+      await manage(signal, async () => {
+        if (!catalogLoaded || records.get(id)?.revision !== revision) await refreshCatalog();
+      });
+    }
     return operations.run(`library:${id}`, async () => {
       await access(signal);
       const item = record(id, revision);
@@ -395,11 +424,6 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
         item.private = await ensurePrivateLoaded(id);
         state = stage(item);
         try {
-          await operations.run(STORAGE_LOCK, async () => {
-            try { await disk?.ensureReader(id); }
-            catch (error) { if (error?.code === 'STORAGE_CONFLICT') throw fail('STORAGE_CONFLICT'); throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR'); }
-            knownPrivateIds.add(id);
-          });
           await execute(item, state, AbortSignal.any([state.controller.signal, lifetime.signal]));
           require(records.get(id) === item && states.get(id) === state, 'STALE_SOURCE');
           await release(id, state.generation); await persist();
@@ -566,19 +590,29 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
     }),
     async 'library.probe'(params, signal) {
       const call = await admitted(params.installationId, params.revision, signal, { allowDisabled: true });
+      const probeSignal = signal ? AbortSignal.any([signal, call.signal]) : call.signal;
+      const probeCall = { ...call, signal: probeSignal };
       try {
-        let checkKeyword = '';
-        if (disk) {
-          const definition = await disk.definition(call.item.installationId, call.item.revision);
-          const raw = definition?.ruleSearch?.checkKeyWord;
-          if (typeof raw === 'string') checkKeyword = raw.split('::')[0].trim();
+        let checkKeyword = call.item.checkKeyword;
+        if (checkKeyword === undefined) {
+          if (disk) {
+            try {
+              checkKeyword = await disk.checkKeyword(call.item.installationId, call.item.revision);
+              call.item.checkKeyword = checkKeyword;
+            } catch (error) {
+              if (error?.code === 'STALE_SOURCE') throw fail('STALE_SOURCE');
+              throw fail(isCorruptStorage(error) ? 'CORRUPT_STORAGE' : 'STORAGE_ERROR');
+            }
+          } else {
+            checkKeyword = '';
+          }
         }
         return await runNovelSourceProbe({
           invoke: (action, payload, activeSignal) => invoke({
             installationId: params.installationId, revision: params.revision, action, payload,
             ...(params.callId !== undefined ? { callId: params.callId } : {}),
-          }, activeSignal, call),
-          actions: params.actions, checkKeyword, signal: call.signal, debug,
+          }, activeSignal, probeCall),
+          actions: params.actions, checkKeyword, signal: probeSignal, debug,
         });
       } finally { await call.releaseCall(); }
     },
@@ -597,15 +631,16 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
             require(comma > 0 && comma <= 128 && /^data:image\/[A-Za-z0-9.+-]+;base64$/.test(body.slice(0, comma)), 'INVALID_RESPONSE');
             base64 = body.slice(comma + 1);
           } else {
-            require(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(body), 'INVALID_RESPONSE');
             base64 = body;
           }
+          base64 = base64.replace(/\s+/g, '');
+          require(base64.length > 0, 'INVALID_RESPONSE');
           require(base64.length <= MAX_IMAGE_BASE64_LENGTH, 'LIMIT');
           body = Buffer.from(base64, 'base64');
         }
         require(body instanceof Uint8Array && body.byteLength > 0, 'INVALID_RESPONSE');
         require(body.byteLength <= MAX_IMAGE_BYTES, 'LIMIT');
-        const bytes = Buffer.from(body);
+        const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body);
         const type = imageContentType(bytes);
         require(type, 'INVALID_RESPONSE');
         guard(call.signal);
@@ -640,8 +675,12 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       if (!reading) require(state.accepting && !state.trial && requestId > 0, 'PERMISSION_DENIED');
       if (disk) {
         try {
-          return reading ? await disk.readReader(id)
-            : await operations.run(STORAGE_LOCK, () => disk.applyReader(id, input));
+          if (reading) return await disk.readReader(id);
+          return await operations.run(STORAGE_LOCK, async () => {
+            const nextRevision = await disk.applyReader(id, input);
+            knownPrivateIds.add(id);
+            return nextRevision;
+          });
         }
         catch (error) {
           throw new ScriptHostError(error?.code === 'CANCELLED' ? 'CANCELLED'
@@ -763,6 +802,7 @@ export function createSourceLibrary({ dataRoot, openDatabase, host, owner, web, 
       states.clear(); images.clear(); imageBytes = 0;
       startupResources.clear(); startupBytes = 0;
       records.clear(); privateRecords.clear(); knownPrivateIds.clear();
+      catalogLoaded = false; catalogLoading = null;
       require(results.every(result => result.status === 'fulfilled'), 'SOURCE_CLEANUP');
     },
   };

@@ -104,7 +104,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             NovelSourceStore.Save(db, ToRow(savedSource));
             return ([savedSource], []);
         }, token);
-        return savedSource!;
+        return saved![savedSource!.InstallationId];
     }
     internal async Task<JsonElement> ImportAsync(string text, string? fileName, string? url, CancellationToken token)
     {
@@ -119,10 +119,19 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    var candidate = Parse(entry, null, Sources.Count + imported.Count, fileName, url);
-                    var value = persistedByUrl.TryGetValue(candidate.SourceUrl, out var old)
-                        ? Parse(entry, old, Sources.Count + imported.Count, fileName, url)
-                        : byUrl.TryGetValue(candidate.SourceUrl, out var prior) ? candidate with { InstallationId = prior.InstallationId } : candidate;
+                    var (raw, protocol, sourceUrl) = ParseEnvelope(entry, null, fileName, url);
+                    NovelSourceDefinition value;
+                    if (persistedByUrl.TryGetValue(sourceUrl, out var old))
+                    {
+                        value = BuildDefinition(raw, protocol, sourceUrl, old, Sources.Count + imported.Count, fileName);
+                    }
+                    else
+                    {
+                        var candidate = BuildDefinition(raw, protocol, sourceUrl, null, Sources.Count + imported.Count, fileName);
+                        value = byUrl.TryGetValue(sourceUrl, out var prior)
+                            ? candidate with { InstallationId = prior.InstallationId }
+                            : candidate;
+                    }
                     NovelSourceStore.Save(db, ToRow(value));
                     byUrl[value.SourceUrl] = value;
                     imported.RemoveAll(source => source.InstallationId == value.InstallationId);
@@ -133,10 +142,11 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             }
             return (imported, []);
         }, token);
-        return NovelJson.Value(new { sources = imported.Select(s => s.SourceFromDefinition()), failures });
+        return NovelJson.Value(new { sources = imported.Select(s => saved![s.InstallationId].Source()), failures });
     }
     internal JsonElement Preview(string text, string? fileName, string? url)
     {
+        var existingUrls = Sources.Select(s => s.SourceUrl).ToHashSet(StringComparer.Ordinal);
         var items = new List<object>(); var failures = new List<object>();
         foreach (var (entry, index) in Entries(text).Select((value, at) => (value, at)))
         {
@@ -144,7 +154,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             {
                 var item = Parse(entry, null, Sources.Count, fileName, url);
                 items.Add(new { index, name = item.Name, sourceUrl = item.SourceUrl, group = item.Group, protocol = item.Protocol,
-                    exists = Sources.Any(s => s.SourceUrl == item.SourceUrl), definition = item.Definition });
+                    exists = existingUrls.Contains(item.SourceUrl), definition = item.Definition });
             }
             catch (Exception error) when (error is JsonException or InvalidDataException or BridgeException)
             { failures.Add(new { index, name = ExtractFailureName(entry, fileName), code = error is BridgeException bridge ? bridge.Code : "INVALID_REQUEST" }); }
@@ -255,7 +265,6 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             var expected = storageRevision;
             var result = await database.WriteAsync(db =>
             {
-                if (db.Revision(StorageOwner) != expected) throw new StorageException(StorageError.Conflict);
                 var changes = update(db);
                 var updated = changes.Updated.Select(item => item.Definition is null ? item : item with { Projection = item.SourceFromDefinition() }).ToArray();
                 bool changed = updated.Length + changes.Removed.Count > 0;
@@ -287,7 +296,7 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         await serial.WaitAsync(token);
         try
         {
-            await LoadCoreAsync(token, reload: true);
+            await LoadCoreAsync(token, reload: false);
             var old = Require(source);
             var current = old.Source();
             bool supportsExplore = current.Actions.Contains("exploreKinds") && current.Actions.Contains("explore");
@@ -310,7 +319,6 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             };
             storageRevision = await database.WriteAsync(db =>
             {
-                if (db.Revision(StorageOwner) != storageRevision) throw new StorageException(StorageError.Conflict);
                 int changed = db.Execute("""
                     UPDATE novel_sources SET revision=$next,enabled=$enabled,enabled_explore=$explore,enabled_search=$search,
                         detection_result=$result,detection_checked_at_ms=$checked
@@ -390,8 +398,57 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         catch (JsonException) when (input.StartsWith("{") || input.StartsWith("[")) { throw new InvalidDataException("JSON格式无效"); }
         catch (JsonException) { return input.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries); }
     }
-    private static NovelSourceDefinition Parse(string definition, NovelSourceDefinition? old, int order,
-        string? fileName = null, string? origin = null)
+    internal async Task<IReadOnlyList<NovelSourceDefinition>> ReadDefinitionsAsync(
+        IReadOnlyList<NovelSourceDefinition> targets,
+        CancellationToken token)
+    {
+        if (targets.Count == 0) return [];
+        var targetIds = targets.Select(t => t.InstallationId).ToHashSet(StringComparer.Ordinal);
+        Dictionary<string, StorageValue> definitions;
+        try
+        {
+            definitions = await database.ReadSnapshotAsync(db =>
+            {
+                if (db.Revision(StorageOwner) != storageRevision) throw new StorageException(StorageError.Conflict);
+                var grouped = new Dictionary<string, List<TypedValueNodes.NodeRow>>(targetIds.Count, StringComparer.Ordinal);
+                foreach (var (id, row) in db.Query("""
+                    SELECT installation_id,node_id,parent_id,prop_key,item_index,kind,bool_value,int_value,real_value,text_value
+                    FROM novel_source_definition_nodes
+                    ORDER BY installation_id, node_id
+                    """, r => (Id: r.GetString(0), Row: TypedValueNodes.ReadRow(r, 1))))
+                {
+                    if (!targetIds.Contains(id)) continue;
+                    if (!grouped.TryGetValue(id, out var list))
+                    {
+                        list = [];
+                        grouped[id] = list;
+                    }
+                    list.Add(row);
+                }
+                var decoded = new Dictionary<string, StorageValue>(targetIds.Count, StringComparer.Ordinal);
+                foreach (string id in targetIds)
+                {
+                    if (!grouped.TryGetValue(id, out var list) || list.Count == 0)
+                        throw new StorageException(StorageError.Corrupt);
+                    var value = TypedValueNodes.Decode(list);
+                    if (value is null || value.Kind != StorageValueKind.Object)
+                        throw new StorageException(StorageError.Corrupt);
+                    decoded[id] = value;
+                }
+                return decoded;
+            }, token);
+        }
+        catch (StorageException error) when (error.Error == StorageError.Corrupt)
+        { throw new BridgeException("CORRUPT_STORAGE"); }
+
+        return targets.Select(t => t with { Definition = StorageValueJson.ToJsonString(definitions[t.InstallationId]) }).ToArray();
+    }
+
+    private static (JsonElement Raw, string Protocol, string SourceUrl) ParseEnvelope(
+        string definition,
+        NovelSourceDefinition? old,
+        string? fileName = null,
+        string? origin = null)
     {
         definition = definition.Trim().TrimStart('\uFEFF');
         var raw = definition.StartsWith('<') ? NovelJson.Value(new { html = definition }) : JsonSerializer.Deserialize<JsonElement>(definition);
@@ -401,12 +458,6 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
         if (raw.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
         JsonElement Member(string key) => raw.TryGetProperty(key, out var v) ? v : default;
         string Text(string key, string fallback = "") => Member(key) is { ValueKind: JsonValueKind.String } value ? value.GetString()! : fallback;
-        bool Bool(string key, bool fallback)
-        {
-            var value = Member(key);
-            return value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? fallback :
-                value.ToString().Trim().ToLowerInvariant() is not ("false" or "0" or "");
-        }
         string? htmlText = Member("html") is { ValueKind: JsonValueKind.String } htmlValue ? htmlValue.GetString() : null;
         string protocol = htmlText is not null && Regex.IsMatch(htmlText, @"<script\b", RegexOptions.IgnoreCase) ? "qysg" :
             new[] { "ruleSearch", "ruleBookInfo", "ruleToc", "ruleContent" }.Any(key =>
@@ -423,6 +474,25 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
                 : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(definition))));
         string sourceUrl = Text("bookSourceUrl", old?.SourceUrl ?? (protocol == "qysg" ? qysgFallbackUrl : "")).Trim();
         if (sourceUrl.Length == 0) throw new InvalidDataException("请填写源 URL");
+        return (raw, protocol, sourceUrl);
+    }
+
+    private static NovelSourceDefinition BuildDefinition(
+        JsonElement raw,
+        string protocol,
+        string sourceUrl,
+        NovelSourceDefinition? old,
+        int order,
+        string? fileName = null)
+    {
+        JsonElement Member(string key) => raw.TryGetProperty(key, out var v) ? v : default;
+        string Text(string key, string fallback = "") => Member(key) is { ValueKind: JsonValueKind.String } value ? value.GetString()! : fallback;
+        bool Bool(string key, bool fallback)
+        {
+            var value = Member(key);
+            return value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? fallback :
+                value.ToString().Trim().ToLowerInvariant() is not ("false" or "0" or "");
+        }
         string name = Text("bookSourceName", old?.Name ?? fileName ?? "").Trim();
         if (name.Length == 0) name = sourceUrl;
         var orderMember = Member("customOrder");
@@ -435,6 +505,13 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
             Bool("enabledSearch", old?.EnabledSearch ?? (protocol == "qysg" || Member("searchUrl").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))),
             protocol, "", old?.Projection, old?.Detection);
         return source with { Definition = raw.GetRawText() };
+    }
+
+    private static NovelSourceDefinition Parse(string definition, NovelSourceDefinition? old, int order,
+        string? fileName = null, string? origin = null)
+    {
+        var (raw, protocol, sourceUrl) = ParseEnvelope(definition, old, fileName, origin);
+        return BuildDefinition(raw, protocol, sourceUrl, old, order, fileName);
     }
     private static double ParseCustomOrder(JsonElement value)
     {
@@ -473,14 +550,9 @@ internal sealed class NovelSourceConfiguration(IStorageDatabase database)
     internal async Task<IReadOnlyList<NovelSourceDefinition>> ExportAllAsync(CancellationToken token)
     {
         await LoadAsync(token);
-        var result = new List<NovelSourceDefinition>();
-        foreach (var metadata in Sources)
-        {
-            var s = await ReadDefinitionAsync(metadata.Source(), token);
-            result.Add(new(s.InstallationId, s.Revision, s.Name, s.SourceUrl, s.Group, s.Order,
-                s.Enabled, s.EnabledExplore, s.EnabledSearch, s.Protocol, s.Definition!));
-        }
-        return result;
+        var loaded = await ReadDefinitionsAsync(Sources.ToArray(), token);
+        return loaded.Select(s => new NovelSourceDefinition(s.InstallationId, s.Revision, s.Name, s.SourceUrl, s.Group, s.Order,
+            s.Enabled, s.EnabledExplore, s.EnabledSearch, s.Protocol, s.Definition!)).ToArray();
     }
 
     internal async Task<SettingsTransferGroupResult> ReplaceAllAsync(JsonElement items, CancellationToken token)

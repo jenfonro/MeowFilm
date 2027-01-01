@@ -55,6 +55,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     private NovelAnchor? pendingProgressAnchor;
     private PaidContext? paidContext;
     private RawContentState? rawContent;
+    private IReadOnlyList<NovelBlock>? signedBlocks;
+    private string cachedContentSignature = "";
     private PendingAutoSwitchedNext? pendingAutoSwitchedNext;
     private readonly HashSet<int> switchingNextIndices = [];
 
@@ -399,7 +401,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         {
             Book = content.Book,
             ChapterCount = Chapters.Count,
-            ContentSignature = Signature(content.Blocks),
+            ContentSignature = ReferenceEquals(signedBlocks, content.Blocks) ? cachedContentSignature : "",
             Anchor = nextAnchor
         };
         if (index >= 0 && index < Chapters.Count && !Chapters[index].ContentEquals(resolvedChapter))
@@ -910,7 +912,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         NovelBook nextBook;
         NovelChapter[] nextChapters;
         string nextKey;
-        if (AcceptedPurchase(Book, source) is { } paid)
+        var paid = AcceptedPurchase(Book, source);
+        if (paid is not null)
         {
             var refreshed = await RefreshPurchaseCatalogAsync(paid, source, ct);
             nextBook = refreshed.Book;
@@ -931,7 +934,47 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         {
             int? index = await MatchAsync(nextChapters, anchor, "refresh_catalog", ct);
             if (index is null) throw new OperationCanceledException(ct);
-            content = await ContentAsync(nextBook, nextChapters, nextChapters[index.Value], ct, requiresProcessedContent: true);
+            int matchedIndex = index.Value;
+            if (paid is null && paidContext is null && nextBook.Revision == Book.Revision &&
+                Chapter is { } current && nextChapters[matchedIndex].ChapterUrl == current.ChapterUrl)
+            {
+                int oldIdx = current.Index;
+                var currentChapter = nextChapters[matchedIndex];
+                var updatedAnchor = anchor is null ? null : anchor with { ChapterIndex = matchedIndex, ChapterTitle = currentChapter.Name };
+                next = next with { Anchor = updatedAnchor };
+                if (library.Entries.Any(e => e.BookId == Entry.BookId))
+                    await library.SaveMetadataAsync(next with { Book = nextBook }, ct);
+                ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
+                CancelInFlightPrefetches();
+                ContentResult? currentCached = null;
+                lock (prefetchGate)
+                {
+                    if (cachedChapters.TryGetValue(oldIdx, out var existing))
+                        currentCached = existing with { Book = nextBook, Chapter = currentChapter };
+                    cachedChapters.Clear();
+                    prefetchFailures.Clear();
+                    if (currentCached is not null)
+                        cachedChapters[matchedIndex] = currentCached;
+                }
+                var remappedStream = currentCached is not null
+                    ? ToStreamChapter(currentCached)
+                    : StreamChapters.FirstOrDefault(item => item.Index == oldIdx) is { } existingStream
+                        ? existingStream with { Index = matchedIndex, Chapter = currentChapter }
+                        : new NovelStreamChapter(matchedIndex, currentChapter, ContentTitle, Blocks, ImageStyle, nextBook.InstallationId, nextBook.Revision, BookUrl: nextBook.BookUrl);
+                Entry = next;
+                Chapters = nextChapters;
+                Chapter = currentChapter;
+                streamSourceId = nextBook.InstallationId;
+                streamSourceRevision = nextBook.Revision;
+                StreamChapters = matchedIndex == 0
+                    ? [MakeIntroStreamChapter(nextBook), remappedStream]
+                    : [remappedStream];
+                if (matchedIndex + 1 < Chapters.Count)
+                    _ = PreloadChapterAsync(matchedIndex + 1);
+                Changed?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+            content = await ContentAsync(nextBook, nextChapters, nextChapters[matchedIndex], ct, requiresProcessedContent: true);
             ct.ThrowIfCancellationRequested(); if (!ReferenceEquals(owner, request)) return;
             next = ContentEntry(content.Book, nextKey, nextChapters, content, anchor);
         }
@@ -1179,6 +1222,12 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         while (true)
         {
             long rulesRevision = library.RulesRevision; var selected = library.Rules; string conversion = library.Appearance.ReadingConversion;
+            if (conversion == "none" && !selected.Any(rule => rule.Enabled))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!sources.IsCurrent(source)) throw new OperationCanceledException(token);
+                return (title, blocks, rulesRevision, conversion);
+            }
             try
             {
                 var clean = await rules.TransformAsync(title, blocks, book, source, selected, conversion, token);
@@ -1289,6 +1338,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             ResetPrefetchAndStream(allowFutureAdmission: true);
 
         Entry = next with { Anchor = resolvedAnchor };
+        signedBlocks = content.Blocks;
+        cachedContentSignature = next.ContentSignature;
         Chapters = chapters.Select(c => c.Index == content.Chapter.Index ? content.Chapter : c).ToArray();
         Chapter = content.Chapter;
         Blocks = content.Blocks;
@@ -1333,6 +1384,16 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     private static string Signature(IReadOnlyList<NovelBlock> blocks) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(blocks, NovelJson.Options)));
 
+    private string CurrentContentSignature(IReadOnlyList<NovelBlock> blocks)
+    {
+        if (ReferenceEquals(signedBlocks, blocks) && cachedContentSignature.Length > 0)
+            return cachedContentSignature;
+        string signature = Signature(blocks);
+        signedBlocks = blocks;
+        cachedContentSignature = signature;
+        return signature;
+    }
+
     internal bool NeedsReprocessing => rawContent is { } raw &&
         (raw.RulesRevision is null || raw.Conversion is null || !SettingsCurrent(raw.RulesRevision.Value, raw.Conversion));
 
@@ -1359,6 +1420,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             ratio = resolvedAnchor.Ratio
         });
         Entry = Entry with { ContentSignature = signature, Anchor = resolvedAnchor };
+        signedBlocks = clean.Blocks;
+        cachedContentSignature = signature;
         ContentTitle = clean.Title; Blocks = clean.Blocks;
         rawContent = new RawContentState(raw.Title, raw.Blocks, raw.ImageStyle, clean.RulesRevision, clean.Conversion);
         var updatedContent = new ContentResult(clean.Title, clean.Blocks, raw.ImageStyle, Book, Chapter,
@@ -1456,12 +1519,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
                         await library.SaveMetadataAsync(nextEntry with { Anchor = null, ReadAt = null }, ct);
                     }
                 }
-                var cached = await library.ReadCandidateCacheAsync(next.IdentityKey, sources.Sources, ct, next.Book.InstallationId);
-                var known = await rules.SourceCandidatesAsync(cached.Append(next.Book), next.Book, ct);
-                var acceptedKeys = known.Candidates.Where(candidate => candidate.SameBook && !candidate.NeedsConfirmation)
-                    .Select(candidate => candidate.InstallationId + "\n" + candidate.BookUrl).ToHashSet(StringComparer.Ordinal);
-                var accepted = cached.Append(next.Book).Where(book => acceptedKeys.Contains(book.SourceIdentity)).ToArray();
-                await library.SaveCandidateCacheAsync(next.IdentityKey, accepted, sources.Sources, ct, next.Book.InstallationId);
+                if (!match.NeedsConfirmation)
+                    await library.SaveCandidateCacheAsync(next.IdentityKey, [next.Book], sources.Sources, ct, next.Book.InstallationId);
             }
             finally { progressSerial.Release(); }
         }
@@ -1490,7 +1549,10 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             {
                 ct.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(chapter, Chapter) || Book.SourceIdentity != identity || !ReferenceEquals(pendingProgressAnchor, anchor)) return false;
-                var next = CurrentEntry() with { Anchor = anchor, ReadAt = DateTimeOffset.UtcNow, ChapterCount = Chapters.Count };
+                var blocks = Blocks;
+                string contentSignature = CurrentContentSignature(blocks);
+                Entry = Entry with { ContentSignature = contentSignature };
+                var next = CurrentEntry() with { Anchor = anchor, ReadAt = DateTimeOffset.UtcNow, ChapterCount = Chapters.Count, ContentSignature = contentSignature };
                 await library.RecordReadingAsync(next, ct);
                 if (ReferenceEquals(pendingProgressAnchor, anchor)) pendingProgressAnchor = null;
                 return true;
@@ -1594,17 +1656,23 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             {
                 try
                 {
-                    var loaded = await library.ReadEntryAsync(Entry, ct);
                     ct.ThrowIfCancellationRequested();
                     if (!ReferenceEquals(owner, request)) return false;
-                    Entry = loaded with
+                    var saved = library.Entries.FirstOrDefault(e => e.BookId == Entry.BookId);
+                    if (saved is not null)
                     {
-                        Book = Entry.Book,
-                        Anchor = HasContent ? Entry.Anchor : loaded.Anchor,
-                        ReadAt = HasContent ? Entry.ReadAt : loaded.ReadAt,
-                        ContentSignature = HasContent ? Entry.ContentSignature : loaded.ContentSignature,
-                        ChapterCount = HasContent ? Entry.ChapterCount : loaded.ChapterCount
-                    };
+                        Entry = Entry with
+                        {
+                            IdentityKey = Entry.IdentityKey.Length > 0 ? Entry.IdentityKey : saved.IdentityKey,
+                            OnShelf = saved.OnShelf,
+                            AddedAt = saved.AddedAt,
+                            PinnedAt = saved.PinnedAt,
+                            Anchor = HasContent ? Entry.Anchor : saved.Anchor,
+                            ReadAt = HasContent ? Entry.ReadAt : saved.ReadAt,
+                            ContentSignature = HasContent ? Entry.ContentSignature : saved.ContentSignature,
+                            ChapterCount = HasContent ? Entry.ChapterCount : saved.ChapterCount
+                        };
+                    }
                     await action(owner, ct);
                     return true;
                 }

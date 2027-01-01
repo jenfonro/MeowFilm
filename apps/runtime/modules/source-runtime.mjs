@@ -140,7 +140,7 @@ export function createSourceRuntimeModule({
   const library = createSourceLibrary({ dataRoot, openDatabase, host, owner, web, debug,
     fail: code => new Failure(code), errorCode, guard, lifetime });
 
-  function method(parametersUsed, body) {
+  function method(parametersUsed, body, { propagateSignal = false } = {}) {
     return async (parameters = {}, context = {}, debugHook) => {
       try {
         requireValue(object(context));
@@ -150,8 +150,9 @@ export function createSourceRuntimeModule({
         requireValue(object(parameters));
         const captured = Object.fromEntries(parametersUsed
           .filter(key => Object.hasOwn(parameters, key)).map(key => [key, parameters[key]]));
-        const result = await body(captured, lifetime.signal);
-        guard(lifetime.signal);
+        const activeSignal = propagateSignal && signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+        const result = await body(captured, activeSignal);
+        guard(activeSignal);
         return success(result);
       } catch (error) {
         debugHook?.onError?.(error);
@@ -188,7 +189,7 @@ export function createSourceRuntimeModule({
     'source.runtime.rules.process': method(['request'], async (params, signal) => {
       try { return await rules.process(params.request, { signal }); }
       catch (error) { throw new Failure(error?.code); }
-    }),
+    }, { propagateSignal: true }),
 
   };
 
@@ -218,7 +219,7 @@ export function createSourceRuntimeModule({
           /^\/v1\/source\/images\/[A-Za-z0-9-]+$/.test(params.reference));
       }
       return library.methods[name](params, signal);
-    });
+    }, { propagateSignal: name === 'library.probe' });
   }
   methods['source.runtime.web.respond'] = method(['id', 'result', 'cancelled'], params => {
     identifier(params.id);

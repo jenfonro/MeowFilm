@@ -27,14 +27,54 @@ public struct NovelLibrarySnapshot: Codable, Equatable, Sendable {
     public var searchPurifyRules: [NovelSearchPurifyRule] = []
     public init() {}
 
-    mutating func updateProgress(_ entry: NovelLibraryEntry) {
+    mutating func updateProgress(_ entry: NovelLibraryEntry, removedConflictIDs: [String] = []) {
+        if !removedConflictIDs.isEmpty {
+            let removed = Set(removedConflictIDs)
+            entries.removeAll { removed.contains($0.id) }
+        }
         if let index = entries.firstIndex(where: { $0.id == entry.id }) {
             entries[index].book = entry.book
             entries[index].identity = entry.identity
+            entries[index].onShelf = entry.onShelf
+            entries[index].pinnedAt = entry.pinnedAt
+            entries[index].addedAt = entry.addedAt
             entries[index].readAt = entry.readAt
             entries[index].anchor = entry.anchor
         } else {
             entries.append(entry)
+        }
+    }
+
+    mutating func applyRetained(_ entry: NovelLibraryEntry, removedConflictIDs: [String]) {
+        if !removedConflictIDs.isEmpty {
+            let removed = Set(removedConflictIDs)
+            entries.removeAll { removed.contains($0.id) }
+        }
+        if let index = entries.firstIndex(where: { $0.id == entry.id }) {
+            entries[index] = entry
+        } else {
+            entries.append(entry)
+        }
+    }
+
+    mutating func applyShelf(_ id: String, present: Bool, pruned: Bool, addedAt: Date?) {
+        if pruned {
+            entries.removeAll { $0.id == id }
+        } else if let index = entries.firstIndex(where: { $0.id == id }) {
+            entries[index].onShelf = present
+            if present {
+                if let addedAt { entries[index].addedAt = addedAt }
+            } else {
+                entries[index].pinnedAt = nil
+            }
+        }
+    }
+
+    mutating func applyClearHistory() {
+        entries.removeAll { !$0.onShelf }
+        for index in entries.indices {
+            entries[index].readAt = nil
+            entries[index].anchor = nil
         }
     }
 }
@@ -59,22 +99,27 @@ public actor NovelLibrary {
         return result
     }
     @discardableResult public func retain(_ book: NovelBook, identity: String, shelf: Bool = false) async throws -> NovelBook {
+        try await retainEntry(book, identity: identity, shelf: shelf).entry.book
+    }
+    func retainEntry(_ book: NovelBook, identity: String, shelf: Bool = false) async throws -> (entry: NovelLibraryEntry, removedConflictIDs: [String]) {
         try checkOpen()
         guard !book.installationId.isEmpty, !book.bookUrl.isEmpty else {
             throw NovelError.invalidInput("书籍数据无效")
         }
         let record = Self.makeStorageRecord(book, identity: identity, onShelf: shelf)
-        let savedID = try await database.transaction { db in
+        let saved = try await database.transaction { db in
             try NovelLibraryRepository.retain(record, shelf: shelf, db)
         }
+        let projected = try Self.projectEntry(saved.record)
         SyncOutboxWriter.notifyReady(domain: "novel_book")
-        var updated = book
-        updated.id = savedID
-        return updated
+        return (projected, saved.removedConflictIDs)
     }
     public func setShelf(_ id: String, present: Bool) async throws {
+        _ = try await setShelfEntry(id, present: present)
+    }
+    func setShelfEntry(_ id: String, present: Bool) async throws -> (pruned: Bool, addedAt: Date?) {
         try checkOpen()
-        try await database.transaction { db in
+        let outcome = try await database.transaction { db in
             try NovelLibraryRepository.setShelf(id, present: present, db)
         }
         SyncOutboxWriter.notifyReady(domain: "novel_book")
@@ -82,6 +127,7 @@ public actor NovelLibrary {
             "bookId": .string(id),
             "present": .bool(present)
         ]))
+        return outcome
     }
     public func clearHistory() async throws {
         try checkOpen()
@@ -92,7 +138,7 @@ public actor NovelLibrary {
         DebugRuntime.log(.novel, sub: "history", event: "clear", level: .debug)
     }
     @discardableResult
-    func record(_ book: NovelBook, identity: String, anchor: NovelAnchor) async throws -> NovelLibraryEntry {
+    func record(_ book: NovelBook, identity: String, anchor: NovelAnchor) async throws -> (entry: NovelLibraryEntry, removedConflictIDs: [String]) {
         try checkOpen()
         guard !anchor.chapterUrl.isEmpty, anchor.chapterIndex >= 0, (0...1).contains(anchor.sublineRatio),
               anchor.inTitleZone || (anchor.blockIndex >= 0 && anchor.utf16Offset >= 0 && (0...1).contains(anchor.ratio))
@@ -109,7 +155,7 @@ public actor NovelLibrary {
         } else {
             SyncOutboxWriter.notifyReady(domain: "novel_book.throttled")
         }
-        return projected
+        return (projected, result.removedConflictIDs)
     }
 
     public func releasePendingProgressOutbox(bookID: String) async {
@@ -123,17 +169,27 @@ public actor NovelLibrary {
     }
 
     public func updateSettings(_ update: @escaping @Sendable (inout NovelReadingSettings) throws -> Void) async throws {
+        _ = try await updateSettingsReturning(update)
+    }
+    func updateSettingsReturning(_ update: @escaping @Sendable (inout NovelReadingSettings) throws -> Void) async throws -> NovelReadingSettings {
         try checkOpen()
-        try await database.transaction { db in
+        let saved = try await database.transaction { db -> NovelReadingSettings in
             var settings = try NovelLibraryRepository.readSettings(db)
             try update(&settings)
             guard Self.validSettings(settings) else { throw NovelError.invalidInput("阅读排版设置无效") }
             try NovelLibraryRepository.saveSettings(settings, db)
+            return settings
         }
         SyncOutboxWriter.notifyReady(domain: "novel_settings")
+        return saved
     }
     public func saveSettings(_ settings: NovelReadingSettings) async throws {
-        try await updateSettings { $0 = settings }
+        try checkOpen()
+        guard Self.validSettings(settings) else { throw NovelError.invalidInput("阅读排版设置无效") }
+        try await database.transaction { db in
+            try NovelLibraryRepository.saveSettings(settings, db)
+        }
+        SyncOutboxWriter.notifyReady(domain: "novel_settings")
     }
     public func savePreferences(_ value: NovelPreferences) async throws {
         try checkOpen()

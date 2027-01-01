@@ -284,6 +284,8 @@
       return /^(未知|佚名|无|匿名|null|undefined)$/i.test(normalizedAuthor) ? '' : normalizedAuthor;
     };
     const normalizedQuery = normalizeRelevanceTitle(cleanedQuery || queryText);
+    const queryCharacters = [...normalizedQuery];
+    const uniqueQueryChars = [...new Set(queryCharacters)];
     const chapterBadge = book => {
       const chapter = text(book.latestChapterTitle || book.latestChapter || book.lastChapterTitle).trim();
       const normalized = chapter.replace(/[０-９]/g, c => String('０１２３４５６７８９'.indexOf(c)));
@@ -299,8 +301,7 @@
       const name = bookName(book);
       return { ...book, name: cleanSearch({ text: name, rules: input.cleanRules }, cleanRules).text };
     });
-    const relevance = (book, authorText) => {
-      const title = normalizeRelevanceTitle(bookName(book)), author = normalizeRelevanceAuthor(authorText);
+    const relevance = (title, author) => {
       if (!normalizedQuery) return [0, 0, 0, 0];
       if (title === normalizedQuery) return [7, 0, 0, 0];
       const titleIndex = title.indexOf(normalizedQuery), titleLengthDiff = title.length - normalizedQuery.length;
@@ -309,7 +310,6 @@
       if (author === normalizedQuery) return [4, 0, 0, 0];
       const authorIndex = author.indexOf(normalizedQuery);
       if (authorIndex >= 0) return [3, author.startsWith(normalizedQuery) ? 0 : 1, authorIndex, author.length - normalizedQuery.length];
-      const queryCharacters = [...normalizedQuery];
       let cursor = 0, firstIndex = -1, lastIndex = -1;
       for (const [index, character] of [...title].entries()) {
         if (character !== queryCharacters[cursor]) continue;
@@ -319,13 +319,13 @@
         if (cursor === queryCharacters.length) break;
       }
       if (cursor === queryCharacters.length) return [2, lastIndex - firstIndex, titleLengthDiff, 0];
-      const hitCount = [...new Set(queryCharacters)].filter(character => title.includes(character) || author.includes(character)).length;
+      const hitCount = uniqueQueryChars.filter(character => title.includes(character) || author.includes(character)).length;
       if (hitCount) return [1, -hitCount / normalizedQuery.length, title.length, 0];
       return [0, 0, 0, 0];
     };
     const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
     const compareCards = (left, right) => {
-      const leftScore = relevance(left.book, left.author), rightScore = relevance(right.book, right.author);
+      const leftScore = left.score, rightScore = right.score;
       if (leftScore[0] !== rightScore[0]) return rightScore[0] - leftScore[0];
       for (let index = 1; index < leftScore.length; index++) {
         if (leftScore[index] !== rightScore[index]) return leftScore[index] - rightScore[index];
@@ -353,14 +353,17 @@
         const cardPoster = input.rawMode ? text(book.coverUrl || book.cover || book.poster) : poster;
         if (!input.rawMode && cardPoster) lockedPosters[key] = cardPoster;
         const author = text(book.author).trim() || (input.rawMode ? '' : text(candidates.find(candidate => text(candidate.author).trim())?.author).trim());
-        cards.push({ displayKey: key, title: bookName(book), author, poster: cardPoster,
+        const title = bookName(book);
+        const t = normalizeRelevanceTitle(title);
+        const a = normalizeRelevanceAuthor(author);
+        cards.push({ displayKey: key, title, author, poster: cardPoster,
           badge: chapterBadge(book), subtitle: author, sourceCount: count,
           primaryBook: input.rawMode ? book : primaryBook, candidates: input.rawMode ? [book] : candidates,
-          book, t: normalizeRelevanceTitle(bookName(book)), a: normalizeRelevanceAuthor(author) });
+          score: relevance(t, a), t, a });
       }
     }
     cards.sort(compareCards);
-    for (const card of cards) { delete card.book; delete card.t; delete card.a; }
+    for (const card of cards) { delete card.score; delete card.t; delete card.a; }
     return { cards, lockedPosters };
   }
 

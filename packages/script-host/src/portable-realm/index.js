@@ -1,6 +1,7 @@
 import { state, bridge, taskContext, error, errorCode, transfer, call, runTask, capability, callbacksGet, callbacksDelete, callbacks, callbacksEntries, clearTimer, reportError, startupPromises, startupPromisesValues, pendingGet, pendingDelete, pendingEntries, taskBindingsGet, taskBindingsSet, taskBindingsDelete, documentRootsDelete, objectFreeze, HostFunction, HostProxy, promiseResolve, promiseAllSettled, then, objectCreate, objectAssign, objectDefineProperty, objectGetOwnPropertyDescriptor, arrayMap, arrayFilter, arrayFrom, reflectHas, stringify, sync } from './globals.js';
 import { ScriptBuffer, PortableURL, CryptoJS, createJava } from './encoding-crypto.js';
 import { createDomScope } from './dom-xpath.js';
+import './fetch-cookie.js';
 state.AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 state.hydrateValue = hydrateValue;
 export function createCommonScope(metadata = {}) {

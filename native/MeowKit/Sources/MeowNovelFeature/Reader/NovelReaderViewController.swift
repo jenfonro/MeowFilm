@@ -98,13 +98,15 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
     private struct ChapterLayoutSignature: Equatable {
         let typography: TypographyKey
-        let content: NovelContent
-        let imageSizes: [Int: CGSize]
+        let contentID: UUID?
+        let imageSizesVersion: Int
     }
     private var typographyKey: TypographyKey?
     private var chapterPages: [Int: [NovelReaderPage]] = [:]
     private var chapterLayoutSignatures: [Int: ChapterLayoutSignature] = [:]
     private var chapterLayoutTokens: [Int: Int] = [:]
+    private var chapterImageSizeChangeCounts: [String: Int] = [:]
+    private var lastLayoutMargins: (top: Double, bottom: Double)?
     private var nextLayoutToken = 1
     private var scrollSections: [NovelReaderScrollSection] = []
     private var sectionFrames: [Int: CGRect] = [:]
@@ -523,7 +525,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
            let source = session.contentSource {
             let chapter = session.chapters.indices.contains(session.chapterIndex) ? session.chapters[session.chapterIndex] : nil
             items.append(NovelStreamChapter(index: session.chapterIndex, chapter: chapter, content: content,
-                                            rawContent: nil, appliedInput: nil, source: source, bookUrl: session.book.bookUrl))
+                                            rawContent: nil, appliedInput: nil, source: source, bookUrl: session.book.bookUrl,
+                                            contentID: session.contentID))
             items.sort { $0.index < $1.index }
         }
         return items
@@ -537,6 +540,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         if session.chapterIndex >= 0 { validChapters.insert(chapterKey) }
         images = images.filter { validChapters.contains($0.key.chapterUrl) }
         imageSizes = imageSizes.filter { validChapters.contains($0.key.chapterUrl) }
+        chapterImageSizeChangeCounts = chapterImageSizeChangeCounts.filter { validChapters.contains($0.key) }
         imageFailures = imageFailures.filter { validChapters.contains($0.chapterUrl) }
     }
 
@@ -570,7 +574,11 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         guard scroll.bounds.width > 0, scroll.bounds.height > 0 else { return nil }
         view.backgroundColor = paper
         dim.alpha = 1 - CGFloat(settings.brightness) / 100
-        view.setNeedsLayout()
+        let margins = (top: settings.topMargin, bottom: settings.bottomMargin)
+        if lastLayoutMargins?.top != margins.top || lastLayoutMargins?.bottom != margins.bottom {
+            lastLayoutMargins = margins
+            view.setNeedsLayout()
+        }
         updateChrome()
 
         let size = scroll.bounds.size
@@ -597,10 +605,15 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         for item in items where item.index >= 0 {
             guard let itemContent = item.content else { continue }
             validIndices.insert(item.index)
-            let sig = ChapterLayoutSignature(typography: key, content: itemContent, imageSizes: imageSizesForChapter(item))
+            let cKey = chapterKey(for: item)
+            let sig = ChapterLayoutSignature(
+                typography: key,
+                contentID: item.contentID,
+                imageSizesVersion: chapterImageSizeChangeCounts[cKey] ?? 0
+            )
             if chapterLayoutSignatures[item.index] != sig {
                 chapterPages[item.index] = NovelReaderLayout.pages(content: itemContent, settings: typography,
-                                                                   size: size, imageSizes: sig.imageSizes)
+                                                                   size: size, imageSizes: imageSizesForChapter(item))
                 chapterLayoutSignatures[item.index] = sig
                 chapterLayoutTokens[item.index] = nextLayoutToken
                 nextLayoutToken += 1
@@ -1143,7 +1156,10 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             guard images[identity] == nil, !imageFailures.contains(identity), !imageTaskSlots.contains(identity) else { continue }
             if let cached = session.image(for: identity.key) {
                 images[identity] = cached
-                imageSizes[identity] = cached.size
+                if imageSizes[identity] != cached.size {
+                    imageSizes[identity] = cached.size
+                    chapterImageSizeChangeCounts[identity.chapterUrl, default: 0] += 1
+                }
                 chapterLayoutSignatures[req.item.index] = nil
                 cachedImageChanged = true
                 continue
@@ -1157,7 +1173,10 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                 guard isMountedImageIdentity(identity) else { return }
                 if let image {
                     images[identity] = image
-                    imageSizes[identity] = image.size
+                    if imageSizes[identity] != image.size {
+                        imageSizes[identity] = image.size
+                        chapterImageSizeChangeCounts[identity.chapterUrl, default: 0] += 1
+                    }
                     chapterLayoutSignatures[chapterIdx] = nil
                     configuredSlots.removeAll()
                     tiles.invalidate()
@@ -1605,7 +1624,6 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         guard displayLink == nil else { return }
         elapsed = 0; automaticY = globalScrollY
         let link = CADisplayLink(target: clock, selector: #selector(NovelReaderClock.tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common); displayLink = link
     }
     private func stopClock() { displayLink?.invalidate(); displayLink = nil; elapsed = 0 }

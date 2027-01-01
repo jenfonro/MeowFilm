@@ -121,7 +121,6 @@ public sealed partial class NovelSettingsView
 
     private async Task SaveRuleAsync(NovelRule rule, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(rule.Name)) throw new InvalidDataException("规则名称不能为空");
         if (string.IsNullOrWhiteSpace(rule.Pattern)) throw new InvalidDataException("匹配规则不能为空");
         NovelRuleImport.Validate(rule);
         var next = module.Library.Rules.ToList();

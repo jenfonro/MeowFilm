@@ -325,7 +325,9 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     {
         await Library.InitializeAsync(token);
         string trimmed = title.Trim();
-        string cleaned = (await Rules.CleanSearchAsync(trimmed, Library.SearchCleanRules, token)).Trim();
+        string cleaned = Library.SearchCleanRules.Any(rule => rule.Enabled)
+            ? (await Rules.CleanSearchAsync(trimmed, Library.SearchCleanRules, token)).Trim()
+            : trimmed;
         string query = cleaned.Length > 0 ? cleaned : trimmed;
         var sourceSnapshot = Sources.Sources.Where(source => source.CanSearch)
             .OrderBy(source => source.Order).ToArray();
@@ -405,13 +407,21 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         var book = request.PrimaryBook;
         string key = await Rules.IdentityAsync(book, token);
         token.ThrowIfCancellationRequested();
-        var found = Library.Find(book, key);
-        var entry = found is null ? null : await Library.ReadEntryAsync(found, token);
+        var entry = Library.Find(book, key);
         bool hasHistory = entry is { ReadAt: not null } || entry?.Anchor is not null;
         if (entry is null) entry = new NovelEntry(Guid.NewGuid().ToString("N"), key, book);
         else if (!hasHistory) entry = entry with { Book = book, IdentityKey = key };
         var cached = await Library.ReadCandidateCacheAsync(entry.IdentityKey, Sources.Sources, token, entry.Book.InstallationId);
-        var frozen = await CacheCandidateEvidenceAsync(entry.Book, cached.Concat(request.FrozenCandidatesSnapshot).Append(book), token);
+        IReadOnlyList<NovelBook> frozen = cached;
+        if (request.FrozenCandidatesSnapshot.Count > 0)
+        {
+            var cachedIds = cached.Select(c => c.SourceIdentity).ToHashSet(StringComparer.Ordinal);
+            bool hasNewCandidates = request.FrozenCandidatesSnapshot.Any(c =>
+                c.SourceIdentity != entry.Book.SourceIdentity && !cachedIds.Contains(c.SourceIdentity))
+                || (book.SourceIdentity != entry.Book.SourceIdentity && !cachedIds.Contains(book.SourceIdentity));
+            if (hasNewCandidates)
+                frozen = await CacheCandidateEvidenceAsync(entry.Book, cached.Concat(request.FrozenCandidatesSnapshot).Append(book), token);
+        }
         ReceiveEntry(entry, request with { PrimaryBook = entry.Book, FrozenCandidatesSnapshot = frozen });
     }
     private async Task<IReadOnlyList<NovelBook>> CacheCandidateEvidenceAsync(NovelBook target, IEnumerable<NovelBook> candidates, CancellationToken token)
@@ -420,6 +430,8 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         var unique = candidates.Where(book => available.TryGetValue(book.InstallationId, out var source) && source.Revision == book.Revision)
             .Concat(Sources.Sources.Where(source => source.InstallationId == target.InstallationId && source.Enabled &&
                 source.Revision == target.Revision).Select(_ => target)).DistinctBy(book => book.SourceIdentity).ToArray();
+        if (!unique.Any(book => book.SourceIdentity != target.SourceIdentity))
+            return unique;
         var matches = await Rules.SourceCandidatesAsync(unique, target, token);
         var acceptedKeys = matches.Candidates.Where(candidate => candidate.SameBook && !candidate.NeedsConfirmation)
             .Select(candidate => candidate.InstallationId + "\n" + candidate.BookUrl).ToHashSet(StringComparer.Ordinal);

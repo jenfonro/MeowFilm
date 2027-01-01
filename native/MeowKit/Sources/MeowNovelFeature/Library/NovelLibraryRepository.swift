@@ -122,7 +122,19 @@ enum NovelLibraryRepository {
         return result
     }
 
-    static func retain(_ incoming: NovelBookStorageRecord, shelf: Bool, recordOutbox: Bool = true, _ db: SQLiteConnection) throws -> String {
+    struct RetainResult: Sendable {
+        let record: NovelBookStorageRecord
+        let removedConflictIDs: [String]
+        let hasProgress: Bool
+    }
+
+    struct RecordResult: Sendable {
+        let entry: NovelBookStorageRecord
+        let removedConflictIDs: [String]
+        let isFirstHistory: Bool
+    }
+
+    static func retain(_ incoming: NovelBookStorageRecord, shelf: Bool, recordOutbox: Bool = true, _ db: SQLiteConnection) throws -> RetainResult {
         let existing = try findExisting(incoming, db)
         var next = incoming
         if let existing {
@@ -130,49 +142,53 @@ enum NovelLibraryRepository {
             next.onShelf = existing.onShelf || shelf
             next.pinnedAt = existing.pinnedAt
             next.addedAt = (!existing.onShelf && shelf) ? Date() : existing.addedAt
+            next.readAt = existing.readAt
+            next.anchor = existing.anchor
         } else {
             if UUID(uuidString: incoming.id) == nil { next.id = UUID().uuidString.lowercased() }
             next.onShelf = shelf
             next.pinnedAt = nil
             next.addedAt = Date()
+            next.readAt = nil
+            next.anchor = nil
         }
-        let inheritedProgress = try resolveConflicts(&next, preserveProgress: true, db)
+        let conflictResolution = try resolveConflicts(&next, preserveProgress: true, db)
         try saveBook(next, db)
-        if let inheritedProgress {
-            let hasProgress = try db.queryOne("SELECT 1 FROM novel_progress WHERE book_id=?", [.text(next.id)], map: { _ in true }) == true
-            if !hasProgress {
-                try saveProgress(next.id, anchor: inheritedProgress.anchor, readAt: inheritedProgress.readAt, db)
-            }
+        var hasProgress = existing?.readAt != nil
+        if let inheritedProgress = conflictResolution.inheritedProgress, !hasProgress {
+            try saveProgress(next.id, anchor: inheritedProgress.anchor, readAt: inheritedProgress.readAt, db)
+            next.anchor = inheritedProgress.anchor
+            next.readAt = inheritedProgress.readAt
+            hasProgress = true
         }
         if recordOutbox {
             try SyncOutboxWriter.recordUpsert(db, domain: "novel_book", entityKey: next.id)
         }
-        return next.id
+        return RetainResult(record: next, removedConflictIDs: conflictResolution.removedIDs, hasProgress: hasProgress)
     }
 
-    static func setShelf(_ id: String, present: Bool, _ db: SQLiteConnection) throws {
-        let changed: Int
+    static func setShelf(_ id: String, present: Bool, _ db: SQLiteConnection) throws -> (pruned: Bool, addedAt: Date?) {
         if present {
-            changed = try db.execute(
-                "UPDATE novel_books SET on_shelf=1, added_at_ms=CASE WHEN on_shelf=0 THEN ? ELSE added_at_ms END WHERE book_id=?",
-                [.epochMillis(Date()), .text(id)]
-            )
+            guard let addedAt = try db.queryOne(
+                "UPDATE novel_books SET on_shelf=1, added_at_ms=CASE WHEN on_shelf=0 THEN ? ELSE added_at_ms END WHERE book_id=? RETURNING added_at_ms",
+                [.epochMillis(Date()), .text(id)],
+                map: { try $0.dateFromMillis(0) }
+            ) else { throw NovelError.invalidResponse }
+            try SyncOutboxWriter.recordUpsert(db, domain: "novel_book", entityKey: id)
+            return (pruned: false, addedAt: addedAt)
         } else {
-            changed = try db.execute(
+            let changed = try db.execute(
                 "UPDATE novel_books SET on_shelf=0, pinned_at_ms=NULL WHERE book_id=?",
                 [.text(id)]
             )
-        }
-        guard changed == 1 else { throw NovelError.invalidResponse }
-        if !present {
+            guard changed == 1 else { throw NovelError.invalidResponse }
             let pruned = try pruneOrphanBook(id, db)
             if pruned {
                 try SyncOutboxWriter.recordDelete(db, domain: "novel_book", entityKey: id)
             } else {
                 try SyncOutboxWriter.recordUpsert(db, domain: "novel_book", entityKey: id)
             }
-        } else {
-            try SyncOutboxWriter.recordUpsert(db, domain: "novel_book", entityKey: id)
+            return (pruned: pruned, addedAt: nil)
         }
     }
 
@@ -189,22 +205,25 @@ enum NovelLibraryRepository {
         }
     }
 
-    static func record(_ incoming: NovelBookStorageRecord, anchor: NovelAnchor, _ db: SQLiteConnection) throws -> (entry: NovelBookStorageRecord, isFirstHistory: Bool) {
-        let resolvedID = try retain(incoming, shelf: false, recordOutbox: false, db)
-        let isFirstHistory = try db.queryOne("SELECT 1 FROM novel_progress WHERE book_id=?", [.text(resolvedID)], map: { _ in true }) == nil
-        try saveProgress(resolvedID, anchor: anchor, readAt: Date(), db)
-        try SyncOutboxWriter.recordNovelProgress(db, bookID: resolvedID, isFirstHistory: isFirstHistory)
-        let nodes = try db.query(
-            "SELECT \(SQLiteValueTree.selectColumns) FROM novel_book_variables WHERE book_id=? ORDER BY node_id",
-            [.text(resolvedID)]
-        ) { try SQLiteValueTree.readNodeRow($0) }
-        guard let entry = try db.queryOne(
-            "SELECT \(bookSelectColumns),p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms,e.subline_ratio,e.in_title_zone " +
-            "FROM novel_books b JOIN novel_progress p ON p.book_id=b.book_id JOIN ios_novel_progress_extras e ON e.book_id=p.book_id WHERE b.book_id=?",
-            [.text(resolvedID)],
-            map: { try decodeJoinedRecord($0, nodes: nodes) }
-        ) else { throw NovelError.corruptStorage }
-        return (entry, isFirstHistory)
+    static func record(_ incoming: NovelBookStorageRecord, anchor: NovelAnchor, _ db: SQLiteConnection) throws -> RecordResult {
+        let retained = try retain(incoming, shelf: false, recordOutbox: false, db)
+        let isFirstHistory = !retained.hasProgress
+        let readAt = Date()
+        try saveProgress(retained.record.id, anchor: anchor, readAt: readAt, db)
+        try SyncOutboxWriter.recordNovelProgress(db, bookID: retained.record.id, isFirstHistory: isFirstHistory)
+        var entry = retained.record
+        entry.readAt = readAt
+        entry.anchor = NovelAnchor(
+            chapterUrl: anchor.chapterUrl,
+            chapterTitle: anchor.chapterTitle,
+            chapterIndex: anchor.chapterIndex,
+            blockIndex: anchor.inTitleZone ? 0 : anchor.blockIndex,
+            utf16Offset: anchor.inTitleZone ? 0 : anchor.utf16Offset,
+            ratio: anchor.inTitleZone ? 0 : anchor.ratio,
+            sublineRatio: anchor.sublineRatio,
+            inTitleZone: anchor.inTitleZone
+        )
+        return RecordResult(entry: entry, removedConflictIDs: retained.removedConflictIDs, isFirstHistory: isFirstHistory)
     }
 
     private static func saveProgress(_ resolvedID: String, anchor: NovelAnchor, readAt: Date, _ db: SQLiteConnection) throws {
@@ -225,7 +244,7 @@ enum NovelLibraryRepository {
                       key: ["book_id"])
     }
 
-    private static func resolveConflicts(_ next: inout NovelBookStorageRecord, preserveProgress: Bool, _ db: SQLiteConnection) throws -> (anchor: NovelAnchor, readAt: Date)? {
+    private static func resolveConflicts(_ next: inout NovelBookStorageRecord, preserveProgress: Bool, _ db: SQLiteConnection) throws -> (inheritedProgress: (anchor: NovelAnchor, readAt: Date)?, removedIDs: [String]) {
         let conflicts = try db.query(
             "SELECT \(bookSelectColumns),p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms,COALESCE(e.subline_ratio,0),COALESCE(e.in_title_zone,0) " +
             "FROM novel_books b LEFT JOIN novel_progress p ON p.book_id=b.book_id " +
@@ -236,8 +255,10 @@ enum NovelLibraryRepository {
         ) { c in
             try decodeJoinedRecord(c, nodes: [])
         }
-        guard !conflicts.isEmpty else { return nil }
+        guard !conflicts.isEmpty else { return (nil, []) }
         var inherited: (anchor: NovelAnchor, readAt: Date)?
+        var removedIDs: [String] = []
+        removedIDs.reserveCapacity(conflicts.count)
         for conflict in conflicts {
             if next.variables == nil {
                 let nodes = try db.query(
@@ -269,13 +290,16 @@ enum NovelLibraryRepository {
             }
             try db.execute("DELETE FROM novel_books WHERE book_id=?", [.text(conflict.id)])
             try SyncOutboxWriter.recordDelete(db, domain: "novel_book", entityKey: conflict.id)
+            removedIDs.append(conflict.id)
         }
-        return inherited
+        return (inherited, removedIDs)
     }
 
     private static func findExisting(_ incoming: NovelBookStorageRecord, _ db: SQLiteConnection) throws -> NovelBookStorageRecord? {
         try db.queryOne(
-            "SELECT \(bookSelectColumns) FROM novel_books b LEFT JOIN novel_progress p ON p.book_id=b.book_id " +
+            "SELECT \(bookSelectColumns),p.chapter_url,p.chapter_title,p.chapter_index,p.block_index,p.utf16_offset,p.ratio,p.read_at_ms,COALESCE(e.subline_ratio,0),COALESCE(e.in_title_zone,0) " +
+            "FROM novel_books b LEFT JOIN novel_progress p ON p.book_id=b.book_id " +
+            "LEFT JOIN ios_novel_progress_extras e ON e.book_id=p.book_id " +
             "WHERE b.book_id=? OR (b.installation_id=? AND b.book_url=?) " +
             "OR (?<>'' AND b.identity_key=?) ORDER BY CASE WHEN b.book_id=? THEN 0 WHEN b.installation_id=? AND b.book_url=? THEN 1 ELSE 2 END, " +
             "b.on_shelf DESC, COALESCE(p.read_at_ms, 0) DESC, b.added_at_ms DESC, b.book_id ASC LIMIT 1",
@@ -284,7 +308,7 @@ enum NovelLibraryRepository {
                 .text(incoming.identity), .text(incoming.identity),
                 .text(incoming.id), .text(incoming.installationId), .text(incoming.bookUrl)
             ],
-            map: { try decodeBookOnly($0) }
+            map: { try decodeJoinedRecord($0, nodes: []) }
         )
     }
 

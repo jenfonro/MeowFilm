@@ -11,6 +11,24 @@ const list = value => {
   return [];
 };
 
+const isEmptyResult = (operation, value) => {
+  switch (operation) {
+    case 'content':
+      return !list(value?.blocks ?? value).some(block => text(block.text) || text(block.src));
+    case 'search':
+    case 'explore':
+      return list(value?.books ?? value).length === 0;
+    case 'exploreKinds':
+      return list(value?.kinds ?? value).length === 0;
+    case 'toc':
+      return list(value?.chapters ?? value).length === 0;
+    case 'bookInfo':
+      return !object(value) || Object.keys(value).length === 0;
+    default:
+      return value === null || value === undefined;
+  }
+};
+
 export async function runNovelSourceProbe({ invoke, actions, checkKeyword = '', signal, debug } = {}) {
   const declared = new Set(actions);
   const steps = [];
@@ -19,12 +37,7 @@ export async function runNovelSourceProbe({ invoke, actions, checkKeyword = '', 
     if (signal?.aborted) throw new ScriptHostError('CANCELLED');
     try {
       const value = await invoke(operation, payload, signal);
-      const blocks = operation === 'content' ? list(value?.blocks ?? value) : null;
-      const empty = operation === 'content'
-        ? !blocks.some(block => text(block.text) || text(block.src))
-        : value === null || value === undefined ||
-          (Array.isArray(value) && value.length === 0) ||
-          ['data', 'list', 'books', 'kinds', 'chapters', 'blocks'].some(key => Array.isArray(value?.[key]) && value[key].length === 0);
+      const empty = isEmptyResult(operation, value);
       steps.push({ operation, state: empty ? 'empty' : 'success' });
       return value;
     } catch (error) {

@@ -58,6 +58,12 @@ internal sealed class NovelPersonalDataTransfer(IStorageDatabase database)
         if(x.TryGetProperty("windowsExtras",out extras)&&extras.ValueKind==JsonValueKind.Object){if(extras.TryGetProperty("chapterCount",out var count)&&count.ValueKind!=JsonValueKind.Number||extras.TryGetProperty("contentSignature",out var signature)&&signature.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))throw new FormatException();if(extras.TryGetProperty("chapterCount",out count)&&(!count.TryGetInt32(out int c)||c<0))throw new FormatException();}
         if(x.TryGetProperty("variables",out var vars)){if(vars.ValueKind is not (JsonValueKind.Null or JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False))throw new FormatException();if(vars.ValueKind!=JsonValueKind.Null) _=TypedValueNodes.Encode(FromJson(vars));}
     }
+    private static void BumpOwnerRevision(DatabaseSession db) =>
+        db.Execute("""
+            INSERT INTO owner_revisions(owner, revision) VALUES($owner, 1)
+            ON CONFLICT(owner) DO UPDATE SET revision = revision + 1
+            """, ("$owner", NovelLibrary.StorageOwner));
+
     public async Task<SettingsTransferReceipt> ImportAsync(JsonElement block,CancellationToken ct)
     {
         var receipt=new SettingsTransferReceipt(); if(!block.TryGetProperty("books",out var array)||array.ValueKind==JsonValueKind.Null)return receipt;
@@ -65,9 +71,9 @@ internal sealed class NovelPersonalDataTransfer(IStorageDatabase database)
         var items=new List<JsonElement>(); foreach(var x in array.EnumerateArray())try{Validate(x);items.Add(x.Clone());}catch(Exception error) when(error is FormatException or StorageException or OverflowException){g.AddUnadopted("invalid_record");}
         var result=await database.WriteAsync(db=>{
             bool any=false;
-            if(array.GetArrayLength()==0){var ids=db.Query("SELECT book_id FROM novel_books",r=>r.GetString(0));foreach(string id in ids)SyncOutboxHelper.EnqueueInTransaction(db,"novel_book",id,"delete",0);int n=db.Execute("DELETE FROM novel_books"); if(n>0){db.CommitRevision("novel.library",db.Revision("novel.library"));any=true;}g.ExplicitlyCleared=true;return (Changed:any,Ids:ids.ToArray());}
+            if(array.GetArrayLength()==0){var ids=db.Query("SELECT book_id FROM novel_books",r=>r.GetString(0));foreach(string id in ids)SyncOutboxHelper.EnqueueInTransaction(db,"novel_book",id,"delete",0);int n=db.Execute("DELETE FROM novel_books"); if(n>0){BumpOwnerRevision(db);any=true;}g.ExplicitlyCleared=true;return (Changed:any,Ids:ids.ToArray());}
             foreach(var x in items) any|=Apply(db,x);
-            if(any) db.CommitRevision("novel.library",db.Revision("novel.library")); return (Changed:any,Ids:items.Select(x=>S(x,"bookId")).ToArray());
+            if(any) BumpOwnerRevision(db); return (Changed:any,Ids:items.Select(x=>S(x,"bookId")).ToArray());
         },ct).ConfigureAwait(false);
         if(result.Changed){g.Applied=items.Count; foreach(string id in result.Ids) SyncOutboxHelper.NotifyCommitted("novel_book",id);}
         return receipt;
