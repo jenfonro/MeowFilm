@@ -354,6 +354,23 @@ extension MeowfilmDebugHost {
                         flag: val.boolValue, number: val.intValue)
                 } else { return nil }
                 return .object(["key": .string(key), "value": val, "saved": .bool(saved)])
+            case "novel":
+                guard let novel = assembly.novel else { throw DebugAPIError.invalidState("Novel feature unavailable") }
+                var preferences = novel.preferences
+                switch key {
+                case "autoSwitchSource":
+                    guard let enabled = val.boolValue else { throw DebugAPIError.invalidArgument("autoSwitchSource must be bool") }
+                    preferences.autoSwitchSource = enabled
+                case "searchConcurrency":
+                    guard let count = val.intValue, count >= 1 else { throw DebugAPIError.invalidArgument("searchConcurrency must be a positive integer") }
+                    preferences.searchConcurrency = count
+                case "autoSwitchConcurrency":
+                    guard let count = val.intValue, count >= 1 else { throw DebugAPIError.invalidArgument("autoSwitchConcurrency must be a positive integer") }
+                    preferences.autoSwitchConcurrency = count
+                default: return nil
+                }
+                try await novel.savePreferences(preferences)
+                return .object(["key": .string(key), "value": val, "saved": .bool(true)])
             case "music":
                 guard let music = assembly.music else { throw DebugAPIError.invalidState("Music service unavailable") }
                 switch key {

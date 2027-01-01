@@ -76,16 +76,22 @@ public sealed partial class NovelSearch
     private readonly NovelRuleProgram rules;
     private readonly Func<NovelSearchConsumer, CancellationToken, Task> refreshOwner;
     private readonly DispatcherQueue? dispatcher = DispatcherQueue.GetForCurrentThread();
-    private readonly NovelOperationLifetime operations = new();
-    private readonly SemaphoreSlim batchGate = new(1, 1);
     private readonly int searchConcurrency;
     private readonly List<NovelSearchConsumer> holders = [];
+    private readonly object gate = new();
+    private readonly Queue<NovelSearchSourceState> pendingQueue = new();
+    private readonly HashSet<string> queuedIds = new(StringComparer.Ordinal);
+    private readonly HashSet<Task> inFlightTasks = [];
     private NovelSearchSnapshot snapshot = new([], [], false, null);
-    private CancellationTokenSource? admission;
-    private Task currentBatch = Task.CompletedTask;
-    private bool started;
+    private CancellationTokenSource? webCts;
+    private Task? preparationTask;
+    private TaskCompletionSource waveSignal = NewSignal();
+    private bool waveInitialized;
     private bool retired;
+    private bool preparing;
+    private bool drainedNotified;
     private int activeHolders;
+    private int activeRequestCount;
     public string Query { get; }
     public IReadOnlyList<NovelSource> Sources { get; }
     public NovelSearchSnapshot Snapshot => snapshot;
@@ -95,7 +101,14 @@ public sealed partial class NovelSearch
     internal IReadOnlyList<NovelSearchConsumer> Holders => holders.ToArray();
     internal bool HasSameSources(IReadOnlyList<NovelSource> other, IReadOnlyList<NovelSearchCleanRule> cleanRules) =>
         fingerprint == Fingerprint(other, cleanRules);
-    public bool IsDrained => holders.Count == 0 && !snapshot.Loading;
+    public bool IsWaveExhausted
+    {
+        get { lock (gate) return waveInitialized && !preparing && pendingQueue.Count == 0 && activeRequestCount == 0; }
+    }
+    public bool IsDrained
+    {
+        get { lock (gate) return holders.Count == 0 && activeRequestCount == 0 && !preparing; }
+    }
 
     internal NovelSearch(NovelSourceService sources, NovelRuleProgram rules, string query, IReadOnlyList<NovelSource> sourceSnapshot,
         Func<NovelSearchConsumer, CancellationToken, Task> refreshOwner, int searchConcurrency,
@@ -112,204 +125,322 @@ public sealed partial class NovelSearch
         fingerprint = Fingerprint(Sources, cleanRules);
     }
 
-    internal void Attach(NovelSearchConsumer consumer) => holders.Add(consumer);
-    internal void Detach(NovelSearchConsumer consumer) => holders.Remove(consumer);
+    internal void Attach(NovelSearchConsumer consumer)
+    {
+        lock (gate) { holders.Add(consumer); drainedNotified = false; }
+    }
+    internal void Detach(NovelSearchConsumer consumer)
+    {
+        lock (gate) holders.Remove(consumer);
+        NotifyDrainedIfReady();
+    }
     internal void SetActive(NovelSearchConsumer consumer, bool value)
     {
-        if (retired) return;
-        activeHolders += value ? 1 : -1;
-        if (!value && activeHolders == 0) admission?.Cancel();
-        else if (value && activeHolders == 1 && admission is { IsCancellationRequested: true } && currentBatch.IsCompleted)
+        bool prepare = false;
+        bool pump = false;
+        bool paused = false;
+        CancellationTokenSource? release = null;
+        lock (gate)
         {
-            admission.Dispose();
-            admission = null;
+            if (retired) return;
+            activeHolders += value ? 1 : -1;
+            if (!value && activeHolders == 0)
+            {
+                paused = true;
+                waveSignal.TrySetResult();
+                release = webCts;
+                webCts = null;
+            }
+            else if (value && activeHolders == 1)
+            {
+                if (waveSignal.Task.IsCompleted) waveSignal = NewSignal();
+                if (!waveInitialized) prepare = true;
+                else pump = true;
+            }
         }
+        release?.Cancel();
+        release?.Dispose();
+        if (paused)
+        {
+            _ = PublishAsync(current => current with { Loading = false });
+            NotifyDrainedIfReady();
+            return;
+        }
+        if (prepare) _ = EnsurePreparedAsync();
+        if (pump) PumpPending();
     }
+
     internal void ReleaseHolder(NovelSearchConsumer consumer, bool wasActive)
     {
         if (wasActive) SetActive(consumer, false);
-        if (holders.Count == 0 && snapshot.Loading) admission?.Cancel();
-        if (holders.Count == 0 && !snapshot.Loading) Drained?.Invoke(this, EventArgs.Empty);
+        NotifyDrainedIfReady();
     }
     internal void Retire()
     {
-        retired = true;
-        admission?.Cancel();
-        if (holders.Count == 0 && !snapshot.Loading) Drained?.Invoke(this, EventArgs.Empty);
+        CancellationTokenSource? release;
+        lock (gate)
+        {
+            retired = true;
+            waveSignal.TrySetResult();
+            pendingQueue.Clear();
+            queuedIds.Clear();
+            release = webCts;
+            webCts = null;
+        }
+        release?.Cancel();
+        release?.Dispose();
+        NotifyDrainedIfReady();
     }
 
     internal async Task StartAsync(NovelSearchConsumer consumer, CancellationToken token)
     {
-        if (!consumer.IsActive || retired) return;
-        if (!started)
-        {
-            try { await RunBatchAsync(first: true, token); started = true; }
-            catch { if (snapshot.Loading || snapshot.States.Count > 0) started = true; throw; }
-            return;
-        }
-        if (!currentBatch.IsCompleted) await currentBatch.WaitAsync(token);
+        if (!consumer.IsActive) return;
+        Task prepare = EnsurePreparedAsync();
+        Task stopSignal;
+        lock (gate) stopSignal = waveSignal.Task;
+        await Task.WhenAny(prepare, stopSignal, Task.Delay(Timeout.Infinite, token));
+        token.ThrowIfCancellationRequested();
         if (retired || !consumer.IsActive) return;
-        var pending = snapshot.States.Where(state => state.Phase == NovelSearchSourcePhase.Cancelled && state.CanLoadMore).ToArray();
-        if (pending.Length > 0) await RunBatchAsync(first: false, token, pending);
+        lock (gate) stopSignal = waveSignal.Task;
+        await stopSignal.WaitAsync(token);
     }
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private Task EnsurePreparedAsync()
+    {
+        lock (gate)
+        {
+            if (waveInitialized || retired) return Task.CompletedTask;
+            if (preparationTask is not null) return preparationTask;
+            preparing = true;
+            preparationTask = PrepareAsync();
+            return preparationTask;
+        }
+    }
+
+    private async Task PrepareAsync()
+    {
+        try
+        {
+            if (!refresh && await RestoreAsync(CancellationToken.None)) { }
+            else
+                await PublishAsync(current => current with
+                {
+                    States = Sources.Select(source => new NovelSearchSourceState(source, NovelSearchSourcePhase.Queued, 0, true)).ToArray(),
+                    Error = null
+                });
+            await sources.EnsureExecutionReadyAsync(CancellationToken.None);
+            lock (gate)
+            {
+                foreach (var state in snapshot.States.Where(state => state.Phase == NovelSearchSourcePhase.Queued)) EnqueueTailLocked(state);
+                waveInitialized = true;
+            }
+        }
+        catch (Exception error)
+        {
+            await PublishAsync(current => current with { Error = error, Loading = false });
+            lock (gate) waveInitialized = true;
+        }
+        finally
+        {
+            lock (gate) preparing = false;
+            if (activeHolders > 0 && !retired) PumpPending();
+            else
+            {
+                _ = PublishAsync(current => current with { Loading = false });
+                SignalIfExhausted();
+            }
+            NotifyDrainedIfReady();
+        }
+    }
+
     internal Task RequestRefreshAsync(NovelSearchConsumer consumer, CancellationToken token) =>
         consumer.IsActive && !retired ? refreshOwner(consumer, token) : Task.CompletedTask;
-    internal bool HasPendingBatch => !currentBatch.IsCompleted;
-    internal Task WaitForBatchAsync(CancellationToken token) => currentBatch.WaitAsync(token);
+    internal bool HasPendingBatch => !IsWaveExhausted;
+    internal Task WaitForBatchAsync(CancellationToken token) => WaitForCurrentWaveAsync(token);
+
+    private async Task WaitForCurrentWaveAsync(CancellationToken token)
+    {
+        Task signal;
+        lock (gate) signal = waveSignal.Task;
+        await signal.WaitAsync(token);
+    }
 
     internal async Task LoadMoreAsync(NovelSearchConsumer consumer, CancellationToken token)
     {
         if (!consumer.IsActive || retired) return;
-        if (!currentBatch.IsCompleted) { await currentBatch.WaitAsync(token); return; }
-        if (!consumer.CanLoadMore) return;
+        if (!waveInitialized)
+        {
+            Task prepare = EnsurePreparedAsync();
+            Task signal;
+            lock (gate) signal = waveSignal.Task;
+            await Task.WhenAny(prepare, signal, Task.Delay(Timeout.Infinite, token));
+            token.ThrowIfCancellationRequested();
+            if (!consumer.IsActive || retired) return;
+            await prepare;
+        }
+        if (!consumer.IsActive || retired) return;
+        if (!IsWaveExhausted) { await WaitForCurrentWaveAsync(token); if (!consumer.IsActive || retired) return; }
         var eligible = snapshot.States.Where(state => state.CanLoadMore && state.Phase == NovelSearchSourcePhase.Completed).ToArray();
-        if (eligible.Length > 0) await RunBatchAsync(first: false, token, eligible);
+        if (eligible.Length == 0) return;
+        await PublishAsync(current => current with { Loading = true, Error = null,
+            States = ReplaceStates(current.States, eligible.Select(state => state with { Phase = NovelSearchSourcePhase.Queued, Failure = null })) });
+        lock (gate)
+        {
+            if (waveSignal.Task.IsCompleted) waveSignal = NewSignal();
+            foreach (var state in eligible) EnqueueTailLocked(state with { Phase = NovelSearchSourcePhase.Queued, Failure = null });
+            webCts ??= new CancellationTokenSource();
+        }
+        PumpPending();
+        await WaitForCurrentWaveAsync(token);
     }
 
-    private async Task RunBatchAsync(bool first, CancellationToken token, IReadOnlyList<NovelSearchSourceState>? selected = null)
+    private void EnqueueTailLocked(NovelSearchSourceState state)
     {
-        Task batch;
-        await batchGate.WaitAsync(token);
-        try
-        {
-            if (retired) return;
-            if (!currentBatch.IsCompleted) batch = currentBatch;
-            else
-            {
-                if (!first)
-                {
-                    var requested = selected?.ToDictionary(state => state.Source.InstallationId, StringComparer.Ordinal) ?? [];
-                    selected = snapshot.States.Where(state => requested.TryGetValue(state.Source.InstallationId, out var requestedState) &&
-                        state.Page == requestedState.Page && state.CanLoadMore && state.Phase == requestedState.Phase).ToArray();
-                    if (selected.Count == 0) return;
-                }
-                admission?.Dispose();
-                admission = new CancellationTokenSource();
-                await PublishAsync(current => current with { Loading = true, Error = null });
-                currentBatch = operations.Run(ct => ExecuteBatchAsync(first, selected ?? [], admission.Token, ct), CancellationToken.None);
-                batch = currentBatch;
-            }
-        }
-        finally { batchGate.Release(); }
-        await batch.WaitAsync(token);
+        if (!queuedIds.Add(state.Source.InstallationId)) return;
+        pendingQueue.Enqueue(state);
     }
 
-    private async Task<bool> ExecuteBatchAsync(bool first, IReadOnlyList<NovelSearchSourceState> selected,
-        CancellationToken webAndAdmission, CancellationToken lifetime)
+    private void EnqueueHeadLocked(NovelSearchSourceState state)
     {
-        Exception? preparationError = null;
-        try
+        if (!queuedIds.Add(state.Source.InstallationId)) return;
+        var pending = pendingQueue.ToArray();
+        pendingQueue.Clear();
+        pendingQueue.Enqueue(state);
+        foreach (var queued in pending) pendingQueue.Enqueue(queued);
+    }
+
+    private void PumpPending()
+    {
+        List<(NovelSearchSourceState State, CancellationToken WebToken, TaskCompletionSource Completion)> launches = [];
+        bool exhausted;
+        bool loading;
+        lock (gate)
         {
-            if (first && !refresh && await RestoreAsync(lifetime))
+            if (retired || activeHolders == 0 || preparing) return;
+            if (pendingQueue.Count > 0 && (webCts is null || webCts.IsCancellationRequested)) webCts = new CancellationTokenSource();
+            while (pendingQueue.Count > 0 && activeRequestCount < searchConcurrency)
             {
-                selected = snapshot.States.Where(state => !state.IsSettled).ToArray();
-                if (selected.Count == 0)
-                {
-                    await PublishAsync(current => current with { Loading = false });
-                    if (holders.Count == 0) Drained?.Invoke(this, EventArgs.Empty);
-                    return true;
-                }
-                first = false;
+                var state = pendingQueue.Dequeue();
+                queuedIds.Remove(state.Source.InstallationId);
+                activeRequestCount++;
+                var completion = NewSignal();
+                inFlightTasks.Add(completion.Task);
+                launches.Add((state, webCts!.Token, completion));
             }
-            await sources.EnsureExecutionReadyAsync(lifetime);
+            exhausted = pendingQueue.Count == 0 && activeRequestCount == 0 && !preparing;
+            loading = launches.Count > 0 || activeRequestCount > 0;
         }
-        catch (Exception error) { preparationError = error; }
-        if (preparationError is not null)
+        if (loading) _ = PublishAsync(current => current with { Loading = true, Error = null });
+        foreach (var launch in launches) LaunchSource(launch.State, launch.WebToken, launch.Completion);
+        if (exhausted)
         {
-            await PublishAsync(current => current with { Loading = false, Error = preparationError });
-            return true;
+            _ = PublishAsync(current => current with { Loading = false });
+            SignalIfExhausted();
         }
-        IReadOnlyList<NovelSearchSourceState> queued = [];
-        await PublishAsync(current =>
-        {
-            var batchStates = first
-                ? Sources.Select(source => new NovelSearchSourceState(source, NovelSearchSourcePhase.Queued, 0, true)).ToArray()
-                : selected.Select(state => state with { Phase = NovelSearchSourcePhase.Queued, Failure = null }).ToArray();
-            var byId = current.States.ToDictionary(state => state.Source.InstallationId, StringComparer.Ordinal);
-            foreach (var next in batchStates) byId[next.Source.InstallationId] = next;
-            queued = batchStates;
-            var states = first ? batchStates : Sources.Where(source => byId.ContainsKey(source.InstallationId))
-                .Select(source => byId[source.InstallationId]).ToArray();
-            return current with { States = states, Loading = true, Error = null };
-        });
-        if (retired || webAndAdmission.IsCancellationRequested)
-        {
-            if (!retired)
-            {
-                await PublishAsync(current =>
-                {
-                    var cancelled = queued.Select(state => state with { Phase = NovelSearchSourcePhase.Cancelled });
-                    return current with { States = ReplaceStates(current.States, cancelled), Loading = false };
-                });
-            }
-            return true;
-        }
-        using var sourceConcurrency = new SemaphoreSlim(searchConcurrency);
-        try
-        {
-            await Task.WhenAll(queued.Select(SearchSourceAsync));
-        }
+    }
+
+    private void LaunchSource(NovelSearchSourceState state, CancellationToken webToken, TaskCompletionSource completion)
+    {
+        _ = TrackSourceTaskAsync(SearchOneSourceAsync(state, webToken), completion);
+    }
+
+    private async Task TrackSourceTaskAsync(Task task, TaskCompletionSource completion)
+    {
+        try { await task; } catch (Exception error) { await PublishAsync(current => current with { Error = error }); }
         finally
         {
-            await PublishAsync(current => current with { Loading = false });
-            if (holders.Count == 0) Drained?.Invoke(this, EventArgs.Empty);
+            completion.TrySetResult();
+            lock (gate) inFlightTasks.Remove(completion.Task);
         }
-        return true;
+    }
 
-        async Task SearchSourceAsync(NovelSearchSourceState state)
+    private async Task SearchOneSourceAsync(NovelSearchSourceState state, CancellationToken webToken)
+    {
+        Task? save = null;
+        bool requeued = false;
+        try
         {
-            bool admitted = false;
-            Task? save = null;
-            try
+            await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Searching, Failure = null });
+            var result = await sources.SearchPageAsync(state.Source, Query, state.Page + 1, webToken);
+            var books = NovelBook.ReadList(result.GetProperty("books"), state.Source, "INVALID_SEARCH_BOOKS");
+            if (!retired && sources.IsCurrent(state.Source))
             {
-                await sourceConcurrency.WaitAsync(webAndAdmission);
-                admitted = true;
-                if (retired || activeHolders == 0 || webAndAdmission.IsCancellationRequested || !sources.IsCurrent(state.Source))
-                {
-                    await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Cancelled });
-                    return;
-                }
-                await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Searching });
-                var result = await sources.SearchPageAsync(state.Source, Query, state.Page + 1, webAndAdmission);
-                var books = NovelBook.ReadList(result.GetProperty("books"), state.Source, "INVALID_SEARCH_BOOKS");
-                if (retired || !sources.IsCurrent(state.Source)) return;
                 await PublishAsync(current =>
                 {
                     var known = current.Candidates.Select(book => book.SourceIdentity).ToHashSet(StringComparer.Ordinal);
                     var additions = books.Where(book => known.Add(book.SourceIdentity)).ToArray();
                     var candidates = additions.Length == 0 ? current.Candidates : current.Candidates.Concat(additions).ToArray();
-                    var completed = state with
-                    {
-                        Phase = NovelSearchSourcePhase.Completed, Page = state.Page + 1,
-                        CanLoadMore = additions.Length > 0, Failure = null
-                    };
-                    save = SavePageAsync(completed, candidates, lifetime);
-                    return current with
-                    {
-                        Candidates = candidates,
-                        States = ReplaceState(current.States, state.Source.InstallationId, completed)
-                    };
+                    var completed = state with { Phase = NovelSearchSourcePhase.Completed, Page = state.Page + 1,
+                        CanLoadMore = additions.Length > 0, Failure = null };
+                    save = SavePageAsync(completed, candidates, CancellationToken.None);
+                    return current with { Candidates = candidates, States = ReplaceState(current.States, state.Source.InstallationId, completed) };
                 });
+                if (save is not null) await save;
             }
-            catch (OperationCanceledException) when (webAndAdmission.IsCancellationRequested)
-            {
-                if (!retired) await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Cancelled });
-            }
-            catch (BridgeException error) when (error.Code == "CANCELLED")
-            {
-                if (!retired && sources.IsCurrent(state.Source)) await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Cancelled, CanLoadMore = false });
-            }
-            catch (Exception error)
-            {
-                if (!retired && sources.IsCurrent(state.Source)) await SetStateAsync(state with
-                {
-                    Phase = NovelSearchSourcePhase.Failed, CanLoadMore = false,
-                    Failure = new NovelSearchSourceFailure(error is BridgeException bridge ? bridge.Code : null, error)
-                });
-            }
-            finally { if (admitted) sourceConcurrency.Release(); }
-            if (save is not null) await save;
         }
+        catch (BridgeException error) when (error.Code == "CANCELLED" && webToken.IsCancellationRequested)
+        {
+            if (!retired && sources.IsCurrent(state.Source))
+            {
+                requeued = true;
+                await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Queued, CanLoadMore = true, Failure = null });
+            }
+            else if (!retired) await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Failed, CanLoadMore = false,
+                Failure = new NovelSearchSourceFailure(error.Code, error) });
+        }
+        catch (OperationCanceledException) when (webToken.IsCancellationRequested)
+        {
+            if (!retired && sources.IsCurrent(state.Source))
+            {
+                requeued = true;
+                await SetStateAsync(state with { Phase = NovelSearchSourcePhase.Queued, CanLoadMore = true, Failure = null });
+            }
+        }
+        catch (Exception error)
+        {
+            if (!retired && sources.IsCurrent(state.Source)) await SetStateAsync(state with
+            {
+                Phase = NovelSearchSourcePhase.Failed, CanLoadMore = false,
+                Failure = new NovelSearchSourceFailure(error is BridgeException bridge ? bridge.Code : null, error)
+            });
+        }
+        finally
+        {
+            bool pump;
+            bool exhausted;
+            lock (gate)
+            {
+                activeRequestCount--;
+                var currentState = snapshot.States.FirstOrDefault(item => item.Source.InstallationId == state.Source.InstallationId);
+                if (requeued && !retired && currentState is not null) EnqueueHeadLocked(currentState);
+                pump = activeHolders > 0 && !retired;
+                exhausted = pendingQueue.Count == 0 && activeRequestCount == 0 && !preparing;
+            }
+            if (pump) PumpPending();
+            if (exhausted) SignalIfExhausted();
+            NotifyDrainedIfReady();
+        }
+    }
+
+    private void SignalIfExhausted()
+    {
+        lock (gate)
+        {
+            if (pendingQueue.Count == 0 && activeRequestCount == 0 && !preparing) waveSignal.TrySetResult();
+        }
+    }
+
+    private void NotifyDrainedIfReady()
+    {
+        bool notify;
+        lock (gate)
+        {
+            notify = !drainedNotified && holders.Count == 0 && activeRequestCount == 0 && !preparing;
+            if (notify) drainedNotified = true;
+        }
+        if (notify) Drained?.Invoke(this, EventArgs.Empty);
     }
 
     private async Task SetStateAsync(NovelSearchSourceState next)
@@ -384,8 +515,24 @@ public sealed partial class NovelSearch
 
     internal async Task PrepareShutdownAsync()
     {
-        retired = true;
-        admission?.Cancel();
-        await operations.PauseAsync();
+        CancellationTokenSource? release;
+        Task? prepare;
+        Task[] running;
+        lock (gate)
+        {
+            retired = true;
+            waveSignal.TrySetResult();
+            pendingQueue.Clear();
+            queuedIds.Clear();
+            release = webCts;
+            webCts = null;
+            prepare = preparationTask;
+            running = inFlightTasks.ToArray();
+        }
+        release?.Cancel();
+        release?.Dispose();
+        if (prepare is not null) await prepare;
+        if (running.Length > 0) await Task.WhenAll(running);
+        NotifyDrainedIfReady();
     }
 }

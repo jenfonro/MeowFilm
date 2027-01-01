@@ -22,6 +22,10 @@ public sealed record NovelAnchor(string ChapterUrl = "", string ChapterTitle = "
     int BlockIndex = 0, int Utf16Offset = 0, double Ratio = 0, double SublineRatio = 0, bool InTitleZone = false);
 [JsonConverter(typeof(NovelBlockConverter))]
 public sealed record NovelBlock(string Type, string Text = "", string Src = "", string Alt = "");
+public static class NovelContent
+{
+    public static bool HasValidContent(IReadOnlyList<NovelBlock> blocks) => blocks.Any(block => (block.Type == "text" && !string.IsNullOrWhiteSpace(block.Text)) || (block.Type == "image" && !string.IsNullOrWhiteSpace(block.Src)));
+}
 public sealed record NovelChapter(string Name, string ChapterUrl, int Index, bool IsVip = false,
     bool IsPay = false, bool IsVolume = false, JsonElement? Variable = null)
 {
@@ -311,6 +315,7 @@ public sealed record NovelAppearance
     public int FontWeight { get; init; } = 400;
     public bool AutoSwitchSource { get; init; } = true;
     public int SearchConcurrency { get; init; } = 64;
+    public int AutoSwitchConcurrency { get; init; } = 10;
     public double AnimateMs { get; init; } = 300;
     public double Brightness { get; init; } = 1.0;
     public double LineHeight { get; init; } = 1.75;

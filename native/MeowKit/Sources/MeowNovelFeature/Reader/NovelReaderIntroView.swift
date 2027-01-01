@@ -136,7 +136,15 @@ final class NovelReaderIntroView: UIScrollView {
         let baseFill = isNight ? UIColor(white: 0.26, alpha: 1) : UIColor(red: 0.13, green: 0.13, blue: 0.14, alpha: 1)
         let isBusy = session.loading || isStarting
         let shouldRetry = canRetry && session.chapters.isEmpty
-        if isBusy {
+        if !isBusy && session.introNoAvailableSource {
+            startSpinner.stopAnimating()
+            start.setTitle("暂无书源", for: .normal)
+            start.setTitle("暂无书源", for: .disabled)
+            start.setTitle("暂无书源", for: .highlighted)
+            start.accessibilityLabel = "暂无书源"
+            start.isEnabled = false
+            start.backgroundColor = baseFill.withAlphaComponent(0.55)
+        } else if isBusy {
             start.setTitle("", for: .normal)
             start.setTitle("", for: .disabled)
             start.setTitle("", for: .highlighted)

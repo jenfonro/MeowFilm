@@ -18,15 +18,17 @@ public struct NovelStreamChapter: Equatable, Sendable {
     public let rawContent: NovelContent?
     public let appliedInput: NovelReadingSession.ProcessingInput?
     public let source: NovelSource
+    public let bookUrl: String
     public var isIntro: Bool { index == -1 }
     public init(index: Int, chapter: NovelChapter?, content: NovelContent?, rawContent: NovelContent?,
-                appliedInput: NovelReadingSession.ProcessingInput?, source: NovelSource) {
+                appliedInput: NovelReadingSession.ProcessingInput?, source: NovelSource, bookUrl: String) {
         self.index = index
         self.chapter = chapter
         self.content = content
         self.rawContent = rawContent
         self.appliedInput = appliedInput
         self.source = source
+        self.bookUrl = bookUrl
     }
 }
 
@@ -63,6 +65,9 @@ public final class NovelReadingSession: ObservableObject {
     @Published public private(set) var anchor: NovelAnchor?
     @Published public private(set) var loading = false
     @Published public private(set) var initialLoadFailed = false
+    @Published public private(set) var introNoAvailableSource = false
+    @Published public private(set) var nextChapterNoSourceIndex: Int?
+    @Published public private(set) var isAutoSwitchingNextChapter = false
     @Published public var error: String?
     @Published public var automatic = false
     @Published public private(set) var streamChapters: [NovelStreamChapter] = []
@@ -72,6 +77,7 @@ public final class NovelReadingSession: ObservableObject {
     public private(set) var closed = false
     private var original: NovelContent?
     private var bookIdentity: String?
+    private var restoredAnchor: NovelAnchor?
     private var initialLoad: InitialLoad?
     private var paidContext: PaidContext?
     private var activeSource: NovelSource?
@@ -86,6 +92,17 @@ public final class NovelReadingSession: ObservableObject {
     private var prefetchOwners: [Int: UUID] = [:]
     private var drainingPrefetches: [UUID: Task<Void, Never>] = [:]
     private var prefetchFailures: Set<Int> = []
+    private var prefetchFailureErrors: [Int: Error] = [:]
+    private var reportedPrefetchFailureIndices = Set<Int>()
+    private struct PendingAutoSwitchedNext {
+        let item: NovelStreamChapter
+        let book: NovelBook
+        let chapters: [NovelChapter]
+        let matchedIndex: Int
+    }
+    private var pendingAutoSwitchedNext: PendingAutoSwitchedNext?
+    var hasPendingAutoSwitchedNext: Bool { pendingAutoSwitchedNext != nil }
+    private var bottomAutoSwitchTask: Task<Void, Never>?
     private var prefetchAdmissionOpen = true
     private struct OperationTarget: Equatable, Sendable {
         enum Kind: Equatable, Sendable { case start, chapter, catalog, source, sourceChapter, purchase, process }
@@ -131,7 +148,7 @@ public final class NovelReadingSession: ObservableObject {
     private var positionSave: Task<Bool, Never>?
     private var settlementWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     public var hasPendingFlush: Bool { positionDirty || positionSave != nil }
-    public var hasActiveWork: Bool { !closed && !suspended && loading }
+    public var hasActiveWork: Bool { !closed && !suspended && (loading || isAutoSwitchingNextChapter) }
     public func waitForBackgroundWorkSettlement() async {
         guard hasActiveWork else { return }; let id = UUID()
         await withTaskCancellationHandler { await withCheckedContinuation { continuation in if !hasActiveWork { continuation.resume() } else { settlementWaiters[id] = continuation } } } onCancel: { Task { @MainActor [weak self] in self?.settlementWaiters.removeValue(forKey: id)?.resume() } }
@@ -154,138 +171,262 @@ public final class NovelReadingSession: ObservableObject {
         run(kind: .start) { session in
             let identity = try await session.feature.rules.identity(session.book)
             try session.check()
-            var hasHistory = NovelLibrary.find(in: session.feature.local.entries, book: session.book, identity: identity)?.anchor != nil
+            session.restoredAnchor = NovelLibrary.find(in: session.feature.local.entries, book: session.book, identity: identity)?.anchor
+            var hasHistory = session.restoredAnchor != nil
             do { try await session.open(session.book, hasHistory: &hasHistory) }
             catch {
                 try session.check()
-                guard !hasHistory, session.feature.preferences.autoSwitchSource else { throw error }
-                guard Self.isSwitchableSourceFailure(error) else { throw error }
-                let initialFailure = error
-                if let match = try await session.findAlternative() {
-                    try session.check(source: match.source)
-                    session.activeLoadingSource = match.source
-                    try await session.adopt(match.catalog, source: match.source, hasHistory: &hasHistory)
+                guard Self.isSwitchableSourceFailure(error), session.feature.preferences.autoSwitchSource else { throw error }
+                if hasHistory, let restored = session.restoredAnchor {
+                    if let match = try await session.runAutoSwitch(.historyCurrentChapter(restored)) {
+                        try session.check(source: match.source)
+                        session.activeLoadingSource = match.source
+                        try await session.load(match.index, book: match.book, identity: identity, source: match.source,
+                            chapters: match.chapters, restore: restored)
+                        return
+                    }
+                    session.chapterIndex = restored.chapterIndex
+                    session.anchor = restored
+                    session.content = nil
+                    session.nextChapterNoSourceIndex = restored.chapterIndex + 1
+                    session.error = nil
                     return
                 }
-                throw initialFailure
+                let initialFailure = error
+                if let match = try await session.runAutoSwitch(.initialFirstChapter) {
+                    try session.check(source: match.source)
+                    let identity = try await session.feature.rules.identity(match.book)
+                    try session.check(source: match.source)
+                    try await session.showIntro(match.book, source: match.source, chapters: match.chapters, identity: identity,
+                        prefetchedFirst: match.item)
+                    session.introNoAvailableSource = false
+                    #if os(iOS)
+                    session.retainImagesForStream()
+                    #endif
+                    return
+                }
+                session.chapters = []
+                session.chapterIndex = -1
+                if let source = session.activeLoadingSource ?? session.activeSource ?? session.feature.sources.first {
+                    session.streamChapters = [session.introStreamChapter(source: source)]
+                }
+                session.introNoAvailableSource = true
+                session.error = nil
+                return
             }
         }
     }
     private static func isSwitchableSourceFailure(_ error: Error) -> Bool {
-        switch error {
-        case is RuntimeHTTPError, is URLError, NovelError.noSource, NovelError.noChapter, NovelError.invalidResponse:
-            return true
-        case is CancellationError, NovelError.closed, NovelError.runtimeClosed, NovelError.invalidInput,
-             NovelError.invalidRule, NovelError.corruptStorage, NovelError.ruleExecution:
-            return false
-        default:
-            return false
+        if let error = error as? URLError { return error.code != .cancelled }
+        if let error = error as? RuntimeHTTPError {
+            switch error {
+            case .timeout, .invalidResponse: return true
+            case .remote(let code):
+                return !["CANCELLED", "CLOSED", "STORAGE_ERROR", "CORRUPT_STORAGE", "STORAGE_CONFLICT", "STALE_SOURCE"].contains(code)
+            default: return false
+            }
+        }
+        switch error as? NovelError {
+        case .noSource, .noChapter, .emptyContent, .invalidResponse: return true
+        case .closed, .runtimeClosed, .invalidInput, .invalidRule, .corruptStorage, .ruleExecution,
+             .differentBook, .imageReleaseFailed, .importFailures, .runtimeConnectionFailed,
+             .runtimeLaunchFailed: return false
+        default: return false
         }
     }
     func sourceCandidates() async throws -> [NovelBook] {
         let search = try await feature.searchSession(forQuery: book.name)
-        search.attach()
-        defer { search.detach() }
+        let owner = NSObject()
+        search.setConsumerActive(true, owner: owner)
+        defer { search.detach(owner) }
         await search.waitForResults()
         try Task.checkCancellation()
         if let error = search.error { throw NovelError.invalidInput(error) }
         return try await search.candidates(for: book)
     }
     private struct Alternative: Sendable {
+        let book: NovelBook
         let source: NovelSource
-        let catalog: NovelCatalog
+        let chapters: [NovelChapter]
+        let index: Int
+        let item: NovelStreamChapter
     }
-    private var alternativeResults: AsyncStream<Alternative>.Continuation?
 
-    /// The race owns scheduling only. Already issued source reads stay in running until settlement.
-    private func findAlternative() async throws -> Alternative? {
+    private enum AutoSwitchTarget: Sendable {
+        case initialFirstChapter
+        case historyCurrentChapter(NovelAnchor)
+        case nextChapter(index: Int, anchor: NovelAnchor)
+    }
+    @MainActor private final class AutoSwitchRun: NSObject {
+        let target: AutoSwitchTarget
+        var settled = false
+        var completion: CheckedContinuation<Alternative?, Never>?
+        var search: NovelSearchSession?
+        var webOwner = UUID()
+        var observation: AnyCancellable?
+        init(target: AutoSwitchTarget) { self.target = target }
+    }
+    private var activeAutoSwitchRun: AutoSwitchRun?
+
+    private func runAutoSwitch(_ target: AutoSwitchTarget = .initialFirstChapter) async throws -> Alternative? {
+        cancelActiveAutoSwitchRun()
+        let run = AutoSwitchRun(target: target)
+        activeAutoSwitchRun = run
+        defer { if activeAutoSwitchRun === run { activeAutoSwitchRun = nil } }
         let search = try await feature.searchSession(forQuery: book.name)
-        try check()
-        search.attach()
-        let (stream, results) = AsyncStream<Alternative>.makeStream()
-        let (updates, observer) = AsyncStream<[NovelSearchCard]>.makeStream()
-        search.observeCards(observer)
-        alternativeResults = results
-        let deadline = Task {
-            do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            results.finish()
-        }
-        let id = UUID()
-        running[id] = Task {
-            defer { running[id] = nil; results.finish() }
-            var attempted = Set<String>()
-            do {
-                for await cards in updates {
-                    try check()
-                    guard alternativeResults != nil else { return }
-                    let candidates = try await search.candidates(from: cards, for: book)
-                    let fresh = candidates.filter {
-                        $0.installationId != book.installationId && attempted.insert($0.installationId + "\n" + $0.bookUrl).inserted
-                    }
-                    for start in stride(from: 0, to: fresh.count, by: 3) {
-                        try check()
-                        guard alternativeResults != nil else { return }
-                        let batch = Array(fresh[start..<min(fresh.count, start + 3)])
-                        let found = await withTaskGroup(of: Bool.self) { group in
-                            for candidate in batch {
-                                group.addTask { @MainActor [weak self] in
-                                    guard let self, self.alternativeResults != nil else { return false }
-                                    do {
-                                        try self.check()
-                                        let source = try self.feature.source(for: candidate)
-                                        let catalog = try await self.fetchCatalog(candidate, source: source, alternative: true)
-                                        try self.check(source: source)
-                                        results.yield(.init(source: source, catalog: catalog))
-                                        return true
-                                    } catch {
-                                        if !NovelError.isCancelled(error) {
-                                            DebugRuntime.logError(.novel, sub: "reader", event: "candidate.failed", error: error)
-                                        }
-                                        return false
-                                    }
-                                }
-                            }
-                            for await success in group where success { return true }
-                            return false
-                        }
-                        if found { return }
+        guard !closed, !suspended else { throw CancellationError() }
+        search.setConsumerActive(true, owner: run)
+        run.search = search
+        let maxConcurrency = max(1, feature.preferences.autoSwitchConcurrency)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                run.completion = continuation
+                var candidates: [NovelBook] = []
+                var seen = Set<String>()
+                var nextCandidate = 0
+                var inFlight = 0
+                var pendingCandidateChecks = 0
+                var settled = false
+                @MainActor func enqueue(_ books: [NovelBook]) {
+                    for candidate in books where candidate.installationId != self.book.installationId {
+                        let key = candidate.installationId + "\n" + candidate.bookUrl
+                        guard seen.insert(key).inserted,
+                              let source = self.feature.sources.first(where: { $0.id == candidate.installationId }),
+                              source.isSearchable, self.feature.acceptsForSearch(source) else { continue }
+                        candidates.append(candidate)
                     }
                 }
-            } catch {
-                if !NovelError.isCancelled(error) {
-                    DebugRuntime.logError(.novel, sub: "reader", event: "alternative.search", error: error)
+                @MainActor func settle(_ result: Alternative?) {
+                    guard !settled, !run.settled, self.activeAutoSwitchRun === run else { return }
+                    settled = true
+                    run.settled = true
+                    run.observation?.cancel(); run.observation = nil
+                    search.detach(run)
+                    run.completion = nil
+                    continuation.resume(returning: result)
+                }
+                @MainActor func launchAvailable() {
+                    while !settled, !run.settled, self.activeAutoSwitchRun === run,
+                          inFlight < maxConcurrency, nextCandidate < candidates.count {
+                        let candidate = candidates[nextCandidate]
+                        nextCandidate += 1
+                        inFlight += 1
+                        let taskID = UUID()
+                        let task = Task { @MainActor in
+                            let match = await self.probeAlternative(candidate, target: target)
+                            inFlight -= 1
+                            if !settled, !run.settled, self.activeAutoSwitchRun === run,
+                               let match, self.feature.acceptsForSearch(match.source) {
+                                settle(match)
+                            } else if !settled, !run.settled, self.activeAutoSwitchRun === run {
+                                launchAvailable()
+                                if search.isWaveExhausted && pendingCandidateChecks == 0 && inFlight == 0 && nextCandidate >= candidates.count { settle(nil) }
+                            }
+                            self.drainingPrefetches[taskID] = nil
+                        }
+                        self.drainingPrefetches[taskID] = task
+                    }
+                    if !settled, search.isWaveExhausted && pendingCandidateChecks == 0 && inFlight == 0 && nextCandidate >= candidates.count { settle(nil) }
+                }
+                run.observation = Publishers.CombineLatest3(search.$cards, search.$states, search.$loading)
+                    .receive(on: RunLoop.main)
+                    .sink { cards, _, _ in
+                        Task { @MainActor in
+                            guard !settled, !run.settled, self.activeAutoSwitchRun === run else { return }
+                            pendingCandidateChecks += 1
+                            do { enqueue(try await search.candidates(from: cards, for: self.book)) }
+                            catch { DebugRuntime.logError(.novel, sub: "reader", event: "candidate.search.failed", error: error) }
+                            pendingCandidateChecks -= 1
+                            launchAvailable()
+                        }
+                    }
+                Task { @MainActor in
+                    guard !settled, !run.settled, self.activeAutoSwitchRun === run else { return }
+                    pendingCandidateChecks += 1
+                    do { enqueue(try await search.candidates(from: search.cards, for: self.book)) }
+                    catch { DebugRuntime.logError(.novel, sub: "reader", event: "candidate.search.failed", error: error) }
+                    pendingCandidateChecks -= 1
+                    launchAvailable()
                 }
             }
+        } onCancel: {
+            Task { @MainActor [weak self, weak run] in
+                guard let self, let run, self.activeAutoSwitchRun === run else { return }
+                self.cancelActiveAutoSwitchRun()
+            }
         }
-        defer {
-            deadline.cancel()
-            observer.finish()
-            search.detach()
-            results.finish()
-            if webOwner == NovelWebBroker.currentOwner { alternativeResults = nil }
+    }
+
+    @MainActor private func cancelActiveAutoSwitchRun() {
+        guard let run = activeAutoSwitchRun else { return }
+        run.settled = true
+        feature.web.setActive(false, owner: run.webOwner)
+        run.observation?.cancel(); run.observation = nil
+        run.search?.detach(run); run.search = nil
+        run.completion?.resume(returning: nil)
+        run.completion = nil
+        activeAutoSwitchRun = nil
+        wakeSettlementWaiters()
+    }
+
+    private func probeAlternative(_ candidate: NovelBook, target: AutoSwitchTarget) async -> Alternative? {
+        guard let source = feature.sources.first(where: { $0.id == candidate.installationId }),
+              source.isSearchable, self.feature.acceptsForSearch(source) else { return nil }
+        let owner = UUID()
+        feature.web.setActive(true, owner: owner, installationIDs: [source.id], allowInteractive: false)
+        defer { feature.web.setActive(false, owner: owner) }
+        do {
+            return try await NovelWebBroker.$currentOwner.withValue(owner) {
+            var enriched = candidate.withoutTransientTocHTML()
+            if source.actions.contains("bookInfo") { enriched = try await self.feature.sourcesClient.detail(candidate, source: source) }
+            guard self.feature.acceptsForSearch(source) else { return nil }
+            let matches = try await self.feature.rules.sourceCandidatesBatch([enriched], for: self.book)
+            guard matches.candidates.contains(where: { $0.sameBook && !$0.needsConfirmation }) else { return nil }
+            enriched.id = self.book.id
+            let catalog = try await self.feature.sourcesClient.chapters(enriched, source: source)
+            guard !catalog.chapters.isEmpty else { throw NovelError.noChapter }
+            let index: Int
+            switch target {
+            case .initialFirstChapter: index = 0
+            case .historyCurrentChapter(let anchor), .nextChapter(_, let anchor):
+                guard let matched = try await self.feature.rules.match(catalog.chapters, anchor: anchor) else { return nil }
+                index = matched
+            }
+            guard catalog.chapters.indices.contains(index) else { return nil }
+            let chapter = catalog.chapters[index]
+            let response = try await self.feature.sourcesClient.content(catalog.book, source: source, chapter: chapter,
+                nextChapterURL: catalog.chapters.indices.contains(index + 1) ? catalog.chapters[index + 1].chapterUrl : nil)
+            guard response.content.hasValidContent else { throw NovelError.emptyContent }
+            guard self.feature.acceptsForSearch(source) else { return nil }
+            var targetBook = catalog.book
+            targetBook.id = self.book.id
+            if response.chapter.variable != .null { targetBook.variable = response.chapter.variable }
+            let input = self.processingInput
+            let transformedContent = try await self.feature.rules.transform(response.content, book: targetBook, source: source,
+                rules: input.rules, conversion: input.conversion)
+            guard input == self.processingInput, self.feature.acceptsForSearch(source) else { return nil }
+            let item = NovelStreamChapter(index: index, chapter: response.chapter, content: transformedContent,
+                rawContent: response.content, appliedInput: input, source: source, bookUrl: targetBook.bookUrl)
+            return .init(book: targetBook, source: source, chapters: catalog.chapters, index: index, item: item)
+            }
+        } catch {
+            if !NovelError.isCancelled(error) {
+                DebugRuntime.logError(.novel, sub: "reader", event: "candidate.failed", error: error)
+            }
+            return nil
         }
-        var iterator = stream.makeAsyncIterator()
-        return await iterator.next()
     }
 
     private func open(_ candidate: NovelBook, hasHistory: inout Bool) async throws {
         let source = try feature.source(for: candidate)
         activeLoadingSource = source
-        let catalog = try await fetchCatalog(candidate, source: source, alternative: false)
+        let catalog = try await fetchCatalog(candidate, source: source)
         try await adopt(catalog, source: source, hasHistory: &hasHistory)
     }
-    private func fetchCatalog(_ candidate: NovelBook, source: NovelSource, alternative: Bool) async throws -> NovelCatalog {
+    private func fetchCatalog(_ candidate: NovelBook, source: NovelSource) async throws -> NovelCatalog {
         var enriched = candidate.withoutTransientTocHTML()
         if source.actions.contains("bookInfo") { enriched = try await feature.sourcesClient.detail(candidate, source: source) }
         try check(source: source)
-        if alternative {
-            guard alternativeResults != nil else { throw CancellationError() }
-            let matches = try await feature.rules.sourceCandidatesBatch([enriched], for: book)
-            try check(source: source)
-            guard matches.candidates.contains(where: { $0.sameBook && !$0.needsConfirmation }) else { throw NovelError.differentBook }
-            enriched.id = book.id
-            guard alternativeResults != nil else { throw CancellationError() }
-        }
         let catalog = try await feature.sourcesClient.chapters(enriched, source: source)
         try check(source: source)
         guard !catalog.chapters.isEmpty else { throw NovelError.noChapter }
@@ -303,6 +444,7 @@ public final class NovelReadingSession: ObservableObject {
             if target.variable == .null { target.variable = existing.book.variable }
         }
         else if UUID(uuidString: target.id) == nil { target.id = UUID().uuidString.lowercased() }
+        restoredAnchor = existing?.anchor
         guard let restored = existing?.anchor else {
             try await showIntro(target, source: source, chapters: catalog.chapters, identity: identity)
             return
@@ -316,7 +458,8 @@ public final class NovelReadingSession: ObservableObject {
         }
         try await load(matched, book: target, identity: identity, source: source, chapters: catalog.chapters, restore: restored)
     }
-    private func showIntro(_ target: NovelBook, source: NovelSource, chapters: [NovelChapter], identity: String) async throws {
+    private func showIntro(_ target: NovelBook, source: NovelSource, chapters: [NovelChapter], identity: String,
+                           prefetchedFirst: NovelStreamChapter? = nil) async throws {
         automatic = false
         try await finishPositionSave()
         try check(source: source)
@@ -326,24 +469,61 @@ public final class NovelReadingSession: ObservableObject {
             cachedSourceKey = (source.id, source.revision)
         }
         initialLoad = nil; initialLoadFailed = false; original = nil; content = nil; chapterIndex = -1
+        introNoAvailableSource = false; nextChapterNoSourceIndex = nil; pendingAutoSwitchedNext = nil
         activeSource = source; bookIdentity = identity; book = target; self.chapters = chapters
         placement = .start; anchor = nil; lastDisplayedAnchor = nil
         var nextStream = [introStreamChapter(source: source)]
-        if chapters.indices.contains(0),
-           let cachedFirst = validCachedChapter(at: 0, source: source),
-           cachedFirst.chapter?.chapterUrl == chapters[0].chapterUrl {
-            nextStream.append(cachedFirst)
+        if chapters.indices.contains(0) {
+            if let prefetchedFirst, prefetchedFirst.chapter?.chapterUrl == chapters[0].chapterUrl {
+                cachedChapters[0] = prefetchedFirst
+                nextStream.append(prefetchedFirst)
+            } else if let cachedFirst = validCachedChapter(at: 0, source: source), cachedFirst.chapter?.chapterUrl == chapters[0].chapterUrl {
+                nextStream.append(cachedFirst)
+            } else {
+                let owner = UUID()
+                prefetchOwners[0] = owner
+                feature.web.setActive(true, owner: owner, installationIDs: [source.id], allowInteractive: false)
+                defer {
+                    feature.web.setActive(false, owner: owner)
+                    if prefetchOwners[0] == owner { prefetchOwners[0] = nil }
+                }
+                do {
+                    let response = try await NovelWebBroker.$currentOwner.withValue(owner) {
+                        try await feature.sourcesClient.content(target, source: source, chapter: chapters[0],
+                            nextChapterURL: chapters.indices.contains(1) ? chapters[1].chapterUrl : nil)
+                    }
+                    guard response.content.hasValidContent else { throw NovelError.emptyContent }
+                    var enriched = target
+                    if response.chapter.variable != .null { enriched.variable = response.chapter.variable }
+                    let input = processingInput
+                    let transformed = try await feature.rules.transform(response.content, book: enriched, source: source,
+                        rules: input.rules, conversion: input.conversion)
+                    let item = NovelStreamChapter(index: 0, chapter: response.chapter, content: transformed,
+                        rawContent: response.content, appliedInput: input, source: source, bookUrl: enriched.bookUrl)
+                    cachedChapters[0] = item
+                    nextStream.append(item)
+                    if self.chapters.indices.contains(0) { self.chapters[0] = response.chapter }
+                    book = enriched
+                } catch {
+                    feature.web.setActive(false, owner: owner)
+                    throw error
+                }
+                feature.web.setActive(false, owner: owner)
+            }
         }
         streamChapters = nextStream
         #if os(iOS)
         retainImagesForStream()
         #endif
-        if chapters.indices.contains(0), nextStream.count == 1 {
-            preloadChapter(0)
-        }
     }
     public func hasPrefetchFailed(for index: Int) -> Bool {
         prefetchFailures.contains(index)
+    }
+    public func reportPrefetchFailure(for index: Int, force: Bool = false) {
+        guard force || reportedPrefetchFailureIndices.insert(index).inserted,
+              let failure = prefetchFailureErrors[index] else { return }
+        if force { reportedPrefetchFailureIndices.insert(index) }
+        error = NovelError.describe(failure)
     }
     public func cachedChapter(at index: Int) -> NovelStreamChapter? {
         guard let source = activeSource, feature.accepts(source) else { return nil }
@@ -388,6 +568,7 @@ public final class NovelReadingSession: ObservableObject {
                     try self.checkPrefetch(source: source, index: index, expectedUrl: chapter.chapterUrl)
                     let response = try await self.feature.sourcesClient.content(targetBook, source: source, chapter: chapter,
                                                                                 nextChapterURL: nextChapterURL)
+                    guard response.content.hasValidContent else { throw NovelError.emptyContent }
                     try self.checkPrefetch(source: source, index: index, expectedUrl: chapter.chapterUrl)
                     var enrichedBook = targetBook
                     if response.chapter.variable != .null { enrichedBook.variable = response.chapter.variable }
@@ -395,12 +576,15 @@ public final class NovelReadingSession: ObservableObject {
                                                                                 index: index, expectedUrl: chapter.chapterUrl)
                     try self.checkPrefetch(source: source, index: index, expectedUrl: chapter.chapterUrl)
                     let item = NovelStreamChapter(index: index, chapter: response.chapter, content: transformed.content,
-                                                  rawContent: response.content, appliedInput: transformed.input, source: source)
+                                                  rawContent: response.content, appliedInput: transformed.input, source: source, bookUrl: enrichedBook.bookUrl)
                     if self.chapters.indices.contains(index), self.chapters[index].chapterUrl == chapter.chapterUrl {
                         self.chapters[index] = response.chapter
                     }
                     self.cachedChapters[index] = item
                     self.prefetchFailures.remove(index)
+                    self.prefetchFailureErrors[index] = nil
+                    self.reportedPrefetchFailureIndices.remove(index)
+                    if self.nextChapterNoSourceIndex == index { self.nextChapterNoSourceIndex = nil }
                     self.mountStreamChapterIfEligible(item)
                     DebugRuntime.log(.novel, sub: "reader", event: "prefetch.ready", level: .debug, data: .object([
                         "index": .int(index),
@@ -411,6 +595,10 @@ public final class NovelReadingSession: ObservableObject {
             } catch {
                 if !self.closed, !NovelError.isCancelled(error), !(error is SourceInvalidationError) {
                     self.prefetchFailures.insert(index)
+                    self.prefetchFailureErrors[index] = error
+                    if Self.isSwitchableSourceFailure(error), self.feature.preferences.autoSwitchSource {
+                        self.error = nil
+                    }
                     DebugRuntime.logError(.novel, sub: "reader", event: "prefetch.failed", error: error, data: .object([
                         "index": .int(index)
                     ]), level: .warn)
@@ -443,7 +631,12 @@ public final class NovelReadingSession: ObservableObject {
             #endif
             return true
         }
-        guard chapters.indices.contains(index) else { return false }
+        guard chapters.indices.contains(index) || pendingAutoSwitchedNext?.item.index == index else { return false }
+        if pendingAutoSwitchedNext?.item.index == index {
+            activateStreamChapter(index)
+            self.placement = placement
+            return chapterIndex >= 0
+        }
         prefetchFailures.remove(index)
         let chapter = chapters[index]
         if let source = activeSource, feature.accepts(source),
@@ -525,6 +718,52 @@ public final class NovelReadingSession: ObservableObject {
         jump(index, placement: placement, continuingAutomatic: continuingAutomatic)
         return true
     }
+    public func loadNextChapterForBottom(after index: Int) {
+        let nextIndex = index + 1
+        guard !closed, !suspended, chapters.indices.contains(nextIndex), !isAutoSwitchingNextChapter,
+              nextChapterNoSourceIndex != nextIndex else { return }
+        guard prefetchFailures.contains(nextIndex), feature.preferences.autoSwitchSource else { return }
+        let next = chapters[nextIndex]
+        let nextAnchor = NovelAnchor(chapterUrl: next.chapterUrl, chapterTitle: next.name, chapterIndex: nextIndex)
+        error = nil
+        isAutoSwitchingNextChapter = true
+        nextChapterNoSourceIndex = nil
+        bottomAutoSwitchTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                isAutoSwitchingNextChapter = false
+                bottomAutoSwitchTask = nil
+                wakeSettlementWaiters()
+            }
+            do {
+                let match = try await runAutoSwitch(.nextChapter(index: nextIndex, anchor: nextAnchor))
+                guard !Task.isCancelled, !closed, !suspended else { return }
+                guard let match else {
+                    nextChapterNoSourceIndex = nextIndex
+                    prefetchFailures.insert(nextIndex)
+                    return
+                }
+                let logicalItem = NovelStreamChapter(index: nextIndex, chapter: match.item.chapter, content: match.item.content,
+                    rawContent: match.item.rawContent, appliedInput: match.item.appliedInput, source: match.source, bookUrl: match.book.bookUrl)
+                pendingAutoSwitchedNext = PendingAutoSwitchedNext(item: logicalItem, book: match.book,
+                    chapters: match.chapters, matchedIndex: match.index)
+                cachedChapters[nextIndex] = logicalItem
+                var items = streamChapters.filter { $0.index != nextIndex }
+                items.append(logicalItem)
+                items.sort { $0.index < $1.index }
+                streamChapters = items
+                #if os(iOS)
+                retainImagesForStream()
+                #endif
+            } catch {
+                if !NovelError.isCancelled(error), !closed {
+                    nextChapterNoSourceIndex = nextIndex
+                    prefetchFailures.insert(nextIndex)
+                }
+            }
+        }
+    }
+
     public func ensureAdjacentPreloaded(for index: Int, direction: Int) {
         guard !closed, !suspended, prefetchAdmissionOpen,
               let source = activeSource, feature.accepts(source) else { return }
@@ -555,6 +794,32 @@ public final class NovelReadingSession: ObservableObject {
         guard let item = streamChapters.first(where: { $0.index == index }) ?? cachedChapters[index],
               let itemContent = item.content,
               let itemChapter = item.chapter else { return }
+        if let pending = pendingAutoSwitchedNext, pending.item.index == index {
+            savePosition()
+            book = pending.book
+            chapters = pending.chapters
+            activeSource = pending.item.source
+            chapterIndex = pending.matchedIndex
+            let committedItem = NovelStreamChapter(index: pending.matchedIndex, chapter: itemChapter, content: itemContent,
+                rawContent: item.rawContent, appliedInput: item.appliedInput, source: item.source, bookUrl: pending.book.bookUrl)
+            cachedChapters[pending.matchedIndex] = committedItem
+            pendingAutoSwitchedNext = nil
+            nextChapterNoSourceIndex = nil
+            let resolved = NovelAnchor(chapterUrl: itemChapter.chapterUrl, chapterTitle: itemChapter.name,
+                chapterIndex: pending.matchedIndex, blockIndex: 0, ratio: 0, inTitleZone: true)
+            streamChapters = [committedItem]
+            #if os(iOS)
+            retainImagesForStream()
+            #endif
+            content = itemContent
+            original = item.rawContent
+            appliedInput = item.appliedInput
+            anchor = resolved
+            lastDisplayedAnchor = nil
+            display(resolved)
+            ensureAdjacentPreloaded(for: pending.matchedIndex, direction: 1)
+            return
+        }
         savePosition()
         chapterIndex = index
         content = itemContent
@@ -571,7 +836,7 @@ public final class NovelReadingSession: ObservableObject {
     public func pruneStreamWindow(around index: Int) {
         let lower = index <= 0 ? -1 : max(0, index - 1)
         let upper = max(0, index) + 2
-        let pruned = streamChapters.filter { $0.index == index || (lower...upper).contains($0.index) }
+        let pruned = streamChapters.filter { $0.index == index || (lower...upper).contains($0.index) || $0.index == pendingAutoSwitchedNext?.item.index }
         if pruned != streamChapters {
             streamChapters = pruned
         }
@@ -583,7 +848,7 @@ public final class NovelReadingSession: ObservableObject {
         #endif
     }
     private func introStreamChapter(source: NovelSource) -> NovelStreamChapter {
-        NovelStreamChapter(index: -1, chapter: nil, content: nil, rawContent: nil, appliedInput: nil, source: source)
+        NovelStreamChapter(index: -1, chapter: nil, content: nil, rawContent: nil, appliedInput: nil, source: source, bookUrl: book.bookUrl)
     }
     private func validCachedChapter(at index: Int, source: NovelSource) -> NovelStreamChapter? {
         guard let item = cachedChapters[index],
@@ -642,7 +907,7 @@ public final class NovelReadingSession: ObservableObject {
     }
     private func syncStreamAround(index: Int, activeItem: NovelStreamChapter) {
         var byIndex: [Int: NovelStreamChapter] = [:]
-        for existing in streamChapters where existing.source.id == activeItem.source.id && existing.source.revision == activeItem.source.revision {
+        for existing in streamChapters where (existing.source.id == activeItem.source.id && existing.source.revision == activeItem.source.revision) || existing.index == pendingAutoSwitchedNext?.item.index {
             if existing.index == -1 || existing.appliedInput == processingInput {
                 byIndex[existing.index] = existing
             }
@@ -714,6 +979,12 @@ public final class NovelReadingSession: ObservableObject {
         }
     }
     public func jump(_ index: Int, ratio: Double = 0, placement: ChapterPlacement = .start, continuingAutomatic: Bool = false) {
+        cancelActiveAutoSwitchRun()
+        introNoAvailableSource = false
+        nextChapterNoSourceIndex = nil
+        pendingAutoSwitchedNext = nil
+        bottomAutoSwitchTask?.cancel(); bottomAutoSwitchTask = nil
+        isAutoSwitchingNextChapter = false
         DebugRuntime.log(.novel, sub: "reader", event: "chapter.jump", level: .debug, data: .object([
             "book": .string(book.name),
             "index": .int(index),
@@ -757,6 +1028,7 @@ public final class NovelReadingSession: ObservableObject {
         let response = try await feature.sourcesClient.content(readingBook, source: source, chapter: chapter,
             nextChapterURL: chapters.indices.contains(index + 1) ? chapters[index + 1].chapterUrl : nil)
         let raw = response.content
+        guard raw.hasValidContent else { throw NovelError.emptyContent }
         try check(source: source)
         var updated = chapters, target = readingBook
         let resolvedChapter = response.chapter
@@ -795,9 +1067,11 @@ public final class NovelReadingSession: ObservableObject {
         activeSource = source; original = raw; content = processed
         appliedInput = input
         let loadedItem = NovelStreamChapter(index: index, chapter: resolvedChapter, content: processed,
-                                            rawContent: raw, appliedInput: input, source: source)
+                                            rawContent: raw, appliedInput: input, source: source, bookUrl: target.bookUrl)
         cachedChapters[index] = loadedItem
         prefetchFailures.remove(index)
+        if nextChapterNoSourceIndex == index { nextChapterNoSourceIndex = nil }
+        introNoAvailableSource = false
         syncStreamAround(index: index, activeItem: loadedItem)
         var resolved = restore ?? .init(chapterUrl: resolvedChapter.chapterUrl, chapterTitle: resolvedChapter.name, chapterIndex: index)
         // A shortened catalog must finish restoring against the actual chapter.
@@ -858,6 +1132,9 @@ public final class NovelReadingSession: ObservableObject {
         if positionDirty { DebugRuntime.log(.novel, sub: "reader", event: "positionSave.pending", level: .warn) }
     }
     public func refreshCatalog() {
+        cancelActiveAutoSwitchRun()
+        introNoAvailableSource = false; nextChapterNoSourceIndex = nil; pendingAutoSwitchedNext = nil
+        bottomAutoSwitchTask?.cancel(); bottomAutoSwitchTask = nil; isAutoSwitchingNextChapter = false
         initialLoad = nil
         run(kind: .catalog) { session in
             let source = try session.feature.source(for: session.book)
@@ -899,6 +1176,9 @@ public final class NovelReadingSession: ObservableObject {
         sourceConfirmation = nil; switchSource(candidate, confirmedUnknown: true)
     }
     private func switchSource(_ candidate: NovelBook, confirmedUnknown: Bool) {
+        cancelActiveAutoSwitchRun()
+        introNoAvailableSource = false; nextChapterNoSourceIndex = nil; pendingAutoSwitchedNext = nil
+        bottomAutoSwitchTask?.cancel(); bottomAutoSwitchTask = nil; isAutoSwitchingNextChapter = false
         initialLoad = nil
         sourceConfirmation = nil
         run(kind: .source, targetBook: candidate) { session in
@@ -973,7 +1253,7 @@ public final class NovelReadingSession: ObservableObject {
             guard let itemContent = item.content else { continue }
             for block in itemContent.blocks where block.type == "image" {
                 guard let url = block.src else { continue }
-                keys.insert(NovelImageStore.Key(source: item.source, bookUrl: book.bookUrl, url: url, kind: "content"))
+                keys.insert(NovelImageStore.Key(source: item.source, bookUrl: item.bookUrl, url: url, kind: "content"))
             }
         }
         if let content, let source = activeSource {
@@ -1173,12 +1453,12 @@ public final class NovelReadingSession: ObservableObject {
             session.cachedChapters = session.cachedChapters.filter { $0.value.appliedInput == currentInput }
             if session.chapters.indices.contains(session.chapterIndex) {
                 let updatedItem = NovelStreamChapter(index: session.chapterIndex, chapter: session.chapters[session.chapterIndex],
-                                                     content: result.content, rawContent: raw, appliedInput: result.input, source: source)
+                                                     content: result.content, rawContent: raw, appliedInput: result.input, source: source, bookUrl: session.book.bookUrl)
                 session.cachedChapters[session.chapterIndex] = updatedItem
                 session.streamChapters = session.streamChapters.compactMap { entry in
                     if entry.index == -1 { return entry }
                     if entry.index == session.chapterIndex { return updatedItem }
-                    return entry.appliedInput == currentInput ? entry : nil
+                    return entry.index == session.pendingAutoSwitchedNext?.item.index || entry.appliedInput == currentInput ? entry : nil
                 }
                 #if os(iOS)
                 session.retainImagesForStream()
@@ -1187,6 +1467,9 @@ public final class NovelReadingSession: ObservableObject {
         }
     }
     func sourcesChanged() {
+        cancelActiveAutoSwitchRun()
+        introNoAvailableSource = false; nextChapterNoSourceIndex = nil; pendingAutoSwitchedNext = nil
+        bottomAutoSwitchTask?.cancel(); bottomAutoSwitchTask = nil; isAutoSwitchingNextChapter = false
         if let paidContext, !feature.accepts(paidContext.source) { self.paidContext = nil }
         var source = activeSource ?? activeLoadingSource
         if let initialLoad, case let .chapter(_, initialSource, _, _) = initialLoad { source = initialSource }
@@ -1230,6 +1513,9 @@ public final class NovelReadingSession: ObservableObject {
     public func pauseAutomatic() { automatic = false; savePosition() }
     public func suspend() {
         suspended = true; prefetchAdmissionOpen = false; pauseAutomatic(); releaseWebOwner(); releaseAllPrefetchOwners()
+        pendingAutoSwitchedNext = nil
+        bottomAutoSwitchTask?.cancel(); bottomAutoSwitchTask = nil; isAutoSwitchingNextChapter = false
+        cancelActiveAutoSwitchRun()
         operationTarget = nil; pending = nil; loading = false; activeLoadingSource = nil; wakeSettlementWaiters()
     }
     public func resume() {
@@ -1300,7 +1586,7 @@ public final class NovelReadingSession: ObservableObject {
                     initialLoad = nil
                     if !NovelError.isCancelled(error) {
                         initialLoadFailed = chapters.isEmpty
-                        self.error = NovelDiscoverySession.errorText(error)
+                        self.error = NovelError.describe(error)
                     }
                 }
             }
@@ -1313,7 +1599,6 @@ public final class NovelReadingSession: ObservableObject {
         if let source, !feature.accepts(source) { throw SourceInvalidationError.invalidated }
     }
     private func releaseWebOwner() {
-        alternativeResults?.finish(); alternativeResults = nil
         if let webOwner { feature.web.setActive(false, owner: webOwner) }
         webOwner = nil
     }
@@ -1323,8 +1608,17 @@ public final class NovelReadingSession: ObservableObject {
         releaseWebOwner()
     }
     public func leave() async {
+        cancelActiveAutoSwitchRun()
+        if let activeAutoSwitchRun {
+            activeAutoSwitchRun.settled = true
+            activeAutoSwitchRun.completion?.resume(returning: nil)
+            activeAutoSwitchRun.completion = nil
+        }
+        activeAutoSwitchRun = nil
         closed = true; wakeSettlementWaiters(); imageAdmissionOpen = false; prefetchAdmissionOpen = false
         initialLoad = nil; operationTarget = nil; pending = nil
+        let bottomDrain = bottomAutoSwitchTask
+        bottomAutoSwitchTask?.cancel(); bottomAutoSwitchTask = nil
         releaseWebOwner(); releaseAllPrefetchOwners()
         await flush()
         let runningTasks = Array(running.values)
@@ -1333,6 +1627,7 @@ public final class NovelReadingSession: ObservableObject {
         saveDelay?.cancel(); saveDelay = nil
         var childTasks = runningTasks
         childTasks.append(contentsOf: prefetchDrains)
+        if let bottomDrain { childTasks.append(bottomDrain) }
 #if os(iOS)
         let imageTasks = Array(taskState.imageTasks.values)
         childTasks.append(contentsOf: imageTasks)
@@ -1355,8 +1650,9 @@ public final class NovelReadingSession: ObservableObject {
     }
     public func close() async {
         if let closeTask { await closeTask.value; return }
+        let bottomDrain = bottomAutoSwitchTask
         suspend(); closed = true; wakeSettlementWaiters(); imageAdmissionOpen = false; prefetchAdmissionOpen = false
-        initialLoad = nil; cancel()
+        initialLoad = nil; bottomAutoSwitchTask?.cancel(); bottomAutoSwitchTask = nil; cancel()
         let activePrefetches = Array(prefetchTasks.values)
         let prefetchDrains = Array(drainingPrefetches.values)
         stopAllPrefetches(cancelTasks: true, clearCache: true)
@@ -1364,6 +1660,7 @@ public final class NovelReadingSession: ObservableObject {
         await flushSettings()
         var tasks = Array(running.values)
         tasks.append(contentsOf: prefetchDrains)
+        if let bottomDrain { tasks.append(bottomDrain) }
 #if os(iOS)
         let images = Array(taskState.imageTasks.values)
         for task in images { task.cancel() }

@@ -60,6 +60,7 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         ruleCount = module.Library.Rules.Count,
         searchCleanRuleCount = module.Library.SearchCleanRules.Count,
         autoSwitchSource = module.Library.Appearance.AutoSwitchSource,
+        autoSwitchConcurrency = module.Library.Appearance.AutoSwitchConcurrency,
         appearance = module.Library.Appearance,
         sources = module.Sources.Sources.Take(100).Select((s, i) => new
         {
@@ -162,6 +163,16 @@ public sealed partial class NovelSettingsView : UserControl, IDisposable
         }
         if (value == current) return;
         Run(ct => module.Library.UpdateAppearanceAsync(appearance => appearance with { SearchConcurrency = value }, ct));
+    }
+    private void AutoSwitchConcurrency_LostFocus(object sender, RoutedEventArgs e)
+    {
+        var current = module.Library.Appearance.AutoSwitchConcurrency;
+        if (!int.TryParse(AutoSwitchConcurrencyInput.Text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int value) || value < 1)
+        {
+            AutoSwitchConcurrencyInput.Text = current.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return;
+        }
+        if (value != current) Run(ct => module.Library.UpdateAppearanceAsync(appearance => appearance with { AutoSwitchConcurrency = value }, ct));
     }
     private void AddSearchRule_Click(object sender, RoutedEventArgs e) => Run(ct => EditSearchRuleAsync(new NovelSearchCleanRule(Guid.NewGuid().ToString("N"), ""), ct));
     private void SetTab(string nextTab)
