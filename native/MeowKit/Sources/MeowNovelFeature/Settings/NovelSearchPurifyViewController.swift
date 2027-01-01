@@ -4,44 +4,12 @@ import MeowUI
 
 @MainActor
 final class NovelSearchPurifyViewController: NovelManagementPage {
-    private let automatic = CompactSettingsSwitch()
-    private let label = UILabel()
-    private let automaticBar = UIView()
 
     override func viewDidLoad() {
         super.viewDidLoad()
         pageTitle = "搜索净化"
         view.accessibilityIdentifier = "novel.clean"
-        label.text = "首次打开失败自动换源"
-        label.font = .systemFont(ofSize: 14)
-        label.setContentHuggingPriority(.init(1), for: .horizontal)
-        automaticBar.layer.cornerRadius = 21
-        automaticBar.layer.cornerCurve = .continuous
-        automaticBar.clipsToBounds = true
-        automaticBar.translatesAutoresizingMaskIntoConstraints = false
-        automaticBar.heightAnchor.constraint(equalToConstant: 42).isActive = true
-        automaticBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 190).isActive = true
-        automaticBar.addSubview(label)
-        automaticBar.addSubview(automatic)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        automatic.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: automaticBar.leadingAnchor, constant: 14),
-            label.centerYAnchor.constraint(equalTo: automaticBar.centerYAnchor),
-            automatic.trailingAnchor.constraint(equalTo: automaticBar.trailingAnchor, constant: -8),
-            automatic.centerYAnchor.constraint(equalTo: automaticBar.centerYAnchor)
-        ])
-        automatic.accessibilityLabel = label.text
-        automatic.accessibilityIdentifier = "novel.clean.autoSwitchSource"
-        automatic.changed = { [weak self] value in
-            guard let self else { return }
-            perform { [feature] in
-                var preferences = feature.preferences
-                preferences.autoSwitchSource = value
-                try await feature.savePreferences(preferences)
-            }
-        }
-        manager.configureToolbar(showsSearch: false, buttons: [], accessories: [automaticBar])
+        manager.configureToolbar(showsSearch: false, buttons: [])
         manager.footerMore.isHidden = true
         manager.onDelete = { [weak self] in
             guard let self else { return }
@@ -54,13 +22,9 @@ final class NovelSearchPurifyViewController: NovelManagementPage {
 
     override func applyTheme() {
         super.applyTheme()
-        label.textColor = UIColor(theme.settings.ink)
-        automatic.applyTheme(theme)
-        automaticBar.backgroundColor = UIColor(theme.settings.surface)
     }
 
     override func render() {
-        automatic.isOn = feature.preferences.autoSwitchSource
         let rules = feature.searchPurifyRules
         manager.setRows(rules.map { rule in
             .init(id: rule.id, title: rule.name.isEmpty ? rule.pattern : rule.name,

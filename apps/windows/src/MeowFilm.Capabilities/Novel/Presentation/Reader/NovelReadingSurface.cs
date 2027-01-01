@@ -27,7 +27,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         ChapterTitleTopSpacing = 12, ChapterTitleBottomSpacing = 22,
         ScrollPreloadBottomThreshold = 240, AutoScrollPreloadBottomThreshold = 480,
         TopPullTriggerDistance = 88, TopPullMaxDistance = 140, TopPullDamping = 0.65,
-        StreamFooterHeight = 52;
+        StreamFooterHeight = 80;
 
     private double PadX => BaseHorizontalGutter + appearance.Margin;
     private double PadTop => BaseTopPadding + appearance.TopMargin;
@@ -45,7 +45,10 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         string Image = "",
         double Width = 0,
         double ImageOffset = 0,
-        double ImageHeight = 0);
+        double ImageHeight = 0,
+        string BookUrl = "",
+        string InstallationId = "",
+        long Revision = 0);
 
     private sealed record ChapterSegment(
         int ChapterIndex,
@@ -76,8 +79,8 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
     private readonly List<ChapterSegment> segments = [];
     private readonly Dictionary<int, List<double>> chapterPages = [];
     private List<double> pages = [];
-    private readonly Dictionary<(string ChapterUrl, int Block), ImageLease> images = [];
-    private readonly Dictionary<(string ChapterUrl, int Block), (int Width, int Height)> dimensions = [];
+    private readonly Dictionary<(string BookUrl, string ChapterUrl, int Block), ImageLease> images = [];
+    private readonly Dictionary<(string BookUrl, string ChapterUrl, int Block), (int Width, int Height)> dimensions = [];
     private readonly HashSet<Task> releasing = [];
     private CancellationTokenSource? backgroundRequest;
     private byte[]? backgroundBytes;
@@ -154,6 +157,8 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
     private bool displayedIntroStage;
     private IReadOnlyList<NovelBlock>? displayedBlocks;
     private string displayedStreamSignature = "";
+    private (bool Preloading, bool AutoSwitching, int? NoSourceIndex)? footerState;
+    private int? pendingPagedAdvanceIndex;
     private bool deferredStreamRefresh;
 
     internal bool IsLayoutDirty => dirty;
@@ -321,9 +326,17 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
 
         if (!appearanceChanged) appearance = normalized;
         session = value;
+        var footerSegment = segments.LastOrDefault(segment => segment.ChapterIndex >= 0);
+        int footerNextIndex = footerSegment is not null ? footerSegment.ChapterIndex + 1 : 0;
+        var nextFooterState = (value.IsPreloadingChapter(footerNextIndex), value.IsAutoSwitchingNextChapter, value.NextChapterNoSourceIndex);
+        bool footerChanged = footerState != nextFooterState;
+        footerState = nextFooterState;
+        if (footerChanged && appearance.Mode == "scroll")
+            ReflowPreservingScroll();
 
-        if (suppressSelfSessionPresent && !sourceChanged && !appearanceChanged)
+        if (suppressSelfSessionPresent && !appearanceChanged)
         {
+            displayedSourceKey = sourceKey;
             displayedChapterUrl = chapterUrl;
             displayedIntroStage = value.IntroStage;
             displayedBlocks = value.Blocks;
@@ -341,8 +354,8 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         if (sourceChanged)
         {
             displayedSourceKey = sourceKey;
-            ReleaseAllImages();
-            dimensions.Clear();
+            if (value.HasCrossSourceStreamChapters) PruneImagesForStream();
+            else { ReleaseAllImages(); dimensions.Clear(); }
         }
         else if (streamChanged)
         {
@@ -405,10 +418,29 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             InvalidateMeasure();
             InvalidateVisual();
         }
-        else if (appearance.Mode == "scroll")
+        else
         {
-            ScrollOffsetChanged?.Invoke(offset, IntroSegmentHeight);
+            InvalidateVisual();
+            if (appearance.Mode == "scroll") ScrollOffsetChanged?.Invoke(offset, IntroSegmentHeight);
         }
+
+        if (appearance.Mode != "scroll" && pendingPagedAdvanceIndex is { } pendingIndex)
+        {
+            if (value.NextChapterNoSourceIndex == pendingIndex || value.HasPrefetchFailed(pendingIndex))
+                pendingPagedAdvanceIndex = null;
+            else if (!value.IsAutoSwitchingNextChapter && value.HasMountedChapter(pendingIndex))
+            {
+                pendingPagedAdvanceIndex = null;
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (disposed || session is null || !session.HasMountedChapter(pendingIndex)) return;
+                    EnsureLayout();
+                    if (chapterPages.TryGetValue(pendingIndex, out var pendingPages) && pendingPages.Count > 0)
+                        CommitPagedStreamChapter(pendingIndex, 0);
+                });
+            }
+        }
+        else if (appearance.Mode == "scroll") pendingPagedAdvanceIndex = null;
     }
 
     private static bool HasLayoutOrVisualDifference(NovelAppearance a, NovelAppearance b) =>
@@ -467,15 +499,15 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
     private void PruneImagesForStream()
     {
         if (session is null || images.Count == 0) return;
-        var keep = new HashSet<string>(StringComparer.Ordinal);
+        var keep = new HashSet<(string BookUrl, string ChapterUrl)>();
         foreach (var item in session.StreamChapters)
         {
-            if (item.Chapter is { ChapterUrl.Length: > 0 } ch) keep.Add(ch.ChapterUrl);
+            if (item.Chapter is { ChapterUrl.Length: > 0 } ch) keep.Add((item.BookUrl, ch.ChapterUrl));
         }
-        if (session.Chapter is { ChapterUrl.Length: > 0 } active) keep.Add(active.ChapterUrl);
+        if (session.Chapter is { ChapterUrl.Length: > 0 } active) keep.Add((session.Book.BookUrl, active.ChapterUrl));
         foreach (var key in images.Keys.ToArray())
         {
-            if (!keep.Contains(key.ChapterUrl))
+            if (!keep.Contains((key.BookUrl, key.ChapterUrl)))
             {
                 ReleaseImage(key);
                 dimensions.Remove(key);
@@ -603,12 +635,16 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         if (hit is null) return;
         if (hit.ChapterIndex == activeChapterIndex && (hit.ChapterIndex == -1) == session.IntroStage) return;
 
+        double localY = offset - hit.StartY;
+        string oldSource = session.Book.InstallationId;
         activeChapterIndex = hit.ChapterIndex;
         suppressSelfSessionPresent = true;
         bool activated;
         try { activated = session.ActivateStreamChapter(hit.ChapterIndex); }
         finally { suppressSelfSessionPresent = false; }
 
+        bool switchedSource = oldSource != session.Book.InstallationId;
+        if (switchedSource) activeChapterIndex = session.Chapter?.Index ?? hit.ChapterIndex;
         displayedIntroStage = session.IntroStage;
         displayedChapterUrl = session.IntroStage ? null : session.Chapter?.ChapterUrl;
         displayedBlocks = session.Blocks;
@@ -618,10 +654,27 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         {
             displayedStreamSignature = nextSig;
             PruneImagesForStream();
-            ReflowPreservingScroll();
+            if (!switchedSource) ReflowPreservingScroll();
+        }
+        if (switchedSource)
+        {
+            displayedSourceKey = $"{session.Entry.BookId}|{session.Book.InstallationId}|{session.Book.Revision}";
+            displayedStreamSignature = nextSig;
+            pendingAnchor = null;
+            preserveScroll = false;
+            restoreRatio = false;
+            dirty = true;
+            EnsureLayout();
+            activeChapterIndex = session.Chapter?.Index ?? activeChapterIndex;
+            if (FindSegment(activeChapterIndex) is { } matched)
+            {
+                offset = Math.Clamp(matched.StartY + localY, 0, Math.Max(0, totalHeight - ActualHeight));
+                wheelTarget = offset;
+                CaptureViewportAnchor();
+            }
         }
         if (activated)
-            ActiveStreamChapterChanged?.Invoke(hit.ChapterIndex);
+            ActiveStreamChapterChanged?.Invoke(session.Chapter?.Index ?? hit.ChapterIndex);
     }
 
     private void CheckScrollBoundaries()
@@ -636,16 +689,21 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             {
                 if (segments[i].ChapterIndex >= 0) { lastContent = segments[i]; break; }
             }
+            if (session.HasPendingAutoSwitchedNext) return;
             int nextIndex = lastContent is not null ? lastContent.ChapterIndex + 1 : 0;
-            if (nextIndex >= 0 && nextIndex < session.Chapters.Count)
-                RequestPreloadChapter(nextIndex);
+            if (nextIndex >= 0 && nextIndex < session.Chapters.Count && session.NextChapterNoSourceIndex != nextIndex)
+            {
+                if (session.HasPrefetchFailed(nextIndex)) _ = session.LoadNextChapterFromBottomAsync(nextIndex);
+                else RequestPreloadChapter(nextIndex);
+            }
         }
     }
 
     private void RequestPreloadChapter(int index)
     {
         if (session is null || index < 0 || index >= session.Chapters.Count) return;
-        if (session.HasMountedChapter(index) || session.IsPreloadingChapter(index)) return;
+        if (session.HasMountedChapter(index) || session.IsPreloadingChapter(index) || session.IsAutoSwitchingNextChapter ||
+            session.NextChapterNoSourceIndex == index || session.HasPrefetchFailed(index)) return;
         _ = session.PreloadChapterAsync(index);
     }
 
@@ -782,13 +840,9 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                 int nextIdx = (lastContent?.ChapterIndex ?? session.Chapter?.Index ?? -1) + 1;
                 if (nextIdx >= 0 && nextIdx < session.Chapters.Count)
                 {
-                    var preloaded = await session.PreloadChapterAsync(nextIdx);
-                    if (preloaded is not null)
-                    {
-                        EnsureLayout();
-                        return true;
-                    }
-                    if (CrossChapterAsync is not null) { await CrossChapterAsync(nextIdx); return true; }
+                    if (session.NextChapterNoSourceIndex == nextIdx) return false;
+                    await session.LoadNextChapterFromBottomAsync(nextIdx);
+                    return false;
                 }
             }
             else if (delta < 0)
@@ -831,12 +885,19 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         }
         if (targetIdx >= 0 && targetIdx < session.Chapters.Count)
         {
+            if (delta > 0 && session.NextChapterNoSourceIndex == targetIdx) return false;
             if (chapterPages.TryGetValue(targetIdx, out var targetPages) && targetPages.Count > 0 && session.HasPreloadedChapter(targetIdx))
             {
                 AnimateTurn(delta);
                 int landPage = delta < 0 ? targetPages.Count - 1 : 0;
                 CommitPagedStreamChapter(targetIdx, landPage);
                 return true;
+            }
+            if (delta > 0)
+            {
+                pendingPagedAdvanceIndex = targetIdx;
+                await session.LoadNextChapterFromBottomAsync(targetIdx);
+                return false;
             }
             if (CrossChapterAsync is not null) { await CrossChapterAsync(targetIdx); return true; }
         }
@@ -861,18 +922,41 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             CaptureViewportAnchor();
         }
 
+        string oldSourceId = session.Book.InstallationId;
         suppressSelfSessionPresent = true;
         bool activated;
         try { activated = session.ActivateStreamChapter(targetIdx); }
         finally { suppressSelfSessionPresent = false; }
 
+        bool switchedSource = oldSourceId != session.Book.InstallationId;
+        if (session.Chapter is not null) activeChapterIndex = session.Chapter.Index;
+        if (switchedSource)
+        {
+            displayedSourceKey = $"{session.Entry.BookId}|{session.Book.InstallationId}|{session.Book.Revision}";
+            displayedStreamSignature = ComputeStreamSignature(session);
+            pendingAnchor = null;
+            restoreRatio = false;
+            dirty = true;
+            EnsureLayout();
+            activeChapterIndex = session.Chapter?.Index ?? activeChapterIndex;
+            if (chapterPages.TryGetValue(activeChapterIndex, out var committedPages) && committedPages.Count > 0)
+            {
+                pages = committedPages;
+                page = 0;
+                offset = pages[0];
+                wheelTarget = offset;
+                renderChapterIndex = activeChapterIndex;
+                renderPageIndex = 0;
+                renderLoadingFrame = false;
+            }
+        }
         displayedIntroStage = session.IntroStage;
         displayedChapterUrl = session.IntroStage ? null : session.Chapter?.ChapterUrl;
         displayedBlocks = session.Blocks;
 
         EnsurePagedAdjacentPreload();
         PublishPosition();
-        if (activated) ActiveStreamChapterChanged?.Invoke(targetIdx);
+        if (activated) ActiveStreamChapterChanged?.Invoke(session.Chapter?.Index ?? targetIdx);
 
         string nextSig = ComputeStreamSignature(session);
         if (nextSig != displayedStreamSignature)
@@ -962,10 +1046,10 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         if (session.HasContent && session.Chapter is not null)
         {
             return [new NovelStreamChapter(session.Chapter.Index, session.Chapter, session.ContentTitle,
-                session.Blocks, session.ImageStyle, session.Book.InstallationId, session.Book.Revision)];
+                session.Blocks, session.ImageStyle, session.Book.InstallationId, session.Book.Revision, BookUrl: session.Book.BookUrl)];
         }
         if (session.IntroStage)
-            return [new NovelStreamChapter(-1, null, session.Book.Name, [], "", session.Book.InstallationId, session.Book.Revision)];
+            return [new NovelStreamChapter(-1, null, session.Book.Name, [], "", session.Book.InstallationId, session.Book.Revision, BookUrl: session.Book.BookUrl)];
         return [];
     }
 
@@ -1023,7 +1107,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             if (item.Title.Length > 0)
             {
                 y += ChapterTitleTopSpacing;
-                AddText(item.Index, chapterUrl, item.Title, -1, titleFormat, segPages, ref pageStart, ref y);
+                AddText(item.Index, chapterUrl, item.BookUrl, item.InstallationId, item.Revision, item.Title, -1, titleFormat, segPages, ref pageStart, ref y);
                 y += ChapterTitleBottomSpacing;
             }
 
@@ -1034,7 +1118,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                 positions[blockIndex + 1] = positions[blockIndex] + (block.Type == "text" ? Math.Max(1, block.Text.Length) : 1);
                 if (block.Type == "image")
                 {
-                    var key = (chapterUrl, blockIndex);
+                    var key = (item.BookUrl, chapterUrl, blockIndex);
                     var size = dimensions.GetValueOrDefault(key);
                     double imageWidth = textWidth;
                     double imageHeight = size.Width > 0 ? textWidth * size.Height / size.Width : Math.Min(viewportContentHeight, textWidth * .65);
@@ -1044,7 +1128,8 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                     do
                     {
                         double slice = appearance.Mode == "scroll" ? imageHeight : Math.Min(viewportContentHeight, imageHeight - used);
-                        AddRow(new Row(item.Index, chapterUrl, blockIndex, 0, y, slice, Image: block.Src, Width: imageWidth, ImageOffset: used, ImageHeight: imageHeight), segPages, ref pageStart);
+                        AddRow(new Row(item.Index, chapterUrl, blockIndex, 0, y, slice, Image: block.Src, Width: imageWidth, ImageOffset: used, ImageHeight: imageHeight,
+                            BookUrl: item.BookUrl, InstallationId: item.InstallationId, Revision: item.Revision), segPages, ref pageStart);
                         y += slice; used += slice;
                     } while (used < imageHeight - .1);
                     y += appearance.ParagraphSpacing;
@@ -1052,7 +1137,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                 }
                 if (block.Type == "text")
                 {
-                    AddText(item.Index, chapterUrl, block.Text, blockIndex, bodyFormat, segPages, ref pageStart, ref y);
+                    AddText(item.Index, chapterUrl, item.BookUrl, item.InstallationId, item.Revision, block.Text, blockIndex, bodyFormat, segPages, ref pageStart, ref y);
                     y += appearance.ParagraphSpacing;
                 }
             }
@@ -1069,7 +1154,8 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         {
             var lastContent = segments.LastOrDefault(s => s.ChapterIndex >= 0);
             int nextIdx = lastContent is not null ? lastContent.ChapterIndex + 1 : 0;
-            if (nextIdx >= 0 && nextIdx < session.Chapters.Count && session.IsPreloadingChapter(nextIdx))
+            if (nextIdx >= 0 && nextIdx < session.Chapters.Count &&
+                (session.IsPreloadingChapter(nextIdx) || session.NextChapterNoSourceIndex == nextIdx || session.IsAutoSwitchingNextChapter))
                 footerPadding = StreamFooterHeight;
         }
         totalHeight = Math.Max(ActualHeight, y + footerPadding);
@@ -1185,7 +1271,8 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         LayoutCompleted?.Invoke(this, EventArgs.Empty);
     }
 
-    private void AddText(int chapterIndex, string chapterUrl, string text, int blockIndex, CanvasTextFormat format,
+    private void AddText(int chapterIndex, string chapterUrl, string bookUrl, string installationId, long revision,
+        string text, int blockIndex, CanvasTextFormat format,
         List<double> segPages, ref double pageStart, ref double y)
     {
         if (text.Length == 0) return;
@@ -1205,7 +1292,8 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         {
             double lineHeight = line.Height;
             int rawOffset = blockIndex < 0 ? start : start <= indentCount ? 0 : Math.Min(text.Length, rawLead + (start - indentCount));
-            AddRow(new Row(chapterIndex, chapterUrl, blockIndex, rawOffset, y, lineHeight, layout, textY), segPages, ref pageStart);
+            AddRow(new Row(chapterIndex, chapterUrl, blockIndex, rawOffset, y, lineHeight, layout, textY,
+                BookUrl: bookUrl, InstallationId: installationId, Revision: revision), segPages, ref pageStart);
             y += lineHeight; textY += lineHeight; start += line.CharacterCount;
         }
     }
@@ -1354,12 +1442,13 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             }
         }
         double clipHeight = Math.Max(0, end - drawOffset - topClip);
-        using var clip = scroll ? null : context.CreateLayer(1, new Rect(0, topClip, ActualWidth, clipHeight));
-        CanvasTextLayout? lastLayout = null;
         CanvasTextFormat? placeholderFormat = null;
         try
         {
-            int startRow = Math.Max(0, RowAt(start));
+            using (scroll ? null : context.CreateLayer(1, new Rect(0, topClip, ActualWidth, clipHeight)))
+            {
+                CanvasTextLayout? lastLayout = null;
+                int startRow = Math.Max(0, RowAt(start));
             for (int i = startRow; i < rows.Count; i++)
             {
                 var row = rows[i];
@@ -1380,7 +1469,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                 }
                 else if (row.Image.Length > 0)
                 {
-                    var key = (row.ChapterUrl, row.Block);
+                    var key = (row.BookUrl, row.ChapterUrl, row.Block);
                     if (images.TryGetValue(key, out var image) && image.Bitmap is { } bitmap)
                         context.DrawImage(bitmap, new Rect((ActualWidth - row.Width) / 2, row.Y - drawOffset - row.ImageOffset, row.Width, row.ImageHeight));
                     else
@@ -1392,15 +1481,31 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                     }
                 }
             }
+            }
+
+            if (!scroll && session is not null && session.NextChapterNoSourceIndex == renderChapterIndex + 1 &&
+                renderPageIndex == Math.Max(0, pages.Count - 1))
+            {
+                using var noticeFormat = new CanvasTextFormat
+                {
+                    FontFamily = appearance.FontFamily,
+                    FontSize = 13,
+                    FontWeight = FontWeights.Normal,
+                    HorizontalAlignment = CanvasHorizontalAlignment.Center,
+                    VerticalAlignment = CanvasVerticalAlignment.Center
+                };
+                context.DrawText("暂无可用书源", new Rect(0, drawHeight - PadBottom - 28, ActualWidth, 24), foreground, noticeFormat);
+            }
 
             if (scroll && session is not null)
             {
                 var lastContent = segments.LastOrDefault(s => s.ChapterIndex >= 0);
                 int nextIdx = lastContent is not null ? lastContent.ChapterIndex + 1 : 0;
-                if (nextIdx >= 0 && nextIdx < session.Chapters.Count && session.IsPreloadingChapter(nextIdx))
+                if (nextIdx >= 0 && nextIdx < session.Chapters.Count && (session.IsPreloadingChapter(nextIdx) || session.NextChapterNoSourceIndex == nextIdx || session.IsAutoSwitchingNextChapter))
                 {
                     double footerY = totalHeight - StreamFooterHeight - drawOffset;
-                    if (footerY < drawHeight && footerY + StreamFooterHeight > 0)
+                    double footerTextY = footerY + 8;
+                    if (footerTextY < drawHeight && footerTextY + 40 > 0)
                     {
                         using var footerFormat = new CanvasTextFormat
                         {
@@ -1410,8 +1515,8 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                             HorizontalAlignment = CanvasHorizontalAlignment.Center,
                             VerticalAlignment = CanvasVerticalAlignment.Center
                         };
-                        var muted = Color.FromArgb(0x99, foreground.R, foreground.G, foreground.B);
-                        context.DrawText("正在加载", new Rect(0, footerY, ActualWidth, StreamFooterHeight), muted, footerFormat);
+                        var muted = Color.FromArgb(0xCC, foreground.R, foreground.G, foreground.B);
+                        context.DrawText(session.NextChapterNoSourceIndex == nextIdx ? "暂无可用书源" : "正在加载", new Rect(0, footerTextY, ActualWidth, 40), muted, footerFormat);
                     }
                 }
             }
@@ -1604,9 +1709,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
     {
         if (session is null || !DesktopVisual.IsVisible(this) || disposed || resourcesPaused || dirty || rows.Count == 0) return;
         if (appearance.Mode != "scroll" && session.IntroStage && !allowIntroPreview) return;
-        if (!sources.Sources.Any(s => s.Enabled && s.InstallationId == session.Book.InstallationId &&
-            s.Revision == session.Book.Revision)) return;
-        var visible = new Dictionary<(string ChapterUrl, int Block), string>();
+        var visible = new Dictionary<(string BookUrl, string ChapterUrl, int Block), Row>();
         double startY = offset;
         double endY = offset + ActualHeight;
         int startRow = Math.Max(0, RowAt(startY));
@@ -1616,14 +1719,15 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             if (appearance.Mode != "scroll" && row.ChapterIndex != renderChapterIndex) continue;
             if (row.Image.Length > 0 && row.ChapterUrl.Length > 0)
             {
-                var key = (row.ChapterUrl, row.Block);
-                if (!images.ContainsKey(key)) visible[key] = row.Image;
+                var key = (row.BookUrl, row.ChapterUrl, row.Block);
+                if (!images.ContainsKey(key)) visible[key] = row;
             }
         }
-        foreach (var (key, url) in visible)
+        foreach (var (key, row) in visible)
         {
             var lease = new ImageLease(); images.Add(key, lease);
-            var book = session.Book;
+            string url = row.Image;
+            var book = session.Book with { InstallationId = row.InstallationId, Revision = row.Revision, BookUrl = row.BookUrl };
             lease.Task = LoadTracked();
             async Task LoadTracked()
             {
@@ -1697,7 +1801,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
         }
     }
 
-    private void ReleaseImage((string ChapterUrl, int Block) key)
+    private void ReleaseImage((string BookUrl, string ChapterUrl, int Block) key)
     {
         if (!images.Remove(key, out var lease)) return;
         lease.Bitmap?.Dispose(); lease.Bitmap = null;
@@ -1709,7 +1813,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             catch (OperationCanceledException) { }
             catch (Exception error)
             {
-                DebugLog.Warn(DebugCategories.Novel, "reader.image", "drain.failed", new { chapterUrl = key.ChapterUrl, block = key.Block }, error: error);
+                DebugLog.Warn(DebugCategories.Novel, "reader.image", "drain.failed", new { bookUrl = key.BookUrl, chapterUrl = key.ChapterUrl, block = key.Block }, error: error);
             }
             finally { lease.Released = true; }
         }
@@ -1749,7 +1853,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
                 return true;
             }
             int nextIdx = activeChapterIndex + 1;
-            if (nextIdx >= session.Chapters.Count) return false;
+            if (nextIdx >= session.Chapters.Count || session.NextChapterNoSourceIndex == nextIdx) return false;
             targetChapterIdx = nextIdx;
             if (chapterPages.TryGetValue(nextIdx, out var nextPages) && nextPages.Count > 0 && session.HasPreloadedChapter(nextIdx))
             {
@@ -1956,7 +2060,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             catch (Exception error)
             {
                 DebugLog.Warn(DebugCategories.Novel, "reader", "cross_chapter.failed", new { targetChapterIndex, direction }, error: error);
-                ReportError?.Invoke("章节加载失败");
+                ReportError?.Invoke(NovelCapability.FormatReaderError(error));
             }
         }
     }
@@ -2223,7 +2327,7 @@ public sealed partial class NovelReadingSurface : Microsoft.UI.Xaml.Controls.Gri
             catch (Exception error)
             {
                 DebugLog.Warn(DebugCategories.Novel, "reader", "turn.failed", new { direction }, error: error);
-                ReportError?.Invoke("章节加载失败");
+                ReportError?.Invoke(NovelCapability.FormatReaderError(error));
             }
         }
     }

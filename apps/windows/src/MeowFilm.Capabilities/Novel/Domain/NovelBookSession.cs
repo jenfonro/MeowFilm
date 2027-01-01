@@ -21,17 +21,20 @@ public sealed record NovelStreamChapter(
     NovelBlock[]? RawBlocks = null,
     long? RulesRevision = null,
     string? Conversion = null,
-    bool Processed = true);
+    bool Processed = true,
+    string BookUrl = "");
 
 /// <summary>One retained native book identity. Source switching commits only after matching and content succeed.</summary>
 public sealed partial class NovelBookSession(NovelSourceService sources, NovelLibrary library, NovelRuleProgram rules, NovelEntry entry)
 {
+    internal Func<NovelBook, CancellationToken, IAsyncEnumerable<IReadOnlyList<NovelBook>>>? StreamCandidatesAsync { get; set; }
     private sealed record PaidContext(NovelBook Book, NovelChapter Chapter, string OriginalChapterUrl, string InstallationId, long Revision)
     {
         internal bool MatchesChapterUrl(string chapterUrl) =>
             chapterUrl == Chapter.ChapterUrl || chapterUrl == OriginalChapterUrl;
     }
     private sealed record RawContentState(string Title, NovelBlock[] Blocks, string ImageStyle, long? RulesRevision, string? Conversion);
+    private sealed record PendingAutoSwitchedNext(int LogicalIndex, AutoSwitchPreparation Preparation);
     private sealed record ContentResult(string Title, NovelBlock[] Blocks, string ImageStyle, NovelBook Book, NovelChapter Chapter,
         string RequestedChapterUrl, string RawTitle, NovelBlock[] RawBlocks, long? RulesRevision, string? Conversion, bool Processed);
 
@@ -43,6 +46,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     private readonly Dictionary<int, ContentResult> cachedChapters = [];
     private readonly Dictionary<int, Task<ContentResult>> prefetchTasks = [];
     private readonly Dictionary<int, Exception> prefetchFailures = [];
+    private readonly HashSet<int> bottomFallbackIndices = [];
+    private readonly HashSet<int> reportedBottomFailureIndices = [];
     private string streamSourceId = entry.Book.InstallationId;
     private long streamSourceRevision = entry.Book.Revision;
     private bool prefetchStopped;
@@ -50,6 +55,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     private NovelAnchor? pendingProgressAnchor;
     private PaidContext? paidContext;
     private RawContentState? rawContent;
+    private PendingAutoSwitchedNext? pendingAutoSwitchedNext;
+    private readonly HashSet<int> switchingNextIndices = [];
 
     private static bool HasVariable(JsonElement? variable) =>
         variable is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) };
@@ -67,6 +74,12 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     public string ImageStyle { get; private set; } = "";
     public bool IntroStage { get; private set; } = entry.Anchor is null && entry.ReadAt is null;
     public bool HasContent { get; private set; }
+    public bool IntroNoAvailableSource { get; private set; }
+    public int? NextChapterNoSourceIndex { get; private set; }
+    public bool IsAutoSwitchingNextChapter { get; private set; }
+    internal string? BottomInlineNotice => NextChapterNoSourceIndex is not null ? "暂无可用书源" : null;
+    internal bool HasPendingAutoSwitchedNext => pendingAutoSwitchedNext is not null;
+    internal bool HasCrossSourceStreamChapters => StreamChapters.Any(item => item.InstallationId != Book.InstallationId || item.Revision != Book.Revision);
     public bool Loading { get; private set; }
     public string? LoadError { get; private set; }
     internal Task CurrentWork => currentWork;
@@ -78,7 +91,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     public Action<string>? ReportError { get; set; }
 
     private static NovelStreamChapter MakeIntroStreamChapter(NovelBook book) =>
-        new(-1, null, book.Name, [], "", book.InstallationId, book.Revision);
+        new(-1, null, book.Name, [], "", book.InstallationId, book.Revision, BookUrl: book.BookUrl);
 
     private static NovelStreamChapter ToStreamChapter(ContentResult content) => new(
         content.Chapter.Index,
@@ -92,7 +105,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         content.RawBlocks,
         content.RulesRevision,
         content.Conversion,
-        content.Processed);
+        content.Processed, content.Book.BookUrl);
 
     private bool IsCachedChapterValid(ContentResult cached) =>
         cached.Book.InstallationId == Book.InstallationId &&
@@ -105,13 +118,20 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         lock (prefetchGate) return prefetchTasks.ContainsKey(index);
     }
 
+    public bool HasPrefetchFailed(int index)
+    {
+        lock (prefetchGate) return prefetchFailures.ContainsKey(index);
+    }
+
     public bool HasPreloadedChapter(int index)
     {
+        if (pendingAutoSwitchedNext?.LogicalIndex == index) return true;
         lock (prefetchGate) return cachedChapters.TryGetValue(index, out var cached) && IsCachedChapterValid(cached);
     }
 
     public bool HasMountedChapter(int index)
     {
+        if (pendingAutoSwitchedNext?.LogicalIndex == index) return true;
         var stream = StreamChapters;
         for (int i = 0; i < stream.Count; i++)
             if (stream[i].Index == index) return true;
@@ -131,6 +151,11 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
 
     public bool TryGetCachedChapter(int index, out NovelStreamChapter chapter)
     {
+        if (pendingAutoSwitchedNext is { } pending && pending.LogicalIndex == index)
+        {
+            chapter = ToStreamChapter(pending.Preparation.Content) with { Index = index };
+            return true;
+        }
         lock (prefetchGate)
         {
             if (cachedChapters.TryGetValue(index, out var cached) && IsCachedChapterValid(cached))
@@ -154,6 +179,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             cachedChapters.Clear();
             prefetchTasks.Clear();
             prefetchFailures.Clear();
+            bottomFallbackIndices.Clear();
+            reportedBottomFailureIndices.Clear();
         }
         oldCts?.Cancel();
         oldCts?.Dispose();
@@ -168,6 +195,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             oldCts = prefetchCts;
             prefetchCts = prefetchStopped ? null : new CancellationTokenSource();
             prefetchTasks.Clear();
+            bottomFallbackIndices.Clear();
+            reportedBottomFailureIndices.Clear();
         }
         oldCts?.Cancel();
         oldCts?.Dispose();
@@ -175,14 +204,16 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
 
     private bool MountChapterInStream(ContentResult content)
     {
-        if (content.Book.InstallationId != Book.InstallationId || content.Book.Revision != Book.Revision)
-            return false;
-        int index = content.Chapter.Index;
+        bool isPending = pendingAutoSwitchedNext is { } pending && pending.Preparation.Content.Book.InstallationId == content.Book.InstallationId &&
+            pending.Preparation.Content.Book.Revision == content.Book.Revision;
+        if (!isPending && (content.Book.InstallationId != Book.InstallationId || content.Book.Revision != Book.Revision)) return false;
+        int index = isPending ? pendingAutoSwitchedNext!.LogicalIndex : content.Chapter.Index;
         var current = StreamChapters;
         var items = new Dictionary<int, NovelStreamChapter>(current.Count + 2);
         foreach (var item in current)
         {
-            if (item.InstallationId == Book.InstallationId && item.Revision == Book.Revision)
+            if ((item.InstallationId == Book.InstallationId && item.Revision == Book.Revision) ||
+                (pendingAutoSwitchedNext?.LogicalIndex == item.Index && item.InstallationId == pendingAutoSwitchedNext.Preparation.Book.InstallationId))
                 items[item.Index] = item;
         }
         bool contiguous = items.Count == 0 ||
@@ -193,7 +224,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         if (!contiguous) return false;
         if (index == 0 || IntroStage)
             items[-1] = MakeIntroStreamChapter(Book);
-        items[index] = ToStreamChapter(content);
+        items[index] = ToStreamChapter(content) with { Index = index };
         var next = items.Values.OrderBy(item => item.Index).ToArray();
         if (StreamEquals(current, next)) return false;
         StreamChapters = next;
@@ -208,6 +239,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             if (left[i].Index != right[i].Index ||
                 left[i].InstallationId != right[i].InstallationId ||
                 left[i].Revision != right[i].Revision ||
+                left[i].BookUrl != right[i].BookUrl ||
                 left[i].Title != right[i].Title ||
                 !ReferenceEquals(left[i].Blocks, right[i].Blocks))
                 return false;
@@ -273,6 +305,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     private async Task ObservePrefetchAsync(int index, string expectedSourceId, long expectedRevision, CancellationTokenSource ownerCts, Task<ContentResult> task)
     {
         bool notify = false;
+        Exception? failedError = null;
         try
         {
             var result = await task;
@@ -286,6 +319,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
                 {
                     cachedChapters[index] = result;
                     prefetchFailures.Remove(index);
+                    bottomFallbackIndices.Remove(index);
+                    reportedBottomFailureIndices.Remove(index);
                     notify = MountChapterInStream(result) || true;
                 }
             }
@@ -300,6 +335,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         }
         catch (Exception error)
         {
+            failedError = error;
             DebugLog.Warn(DebugCategories.Novel, "reader", "preload.failed", new
             {
                 book = Book.Name,
@@ -317,7 +353,12 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
                 }
             }
         }
-        if (notify) Changed?.Invoke(this, EventArgs.Empty);
+        if (notify)
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+            if (failedError is not null && ReferenceEquals(prefetchCts, ownerCts))
+                HandleBottomPrefetchFailure(index, failedError, ownerCts);
+        }
     }
 
     public bool ActivateStreamChapter(int index)
@@ -333,6 +374,12 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
                 StreamChapters = next.ToArray();
             }
             Changed?.Invoke(this, EventArgs.Empty);
+            return true;
+        }
+
+        if (pendingAutoSwitchedNext is { } pending && pending.LogicalIndex == index)
+        {
+            CommitPendingAutoSwitchedNext(pending);
             return true;
         }
 
@@ -402,7 +449,8 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
                 if (activeIndex <= 0) { kept.Add(item); hasIntro = true; }
             }
             else if (item.Index >= minStream && item.Index <= maxStream &&
-                item.InstallationId == Book.InstallationId && item.Revision == Book.Revision)
+                ((item.InstallationId == Book.InstallationId && item.Revision == Book.Revision) ||
+                 pendingAutoSwitchedNext?.LogicalIndex == item.Index || item.Index == activeIndex - 1))
             {
                 kept.Add(item);
             }
@@ -420,6 +468,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             paidContext = null;
         if (retired.Contains(Book.InstallationId) || (streamSourceId.Length > 0 && retired.Contains(streamSourceId)))
         {
+            ClearNoSourceState();
             ResetPrefetchAndStream(allowFutureAdmission: true);
             if (IntroStage) StreamChapters = [MakeIntroStreamChapter(Book)];
             Changed?.Invoke(this, EventArgs.Empty);
@@ -437,7 +486,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
             ? paid
             : null;
 
-    private async Task<(NovelBook Book, NovelChapter[] Chapters, string IdentityKey)> MetadataAsync(NovelBook book, CancellationToken token)
+    private async Task<(NovelBook Book, NovelChapter[] Chapters, string IdentityKey)> MetadataAsync(NovelBook book, CancellationToken token, bool allowInteractive = true)
     {
         NovelSource source = await sources.RequireAsync(book, token);
         var detail = book;
@@ -445,7 +494,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         {
             try
             {
-                var info = await sources.InvokeAsync(source, "bookInfo", detail.Payload(), token);
+                var info = await sources.InvokeAsync(source, "bookInfo", detail.Payload(), token, allowInteractive);
                 detail = NovelBook.From(info.GetProperty("book"), source);
                 if (HasVariable(book.Variable) && !HasVariable(detail.Variable)) detail = detail.WithVariable(book.Variable);
             }
@@ -466,7 +515,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         NovelChapter[] chapters;
         try
         {
-            var toc = await sources.InvokeAsync(source, "toc", detail.Payload(), token);
+            var toc = await sources.InvokeAsync(source, "toc", detail.Payload(), token, allowInteractive);
             if (toc.TryGetProperty("book", out var updated) && updated.ValueKind == JsonValueKind.Object)
             {
                 var next = NovelBook.From(updated, source).WithoutTransientTocHtml();
@@ -525,113 +574,315 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         return (updatedBook, chapters, key, index);
     }
 
+    private bool IsCurrentOwner(CancellationTokenSource owner) => ReferenceEquals(owner, request) || ReferenceEquals(owner, prefetchCts);
+
+    private void ClearNoSourceState()
+    {
+        bool changed = IntroNoAvailableSource || NextChapterNoSourceIndex is not null || IsAutoSwitchingNextChapter || pendingAutoSwitchedNext is not null;
+        IntroNoAvailableSource = false;
+        NextChapterNoSourceIndex = null;
+        IsAutoSwitchingNextChapter = false;
+        pendingAutoSwitchedNext = null;
+        lock (prefetchGate)
+        {
+            bottomFallbackIndices.Clear();
+            reportedBottomFailureIndices.Clear();
+        }
+        if (changed)
+        {
+            CancelInFlightPrefetches();
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     internal void SetOpenTarget(NovelEntry target, NovelOpenRequest request)
     {
         CancelRequest();
         ResetPrefetchAndStream(allowFutureAdmission: true);
         Entry = target; OpenRequest = request; Chapters = []; Chapter = null; Blocks = []; HasContent = false;
+        IntroNoAvailableSource = false; NextChapterNoSourceIndex = null; IsAutoSwitchingNextChapter = false; pendingAutoSwitchedNext = null; switchingNextIndices.Clear();
         LoadError = null; IntroStage = target.Anchor is null && target.ReadAt is null; rawContent = null;
         streamSourceId = target.Book.InstallationId;
         streamSourceRevision = target.Book.Revision;
         StreamChapters = IntroStage ? [MakeIntroStreamChapter(target.Book)] : [];
     }
 
-    public Task InitialOpenAsync(NovelOpenRequest request, bool allowAutoSwitch,
+    public Task LoadNextChapterFromBottomAsync(int nextIndex)
+    {
+        if (nextIndex < 0 || nextIndex >= Chapters.Count || HasPreloadedChapter(nextIndex) ||
+            pendingAutoSwitchedNext?.LogicalIndex == nextIndex || NextChapterNoSourceIndex == nextIndex || IsAutoSwitchingNextChapter)
+            return Task.CompletedTask;
+
+        Exception? priorFailure;
+        CancellationTokenSource? owner;
+        lock (prefetchGate)
+        {
+            if (reportedBottomFailureIndices.Contains(nextIndex)) return Task.CompletedTask;
+            bottomFallbackIndices.Add(nextIndex);
+            prefetchFailures.TryGetValue(nextIndex, out priorFailure);
+            owner = prefetchCts;
+            if (prefetchTasks.ContainsKey(nextIndex)) return Task.CompletedTask;
+        }
+
+        if (priorFailure is not null && owner is not null)
+            HandleBottomPrefetchFailure(nextIndex, priorFailure, owner);
+        else
+            _ = PreloadChapterAsync(nextIndex);
+        return Task.CompletedTask;
+    }
+
+    private void HandleBottomPrefetchFailure(int index, Exception error, CancellationTokenSource owner)
+    {
+        Exception sourceError = UnwrapSourceError(error);
+        bool shouldReport = false;
+        bool shouldSwitch = false;
+        lock (prefetchGate)
+        {
+            if (!bottomFallbackIndices.Contains(index) || reportedBottomFailureIndices.Contains(index)) return;
+            bottomFallbackIndices.Remove(index);
+            if (library.Appearance.AutoSwitchSource && IsSwitchableSourceFailure(sourceError))
+            {
+                reportedBottomFailureIndices.Add(index);
+                shouldSwitch = true;
+            }
+            else
+            {
+                reportedBottomFailureIndices.Add(index);
+                shouldReport = true;
+            }
+        }
+        if (shouldSwitch) _ = AutoSwitchNextChapterAsync(index, error, owner);
+        else if (shouldReport) ReportError?.Invoke(NovelCapability.FormatReaderError(sourceError));
+    }
+
+    private async Task AutoSwitchNextChapterAsync(int nextIndex, Exception sourceError, CancellationTokenSource owner)
+    {
+        if (!library.Appearance.AutoSwitchSource)
+        {
+            ReportError?.Invoke(NovelCapability.FormatReaderError(sourceError));
+            return;
+        }
+        lock (switchingNextIndices)
+        {
+            if (!switchingNextIndices.Add(nextIndex)) return;
+            IsAutoSwitchingNextChapter = true;
+            NextChapterNoSourceIndex = null;
+        }
+        Changed?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            if (nextIndex < 0 || nextIndex >= Chapters.Count || !IsCurrentOwner(owner)) return;
+            var target = Chapters[nextIndex];
+            var anchor = new NovelAnchor(target.ChapterUrl, target.Name, target.Index);
+            var switched = await AutoSwitchRunAsync(Book, anchor, owner, owner.Token, library.Appearance.AutoSwitchConcurrency,
+                book => StreamCandidatesAsync?.Invoke(book, owner.Token) ?? EmptyCandidates());
+            if (!IsCurrentOwner(owner)) return;
+            if (switched is null)
+            {
+                NextChapterNoSourceIndex = nextIndex;
+                return;
+            }
+            pendingAutoSwitchedNext = new PendingAutoSwitchedNext(nextIndex, switched);
+            var stream = StreamChapters.Where(item => item.Index != nextIndex).ToList();
+            stream.Add(ToStreamChapter(switched.Content) with { Index = nextIndex });
+            StreamChapters = stream.OrderBy(item => item.Index).ToArray();
+        }
+        catch (OperationCanceledException) when (owner.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            ReportError?.Invoke(NovelCapability.FormatReaderError(error));
+        }
+        finally
+        {
+            lock (switchingNextIndices)
+            {
+                switchingNextIndices.Remove(nextIndex);
+                IsAutoSwitchingNextChapter = switchingNextIndices.Count > 0;
+            }
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+
+        static async IAsyncEnumerable<IReadOnlyList<NovelBook>> EmptyCandidates()
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
+    }
+
+    private void CommitPendingAutoSwitchedNext(PendingAutoSwitchedNext pending)
+    {
+        if (!ReferenceEquals(pendingAutoSwitchedNext, pending)) return;
+        var preparation = pending.Preparation;
+        var chapterStart = new NovelAnchor(preparation.Content.Chapter.ChapterUrl, preparation.Content.Chapter.Name,
+            preparation.Index, -1, 0, 0, 0, InTitleZone: true);
+        var nextEntry = ContentEntry(preparation.Book, preparation.IdentityKey, preparation.Chapters, preparation.Content, chapterStart);
+        CommitContent(nextEntry, preparation.Chapters, preparation.Content, restoring: true, crossSource: true);
+        pendingAutoSwitchedNext = null;
+        NextChapterNoSourceIndex = null;
+        IsAutoSwitchingNextChapter = false;
+        StreamChapters = preparation.Index == 0
+            ? [MakeIntroStreamChapter(preparation.Book), ToStreamChapter(preparation.Content)]
+            : [ToStreamChapter(preparation.Content)];
+        lock (prefetchGate) cachedChapters[preparation.Index] = preparation.Content;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    public Task InitialOpenAsync(NovelOpenRequest request, bool allowAutoSwitch, int autoSwitchConcurrency,
         Func<CancellationToken, IAsyncEnumerable<IReadOnlyList<NovelBook>>> streamCandidates, CancellationToken token = default) => Start(async (owner, ct) =>
     {
         if (Entry.Anchor is not null || Entry.ReadAt is not null)
         {
             IntroStage = false;
-            await LoadMetadataCoreAsync(owner, ct);
-            int? index = await MatchAsync(Chapters, Entry.Anchor, "initial_open", ct);
-            if (index is null) throw new OperationCanceledException(ct);
-            await ReadCoreAsync(index.Value, Entry.Anchor, owner, ct, restoringHistory: true);
+            try
+            {
+                await LoadMetadataCoreAsync(owner, ct);
+                int? index = await MatchAsync(Chapters, Entry.Anchor, "initial_open", ct);
+                if (index is null) throw new OperationCanceledException(ct);
+                await ReadCoreAsync(index.Value, Entry.Anchor, owner, ct, restoringHistory: true);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception error) when (allowAutoSwitch && IsSwitchableSourceFailure(error))
+            {
+                var switched = await AutoSwitchRunAsync(Book, Entry.Anchor, owner, ct, autoSwitchConcurrency,
+                    book => StreamCandidatesAsync?.Invoke(book, ct) ?? streamCandidates(ct));
+                if (switched is null) { ReportError?.Invoke("暂无可用书源"); return; }
+                var nextEntry = ContentEntry(switched.Book, switched.IdentityKey, switched.Chapters, switched.Content, Entry.Anchor);
+                CommitContent(nextEntry, switched.Chapters, switched.Content, restoring: true, crossSource: true);
+                if (Entry.Anchor is { } savedAnchor) await SaveProgressAsync(Entry.Anchor!, ct);
+            }
             return;
         }
         try
         {
-            var prepared = await PrepareInitialAsync(Book, owner, ct);
+            var prepared = await PrepareInitialAsync(Book, owner, ct, allowInteractive: false);
             if (CommitInitial(prepared, owner)) await SaveInitialShelfMetadataAsync(owner, ct);
         }
         catch (OperationCanceledException) { throw; }
-        catch (NovelSourceCallException) when (allowAutoSwitch && IntroStage && Entry.Anchor is null && Entry.ReadAt is null)
+        catch (Exception initialError) when (allowAutoSwitch && IsSwitchableSourceFailure(initialError) && IntroStage && Entry.Anchor is null && Entry.ReadAt is null)
         {
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            budget.CancelAfter(TimeSpan.FromSeconds(20));
-            var tried = new HashSet<string>(StringComparer.Ordinal) { request.PrimaryBook.SourceIdentity };
-            var candidates = Channel.CreateBounded<NovelBook>(3);
-            InitialPreparation? winner = null;
-            async Task QueueCandidatesAsync()
+            var switched = await AutoSwitchRunAsync(request.PrimaryBook, null, owner, ct, autoSwitchConcurrency,
+                book => streamCandidates(ct));
+            if (switched is not null && AcceptsCandidate(switched.Book))
             {
-                async Task EnqueueAsync(IReadOnlyList<NovelBook> batch)
-                {
-                    foreach (var book in batch)
-                    {
-                        budget.Token.ThrowIfCancellationRequested();
-                        await candidates.Writer.WriteAsync(book, budget.Token);
-                    }
-                }
-                try
-                {
-                    await EnqueueAsync(request.FrozenCandidatesSnapshot);
-                    await foreach (var batch in streamCandidates(budget.Token).WithCancellation(budget.Token))
-                        await EnqueueAsync(batch);
-                }
-                finally { candidates.Writer.TryComplete(); }
-            }
-            async Task ProbeAsync()
-            {
-                await foreach (var book in candidates.Reader.ReadAllAsync(budget.Token))
-                {
-                    budget.Token.ThrowIfCancellationRequested();
-                    var source = sources.Sources.FirstOrDefault(value => value.InstallationId == book.InstallationId);
-                    if (source is null || !source.CanSearch || source.Revision != book.Revision || !sources.IsCurrent(source)) continue;
-                    lock (tried) if (!tried.Add(book.SourceIdentity)) continue;
-                    InitialPreparation prepared;
-                    try { prepared = await PrepareInitialAsync(book, owner, budget.Token); }
-                    catch (NovelSourceCallException) { continue; }
-                    catch (OperationCanceledException) { throw; }
-                    catch { budget.Cancel(); throw; }
-                    budget.Token.ThrowIfCancellationRequested();
-                    if (!sources.IsCurrent(source)) continue;
-                    if (Interlocked.CompareExchange(ref winner, prepared, null) is null) budget.Cancel();
-                    return;
-                }
-            }
-            try { await Task.WhenAll(ProbeAsync(), ProbeAsync(), ProbeAsync(), QueueCandidatesAsync()); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested) { }
-            ct.ThrowIfCancellationRequested();
-            if (winner is not null && AcceptsCandidate(winner.Book))
-            {
-                if (CommitInitial(winner, owner)) await SaveInitialShelfMetadataAsync(owner, ct);
+                if (CommitInitial(switched, owner)) await SaveInitialShelfMetadataAsync(owner, ct);
                 return;
             }
-            throw;
+            Chapters = [];
+            StreamChapters = [MakeIntroStreamChapter(Book)];
+            IntroStage = true;
+            IntroNoAvailableSource = true;
+            LoadError = null;
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }, token);
 
-    private sealed record InitialPreparation(NovelBook Book, NovelChapter[] Chapters, string IdentityKey);
+    private sealed record AutoSwitchPreparation(NovelBook Book, NovelChapter[] Chapters, string IdentityKey, int Index, ContentResult Content);
 
-    private async Task<InitialPreparation> PrepareInitialAsync(NovelBook book, CancellationTokenSource owner, CancellationToken ct)
+    private async Task<AutoSwitchPreparation> PrepareInitialAsync(NovelBook book, CancellationTokenSource owner, CancellationToken ct, bool allowInteractive = true)
     {
-        var prepared = await MetadataAsync(book, ct);
+        var prepared = await MetadataAsync(book, ct, allowInteractive);
         if (prepared.Chapters.Length == 0) throw new NovelSourceCallException(new InvalidDataException("EMPTY_TOC"));
         ct.ThrowIfCancellationRequested();
         if (!ReferenceEquals(owner, request)) throw new OperationCanceledException(ct);
-        return new(prepared.Book, prepared.Chapters, prepared.IdentityKey);
+        var first = await ContentAsync(prepared.Book, prepared.Chapters, prepared.Chapters[0], ct, requiresProcessedContent: true, allowInteractive: allowInteractive);
+        if (!NovelContent.HasValidContent(first.Blocks)) throw new NovelSourceCallException(new InvalidDataException("EMPTY_CONTENT"));
+        return new(prepared.Book, prepared.Chapters, prepared.IdentityKey, 0, first);
     }
 
-    private bool CommitInitial(InitialPreparation prepared, CancellationTokenSource owner)
+    private async Task<AutoSwitchPreparation?> AutoSwitchRunAsync(NovelBook target, NovelAnchor? anchor,
+        CancellationTokenSource owner, CancellationToken token, int concurrency,
+        Func<NovelBook, IAsyncEnumerable<IReadOnlyList<NovelBook>>> streamCandidates)
+    {
+        var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var stopToken = stop.Token;
+        int workerCount = Math.Max(1, concurrency);
+        var channel = Channel.CreateBounded<NovelBook>(new BoundedChannelOptions(workerCount * 2) { FullMode = BoundedChannelFullMode.Wait });
+        var winner = new TaskCompletionSource<AutoSwitchPreparation>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new HashSet<string>(StringComparer.Ordinal) { target.SourceIdentity };
+        async Task ProduceAsync()
+        {
+            try
+            {
+                var cached = await library.ReadCandidateCacheAsync(Entry.IdentityKey, sources.Sources, stopToken, Book.InstallationId);
+                foreach (var candidate in OpenRequest.FrozenCandidatesSnapshot.Concat(cached))
+                    if (seen.Add(candidate.SourceIdentity)) await channel.Writer.WriteAsync(candidate, stopToken);
+                await foreach (var batch in streamCandidates(target).WithCancellation(stopToken))
+                    foreach (var candidate in batch)
+                        if (seen.Add(candidate.SourceIdentity)) await channel.Writer.WriteAsync(candidate, stopToken);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            finally { channel.Writer.TryComplete(); }
+        }
+        async Task ProbeAsync()
+        {
+            await foreach (var candidate in channel.Reader.ReadAllAsync(stopToken))
+            {
+                var source = sources.Sources.FirstOrDefault(item => item.InstallationId == candidate.InstallationId && item.Revision == candidate.Revision);
+                if (source is null || !source.CanSearch || !sources.IsCurrent(source)) continue;
+                try
+                {
+                    var identity = await rules.SourceCandidatesAsync([candidate], target, stopToken);
+                    if (!identity.Candidates.Any(item => item.SameBook && !item.NeedsConfirmation)) continue;
+                    var metadata = await MetadataAsync(candidate, stopToken, allowInteractive: false);
+                    int? index;
+                    if (anchor is null) index = 0;
+                    else
+                    {
+                        var match = await rules.InvokeAsync(new { operation = "matchChapter", chapters = metadata.Chapters, anchor }, stopToken);
+                        if (match.GetProperty("requiresSelection").GetBoolean()) continue;
+                        index = match.GetProperty("index").GetInt32();
+                    }
+                    if (index is null || index < 0 || index >= metadata.Chapters.Length || metadata.Chapters.Length == 0) continue;
+                    var content = await ContentAsync(metadata.Book, metadata.Chapters, metadata.Chapters[index.Value], stopToken, requiresProcessedContent: true, allowInteractive: false);
+                    if (!NovelContent.HasValidContent(content.Blocks) || !sources.IsCurrent(source) || !IsCurrentOwner(owner)) continue;
+                    var prepared = new AutoSwitchPreparation(metadata.Book, metadata.Chapters, metadata.IdentityKey, index.Value, content);
+                    if (winner.TrySetResult(prepared)) stop.Cancel();
+                    return;
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+                catch (Exception error) when (IsSwitchableSourceFailure(error)) { }
+            }
+        }
+        var producer = ProduceAsync();
+        var workers = Enumerable.Range(0, workerCount).Select(_ => ProbeAsync()).ToArray();
+        var all = Task.WhenAll(workers.Append(producer));
+        var completed = await Task.WhenAny(winner.Task, all);
+        if (completed == winner.Task)
+        {
+            var result = await winner.Task;
+            _ = all.ContinueWith(task =>
+            {
+                _ = task.Exception;
+                stop.Dispose();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return result;
+        }
+        try { await all; }
+        finally { stop.Dispose(); }
+        token.ThrowIfCancellationRequested();
+        return winner.Task.IsCompletedSuccessfully ? winner.Task.Result : null;
+    }
+
+    private bool CommitInitial(AutoSwitchPreparation prepared, CancellationTokenSource owner)
     {
         if (!ReferenceEquals(owner, request)) return false;
         ResetPrefetchAndStream(allowFutureAdmission: true);
         Entry = Entry with { Book = prepared.Book, IdentityKey = prepared.IdentityKey, ChapterCount = prepared.Chapters.Length };
         OpenRequest = OpenRequest with { PrimaryBook = prepared.Book };
         Chapters = prepared.Chapters;
+        bool keepIntro = IntroStage;
+        Chapter = keepIntro ? null : prepared.Content.Chapter;
+        Blocks = keepIntro ? [] : prepared.Content.Blocks;
+        ContentTitle = keepIntro ? string.Empty : prepared.Content.Title;
+        ImageStyle = keepIntro ? string.Empty : prepared.Content.ImageStyle;
+        HasContent = !keepIntro;
         streamSourceId = prepared.Book.InstallationId;
         streamSourceRevision = prepared.Book.Revision;
-        StreamChapters = [MakeIntroStreamChapter(prepared.Book)];
-        _ = PreloadChapterAsync(0);
+        cachedChapters[prepared.Index] = prepared.Content;
+        StreamChapters = prepared.Index == 0
+            ? [MakeIntroStreamChapter(prepared.Book), ToStreamChapter(prepared.Content)]
+            : [ToStreamChapter(prepared.Content)];
+        IntroNoAvailableSource = false;
         Changed?.Invoke(this, EventArgs.Empty);
         return true;
     }
@@ -654,6 +905,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     public Task LoadMetadataAsync(CancellationToken token = default) => Start(LoadMetadataCoreAsync, token);
     private async Task LoadMetadataCoreAsync(CancellationTokenSource owner, CancellationToken ct)
     {
+        ClearNoSourceState();
         var source = await sources.RequireAsync(Book, ct);
         NovelBook nextBook;
         NovelChapter[] nextChapters;
@@ -709,6 +961,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     private async Task ReadCoreAsync(int index, NovelAnchor? anchor, CancellationTokenSource owner, CancellationToken ct,
         bool restoringHistory = false, bool landAtChapterEnd = false)
     {
+        ClearNoSourceState();
         bool enteringFromIntro = IntroStage;
         var previousChapter = Chapter;
         async Task SaveCommittedProgressAsync()
@@ -802,7 +1055,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         await SaveCommittedProgressAsync();
     }
 
-    public Task ContinueAsync(CancellationToken token = default) => Start(async (owner, ct) =>
+    public Task ContinueAsync(CancellationToken token = default) => IntroNoAvailableSource ? Task.CompletedTask : Start(async (owner, ct) =>
     {
         if (IntroStage && Chapters.Count > 0) { await ReadCoreAsync(0, null, owner, ct); return; }
         await sources.EnsureReadyAsync(ct);
@@ -843,7 +1096,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
 
     private async Task<ContentResult> ContentAsync(NovelBook book,
         IReadOnlyList<NovelChapter> chapters, NovelChapter chapter, CancellationToken token,
-        bool requiresProcessedContent, bool backgroundPreload = false)
+        bool requiresProcessedContent, bool backgroundPreload = false, bool allowInteractive = true)
     {
         NovelSource source = await sources.RequireAsync(book, token);
         JsonElement value;
@@ -852,8 +1105,9 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         NovelChapter resolvedChapter;
         try
         {
-            value = await sources.InvokeAsync(source, "content", book.Payload(chapter, chapters), token, allowInteractive: !backgroundPreload);
+            value = await sources.InvokeAsync(source, "content", book.Payload(chapter, chapters), token, allowInteractive: allowInteractive && !backgroundPreload);
             blocks = NovelJson.Decode<NovelBlock[]>(value.GetProperty("blocks"));
+            if (!NovelContent.HasValidContent(blocks)) throw new InvalidDataException("EMPTY_CONTENT");
             title = NovelJson.Text(value, "title");
             if (title.Length == 0) title = chapter.Name;
             resolvedChapter = value.TryGetProperty("chapter", out var resolved) && resolved.ValueKind == JsonValueKind.Object
@@ -899,10 +1153,15 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
     {
         OperationCanceledException or MeowFilm.Platform.Storage.StorageException or ObjectDisposedException => false,
         InvalidOperationException { Message: "SHUTTING_DOWN" } => false,
-        BridgeException { Code: "CANCELLED" or "CLOSED" or "STORAGE_ERROR" or "CORRUPT_STORAGE" or "STALE_SOURCE" or "SOURCE_DISABLED" or "SOURCE_NOT_FOUND" } => false,
-        BridgeException { Code: "TIMEOUT" or "NETWORK_ERROR" or "HTTP_ERROR" or "SCRIPT_ERROR" or "RULE_ERROR" or "NOT_FOUND" or "UNAUTHORIZED" } => true,
+        BridgeException { Code: "CANCELLED" or "CLOSED" or "STORAGE_ERROR" or "CORRUPT_STORAGE" or "STALE_SOURCE" } => false,
+        BridgeException { Code: "SOURCE_DISABLED" or "SOURCE_NOT_FOUND" or "WEB_INTERACTION_REQUIRED" or "HTTP_ERROR" or "TIMEOUT" or "NETWORK_ERROR" or "INVALID_RESPONSE" or "SOURCE_FAILURE" or "UNSUPPORTED_RULE" or "UNSUPPORTED_ACTION" or "UNSUPPORTED_PROTOCOL" or "LIMIT" or "EMPTY_TOC" or "EMPTY_CONTENT" or "SCRIPT_ERROR" or "RULE_ERROR" or "NOT_FOUND" or "UNAUTHORIZED" } => true,
+        BridgeException bridge when bridge.Code.StartsWith("UNSUPPORTED_", StringComparison.Ordinal) => true,
+        InvalidDataException { Message: "EMPTY_TOC" or "EMPTY_CONTENT" } => true,
+        NovelSourceCallException wrapped => IsSwitchableSourceFailure(UnwrapSourceError(wrapped)),
         _ => false
     };
+
+    private static Exception UnwrapSourceError(Exception error) => error is NovelSourceCallException { InnerException: { } inner } ? UnwrapSourceError(inner) : error;
 
     private static string FormatRuleError(Exception error) => error switch
     {
@@ -1124,6 +1383,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
 
     public Task SwitchSourceAsync(NovelBook candidate, CancellationToken token = default, bool confirmedUnknown = false, Func<NovelBook, NovelBook, CancellationToken, Task<bool>>? confirmUnknown = null) => Start(async (owner, ct) =>
     {
+        ClearNoSourceState();
         if (!AcceptsCandidate(candidate)) throw new BridgeException("STALE_SOURCE");
         var next = await MetadataAsync(candidate, ct);
         if (next.Chapters.Length == 0) throw new InvalidDataException("EMPTY_TOC");
@@ -1153,7 +1413,10 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         if (IntroStage && Entry.Anchor is null && Entry.ReadAt is null)
         {
             if (!AcceptsCandidate(candidate)) throw new BridgeException("STALE_SOURCE");
-            if (CommitInitial(new(next.Book, next.Chapters, next.IdentityKey), owner)) await SaveInitialShelfMetadataAsync(owner, ct);
+            var first = await ContentAsync(next.Book, next.Chapters, next.Chapters[0], ct, requiresProcessedContent: true);
+            if (!NovelContent.HasValidContent(first.Blocks)) throw new NovelSourceCallException(new InvalidDataException("EMPTY_CONTENT"));
+            var prepared = new AutoSwitchPreparation(next.Book, next.Chapters, next.IdentityKey, 0, first);
+            if (CommitInitial(prepared, owner)) await SaveInitialShelfMetadataAsync(owner, ct);
             return;
         }
         var anchor = Entry.Anchor ?? new();
@@ -1371,7 +1634,7 @@ public sealed partial class NovelBookSession(NovelSourceService sources, NovelLi
         }
     }
     private void CancelRequest() { request?.Cancel(); Loading = false; }
-    public void Cancel() { CancelRequest(); CancelInFlightPrefetches(); }
+    public void Cancel() { CancelRequest(); CancelInFlightPrefetches(); ClearNoSourceState(); }
     internal Task RetireAsync() { SelectChapterAsync = null; ConfirmUnknownSourceAsync = null; return PrepareShutdownAsync(); }
     public async Task PrepareShutdownAsync()
     {

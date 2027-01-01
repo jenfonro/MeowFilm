@@ -219,7 +219,7 @@ internal static class NovelLibraryStore
         if (!db.TryQuerySingle("""
             SELECT s.mode,s.font_size,s.font_weight,s.font_family,s.line_spacing,s.paragraph_spacing,s.margin,s.content_width,
                    s.conversion,s.theme,s.foreground,s.background,s.background_image_blob,s.auto_speed,
-                   p.auto_switch_source,p.animate_ms,p.brightness,p.top_margin,p.bottom_margin,p.stage_color,p.popup_color,p.auto_read_mode,p.click_area_mode,p.search_concurrency
+                   p.auto_switch_source,p.animate_ms,p.brightness,p.top_margin,p.bottom_margin,p.stage_color,p.popup_color,p.auto_read_mode,p.click_area_mode,p.search_concurrency,p.auto_switch_concurrency
             FROM novel_reading_settings s LEFT JOIN windows_novel_preferences p ON p.singleton=s.singleton
             WHERE s.singleton = 1
             """, row =>
@@ -253,7 +253,8 @@ internal static class NovelLibraryStore
                     PopupColor = row.GetString(20),
                     AutoReadMode = row.GetString(21),
                     ClickAreaMode = row.GetString(22),
-                    SearchConcurrency = row.GetInt32(23)
+                    SearchConcurrency = row.GetInt32(23),
+                    AutoSwitchConcurrency = row.GetInt32(24)
                 };
             }, out var value))
             return null;
@@ -276,8 +277,8 @@ internal static class NovelLibraryStore
     internal static void SaveAppearance(DatabaseSession db, NovelAppearance value)
     {
         db.Execute("""
-            INSERT INTO windows_novel_preferences(singleton,auto_switch_source,animate_ms,brightness,top_margin,bottom_margin,stage_color,popup_color,auto_read_mode,click_area_mode,search_concurrency)
-            VALUES(1,$auto_switch_source,$animate_ms,$brightness,$top_margin,$bottom_margin,$stage_color,$popup_color,$auto_read_mode,$click_area_mode,$search_concurrency)
+            INSERT INTO windows_novel_preferences(singleton,auto_switch_source,animate_ms,brightness,top_margin,bottom_margin,stage_color,popup_color,auto_read_mode,click_area_mode,search_concurrency,auto_switch_concurrency)
+            VALUES(1,$auto_switch_source,$animate_ms,$brightness,$top_margin,$bottom_margin,$stage_color,$popup_color,$auto_read_mode,$click_area_mode,$search_concurrency,$auto_switch_concurrency)
             ON CONFLICT(singleton) DO UPDATE SET
                 auto_switch_source=excluded.auto_switch_source,
                 animate_ms=excluded.animate_ms,
@@ -288,7 +289,8 @@ internal static class NovelLibraryStore
                 popup_color=excluded.popup_color,
                 auto_read_mode=excluded.auto_read_mode,
                 click_area_mode=excluded.click_area_mode,
-                search_concurrency=excluded.search_concurrency
+                search_concurrency=excluded.search_concurrency,
+                auto_switch_concurrency=excluded.auto_switch_concurrency
             """,
             ("$auto_switch_source", value.AutoSwitchSource),
             ("$animate_ms", Math.Clamp((int)Math.Round(value.AnimateMs), 0, 500)),
@@ -299,7 +301,8 @@ internal static class NovelLibraryStore
             ("$popup_color", value.PopupColor),
             ("$auto_read_mode", value.AutoReadMode),
             ("$click_area_mode", value.ClickAreaMode),
-            ("$search_concurrency", value.SearchConcurrency));
+            ("$search_concurrency", value.SearchConcurrency),
+            ("$auto_switch_concurrency", value.AutoSwitchConcurrency));
 
         var zones = value.ClickZones ?? NovelClickZones.Default;
         var three = zones.ThreeZoneArray();

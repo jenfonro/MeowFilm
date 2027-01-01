@@ -137,6 +137,7 @@ public actor NovelLibrary {
     }
     public func savePreferences(_ value: NovelPreferences) async throws {
         try checkOpen()
+        guard value.searchConcurrency >= 1, value.autoSwitchConcurrency >= 1 else { throw NovelError.invalidInput("并发数必须为正整数") }
         try await database.transaction { db in
             try NovelLibraryRepository.savePreferences(value, db)
         }
@@ -327,7 +328,8 @@ extension NovelLibrary {
             "threeZoneActions": settings.threeZoneActions.map(\.rawValue),
             "nineGridActions": settings.nineGridActions.map(\.rawValue),
             "autoSwitchSource": value.preferences.autoSwitchSource,
-            "searchConcurrency": value.preferences.searchConcurrency, "searchPurifyRules": rules,
+            "searchConcurrency": value.preferences.searchConcurrency,
+            "autoSwitchConcurrency": value.preferences.autoSwitchConcurrency, "searchPurifyRules": rules,
         ]
     }
 
@@ -455,6 +457,12 @@ extension NovelLibrary {
                     if value == preferences.searchConcurrency { extras.unchanged += 1 }
                     else { preferences.searchConcurrency = value; extras.applied += 1 }
                 } else { extras.rejected.append("searchConcurrency") }
+            }
+            if let raw = iosNovelExtras["autoSwitchConcurrency"] {
+                if let value = JSONObject.int(raw), value > 0 {
+                    if value == preferences.autoSwitchConcurrency { extras.unchanged += 1 }
+                    else { preferences.autoSwitchConcurrency = value; extras.applied += 1 }
+                } else { extras.rejected.append("autoSwitchConcurrency") }
             }
             let preferencesChanged = preferences != current.preferences
             if preferencesChanged { try await savePreferences(preferences) }

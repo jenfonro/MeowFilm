@@ -35,19 +35,6 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     private var queryTask: Task<Void, Never>?
     private var keyword = ""
     private var paginationHeld = true
-    private var isCoveredByImmersiveReader: Bool {
-        if let navigationController, navigationController.topViewController is NovelReaderViewController { return true }
-        var node: UIViewController? = self
-        while let current = node {
-            var presented = current.presentedViewController
-            while let controller = presented {
-                if controller is NovelReaderViewController, !controller.isBeingDismissed { return true }
-                presented = controller.presentedViewController
-            }
-            node = current.parent
-        }
-        return false
-    }
     var rows: [NovelSearchCard] { session?.cards ?? [] }
 
     public init(feature: NovelFeature, themeProvider: any PageThemeProviding) {
@@ -96,7 +83,7 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     }
 
     public func submit(_ query: String) {
-        if keyword == query, session != nil || queryTask != nil { session?.resume(); return }
+        if keyword == query, session != nil || queryTask != nil { session?.setConsumerActive(isPageVisible, owner: self); return }
         let changed = keyword != query
         cancel()
         if changed { retainedCovers.retain([]); retainedKeysByMode.removeAll(); if isViewLoaded { aggregateGrid.reset(); rawGrid.reset() } }
@@ -107,7 +94,7 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
                 guard let self, !Task.isCancelled else { return }
                 self.queryTask = nil
                 self.session = session
-                session.attach()
+                session.setConsumerActive(isPageVisible, owner: self)
                 subscription = Publishers.MergeMany([
                     session.$cards.map { _ in () }.eraseToAnyPublisher(),
                     session.$rawMode.map { _ in () }.eraseToAnyPublisher(),
@@ -134,17 +121,17 @@ public final class NovelSearchResultsContent: PageViewController, SearchResultCo
     }
     public override func pageDidBecomeVisible() {
         if !keyword.isEmpty {
-            if let session { session.resume() } else { submit(keyword) }
+            if let session { session.setConsumerActive(true, owner: self) } else { submit(keyword) }
         }
     }
-    public override func pageDidBecomeHidden() { if !isCoveredByImmersiveReader { session?.suspend() } }
+    public override func pageDidBecomeHidden() { session?.setConsumerActive(false, owner: self) }
     public override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if !isCoveredByImmersiveReader { session?.suspend() }
+        session?.setConsumerActive(false, owner: self)
     }
     public func cancel() {
         subscription = nil; stateSubscription = nil; queryTask?.cancel(); queryTask = nil
-        session?.detach(); session = nil; paginationHeld = true
+        session?.detach(self); session = nil; paginationHeld = true
         retainedCovers.retain([])
         retainedKeysByMode.removeAll()
         if isViewLoaded { aggregateGrid.reset(); rawGrid.reset() }

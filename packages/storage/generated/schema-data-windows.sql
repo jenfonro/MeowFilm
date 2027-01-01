@@ -1380,6 +1380,7 @@ CREATE TABLE windows_novel_preferences (
     singleton INTEGER PRIMARY KEY NOT NULL CHECK (singleton = 1),
     auto_switch_source INTEGER NOT NULL DEFAULT 1 CHECK (auto_switch_source IN (0, 1)),
     search_concurrency INTEGER NOT NULL DEFAULT 64 CHECK (search_concurrency >= 1),
+    auto_switch_concurrency INTEGER NOT NULL DEFAULT 10 CHECK (auto_switch_concurrency >= 1),
     animate_ms INTEGER NOT NULL DEFAULT 300 CHECK (animate_ms >= 0 AND animate_ms <= 500),
     brightness INTEGER NOT NULL DEFAULT 100 CHECK (brightness >= 30 AND brightness <= 100),
     top_margin REAL NOT NULL DEFAULT 0 CHECK (top_margin >= 0),

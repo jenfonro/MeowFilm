@@ -54,9 +54,9 @@ iOS 专属双库关系模式按数据库角色与职责分层位于 `packages/st
 
 ### 小说端侧扩展与设置交换
 
-永久库中，`ios_novel_preferences` 保存首次打开失败自动换源偏好及默认 64 的小说专属 `search_concurrency`，`ios_novel_search_purify_rules` 保存有序搜索净化规则，`ios_novel_reading_extras` 保存亮度、配色、上下边距、动画时长、自动阅读和点击区域模式，`ios_novel_click_area_actions` 按模式与区域记录动作。`ios_novel_progress_extras` 以书籍身份关联共享进度，保存行内偏移比例与标题区标记，随进度删除。
+永久库中，`ios_novel_preferences` 保存自动换源总开关、默认 10 的 `auto_switch_concurrency` 及默认 64 的小说专属 `search_concurrency`，`ios_novel_search_purify_rules` 保存有序搜索净化规则，`ios_novel_reading_extras` 保存亮度、配色、上下边距、动画时长、自动阅读和点击区域模式，`ios_novel_click_area_actions` 按模式与区域记录动作。`ios_novel_progress_extras` 以书籍身份关联共享进度，保存行内偏移比例与标题区标记，随进度删除。
 
-整机设置通过 `ios.novelExtras` 交换阅读扩展、点击区域动作、`autoSwitchSource` 与 `searchPurifyRules`，不把阅读进度作为偏好导出。导入时，范围在 100 至 900 的 `fontWeight` 优先于 `novel.reading.bold`；仅含端侧扩展的文件也可更新对应设置。导入后按涉及的领域刷新本地模型。
+整机设置通过 `ios.novelExtras` 交换阅读扩展、点击区域动作、`autoSwitchSource`、`autoSwitchConcurrency` 与 `searchPurifyRules`，不把阅读进度作为偏好导出。导入时，范围在 100 至 900 的 `fontWeight` 优先于 `novel.reading.bold`；仅含端侧扩展的文件也可更新对应设置。导入后按涉及的领域刷新本地模型。
 
 ## 事务、性能与生命周期
 

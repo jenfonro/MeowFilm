@@ -34,6 +34,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private let tiles = NovelReaderTileRenderer()
     private let topPullIndicator = UIActivityIndicatorView(style: .medium)
     private let bottomLoadIndicator = UIActivityIndicatorView(style: .medium)
+    private let bottomNoticeLabel = UILabel()
     private enum PagedFrameContent: Equatable {
         case empty
         case intro
@@ -77,6 +78,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     private var elapsed: CFTimeInterval = 0
     private var automaticY: CGFloat = 0
     private var pendingTransitionAnchor: NovelAnchor?
+    private var pendingCrossSourceScrollPreserve: (chapterIndex: Int, localY: CGFloat)?
     private var formattingAnchor: NovelAnchor?
     private var draftSettings: NovelReadingSettings?
     private var colorUpdate: ((String) -> Void)?
@@ -168,7 +170,13 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         scroll.addSubview(topPullIndicator)
         bottomLoadIndicator.hidesWhenStopped = true
         bottomLoadIndicator.isUserInteractionEnabled = false
+        bottomNoticeLabel.font = .systemFont(ofSize: 13, weight: .regular)
+        bottomNoticeLabel.textAlignment = .center
+        bottomNoticeLabel.text = "暂无可用书源"
+        bottomNoticeLabel.accessibilityIdentifier = "novel.reader.bottomNotice"
+        bottomNoticeLabel.isHidden = true
         scroll.addSubview(bottomLoadIndicator)
+        scroll.addSubview(bottomNoticeLabel)
         intro.onShelf = { [weak self] in self?.toggleShelf() }
         intro.onPanel = { [weak self] in self?.selectTab($0) }
         intro.onStart = { [weak self] in self?.handleIntroStart() }
@@ -229,6 +237,9 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             session.$chapterIndex.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             session.$streamChapters.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             session.$prefetchingIndices.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            session.$introNoAvailableSource.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            session.$nextChapterNoSourceIndex.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
+            session.$isAutoSwitchingNextChapter.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             session.$loading.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             session.$initialLoadFailed.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
             session.$error.removeDuplicates().dropFirst().map { _ -> Void in }.eraseToAnyPublisher(),
@@ -251,7 +262,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
 
     private func handleIntroStart() {
-        guard !session.loading else { return }
+        guard !(session.chapterIndex == -1 && session.introNoAvailableSource), !session.loading else { return }
         if session.chapters.isEmpty {
             session.start()
             return
@@ -494,6 +505,10 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             displayed = render(placement: session.consumePlacement())
         } else { displayed = nil }
         if let displayed { session.display(displayed) }
+        if pageMode != .scroll, session.hasPendingAutoSwitchedNext, !session.isAutoSwitchingNextChapter,
+           session.chapterIndex >= 0, currentPage >= max(0, pages.count - 1) {
+            _ = turn(1, animated: true)
+        }
         if layoutTasks.needsImageAdmission {
             layoutTasks.needsImageAdmission = false
             loadVisibleImages()
@@ -508,7 +523,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
            let source = session.contentSource {
             let chapter = session.chapters.indices.contains(session.chapterIndex) ? session.chapters[session.chapterIndex] : nil
             items.append(NovelStreamChapter(index: session.chapterIndex, chapter: chapter, content: content,
-                                            rawContent: nil, appliedInput: nil, source: source))
+                                            rawContent: nil, appliedInput: nil, source: source, bookUrl: session.book.bookUrl))
             items.sort { $0.index < $1.index }
         }
         return items
@@ -532,7 +547,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             if identity.chapterUrl == cKey,
                identity.key.installationId == item.source.installationId,
                identity.key.revision == item.source.revision,
-               identity.key.bookUrl == session.book.bookUrl {
+               identity.key.bookUrl == item.bookUrl {
                 result[identity.blockIndex] = size
             }
         }
@@ -545,7 +560,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             if identity.chapterUrl == cKey,
                identity.key.installationId == item.source.installationId,
                identity.key.revision == item.source.revision,
-               identity.key.bookUrl == session.book.bookUrl {
+               identity.key.bookUrl == item.bookUrl {
                 result[identity.blockIndex] = image
             }
         }
@@ -573,6 +588,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
                      visible: isPageRendered, isStarting: startingFromIntro, canRetry: canRetryIntro)
         topPullIndicator.color = ink.withAlphaComponent(0.6)
         bottomLoadIndicator.color = ink.withAlphaComponent(0.6)
+        bottomNoticeLabel.textColor = ink.withAlphaComponent(0.55)
 
         var validIndices = Set<Int>()
         var anyChapterLaidOut = typographyChanged
@@ -624,6 +640,11 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         sectionFrames.removeAll()
         totalScrollContentHeight = size.height
         intro.setEmbeddedInScrollStream(false)
+        if bottomNoticeLabel.superview !== scrollMaskContainer { bottomNoticeLabel.removeFromSuperview(); scrollMaskContainer.addSubview(bottomNoticeLabel) }
+        bottomNoticeLabel.isHidden = !(session.chapterIndex >= 0 &&
+            currentPage == max(0, pages.count - 1) && session.nextChapterNoSourceIndex == session.chapterIndex + 1)
+        let maskSize = scrollMaskContainer.bounds.size
+        bottomNoticeLabel.frame = CGRect(x: 0, y: max(0, maskSize.height - 44), width: maskSize.width, height: 44)
 
         if scroll.isScrollEnabled || scroll.contentSize != size || scroll.contentOffset != .zero {
             beginPositioning()
@@ -675,6 +696,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         for slot in [prevSlot, curSlot, nextSlot] { slot.clear() }
         configuredSlots.removeAll()
         intro.setEmbeddedInScrollStream(true)
+        if bottomNoticeLabel.superview !== scroll { bottomNoticeLabel.removeFromSuperview(); scroll.addSubview(bottomNoticeLabel) }
+        scroll.bringSubviewToFront(bottomNoticeLabel)
 
         let activeIdx = session.chapterIndex
         let oldActiveOrigin = sectionFrames[activeIdx]?.minY
@@ -717,13 +740,21 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         }
 
         let maxStreamIndex = items.map(\.index).max() ?? activeIdx
-        let isLoadingNext = session.chapters.indices.contains(maxStreamIndex + 1) && session.prefetchingIndices.contains(maxStreamIndex + 1)
+        let isLoadingNext = session.isAutoSwitchingNextChapter || session.prefetchingIndices.contains(maxStreamIndex + 1)
         if isLoadingNext {
-            bottomLoadIndicator.center = CGPoint(x: size.width / 2, y: cursorY + 28)
+            bottomNoticeLabel.isHidden = true
+            bottomLoadIndicator.center = CGPoint(x: size.width / 2, y: cursorY + 20)
             if !bottomLoadIndicator.isAnimating { bottomLoadIndicator.startAnimating() }
-            cursorY += 56
+            cursorY += 58
+        } else if session.nextChapterNoSourceIndex == maxStreamIndex + 1 ||
+                    (activeIdx >= 0 && session.nextChapterNoSourceIndex == activeIdx + 1) {
+            bottomLoadIndicator.stopAnimating()
+            bottomNoticeLabel.isHidden = false
+            bottomNoticeLabel.frame = CGRect(x: 0, y: cursorY + 6, width: size.width, height: 28)
+            cursorY += 68
         } else {
             bottomLoadIndicator.stopAnimating()
+            bottomNoticeLabel.isHidden = true
         }
 
         let minStreamIndex = items.map(\.index).min() ?? activeIdx
@@ -734,6 +765,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         } else if !scroll.isDragging || scroll.contentOffset.y >= -40 {
             topPullIndicator.stopAnimating()
         }
+
 
         let nextTotalHeight = max(size.height, cursorY)
         let structureChanged = anyChapterLaidOut || nextFrames != sectionFrames || nextSections.count != scrollSections.count
@@ -761,7 +793,13 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         beginPositioning()
         scroll.isScrollEnabled = true
         scroll.contentSize = CGSize(width: size.width, height: nextTotalHeight)
-        if reposition {
+        let didCommitCrossSourceScroll = pendingCrossSourceScrollPreserve != nil
+        if let preserve = pendingCrossSourceScrollPreserve, let frame = sectionFrames[preserve.chapterIndex] {
+            pendingCrossSourceScrollPreserve = nil
+            let compensated = min(maxScrollY, max(0, frame.minY + preserve.localY))
+            scroll.contentOffset = CGPoint(x: 0, y: compensated)
+            automaticY = compensated
+        } else if reposition {
             let anchor = pendingTransitionAnchor ?? formattingAnchor ?? session.anchor
             pendingTransitionAnchor = nil
             if activeIdx == -1 {
@@ -787,12 +825,16 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             }
         }
         endPositioning()
+        if didCommitCrossSourceScroll, session.chapters.indices.contains(session.chapterIndex) {
+            publishAnchor(force: true)
+        }
 
         if includesIntro {
             scroll.bringSubviewToFront(intro)
         }
         scroll.bringSubviewToFront(topPullIndicator)
         scroll.bringSubviewToFront(bottomLoadIndicator)
+        scroll.bringSubviewToFront(bottomNoticeLabel)
 
         updateViewport()
         if reposition && activeIdx >= 0 {
@@ -851,6 +893,8 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
 
     private func nextFrame() -> PagedFrameContent {
+        if session.chapterIndex == -1 && session.introNoAvailableSource { return .empty }
+        if session.chapterIndex >= 0 && session.nextChapterNoSourceIndex == session.chapterIndex + 1 && currentPage >= max(0, pages.count - 1) { return .empty }
         if session.chapterIndex == -1 {
             if let firstPages = chapterPages[0], !firstPages.isEmpty {
                 return .chapter(chapterIndex: 0, pageIndex: 0)
@@ -880,6 +924,13 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
 
     private func refreshPagedFrames() {
         guard let key = typographyKey, !key.scrolling else { return }
+        if bottomNoticeLabel.superview !== scrollMaskContainer { bottomNoticeLabel.removeFromSuperview(); scrollMaskContainer.addSubview(bottomNoticeLabel) }
+        let showBottomNotice = session.chapterIndex >= 0 && currentPage == max(0, pages.count - 1) &&
+            session.nextChapterNoSourceIndex == session.chapterIndex + 1
+        bottomNoticeLabel.isHidden = !showBottomNotice
+        let maskSize = scrollMaskContainer.bounds.size
+        bottomNoticeLabel.frame = CGRect(x: 0, y: max(0, maskSize.height - 44), width: maskSize.width, height: 44)
+        scrollMaskContainer.bringSubviewToFront(bottomNoticeLabel)
         syncSlotZOrder()
         let inkHex = ink.novelHexString
         let paperHex = paper.novelHexString
@@ -966,9 +1017,11 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
             }
             return
         }
-        guard !pages.isEmpty else { return }
+        guard !pages.isEmpty, !(session.chapterIndex == -1 && session.introNoAvailableSource) else { return }
         if currentPage >= pages.count - 2 {
-            session.ensureAdjacentPreloaded(for: session.chapterIndex, direction: 1)
+            let nextIndex = session.chapterIndex + 1
+            if session.hasPrefetchFailed(for: nextIndex) { session.loadNextChapterForBottom(after: session.chapterIndex) }
+            else { session.ensureAdjacentPreloaded(for: session.chapterIndex, direction: 1) }
         }
         if currentPage <= 1 && session.chapterIndex > 0 {
             session.ensureAdjacentPreloaded(for: session.chapterIndex, direction: -1)
@@ -1033,7 +1086,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         guard let content = item.content, content.blocks.indices.contains(blockIndex),
               let url = content.blocks[blockIndex].src else { return nil }
         return NovelReaderImageIdentity(
-            key: NovelImageStore.Key(source: item.source, bookUrl: session.book.bookUrl, url: url, kind: "content"),
+            key: NovelImageStore.Key(source: item.source, bookUrl: item.bookUrl, url: url, kind: "content"),
             chapterUrl: chapterKey(for: item),
             blockIndex: blockIndex
         )
@@ -1252,6 +1305,23 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         guard !session.loading else { return false }
         if session.automatic, pageMode != .scroll { elapsed = 0 }
         if animating { commitInFlightPageTurn() }
+        if delta > 0, pageMode != .scroll, session.isAutoSwitchingNextChapter,
+           session.chapterIndex >= 0, currentPage >= max(0, pages.count - 1) { return true }
+        if delta > 0, pageMode != .scroll, session.chapterIndex >= 0,
+           currentPage >= max(0, pages.count - 1), session.chapters.indices.contains(session.chapterIndex + 1),
+           !session.hasPendingAutoSwitchedNext {
+            let nextIndex = session.chapterIndex + 1
+            if session.nextChapterNoSourceIndex == nextIndex { return false }
+            if session.hasPrefetchFailed(for: nextIndex) {
+                if session.feature.preferences.autoSwitchSource { session.loadNextChapterForBottom(after: session.chapterIndex) }
+                else { session.reportPrefetchFailure(for: nextIndex, force: true) }
+                return true
+            }
+            if session.cachedChapter(at: nextIndex) == nil, session.feature.preferences.autoSwitchSource {
+                if !session.prefetchingIndices.contains(nextIndex) { session.ensureAdjacentPreloaded(for: session.chapterIndex, direction: 1) }
+                return true
+            }
+        }
         if typographyKey?.scrolling == true {
             let y = min(maxScrollY, max(0, globalScrollY + CGFloat(delta) * scroll.bounds.height * 0.85))
             if y != globalScrollY {
@@ -1413,7 +1483,7 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
 
     private func syncActiveChapterForScroll(at scrollY: CGFloat) {
-        guard !sectionFrames.isEmpty else { return }
+        guard !sectionFrames.isEmpty, !(session.chapterIndex == -1 && session.introNoAvailableSource) else { return }
         let readingLineY = scrollY + min(180, max(48, scroll.bounds.height * 0.35))
         let sorted = sectionFrames.sorted { $0.key < $1.key }
         let hit: Int
@@ -1428,8 +1498,16 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         }
         guard hit != session.chapterIndex else { return }
         let hitAnchor = anchorForScrollSection(hit, atScrollY: scrollY)
+        let localY = sectionFrames[hit].map { max(0, scrollY - $0.minY) } ?? 0
+        let oldSourceID = session.contentSource?.id
         session.activateStreamChapter(hit, initialAnchor: hitAnchor)
-        if hit >= 0, let section = scrollSections.first(where: { $0.chapterIndex == hit }) {
+        let committedIndex = session.chapterIndex
+        if committedIndex != hit || oldSourceID != session.contentSource?.id {
+            pendingCrossSourceScrollPreserve = (chapterIndex: committedIndex, localY: localY)
+            view.setNeedsLayout()
+            layoutReady()
+        }
+        if committedIndex >= 0, let section = scrollSections.first(where: { $0.chapterIndex == committedIndex }) {
             pages = [section.page]
             currentPage = 0
         } else {
@@ -1441,13 +1519,17 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
     }
 
     private func checkScrollBottomPreloadIfNeeded() {
-        guard typographyKey?.scrolling == true, !session.loading, activePanel != .catalog, activePanel != .sources else { return }
+        guard typographyKey?.scrolling == true, !session.loading, !session.isAutoSwitchingNextChapter,
+              !(session.chapterIndex == -1 && session.introNoAvailableSource), activePanel != .catalog, activePanel != .sources else { return }
         let remaining = scroll.contentSize.height - scroll.bounds.height - globalScrollY
         let threshold: CGFloat = session.automatic ? max(480, scroll.bounds.height * 0.8) : 240
         guard remaining <= threshold else { return }
         let maxIdx = session.streamChapters.map(\.index).max() ?? session.chapterIndex
         guard session.chapters.indices.contains(maxIdx + 1) else { return }
-        session.ensureAdjacentPreloaded(for: maxIdx, direction: 1)
+        if session.hasPrefetchFailed(for: maxIdx + 1) {
+            if session.feature.preferences.autoSwitchSource { session.loadNextChapterForBottom(after: maxIdx) }
+            else { session.reportPrefetchFailure(for: maxIdx + 1) }
+        } else { session.ensureAdjacentPreloaded(for: maxIdx, direction: 1) }
     }
 
     private func triggerScrollTopPreloadIfNeeded() {
@@ -1534,9 +1616,11 @@ public final class NovelReaderViewController: PageViewController, UIScrollViewDe
         if pageMode == .scroll {
             if automaticY >= maxScrollY {
                 let maxIdx = session.streamChapters.map(\.index).max() ?? session.chapterIndex
-                if session.chapters.indices.contains(maxIdx + 1) {
+                if session.nextChapterNoSourceIndex == maxIdx + 1 {
+                    exitAutomaticReading(animated: true)
+                } else if session.chapters.indices.contains(maxIdx + 1) {
                     if session.hasPrefetchFailed(for: maxIdx + 1) {
-                        if !jump(maxIdx + 1) { exitAutomaticReading(animated: true) }
+                        session.loadNextChapterForBottom(after: maxIdx)
                     } else {
                         session.ensureAdjacentPreloaded(for: maxIdx, direction: 1)
                     }

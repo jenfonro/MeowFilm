@@ -13,7 +13,7 @@ public sealed partial class NovelSearch
     private (string, object)[] BookKey(NovelBook book) =>
         [("query_text", Query), ("sources_fingerprint", fingerprint), ("installation_id", book.InstallationId), ("book_url", book.BookUrl)];
     private static string Fingerprint(IReadOnlyList<NovelSource> sources, IReadOnlyList<NovelSearchCleanRule> rules) =>
-        NativeSearchCache.Fingerprint(new { sources = sources.Select(source => new { source.InstallationId, source.Revision }), rules });
+        NativeSearchCache.Fingerprint(new { sources = sources.Select(source => new { source.InstallationId, source.Revision, source.CanSearch }), rules });
 
     private async Task<bool> RestoreAsync(CancellationToken token)
     {

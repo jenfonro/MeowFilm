@@ -13,7 +13,7 @@ public enum NovelError: Error, Equatable, Sendable, LocalizedError, Cancellation
         error is CancellationError || (error as? any CancellationErrorRepresentable)?.isCancellationError == true ||
             (error as? URLError)?.code == .cancelled
     }
-    case closed, runtimeClosed, runtimeConnectionFailed(Int), runtimeLaunchFailed(String), invalidResponse, corruptStorage, noSource, noChapter, differentBook, imageReleaseFailed, invalidInput(String), invalidRule([String]), importFailures([String]), ruleExecution(String)
+    case closed, runtimeClosed, runtimeConnectionFailed(Int), runtimeLaunchFailed(String), invalidResponse, corruptStorage, noSource, noChapter, emptyContent, differentBook, imageReleaseFailed, invalidInput(String), invalidRule([String]), importFailures([String]), ruleExecution(String)
     public var errorDescription: String? {
         switch self {
         case .closed: return "小说会话已关闭"
@@ -23,7 +23,8 @@ public enum NovelError: Error, Equatable, Sendable, LocalizedError, Cancellation
         case .invalidResponse: return "书源返回的数据无效"
         case .corruptStorage: return "小说本地数据损坏，原文件已保留"
         case .noSource: return "没有可用书源"
-        case .noChapter: return "没有可阅读章节"
+        case .noChapter: return "未获取到章节目录"
+        case .emptyContent: return "未获取到有效正文内容"
         case .differentBook: return "候选书籍的书名或作者不匹配"
         case .imageReleaseFailed: return "书源图片资源释放失败"
         case .invalidInput(let message): return message.isEmpty ? "输入参数无效" : message
@@ -31,6 +32,38 @@ public enum NovelError: Error, Equatable, Sendable, LocalizedError, Cancellation
         case .importFailures(let errors): return errors.joined(separator: "\n")
         case .ruleExecution(let code): return code == "TIMEOUT" ? "小说规则执行超时" : "小说规则执行失败（\(code)）"
         }
+    }
+    public static func describe(_ error: Error) -> String {
+        if let error = error as? NovelError { return error.localizedDescription }
+        if let error = error as? URLError {
+            if error.code == .timedOut { return "请求超时（TIMEOUT）" }
+            return "网络连接失败（URLError \(error.code.rawValue)）"
+        }
+        if let error = error as? RuntimeHTTPError {
+            switch error {
+            case .timeout: return "请求超时（TIMEOUT）"
+            case .connectionFailed(let code): return "网络连接失败（连接错误 \(code)）"
+            case .remote(let code):
+                switch code {
+                case "TIMEOUT": return "请求超时（TIMEOUT）"
+                case "NETWORK_ERROR": return "网络连接失败（NETWORK_ERROR）"
+                case "HTTP_ERROR": return "HTTP 请求失败（HTTP_ERROR）"
+                case "WEB_INTERACTION_REQUIRED": return "书源需要网页验证（WEB_INTERACTION_REQUIRED）"
+                case "INVALID_RESPONSE": return "书源返回的数据无效（INVALID_RESPONSE）"
+                case "UNSUPPORTED_RULE": return "书源规则不受支持（UNSUPPORTED_RULE）"
+                case "UNSUPPORTED_ACTION": return "书源操作不受支持（UNSUPPORTED_ACTION）"
+                case "UNSUPPORTED_PROTOCOL": return "书源协议不受支持（UNSUPPORTED_PROTOCOL）"
+                case "SOURCE_DISABLED": return "书源已停用（SOURCE_DISABLED）"
+                case "SOURCE_NOT_FOUND": return "未找到书源（SOURCE_NOT_FOUND）"
+                case "STALE_SOURCE": return "书源已更新（STALE_SOURCE）"
+                case "LIMIT": return "请求次数受限（LIMIT）"
+                case "SOURCE_FAILURE": return "书源请求失败（SOURCE_FAILURE）"
+                default: return "书源请求失败（\(code)）"
+                }
+            default: return error.localizedDescription
+            }
+        }
+        return error.localizedDescription
     }
 }
 
@@ -54,6 +87,7 @@ public struct NovelSource: Codable, Equatable, Sendable, Identifiable {
     public var hasSearch: Bool?
     public var detection: NovelSourceDetection?
     public var id: String { installationId }
+    public var isSearchable: Bool { enabled && enabledSearch && actions.contains("search") }
 }
 
 extension NovelSource {
@@ -258,6 +292,12 @@ public struct NovelContent: Codable, Equatable, Sendable {
     public init(title: String, blocks: [NovelBlock], imageStyle: String = "") {
         self.title = title; self.blocks = blocks; self.imageStyle = imageStyle
     }
+    public var hasValidContent: Bool {
+        blocks.contains { block in
+            (block.type == "image" && !(block.src ?? "").isEmpty) ||
+                (block.type == "text" && !(block.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
 }
 public struct NovelAnchor: Codable, Equatable, Sendable {
     public var chapterUrl: String
@@ -278,6 +318,7 @@ public struct NovelAnchor: Codable, Equatable, Sendable {
 public struct NovelPreferences: Codable, Equatable, Sendable {
     public var autoSwitchSource: Bool = true
     public var searchConcurrency: Int = 64
+    public var autoSwitchConcurrency: Int = 10
     public init() {}
 }
 

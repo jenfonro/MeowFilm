@@ -290,11 +290,12 @@ public sealed partial class NovelReaderIntroView : UserControl
 
         if (!isModalCard)
         {
-            bool canRetry = !isLoading && session.Chapters.Count == 0 && session.LoadError is not null;
-            StartReadPillButton.Content = canRetry ? "重新加载" : "开始阅读";
-            AutomationProperties.SetName(StartReadPillButton, canRetry ? "重新加载" : "开始阅读");
+            bool noSource = !isLoading && session.IntroNoAvailableSource;
+            bool canRetry = !isLoading && !noSource && session.Chapters.Count == 0 && session.LoadError is not null;
+            StartReadPillButton.Content = noSource ? "暂无书源" : canRetry ? "重新加载" : "开始阅读";
+            AutomationProperties.SetName(StartReadPillButton, noSource ? "暂无书源" : canRetry ? "重新加载" : "开始阅读");
             DesktopButton.SetIsBusy(StartReadPillButton, isLoading);
-            StartReadPillButton.IsEnabled = !isLoading;
+            StartReadPillButton.IsEnabled = !isLoading && !noSource;
         }
 
         ApplyTheme();
@@ -473,7 +474,7 @@ public sealed partial class NovelReaderIntroView : UserControl
 
     private void Start() => module.RunUi(async ct =>
     {
-        if (module.Session is not { } session || session.Loading || startingRead || session.Chapters.Count == 0) return;
+        if (module.Session is not { } session || session.Loading || startingRead || session.IntroNoAvailableSource || session.Chapters.Count == 0) return;
         DismissRequested?.Invoke();
         if (module.Route != NovelCapability.ReaderRoute) module.Request(NovelCapability.ReaderRoute);
         startingRead = true;
@@ -504,7 +505,7 @@ public sealed partial class NovelReaderIntroView : UserControl
 
     private void StartReadPill_Click(object sender, RoutedEventArgs e)
     {
-        if (boundSession is not { } session || session.Loading || startingRead) return;
+        if (boundSession is not { } session || session.Loading || startingRead || session.IntroNoAvailableSource) return;
         if (session.Chapters.Count == 0 && session.LoadError is not null)
         {
             module.BeginInitialOpen(session);

@@ -104,7 +104,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
     {
         void Apply()
         {
-            if (e is not NovelLibraryChangeEventArgs change || change.Rules)
+            if (e is not NovelLibraryChangeEventArgs change || change.Rules || change.Appearance)
                 settings.RefreshRulesIfVisible();
             Publish();
             RefreshReaderSettings();
@@ -221,6 +221,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         var task = initial.InitialOpenAsync(
             request,
             Library.Appearance.AutoSwitchSource,
+            Library.Appearance.AutoSwitchConcurrency,
             ct => StreamFallbackCandidatesAsync(request, ct),
             presentation.Token);
         _ = ObserveInitialOpenAsync(initial, task, presentation.Token);
@@ -237,28 +238,35 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         catch (Exception error)
         {
             if (!stopping && !disposed && ReferenceEquals(Session, initial) && route == ReaderRoute)
-                Notify(FormatReaderOpenError(error));
+                Notify(FormatReaderError(error));
         }
     }
 
-    private static string FormatReaderOpenError(Exception error)
+    internal static string FormatReaderError(Exception error)
     {
-        string? code = error switch
+        Exception cause = error is NovelSourceCallException { InnerException: { } inner } ? inner : error;
+        string? code = cause switch { BridgeException bridge => bridge.Code, InvalidDataException data => data.Message, _ => null };
+        string text = code switch
         {
-            BridgeException b => b.Code,
-            NovelSourceCallException { InnerException: BridgeException b } => b.Code,
-            _ => null
-        };
-        return code switch
-        {
-            "SOURCE_FAILURE" => "书源请求失败，请重试或更换书源",
-            "SOURCE_NOT_FOUND" or "NOT_FOUND" => "书源或书籍不存在",
-            "SOURCE_DISABLED" => "书源已停用",
-            "NETWORK_ERROR" or "TIMEOUT" => "网络请求失败，请重试",
+            "TIMEOUT" => "书源请求超时",
+            "NETWORK_ERROR" => "网络连接失败",
+            "HTTP_ERROR" => "书源 HTTP 请求失败",
+            "WEB_INTERACTION_REQUIRED" => "书源需要网页交互",
             "INVALID_RESPONSE" => "书源返回内容无效",
+            "UNSUPPORTED_RULE" => "书源规则不受支持",
+            "UNSUPPORTED_ACTION" => "书源操作不受支持",
+            "UNSUPPORTED_PROTOCOL" => "书源协议不受支持",
+            "SOURCE_DISABLED" => "书源已停用",
+            "SOURCE_NOT_FOUND" => "书源或书籍不存在",
+            "STALE_SOURCE" => "书源已变更，请重新尝试",
+            "LIMIT" => "书源请求达到限制",
+            "SOURCE_FAILURE" => "书源请求失败",
             "EMPTY_TOC" => "未找到目录",
-            _ => "小说打开失败，请重试或换源"
+            "EMPTY_CONTENT" => "章节正文为空",
+            null => "小说内容暂时无法加载",
+            _ => "书源请求失败"
         };
+        return code is null ? text : $"{text}（{code}）";
     }
 
     private async IAsyncEnumerable<IReadOnlyList<NovelBook>> StreamFallbackCandidatesAsync(
@@ -437,6 +445,8 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
             session = new(Sources, Library, Rules, entry); sessions.Add(entry.BookId, session);
             session.Changed += SessionChanged; session.SelectChapterAsync = view.SelectChapterAsync;
             session.ReportError = Notify;
+            session.StreamCandidatesAsync = (targetBook, ct) => StreamFallbackCandidatesAsync(
+                new NovelOpenRequest(targetBook, session.OpenRequest.FrozenCandidatesSnapshot, targetBook.Name), ct);
         }
         session.SetOpenTarget(entry, request);
         if (!ReferenceEquals(Session, session)) { Session?.Cancel(); Session = session; }
@@ -517,7 +527,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         if (stopping || disposed) return;
         try { await work.Run(async ct => { await NavigateAsync(next, ct); return true; }); }
         catch (OperationCanceledException) { }
-        catch (Exception error) { Notify(error is StorageException ? "小说数据保存失败，原记录已保留" : "小说操作失败，请重试"); }
+        catch (Exception error) { Notify(error is StorageException ? "小说数据保存失败，原记录已保留" : FormatReaderError(error)); }
     }
     public string CaptureNavigationLocation()
     {
@@ -601,7 +611,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         if (stopping || disposed) return;
         try { await work.Run(async ct => { await action(ct); return true; }, presentation.Token); }
         catch (OperationCanceledException) { }
-        catch (Exception error) { Notify(error is StorageException ? "小说数据保存失败，原记录已保留" : "小说操作失败，请重试"); }
+        catch (Exception error) { Notify(error is StorageException ? "小说数据保存失败，原记录已保留" : FormatReaderError(error)); }
     }
     public void Notify(string text)
     {
@@ -622,7 +632,7 @@ public sealed partial class NovelCapability : IDesktopModule, IDesktopStartupPar
         if (immersiveDarkChanged) RaisePropertyChanged(nameof(IsImmersiveDark));
         view.Present();
     }
-    public string OperationErrorText(Exception error) => "小说内容暂时无法加载";
+    public string OperationErrorText(Exception error) => error is StorageException ? "小说数据保存失败，原记录已保留" : FormatReaderError(error);
     public async Task LeaveNavigationAsync()
     {
         if (view.IsReaderPoppedOut)
