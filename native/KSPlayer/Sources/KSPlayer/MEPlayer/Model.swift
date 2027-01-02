@@ -30,8 +30,19 @@ enum MESourceState {
 
 // MARK: delegate
 
+public struct VideoClockAnchor: Sendable {
+    public let time: TimeInterval
+    public let hostTime: TimeInterval
+    public let rate: Double
+    public let isFrozen: Bool
+    public let startTime: CMTime
+}
+
 public protocol OutputRenderSourceDelegate: AnyObject {
     func getVideoOutputRender(force: Bool, targetTimestamp: TimeInterval, displayDuration: TimeInterval) -> VideoVTBFrame?
+    func videoClockAnchor() -> VideoClockAnchor
+    func dequeueTimedVideoFrame(upTo: TimeInterval, dropBefore: TimeInterval) -> VideoVTBFrame?
+    func updateVideoSyncDiff(_ diff: TimeInterval)
     func getAudioOutputRender() -> AudioFrame?
     func setAudio(time: CMTime, hostTime: TimeInterval, position: Int64)
     func setAudioUnderrun(_ underrun: Bool)

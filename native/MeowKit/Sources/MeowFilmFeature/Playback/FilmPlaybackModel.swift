@@ -4363,13 +4363,17 @@ extension FilmPlaybackModel {
         case .state(let state):
             guard state.sessionID == resolution.sessionID, state.occurrenceID == resolution.occurrenceID else { return }
             let justConfirmed = confirmProgressIfReady(state)
+            let previousState = mediaState
             mediaState = state
             if activeVideoCacheEntityID == nil, matches(liveResolution),
                media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID) {
                 activeVideoCacheEntityID = media.activeVideoCacheEntityID(for: self)
             }
             if state.failed { nativeStatus = .failed } else if nativeStatus != .failed { nativeStatus = state.buffering ? .buffering : state.paused ? .paused : .playing }
-            if matches(liveResolution), reportsUserProgress, !isChangingPlaybackTarget { queueProgress(state, force: justConfirmed) }
+            if matches(liveResolution), reportsUserProgress, !isChangingPlaybackTarget,
+               justConfirmed || state.paused != previousState.paused || state.position != previousState.position {
+                queueProgress(state, force: justConfirmed)
+            }
             if !isChangingPlaybackTarget || matches(committingResolution) { considerShortVideoPrewarm(state, resolution: resolution) }
         case .started(let occurrenceID):
             guard occurrenceID == resolution.occurrenceID else { return }

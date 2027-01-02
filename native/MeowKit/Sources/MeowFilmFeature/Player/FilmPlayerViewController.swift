@@ -1217,17 +1217,21 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     }
 
     private func renderPlaybackProgress(state: FilmMediaState) {
-        let display = model.displayProgress
-        seek.duration = display.duration
-        seek.buffered = state.bufferedPosition
-        if !scrubbing { seek.value = panInteraction?.previewPosition ?? display.position }
-        let seekValue = model.playbackTime(seek.value) + " / " + model.playbackTime(display.duration)
-        if seek.accessibilityValue != seekValue { seek.accessibilityValue = seekValue }
-        let positionText = model.playbackTime(panInteraction?.previewPosition ?? (scrubbing ? seek.value : display.position))
-        if position.text != positionText { position.text = positionText }
-        let durationText = model.playbackTime(display.duration)
-        if duration.text != durationText { duration.text = durationText }
-        if shortVideoTimeLabel.text != positionText { shortVideoTimeLabel.text = positionText }
+        let progressControlsVisible = interaction.panel != .settings &&
+            (isShortVideo || scrubbing || (!isInteractionLocked && interaction.controls == .visible))
+        if progressControlsVisible {
+            let display = model.displayProgress
+            seek.duration = display.duration
+            seek.buffered = state.bufferedPosition
+            if !scrubbing { seek.value = panInteraction?.previewPosition ?? display.position }
+            let seekValue = model.playbackTime(seek.value) + " / " + model.playbackTime(display.duration)
+            if seek.accessibilityValue != seekValue { seek.accessibilityValue = seekValue }
+            let positionText = model.playbackTime(panInteraction?.previewPosition ?? (scrubbing ? seek.value : display.position))
+            if position.text != positionText { position.text = positionText }
+            let durationText = model.playbackTime(display.duration)
+            if duration.text != durationText { duration.text = durationText }
+            if shortVideoTimeLabel.text != positionText { shortVideoTimeLabel.text = positionText }
+        }
         if !infoPanel.isHidden { updateInfoPanel() }
         danmaku.syncPlaybackClock(state: state)
         updateSkipChapter()
@@ -1464,7 +1468,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             isVisible: true,
             controlsVisible: controlsVisible,
             title: titleLabel.text ?? shortVideoHeaderTitle(snapshot: model.snapshot ?? model.presentation),
-            timeText: shortVideoTimeLabel.text ?? model.playbackTime(currentPos),
+            timeText: model.playbackTime(currentPos),
             playedRatio: playedRatio,
             bufferedRatio: bufferedRatio,
             rateTitle: rateTitle(for: state.rate),
@@ -1549,7 +1553,6 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
     func showControls() {
         interaction.controls = .visible
         cancelAutoHide()
-        updateControls()
         dispatch(.controlsAutoHideScheduled)
     }
 
@@ -1784,7 +1787,10 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         cancelAutoHide()
         interaction.controls = .visible
         super.present(viewControllerToPresent, animated: flag, completion: completion)
-        updateControls()
+        if isViewLoaded {
+            renderPlaybackProgress(state: model.mediaState)
+            updateControls()
+        }
     }
 
     private func dismissPlayer() {
