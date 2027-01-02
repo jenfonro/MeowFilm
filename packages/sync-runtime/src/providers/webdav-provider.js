@@ -1,6 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { posix } from 'node:path';
 import { createTransport } from '@meowfilm/runtime-bridge/transport';
+import { FILE_PULL_CONCURRENCY, mapBounded } from '../concurrency.js';
 import { SyncError, fail, requireValue } from '../errors.js';
 import {
   canonicalSha256,
@@ -117,6 +118,14 @@ export function createWebDAVProvider({
   });
 
   let lastCursorWriteMs = 0;
+  let draining = false;
+  let sharedOpTail = Promise.resolve();
+
+  function serializeSharedOp(fn) {
+    const work = sharedOpTail.then(fn, fn);
+    sharedOpTail = work.catch(() => {});
+    return work;
+  }
 
   async function davConfig() {
     const profile = await getProfile();
@@ -184,6 +193,15 @@ export function createWebDAVProvider({
       const normalized = normalizeRemotePath(remotePath);
       if (normalized === '/') return;
       const parts = normalized.split('/').filter(Boolean);
+      if (parts.length > 1) {
+        const res = await davRequest('MKCOL', normalized, { allowNotFound: true });
+        if ([200, 201, 204, 301, 405].includes(res.status)) return;
+        if (res.status !== 409 && res.status !== 404) {
+          const st = await this.stat(normalized).catch(() => null);
+          if (st?.exists && st.isDir) return;
+          fail('UPSTREAM_ERROR', { status: res.status });
+        }
+      }
       let cur = '';
       for (const part of parts) {
         cur += '/' + part;
@@ -284,6 +302,8 @@ export function createWebDAVProvider({
 
   return Object.freeze({
     kind: 'webdav',
+    beginDrain() { draining = true; },
+    isDraining() { return draining; },
     clearCache() {},
     getClockSkewMs() { return 0; },
 
@@ -494,8 +514,9 @@ export function createWebDAVProvider({
     },
 
     async checkRemoteHasData() {
+      if (draining) fail('CANCELLED');
       const { personalRoot } = await resolveContext();
-      return checkFileRemoteHasData(adapter, personalRoot);
+      return checkFileRemoteHasData(adapter, personalRoot, { shouldStop: () => draining });
     },
 
     async pushEvents({ deviceId, events = [] }) {
@@ -538,8 +559,16 @@ export function createWebDAVProvider({
     },
 
     async pullEvents({ deviceId, peerCursors = {}, localReplaceEpoch = 0, includeSelf = false }) {
+      if (draining) fail('CANCELLED');
       const { personalRoot } = await resolveContext();
-      const result = await pullTrackEvents(adapter, personalRoot, { deviceId, peerCursors, localReplaceEpoch, includeSelf });
+      const result = await pullTrackEvents(adapter, personalRoot, {
+        deviceId,
+        peerCursors,
+        localReplaceEpoch,
+        includeSelf,
+        shouldStop: () => draining,
+      });
+      if (draining) fail('CANCELLED');
       // R1-06: Read-only devices also report their throttled cursor watermark so compaction respects active readers.
       const storedSeq = (await getDomainCursor('file.local_event_seq'))?.remoteCursor;
       const lastEventSeq = storedSeq && /^\d+$/.test(storedSeq) ? Number(storedSeq) : 0;
@@ -572,7 +601,7 @@ export function createWebDAVProvider({
       validateSharedKey(key);
       await verifyServerUser({ requireAdmin: true });
       const { profile, layout } = await resolveContext();
-      return writeSharedConfigWithCas(adapter, {
+      return serializeSharedOp(() => writeSharedConfigWithCas(adapter, {
         sharedDir: layout.sharedDir,
         manifestPath: layout.sharedManifest,
         lockPath: layout.sharedLock,
@@ -582,19 +611,23 @@ export function createWebDAVProvider({
         data,
         updatedBy: profile.serverUsername,
         deviceId: profile.deviceId,
-      });
+      }));
     },
 
     async readSharedMusicCookies() {
+      if (draining) fail('CANCELLED');
       const { isServer, layout } = await resolveContext();
       if (!isServer) return { notModified: false, etag: '', serverTimeMs: Date.now(), cookies: [] };
       const nowMs = Date.now();
       const entries = await adapter.listDir(layout.sharedCookiesDir);
+      const jsonEntries = entries.filter(entry => !entry.isDir && entry.name.endsWith('.json'));
+      const loadedDocs = await mapBounded(jsonEntries, FILE_PULL_CONCURRENCY, async entry =>
+        readPlainJSON(adapter, joinRemotePath(layout.sharedCookiesDir, entry.name)),
+      { shouldStop: () => draining });
       const cookies = [];
-      for (const entry of entries) {
-        if (entry.isDir || !entry.name.endsWith('.json')) continue;
-        const loaded = await readPlainJSON(adapter, joinRemotePath(layout.sharedCookiesDir, entry.name));
-        const snap = loaded?.value;
+      for (let i = 0; i < jsonEntries.length; i++) {
+        const entry = jsonEntries[i];
+        const snap = loadedDocs[i]?.value;
         if (!snap || !Array.isArray(snap.accounts)) continue;
         const ownerUsername = snap.ownerUsername || entry.name.replace(/\.json$/, '');
         for (const acc of snap.accounts) {
@@ -651,15 +684,19 @@ export function createWebDAVProvider({
 
     async readQueues({ summaryOnly = false } = {}) {
       const { layout } = await resolveContext();
+      const platforms = ['ios', 'windows'];
+      const loaded = await mapBounded(platforms, 2, async platform =>
+        readPlainJSON(adapter, joinRemotePath(layout.queuesDir, `${platform}.json`)),
+      { shouldStop: () => draining });
       const queues = { ios: null, windows: null };
-      for (const platform of ['ios', 'windows']) {
-        const res = await readPlainJSON(adapter, joinRemotePath(layout.queuesDir, `${platform}.json`));
+      for (let i = 0; i < platforms.length; i++) {
+        const res = loaded[i];
         if (!res?.value || typeof res.value !== 'object') continue;
         if (summaryOnly) {
           const { payload: _omit, ...summary } = res.value;
-          queues[platform] = summary;
+          queues[platforms[i]] = summary;
         } else {
-          queues[platform] = res.value;
+          queues[platforms[i]] = res.value;
         }
       }
       return { notModified: false, etag: '', serverTimeMs: Date.now(), queues };

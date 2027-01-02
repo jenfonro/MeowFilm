@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -23,6 +24,14 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
     private const long HandoffActiveWindowMs = 10L * 60 * 1000;
     private const int QueuePushDebounceMs = 300;
     private const int QueuePlayingRenewIntervalMs = 5 * 60 * 1000;
+    private static readonly string[] AdminSharedConfigKeys =
+    [
+        "film_scraper",
+        "film_cat_sources",
+        "film_pan_accounts",
+        "music_sources",
+        "novel_sources",
+    ];
 
     private readonly SyncRuntimeClient client;
     private readonly IStorageDatabase dataStorage;
@@ -250,7 +259,13 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
 
             // #16: ONLY cold server setup publishes all 5 admin shared configs (propagating any CAS/publish error faithfully).
             if (res.Profile.Enabled && res.Profile.Mode == "server" && res.Profile.ServerRole == "admin")
-                await PublishAllAdminSharedConfigsAsync(token).ConfigureAwait(false);
+            {
+                await RunWithIdentityGuardAsync(async () =>
+                {
+                    await PublishAllAdminSharedConfigsAsync(res.Profile, token).ConfigureAwait(false);
+                    return true;
+                }).ConfigureAwait(false);
+            }
 
             if (res.Profile.Enabled)
                 _ = ObserveBackgroundAsync(() => PostConnectBootstrapAsync(lifetime.Token));
@@ -1069,11 +1084,65 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
                         await AckNativeOutboxRowsAsync(skippedOutboxRows, token).ConfigureAwait(false);
 
                     // 1. Publish admin shared configs (with tx-captured expectedSha256) & ack per domain.
-                    foreach (var claim in adminSharedClaimedList)
+                    if (string.Equals(p.ProviderKind, "http", StringComparison.Ordinal) && adminSharedClaimedList.Count > 1)
                     {
-                        await client.PublishSharedConfigAsync(claim.Domain, claim.Snapshot, claim.ExpectedSha256, token).ConfigureAwait(false);
-                        await AckNativeOutboxRowsAsync(claim.ClaimedKeys, token).ConfigureAwait(false);
-                        ackedAdminSharedDomains.Add(claim.Domain);
+                        var tasks = adminSharedClaimedList.Select(async claim =>
+                        {
+                            try
+                            {
+                                await client.PublishSharedConfigAsync(claim.Domain, claim.Snapshot, claim.ExpectedSha256, token).ConfigureAwait(false);
+                                return (Claim: claim, Error: (Exception?)null);
+                            }
+                            catch (Exception ex)
+                            {
+                                return (Claim: claim, Error: (Exception?)ex);
+                            }
+                        }).ToArray();
+
+                        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+                        var succeededClaims = new List<SyncClaimedAdminShared<JsonElement>>();
+                        var errorsByDomain = new Dictionary<string, Exception>(StringComparer.Ordinal);
+                        foreach (var (claim, err) in results)
+                        {
+                            if (err is null)
+                                succeededClaims.Add(claim);
+                            else
+                                errorsByDomain[claim.Domain] = err;
+                        }
+
+                        if (succeededClaims.Count > 0)
+                        {
+                            var ackRows = new List<(string Domain, string EntityKey, long MaxSeq)>();
+                            foreach (var claim in succeededClaims)
+                                ackRows.AddRange(claim.ClaimedKeys);
+                            await AckNativeOutboxRowsAsync(ackRows, token).ConfigureAwait(false);
+                            foreach (var claim in succeededClaims)
+                                ackedAdminSharedDomains.Add(claim.Domain);
+                        }
+
+                        if (errorsByDomain.Count > 0)
+                        {
+                            Exception? identityError = null;
+                            Exception? firstError = null;
+                            foreach (var key in AdminSharedConfigKeys)
+                            {
+                                if (!errorsByDomain.TryGetValue(key, out var err)) continue;
+                                if (err is BridgeException { Code: "ACCOUNT_IDENTITY_CHANGED" } && identityError is null)
+                                    identityError = err;
+                                firstError ??= err;
+                            }
+                            if ((identityError ?? firstError) is { } errToThrow)
+                                ExceptionDispatchInfo.Capture(errToThrow).Throw();
+                        }
+                    }
+                    else
+                    {
+                        foreach (var claim in adminSharedClaimedList)
+                        {
+                            await client.PublishSharedConfigAsync(claim.Domain, claim.Snapshot, claim.ExpectedSha256, token).ConfigureAwait(false);
+                            await AckNativeOutboxRowsAsync(claim.ClaimedKeys, token).ConfigureAwait(false);
+                            ackedAdminSharedDomains.Add(claim.Domain);
+                        }
                     }
 
                     // 2. Push personal events + Node film_history outbox.
@@ -1132,9 +1201,51 @@ internal sealed class SyncCoordinator : IDesktopSyncService, IMusicSharedVipLeas
         }, token);
     }
 
-    private async Task PublishAllAdminSharedConfigsAsync(CancellationToken token)
+    private async Task PublishAllAdminSharedConfigsAsync(SyncProfileSnapshot currentProfile, CancellationToken token)
     {
-        foreach (var key in new[] { "film_scraper", "film_cat_sources", "film_pan_accounts", "music_sources", "novel_sources" })
+        if (string.Equals(currentProfile.ProviderKind, "http", StringComparison.Ordinal))
+        {
+            var payloads = await dataStorage.ReadSnapshotAsync(db =>
+            {
+                var list = new List<(string Key, JsonElement Data, string? ExpectedSha)>(AdminSharedConfigKeys.Length);
+                foreach (var key in AdminSharedConfigKeys)
+                {
+                    var projected = ProjectAdminSharedConfigInSession(db, key);
+                    var sha = db.Scalar<string>("SELECT remote_cursor FROM sync_domain_cursors WHERE domain=$d", ("$d", "shared." + key));
+                    list.Add((key, projected, sha));
+                }
+                return list;
+            }, token).ConfigureAwait(false);
+
+            var tasks = payloads.Select(async item =>
+            {
+                try
+                {
+                    await client.PublishSharedConfigAsync(item.Key, item.Data, item.ExpectedSha, token).ConfigureAwait(false);
+                    return (item.Key, Error: (Exception?)null);
+                }
+                catch (Exception ex)
+                {
+                    return (item.Key, Error: (Exception?)ex);
+                }
+            }).ToArray();
+
+            var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+            Exception? identityError = null;
+            Exception? firstError = null;
+            foreach (var (_, err) in results)
+            {
+                if (err is null) continue;
+                if (err is BridgeException { Code: "ACCOUNT_IDENTITY_CHANGED" } && identityError is null)
+                    identityError = err;
+                firstError ??= err;
+            }
+            if ((identityError ?? firstError) is { } errToThrow)
+                ExceptionDispatchInfo.Capture(errToThrow).Throw();
+            return;
+        }
+
+        foreach (var key in AdminSharedConfigKeys)
         {
             var (data, expectedSha) = await dataStorage.ReadSnapshotAsync(db =>
             {

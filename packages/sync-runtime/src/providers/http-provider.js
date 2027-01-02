@@ -111,6 +111,7 @@ export function createHttpProvider({
   const etagCache = new Map();
   let clockSkewMs = 0;
   let reloginInFlight = null;
+  let draining = false;
 
   function clearCache() {
     etagCache.clear();
@@ -206,10 +207,13 @@ export function createHttpProvider({
     return { status: res.status, notModified: false, etag: resEtag, data };
   }
 
-  async function reloginSingleFlight() {
+  async function reloginSingleFlight(failedToken) {
     if (reloginInFlight) return reloginInFlight;
     reloginInFlight = (async () => {
       const profile = await getProfile();
+      if (failedToken !== undefined && profile.cachedToken && profile.cachedToken !== failedToken) {
+        return profile.cachedToken;
+      }
       if (!profile.username || !profile.password) {
         await saveProfile({ cachedToken: '' });
         fail('AUTH_FAILED', { message: 'Missing credentials for HTTP re-login' });
@@ -250,16 +254,17 @@ export function createHttpProvider({
   }
 
   async function authedRequest(options) {
+    let token = '';
     try {
       const profile = await getProfile();
-      let token = profile.cachedToken;
+      token = profile.cachedToken || '';
       if (!token) {
-        token = await reloginSingleFlight();
+        token = await reloginSingleFlight('');
       }
       return await rawRequest({ ...options, auth: true, tokenOverride: token });
     } catch (error) {
       if (error?.status === 401 && (error.code === 'TOKEN_EXPIRED' || error.code === 'UNAUTHORIZED')) {
-        const nextToken = await reloginSingleFlight();
+        const nextToken = await reloginSingleFlight(token);
         return rawRequest({ ...options, auth: true, tokenOverride: nextToken });
       }
       throw error;
@@ -268,6 +273,8 @@ export function createHttpProvider({
 
   return Object.freeze({
     kind: 'http',
+    beginDrain() { draining = true; },
+    isDraining() { return draining; },
     clearCache,
     getClockSkewMs,
 
@@ -458,6 +465,7 @@ export function createHttpProvider({
 
     // 13. GET /v1/shared/music-cookies
     async readSharedMusicCookies() {
+      if (draining) fail('CANCELLED');
       const res = await authedRequest({
         method: 'GET',
         pathAndQuery: '/v1/shared/music-cookies',

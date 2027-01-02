@@ -1,4 +1,5 @@
 import { canonicalSha256, joinRemotePath } from '../canonical-json.js';
+import { FILE_WRITE_CONCURRENCY, mapBounded } from '../concurrency.js';
 import { SyncError } from '../errors.js';
 import { readPlainJSON, writePlainJSON } from './events.js';
 
@@ -141,10 +142,18 @@ export async function copySharedDirContents(adapter, srcSharedDir, dstSharedDir)
     await adapter.copyFiles(srcSharedDir, dstSharedDir, files.map(f => f.name));
     return;
   }
-  for (const file of files) {
+  const nonManifestFiles = files.filter(f => f.name !== 'manifest.json');
+  const manifestFile = files.find(f => f.name === 'manifest.json') ?? null;
+  await mapBounded(nonManifestFiles, FILE_WRITE_CONCURRENCY, async file => {
     const loaded = await adapter.readBytes(joinRemotePath(srcSharedDir, file.name));
     if (loaded) {
       await adapter.writeBytes(joinRemotePath(dstSharedDir, file.name), loaded.bytes);
+    }
+  });
+  if (manifestFile) {
+    const loaded = await adapter.readBytes(joinRemotePath(srcSharedDir, manifestFile.name));
+    if (loaded) {
+      await adapter.writeBytes(joinRemotePath(dstSharedDir, manifestFile.name), loaded.bytes);
     }
   }
 }

@@ -1,4 +1,5 @@
 import { joinRemotePath, normalizeRemotePath } from '../canonical-json.js';
+import { FILE_WRITE_CONCURRENCY, mapBounded } from '../concurrency.js';
 import { SyncError } from '../errors.js';
 import { openlistAdminLayout, webdavServerLayout } from './layout.js';
 import { readPlainJSON, writePlainJSON } from './events.js';
@@ -20,55 +21,110 @@ async function isEmptyDirectoryTree(adapter, dirPath) {
   return true;
 }
 
-async function verifyTreeCopied(adapter, srcDir, dstDir) {
-  const [srcEntries, dstEntries] = await Promise.all([
-    adapter.listDir(srcDir),
-    adapter.listDir(dstDir),
-  ]);
-  const dstMap = new Map(dstEntries.map(e => [e.name, e]));
-  for (const srcEntry of srcEntries) {
-    const srcChild = joinRemotePath(srcDir, srcEntry.name);
-    const dstChild = joinRemotePath(dstDir, srcEntry.name);
-    const dstEntry = dstMap.get(srcEntry.name);
-    if (!dstEntry) {
+async function verifyTreesCopied(adapter, rootPairs) {
+  let currentPairs = rootPairs.slice();
+  while (currentPairs.length > 0) {
+    const layerResults = await mapBounded(currentPairs, 2, async ({ srcDir, dstDir }) => {
+      const [srcEntries, dstEntries] = await Promise.all([
+        adapter.listDir(srcDir),
+        adapter.listDir(dstDir),
+      ]);
+      return { srcDir, dstDir, srcEntries, dstEntries };
+    });
+
+    const missingDirs = [];
+    const nextPairs = [];
+
+    for (const { srcDir, dstDir, srcEntries, dstEntries } of layerResults) {
+      const dstMap = new Map(dstEntries.map(e => [e.name, e]));
+      for (const srcEntry of srcEntries) {
+        const srcChild = joinRemotePath(srcDir, srcEntry.name);
+        const dstChild = joinRemotePath(dstDir, srcEntry.name);
+        const dstEntry = dstMap.get(srcEntry.name);
+        if (!dstEntry) {
+          if (srcEntry.isDir) {
+            missingDirs.push({ srcChild, dstChild });
+            continue;
+          }
+          throw new SyncError('MIGRATION_FAILED', {
+            message: `Incomplete migration copy: missing ${dstChild}`,
+          });
+        }
+        if (dstEntry.isDir !== srcEntry.isDir) {
+          throw new SyncError('MIGRATION_FAILED', {
+            message: `Incomplete migration copy: type mismatch at ${dstChild}`,
+          });
+        }
+        if (srcEntry.isDir) {
+          nextPairs.push({ srcDir: srcChild, dstDir: dstChild });
+        }
+      }
+    }
+
+    if (missingDirs.length > 0) {
       // BUG-06: Real OpenList /api/fs/copy skips empty subdirectories (e.g. drained events/).
       // Only auto-create dstChild when the missing source subtree contains zero files; abort on any missing file!
-      if (srcEntry.isDir && await isEmptyDirectoryTree(adapter, srcChild)) {
+      await mapBounded(missingDirs, FILE_WRITE_CONCURRENCY, async ({ srcChild, dstChild }) => {
+        const empty = await isEmptyDirectoryTree(adapter, srcChild);
+        if (!empty) {
+          throw new SyncError('MIGRATION_FAILED', {
+            message: `Incomplete migration copy: missing ${dstChild}`,
+          });
+        }
+      });
+      await mapBounded(missingDirs, FILE_WRITE_CONCURRENCY, async ({ dstChild }) => {
         await adapter.mkdir(dstChild);
-        await verifyTreeCopied(adapter, srcChild, dstChild);
-        continue;
+      });
+      for (const { srcChild, dstChild } of missingDirs) {
+        nextPairs.push({ srcDir: srcChild, dstDir: dstChild });
       }
-      throw new SyncError('MIGRATION_FAILED', {
-        message: `Incomplete migration copy: missing ${dstChild}`,
-      });
     }
-    if (dstEntry.isDir !== srcEntry.isDir) {
-      throw new SyncError('MIGRATION_FAILED', {
-        message: `Incomplete migration copy: type mismatch at ${dstChild}`,
-      });
-    }
-    if (srcEntry.isDir) {
-      await verifyTreeCopied(adapter, srcChild, dstChild);
-    }
+
+    currentPairs = nextPairs;
   }
 }
 
-async function copyTreeRecursive(adapter, srcDir, dstDir) {
-  await adapter.mkdir(dstDir);
-  // R1-10: Never swallow listDir or readBytes errors during migration copy!
-  const entries = await adapter.listDir(srcDir);
-  for (const entry of entries) {
-    const srcChild = joinRemotePath(srcDir, entry.name);
-    const dstChild = joinRemotePath(dstDir, entry.name);
-    if (entry.isDir) {
-      await copyTreeRecursive(adapter, srcChild, dstChild);
-    } else {
-      const loaded = await adapter.readBytes(srcChild);
-      if (!loaded) {
-        throw new SyncError('MIGRATION_FAILED', { message: `Missing source file during migration copy: ${srcChild}` });
+async function copyTreeBfs(adapter, srcRoot, dstRoot) {
+  await adapter.mkdir(dstRoot);
+  let currentDirs = [{ srcDir: srcRoot, dstDir: dstRoot }];
+  while (currentDirs.length > 0) {
+    // R1-10: Never swallow listDir or readBytes errors during migration copy!
+    const listed = await mapBounded(currentDirs, FILE_WRITE_CONCURRENCY, async ({ srcDir, dstDir }) => {
+      const entries = await adapter.listDir(srcDir);
+      return { srcDir, dstDir, entries };
+    });
+
+    const childDirs = [];
+    const childFiles = [];
+    for (const { srcDir, dstDir, entries } of listed) {
+      for (const entry of entries) {
+        const srcChild = joinRemotePath(srcDir, entry.name);
+        const dstChild = joinRemotePath(dstDir, entry.name);
+        if (entry.isDir) {
+          childDirs.push({ srcDir: srcChild, dstDir: dstChild });
+        } else {
+          childFiles.push({ srcChild, dstChild });
+        }
       }
-      await adapter.writeBytes(dstChild, loaded.bytes);
     }
+
+    if (childDirs.length > 0) {
+      await mapBounded(childDirs, FILE_WRITE_CONCURRENCY, async ({ dstDir }) => {
+        await adapter.mkdir(dstDir);
+      });
+    }
+
+    if (childFiles.length > 0) {
+      await mapBounded(childFiles, FILE_WRITE_CONCURRENCY, async ({ srcChild, dstChild }) => {
+        const loaded = await adapter.readBytes(srcChild);
+        if (!loaded) {
+          throw new SyncError('MIGRATION_FAILED', { message: `Missing source file during migration copy: ${srcChild}` });
+        }
+        await adapter.writeBytes(dstChild, loaded.bytes);
+      });
+    }
+
+    currentDirs = childDirs;
   }
 }
 
@@ -110,10 +166,13 @@ export async function migrateOpenListSubdir({
   }
 
   // S1-05 (#12): Refuse migration if target root already contains _admin, _shared, or users.
-  for (const dirName of ['_admin', '_shared', 'users']) {
-    const existingTarget = await adapter.stat(joinRemotePath(newLayout.serverRoot, dirName));
-    if (existingTarget?.exists) {
-      throw new SyncError('CONFLICT', { message: `Target subdirectory already contains ${dirName}` });
+  const topDirNames = ['_admin', '_shared', 'users'];
+  const existingTargets = await Promise.all(
+    topDirNames.map(dirName => adapter.stat(joinRemotePath(newLayout.serverRoot, dirName))),
+  );
+  for (let i = 0; i < topDirNames.length; i++) {
+    if (existingTargets[i]?.exists) {
+      throw new SyncError('CONFLICT', { message: `Target subdirectory already contains ${topDirNames[i]}` });
     }
   }
 
@@ -148,18 +207,18 @@ export async function migrateOpenListSubdir({
       error: errorCode,
       failedAtMs: Date.now(),
     };
-    for (const p of pathsToMark) {
+    await mapBounded(pathsToMark, FILE_WRITE_CONCURRENCY, async p => {
       await writePlainJSON(adapter, p, failedLock).catch(() => {});
-    }
+    });
   };
 
   // S1-05 (#12): Wrap writing oldLockPaths so partial failure transitions already-written locks to failed instead of leaving stale in_progress locks.
   const writtenOldLocks = [];
   try {
-    for (const lockPath of oldLockPaths) {
+    await mapBounded(oldLockPaths, FILE_WRITE_CONCURRENCY, async lockPath => {
       await writePlainJSON(adapter, lockPath, inProgressLock);
       writtenOldLocks.push(lockPath);
-    }
+    });
   } catch (error) {
     if (writtenOldLocks.length > 0) {
       await markBothFailed(error?.code ?? 'MIGRATION_LOCK_FAILED', writtenOldLocks);
@@ -177,32 +236,41 @@ export async function migrateOpenListSubdir({
 
   try {
     await adapter.mkdir(newLayout.serverRoot);
-    await copyDir(oldLayout.serverRoot, newLayout.serverRoot, ['_admin', '_shared', 'users']);
+    await copyDir(oldLayout.serverRoot, newLayout.serverRoot, topDirNames);
 
-    // Verify top-level copied dirs, critical metadata, and full directory entry completeness before touching user base_paths (S1-05 #12).
-    for (const dirName of ['_admin', '_shared', 'users']) {
-      const dirStat = await adapter.stat(joinRemotePath(newLayout.serverRoot, dirName));
-      if (!dirStat?.exists || !dirStat.isDir) {
-        throw new SyncError('MIGRATION_FAILED', { message: `Missing copied directory in new root: ${dirName}` });
+    // Verify top-level copied dirs (<=4), then critical metadata (<=4), then user dirs & full BFS tree completeness before touching user base_paths (S1-05 #12).
+    const copiedTopStats = await Promise.all(
+      topDirNames.map(dirName => adapter.stat(joinRemotePath(newLayout.serverRoot, dirName))),
+    );
+    for (let i = 0; i < topDirNames.length; i++) {
+      if (!copiedTopStats[i]?.exists || !copiedTopStats[i].isDir) {
+        throw new SyncError('MIGRATION_FAILED', { message: `Missing copied directory in new root: ${topDirNames[i]}` });
       }
     }
-    const newServerMeta = await readPlainJSON(adapter, newLayout.serverMeta);
-    const newSharedManifest = await readPlainJSON(adapter, newLayout.sharedManifest);
+    const [newServerMeta, newSharedManifest] = await Promise.all([
+      readPlainJSON(adapter, newLayout.serverMeta),
+      readPlainJSON(adapter, newLayout.sharedManifest),
+    ]);
     if (!newServerMeta?.value || !newSharedManifest?.value) {
       throw new SyncError('MIGRATION_FAILED', { message: 'Verification failed after copy to new root' });
     }
-    await verifyTreeCopied(adapter, oldLayout.adminDir, newLayout.adminDir);
-    await verifyTreeCopied(adapter, oldLayout.sharedDir, newLayout.sharedDir);
-    for (const user of managedUsers) {
+    await mapBounded(managedUsers, FILE_WRITE_CONCURRENCY, async user => {
       const st = await adapter.stat(newLayout.userDir(user.username));
       if (!st?.exists || !st.isDir) {
         throw new SyncError('MIGRATION_FAILED', { message: `Missing copied user directory: ${user.username}` });
       }
-      await verifyTreeCopied(adapter, oldLayout.userDir(user.username), newLayout.userDir(user.username));
-    }
-    for (const lockPath of newLockPaths) {
+    });
+    await verifyTreesCopied(adapter, [
+      { srcDir: oldLayout.adminDir, dstDir: newLayout.adminDir },
+      { srcDir: oldLayout.sharedDir, dstDir: newLayout.sharedDir },
+      ...managedUsers.map(user => ({
+        srcDir: oldLayout.userDir(user.username),
+        dstDir: newLayout.userDir(user.username),
+      })),
+    ]);
+    await mapBounded(newLockPaths, FILE_WRITE_CONCURRENCY, async lockPath => {
       await writePlainJSON(adapter, lockPath, inProgressLock);
-    }
+    });
   } catch (error) {
     await markBothFailed(error?.code ?? 'MIGRATION_FAILED');
     throw error;
@@ -210,25 +278,25 @@ export async function migrateOpenListSubdir({
 
   const switchedUsers = [];
   try {
-    for (const user of managedUsers) {
+    await mapBounded(managedUsers, FILE_WRITE_CONCURRENCY, async user => {
       const nextUserRoot = normalizeRemotePath(newLayout.userDir(user.username));
       await updateUserBasePath(user, nextUserRoot);
       switchedUsers.push(user);
-    }
+    });
   } catch (error) {
     await markBothFailed(error?.code ?? 'MIGRATION_USER_SWITCH_FAILED');
-    for (const user of switchedUsers) {
+    await mapBounded(switchedUsers, FILE_WRITE_CONCURRENCY, async user => {
       const prevUserRoot = normalizeRemotePath(oldLayout.userDir(user.username));
       await updateUserBasePath(user, prevUserRoot).catch(() => {});
-    }
+    });
     throw error;
   }
 
   // R1-10: Delete ALL <newRoot> locks without swallowing errors; if ANY delete fails, mark failed and NEVER write completed!
   try {
-    for (const lockPath of newLockPaths) {
+    await mapBounded(newLockPaths, FILE_WRITE_CONCURRENCY, async lockPath => {
       await adapter.deletePath(lockPath);
-    }
+    });
   } catch (error) {
     await markBothFailed(error?.code ?? 'MIGRATION_UNLOCK_FAILED');
     throw new SyncError('MIGRATION_FAILED', { message: 'Failed to remove new root migration locks', cause: error });
@@ -242,8 +310,10 @@ export async function migrateOpenListSubdir({
     toRoot: newLayout.serverRoot,
     completedAtMs: Date.now(),
   };
-  await writePlainJSON(adapter, oldLayout.adminMigrationLock, completedLock);
-  await writePlainJSON(adapter, oldLayout.sharedMigrationLock, completedLock);
+  await Promise.all([
+    writePlainJSON(adapter, oldLayout.adminMigrationLock, completedLock),
+    writePlainJSON(adapter, oldLayout.sharedMigrationLock, completedLock),
+  ]);
 
   return {
     migrated: true,
@@ -280,10 +350,13 @@ export async function migrateWebDAVSubdir({
   }
 
   // S1-05 (#12): Refuse migration if target root already contains server data.
-  for (const name of ['server.json', 'users.json', 'shared', 'users']) {
-    const existingTarget = await adapter.stat(joinRemotePath(newLayout.serverRoot, name));
-    if (existingTarget?.exists) {
-      throw new SyncError('CONFLICT', { message: `Target subdirectory already contains ${name}` });
+  const targetNames = ['server.json', 'users.json', 'shared', 'users'];
+  const existingTargets = await Promise.all(
+    targetNames.map(name => adapter.stat(joinRemotePath(newLayout.serverRoot, name))),
+  );
+  for (let i = 0; i < targetNames.length; i++) {
+    if (existingTargets[i]?.exists) {
+      throw new SyncError('CONFLICT', { message: `Target subdirectory already contains ${targetNames[i]}` });
     }
   }
 
@@ -311,21 +384,25 @@ export async function migrateWebDAVSubdir({
       error: errorCode,
       failedAtMs: Date.now(),
     };
-    await writePlainJSON(adapter, oldLayout.migrationLock, failedLock).catch(() => {});
-    await writePlainJSON(adapter, newLayout.migrationLock, failedLock).catch(() => {});
+    await Promise.all([
+      writePlainJSON(adapter, oldLayout.migrationLock, failedLock).catch(() => {}),
+      writePlainJSON(adapter, newLayout.migrationLock, failedLock).catch(() => {}),
+    ]);
   };
 
   await delay(MIGRATION_BUFFER_MS);
   try {
-    await copyTreeRecursive(adapter, oldLayout.serverRoot, newLayout.serverRoot);
+    await copyTreeBfs(adapter, oldLayout.serverRoot, newLayout.serverRoot);
     await writePlainJSON(adapter, newLayout.migrationLock, inProgressLock);
 
-    const newServerMeta = await readPlainJSON(adapter, newLayout.serverMeta);
-    const newUsers = await readPlainJSON(adapter, newLayout.usersFile);
+    const [newServerMeta, newUsers] = await Promise.all([
+      readPlainJSON(adapter, newLayout.serverMeta),
+      readPlainJSON(adapter, newLayout.usersFile),
+    ]);
     if (!newServerMeta?.value || !newUsers?.value) {
       throw new SyncError('MIGRATION_FAILED', { message: 'Verification failed after copy to new root' });
     }
-    await verifyTreeCopied(adapter, oldLayout.serverRoot, newLayout.serverRoot);
+    await verifyTreesCopied(adapter, [{ srcDir: oldLayout.serverRoot, dstDir: newLayout.serverRoot }]);
   } catch (error) {
     await markBothFailed(error?.code ?? 'MIGRATION_FAILED');
     throw error;

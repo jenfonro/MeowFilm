@@ -1,4 +1,5 @@
 import { cloneJSONValue } from '@meowfilm/runtime-bridge/json';
+import { mapBounded } from './concurrency.js';
 import { fail, object, requireValue } from './errors.js';
 import {
   PROVIDER_ORDER,
@@ -192,6 +193,7 @@ export function createSyncService({ dataRoot, openDatabase, platform = 'windows'
     try {
       pendingInitial = null;
       migrationPoller.stop();
+      activeProvider?.beginDrain?.();
       // R1-01 + S1-01: lifecycleBarrier blocks new normal RPCs BEFORE activeOps; drain ONLY existing activeOps/pushTail/syncInFlight.
       await Promise.allSettled([pushTail, syncInFlight, ...activeOps]);
       activeProvider?.clearCache?.();
@@ -548,6 +550,7 @@ export function createSyncService({ dataRoot, openDatabase, platform = 'windows'
     if (profile.mode !== 'server') {
       return { pendingSharedApply: [], sharedCursors: {} };
     }
+    if (provider.isDraining?.()) fail('CANCELLED');
     const manifestRes = await provider.readSharedManifest();
     const manifest = manifestRes?.manifest;
     if (!manifest || typeof manifest.items !== 'object') {
@@ -555,10 +558,10 @@ export function createSyncService({ dataRoot, openDatabase, platform = 'windows'
     }
 
     const storedCursors = await store.listDomainCursors();
-    const pendingSharedApply = [];
-    const sharedCursors = {};
-    const isAdmin = profile.serverRole === 'admin';
+    if (provider.isDraining?.()) fail('CANCELLED');
 
+    const isAdmin = profile.serverRole === 'admin';
+    const targets = [];
     for (const key of SHARED_CONFIG_KEYS) {
       const entry = manifest.items[key];
       if (!entry || typeof entry.sha256 !== 'string') continue;
@@ -573,7 +576,25 @@ export function createSyncService({ dataRoot, openDatabase, platform = 'windows'
       const needsHydratePan = key === 'film_pan_accounts' && sharedPanAccounts.size === 0;
       if (localSha === entry.sha256 && !needsHydratePan) continue;
 
-      const configRes = await provider.readSharedConfig(key);
+      targets.push({ key, entry, cursorKey, localSha });
+    }
+
+    if (!targets.length) {
+      return { pendingSharedApply: [], sharedCursors: {} };
+    }
+
+    const configResults = await mapBounded(
+      targets,
+      SHARED_CONFIG_KEYS.length,
+      item => provider.readSharedConfig(item.key),
+      { shouldStop: () => Boolean(provider.isDraining?.()) },
+    );
+
+    const pendingSharedApply = [];
+    const sharedCursors = {};
+    for (let i = 0; i < targets.length; i++) {
+      const { key, entry, cursorKey, localSha } = targets[i];
+      const configRes = configResults[i];
       if (!configRes?.config) continue;
 
       const resolvedSha = configRes.config.sha256 ?? entry.sha256;
@@ -1269,6 +1290,8 @@ export function createSyncService({ dataRoot, openDatabase, platform = 'windows'
           });
         }
 
+        if (provider.isDraining?.()) fail('CANCELLED');
+
         const allRecords = pullResult.records ?? [];
         const allEvents = pullResult.events ?? [];
         if (pullResult.mode === 'snapshot') {
@@ -1615,6 +1638,7 @@ export function createSyncService({ dataRoot, openDatabase, platform = 'windows'
         // R1-01 / B1-1 + S1-01: Reject new RPCs via stopping, drain Stage 1 film flushes & active ops BEFORE marking closed=true!
         stopping = true;
         migrationPoller.stop();
+        activeProvider?.beginDrain?.();
         await Promise.allSettled([lifecycleTail, pushTail, syncInFlight, ...activeOps]);
         await Promise.allSettled([lifecycleTail, pushTail, syncInFlight, ...activeOps]);
         closed = true;

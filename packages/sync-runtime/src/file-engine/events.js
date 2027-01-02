@@ -1,5 +1,6 @@
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { compareLwwTuple, joinRemotePath, payloadDigest } from '../canonical-json.js';
+import { FILE_PULL_CONCURRENCY, mapBounded } from '../concurrency.js';
 import { SyncError } from '../errors.js';
 import { personalSubPaths } from './layout.js';
 
@@ -121,17 +122,21 @@ export async function pushTrackEvents(adapter, personalRoot, { deviceId, events,
   return { pushedCount: enriched.length, seqFrom, seqTo, lastSeq: seqTo, cursorWrittenAtMs };
 }
 
-async function loadSnapshotRecords(adapter, paths, manifest) {
-  const records = [];
+async function loadSnapshotRecords(adapter, paths, manifest, { shouldStop } = {}) {
   if (manifest.files !== undefined && (manifest.files === null || typeof manifest.files !== 'object' || Array.isArray(manifest.files))) {
     throw new SyncError('UPSTREAM_FORMAT', { message: 'Invalid snapshot manifest.files' });
   }
   const files = manifest?.files ?? {};
+  const entries = [];
   for (const [domain, info] of Object.entries(files)) {
     const filename = typeof info === 'string' ? info : info?.file;
     if (!filename || typeof filename !== 'string') {
       throw new SyncError('UPSTREAM_FORMAT', { message: `Invalid snapshot manifest entry for domain ${domain}` });
     }
+    entries.push({ domain, filename });
+  }
+
+  const shardRecordLists = await mapBounded(entries, FILE_PULL_CONCURRENCY, async ({ domain, filename }) => {
     // S1-04 (#6): Missing or malformed referenced shard MUST abort pull (never skip and advance watermark!).
     const snap = await readGzipJSON(adapter, joinRemotePath(paths.snapshotsDir, filename));
     if (!snap) {
@@ -140,18 +145,21 @@ async function loadSnapshotRecords(adapter, paths, manifest) {
     if (!snap.value || typeof snap.value !== 'object' || !Array.isArray(snap.value.records)) {
       throw new SyncError('UPSTREAM_FORMAT', { message: `Malformed snapshot shard: ${filename}` });
     }
-    for (const rec of snap.value.records) {
-      records.push({
-        domain: rec.domain ?? domain,
-        entityKey: rec.entityKey,
-        deleted: Boolean(rec.deleted),
-        op: rec.deleted ? 'delete' : 'upsert',
-        payload: rec.deleted ? null : rec.payload,
-        payloadSha256: rec.deleted ? '' : (rec.payloadSha256 ?? payloadDigest('upsert', rec.payload)),
-        clientUpdatedAtMs: rec.clientUpdatedAtMs ?? 0,
-        deviceId: rec.deviceId ?? '',
-      });
-    }
+    return snap.value.records.map(rec => ({
+      domain: rec.domain ?? domain,
+      entityKey: rec.entityKey,
+      deleted: Boolean(rec.deleted),
+      op: rec.deleted ? 'delete' : 'upsert',
+      payload: rec.deleted ? null : rec.payload,
+      payloadSha256: rec.deleted ? '' : (rec.payloadSha256 ?? payloadDigest('upsert', rec.payload)),
+      clientUpdatedAtMs: rec.clientUpdatedAtMs ?? 0,
+      deviceId: rec.deviceId ?? '',
+    }));
+  }, { shouldStop });
+
+  const records = [];
+  for (const list of shardRecordLists) {
+    for (const rec of list) records.push(rec);
   }
   return records;
 }
@@ -163,28 +171,38 @@ async function loadSnapshotRecords(adapter, paths, manifest) {
  * - Folds delta events by (domain, entityKey) via compareLwwTuple before returning.
  * - NEVER commits peerCursors or file.replace_epoch directly; returns candidate watermarks for sync.pull.ack.
  */
-export async function pullTrackEvents(adapter, personalRoot, { deviceId, peerCursors = {}, localReplaceEpoch = 0, includeSelf = false }) {
+export async function pullTrackEvents(adapter, personalRoot, { deviceId, peerCursors = {}, localReplaceEpoch = 0, includeSelf = false, shouldStop }) {
+  if (shouldStop?.()) throw new SyncError('CANCELLED');
   const paths = personalSubPaths(personalRoot);
-  const manifestRes = await readPlainJSON(adapter, paths.snapshotsManifest);
+  // adapter.listDir returns [] on missing directory (404) and throws on network/auth/5xx errors.
+  const [manifestRes, peerDirs] = await Promise.all([
+    readPlainJSON(adapter, paths.snapshotsManifest),
+    adapter.listDir(paths.eventsDir),
+  ]);
+  if (shouldStop?.()) throw new SyncError('CANCELLED');
+
   const manifest = manifestRes?.value ?? null;
   const remoteReplaceEpoch = Number.isSafeInteger(manifest?.replaceEpoch) ? manifest.replaceEpoch : 0;
   const coveredPeerSeqs = (manifest?.coveredPeerSeqs && typeof manifest.coveredPeerSeqs === 'object')
     ? manifest.coveredPeerSeqs : {};
 
-  // adapter.listDir returns [] on missing directory (404) and throws on network/auth/5xx errors.
-  const peerDirs = await adapter.listDir(paths.eventsDir);
-  const peerFileMap = new Map();
-  for (const entry of peerDirs) {
-    if (!entry.isDir) continue;
-    const peerId = entry.name;
-    if (!includeSelf && peerId === deviceId) continue;
+  const peerIds = peerDirs
+    .filter(entry => entry.isDir && (includeSelf || entry.name !== deviceId))
+    .map(entry => entry.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const peerEntriesList = await mapBounded(peerIds, FILE_PULL_CONCURRENCY, async peerId => {
     const entries = await adapter.listDir(joinRemotePath(paths.eventsDir, peerId));
-    const parsed = entries
+    return entries
       .filter(e => !e.isDir)
       .map(e => parseEventFilename(e.name))
       .filter(Boolean)
       .sort((a, b) => a.seqFrom - b.seqFrom || a.seqTo - b.seqTo);
-    peerFileMap.set(peerId, parsed);
+  }, { shouldStop });
+
+  const peerFileMap = new Map();
+  for (let i = 0; i < peerIds.length; i++) {
+    peerFileMap.set(peerIds[i], peerEntriesList[i]);
   }
 
   let needsSnapshot = false;
@@ -215,7 +233,7 @@ export async function pullTrackEvents(adapter, personalRoot, { deviceId, peerCur
   // R1-06: On replaceEpoch bump (fullReplace), discard stale local peerCursors and start from coveredPeerSeqs.
   const nextPeerCursors = resetPeerCursors ? {} : { ...peerCursors };
   if (needsSnapshot && manifest) {
-    snapshotRecords = await loadSnapshotRecords(adapter, paths, manifest);
+    snapshotRecords = await loadSnapshotRecords(adapter, paths, manifest, { shouldStop });
     for (const [peerId, coveredSeq] of Object.entries(coveredPeerSeqs)) {
       if (!includeSelf && peerId === deviceId) continue;
       if (Number.isSafeInteger(coveredSeq) && coveredSeq > (nextPeerCursors[peerId] ?? 0)) {
@@ -224,48 +242,66 @@ export async function pullTrackEvents(adapter, personalRoot, { deviceId, peerCur
     }
   }
 
-  // Read remaining incremental events strictly after nextPeerCursors[peerId], folding by LWW per (domain, entityKey).
-  const foldedEvents = new Map();
+  // Collect all pending incremental event files in deterministic (peerId, seqFrom, seqTo) order.
+  const pendingFiles = [];
+  const appliedByPeer = new Map();
   for (const [peerId, files] of peerFileMap.entries()) {
     const applied = nextPeerCursors[peerId] ?? 0;
-    let maxSeq = applied;
+    appliedByPeer.set(peerId, applied);
     for (const file of files) {
       if (file.seqTo <= applied) continue;
-      // S1-04 (#6): Missing or malformed listed event file MUST abort pull (never skip and advance watermark!).
-      const loaded = await readGzipJSON(adapter, joinRemotePath(paths.eventsDir, peerId, file.name));
-      if (!loaded) {
-        throw new SyncError('SNAPSHOT_INCOMPLETE', { message: `Listed event file missing during pull: ${peerId}/${file.name}` });
-      }
-      if (!loaded.value || typeof loaded.value !== 'object' || !Array.isArray(loaded.value.events)) {
-        throw new SyncError('UPSTREAM_FORMAT', { message: `Malformed event file: ${peerId}/${file.name}` });
-      }
-      for (const ev of loaded.value.events) {
-        if (!Number.isSafeInteger(ev.seq) || ev.seq <= applied) continue;
-        if (ev.seq > maxSeq) maxSeq = ev.seq;
-        const isDelete = ev.op === 'delete';
-        const candidate = {
-          seq: ev.seq,
-          domain: ev.domain,
-          entityKey: ev.entityKey,
-          deleted: isDelete,
-          op: isDelete ? 'delete' : 'upsert',
-          payload: isDelete ? null : ev.payload,
-          payloadSha256: isDelete ? '' : payloadDigest('upsert', ev.payload),
-          clientUpdatedAtMs: ev.clientUpdatedAtMs ?? 0,
-          deviceId: ev.deviceId ?? peerId,
-        };
-        const mapKey = `${candidate.domain}\0${candidate.entityKey}`;
-        const prev = foldedEvents.get(mapKey);
-        if (!prev) {
+      pendingFiles.push({ peerId, applied, file });
+    }
+  }
+
+  const loadedFiles = await mapBounded(pendingFiles, FILE_PULL_CONCURRENCY, async ({ peerId, file }) => {
+    // S1-04 (#6): Missing or malformed listed event file MUST abort pull (never skip and advance watermark!).
+    const loaded = await readGzipJSON(adapter, joinRemotePath(paths.eventsDir, peerId, file.name));
+    if (!loaded) {
+      throw new SyncError('SNAPSHOT_INCOMPLETE', { message: `Listed event file missing during pull: ${peerId}/${file.name}` });
+    }
+    if (!loaded.value || typeof loaded.value !== 'object' || !Array.isArray(loaded.value.events)) {
+      throw new SyncError('UPSTREAM_FORMAT', { message: `Malformed event file: ${peerId}/${file.name}` });
+    }
+    return loaded.value.events;
+  }, { shouldStop });
+
+  // Fold downloaded incremental events deterministically using pre-pull applied watermark per peer.
+  const foldedEvents = new Map();
+  const maxSeqByPeer = new Map(appliedByPeer);
+  for (let i = 0; i < pendingFiles.length; i++) {
+    const { peerId, applied } = pendingFiles[i];
+    let maxSeq = maxSeqByPeer.get(peerId) ?? applied;
+    for (const ev of loadedFiles[i]) {
+      if (!Number.isSafeInteger(ev.seq) || ev.seq <= applied) continue;
+      if (ev.seq > maxSeq) maxSeq = ev.seq;
+      const isDelete = ev.op === 'delete';
+      const candidate = {
+        seq: ev.seq,
+        domain: ev.domain,
+        entityKey: ev.entityKey,
+        deleted: isDelete,
+        op: isDelete ? 'delete' : 'upsert',
+        payload: isDelete ? null : ev.payload,
+        payloadSha256: isDelete ? '' : payloadDigest('upsert', ev.payload),
+        clientUpdatedAtMs: ev.clientUpdatedAtMs ?? 0,
+        deviceId: ev.deviceId ?? peerId,
+      };
+      const mapKey = `${candidate.domain}\0${candidate.entityKey}`;
+      const prev = foldedEvents.get(mapKey);
+      if (!prev) {
+        foldedEvents.set(mapKey, candidate);
+      } else {
+        const cmp = compareLwwTuple(candidate, prev);
+        if (cmp > 0 || (cmp === 0 && candidate.seq > prev.seq)) {
           foldedEvents.set(mapKey, candidate);
-        } else {
-          const cmp = compareLwwTuple(candidate, prev);
-          if (cmp > 0 || (cmp === 0 && candidate.seq > prev.seq)) {
-            foldedEvents.set(mapKey, candidate);
-          }
         }
       }
     }
+    maxSeqByPeer.set(peerId, maxSeq);
+  }
+  for (const [peerId, maxSeq] of maxSeqByPeer.entries()) {
+    const applied = appliedByPeer.get(peerId) ?? 0;
     if (maxSeq > applied) {
       nextPeerCursors[peerId] = maxSeq;
     }
@@ -322,8 +358,17 @@ export async function pullTrackEvents(adapter, personalRoot, { deviceId, peerCur
  * R1-08: Fold snapshots + all peer event tracks by (domain, entityKey) via compareLwwTuple.
  * Only live (!deleted) records count as hasRecords; non-NOT_FOUND errors propagate.
  */
-export async function checkFileRemoteHasData(adapter, personalRoot) {
+export async function checkFileRemoteHasData(adapter, personalRoot, { shouldStop } = {}) {
+  if (shouldStop?.()) throw new SyncError('CANCELLED');
   const paths = personalSubPaths(personalRoot);
+  const [manifestRes, peerDirs, iosQueueRes, windowsQueueRes] = await Promise.all([
+    readPlainJSON(adapter, paths.snapshotsManifest),
+    adapter.listDir(paths.eventsDir),
+    readPlainJSON(adapter, joinRemotePath(paths.queuesDir, 'ios.json')),
+    readPlainJSON(adapter, joinRemotePath(paths.queuesDir, 'windows.json')),
+  ]);
+  if (shouldStop?.()) throw new SyncError('CANCELLED');
+
   const folded = new Map();
   const mergeRecord = incoming => {
     const key = `${incoming.domain}\0${incoming.entityKey}`;
@@ -338,44 +383,60 @@ export async function checkFileRemoteHasData(adapter, personalRoot) {
     }
   };
 
-  const manifestRes = await readPlainJSON(adapter, paths.snapshotsManifest);
   const manifest = manifestRes?.value ?? null;
   if (manifest?.files && typeof manifest.files === 'object') {
-    const snapRecords = await loadSnapshotRecords(adapter, paths, manifest);
+    const snapRecords = await loadSnapshotRecords(adapter, paths, manifest, { shouldStop });
     for (const rec of snapRecords) mergeRecord(rec);
   }
 
-  const peerDirs = await adapter.listDir(paths.eventsDir);
-  for (const entry of peerDirs) {
-    if (!entry.isDir) continue;
-    const peerId = entry.name;
-    const files = (await adapter.listDir(joinRemotePath(paths.eventsDir, peerId)))
+  const peerIds = peerDirs
+    .filter(entry => entry.isDir)
+    .map(entry => entry.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const peerFilesList = await mapBounded(peerIds, FILE_PULL_CONCURRENCY, async peerId => {
+    const entries = await adapter.listDir(joinRemotePath(paths.eventsDir, peerId));
+    return entries
       .filter(f => !f.isDir)
       .map(f => parseEventFilename(f.name))
       .filter(Boolean)
-      .sort((a, b) => a.seqFrom - b.seqFrom);
-    for (const f of files) {
-      const loaded = await readGzipJSON(adapter, joinRemotePath(paths.eventsDir, peerId, f.name));
-      if (!loaded) {
-        throw new SyncError('SNAPSHOT_INCOMPLETE', { message: `Listed event file missing during remote check: ${peerId}/${f.name}` });
-      }
-      if (!loaded.value || typeof loaded.value !== 'object' || !Array.isArray(loaded.value.events)) {
-        throw new SyncError('UPSTREAM_FORMAT', { message: `Malformed event file during remote check: ${peerId}/${f.name}` });
-      }
-      for (const ev of loaded.value.events) {
-        const isDelete = ev.op === 'delete';
-        mergeRecord({
-          seq: ev.seq ?? 0,
-          domain: ev.domain,
-          entityKey: ev.entityKey,
-          deleted: isDelete,
-          op: isDelete ? 'delete' : 'upsert',
-          payload: isDelete ? null : ev.payload,
-          payloadSha256: isDelete ? '' : payloadDigest('upsert', ev.payload),
-          clientUpdatedAtMs: ev.clientUpdatedAtMs ?? 0,
-          deviceId: ev.deviceId ?? peerId,
-        });
-      }
+      .sort((a, b) => a.seqFrom - b.seqFrom || a.seqTo - b.seqTo);
+  }, { shouldStop });
+
+  const allEventFiles = [];
+  for (let i = 0; i < peerIds.length; i++) {
+    const peerId = peerIds[i];
+    for (const file of peerFilesList[i]) {
+      allEventFiles.push({ peerId, file });
+    }
+  }
+
+  const loadedEventFiles = await mapBounded(allEventFiles, FILE_PULL_CONCURRENCY, async ({ peerId, file }) => {
+    const loaded = await readGzipJSON(adapter, joinRemotePath(paths.eventsDir, peerId, file.name));
+    if (!loaded) {
+      throw new SyncError('SNAPSHOT_INCOMPLETE', { message: `Listed event file missing during remote check: ${peerId}/${file.name}` });
+    }
+    if (!loaded.value || typeof loaded.value !== 'object' || !Array.isArray(loaded.value.events)) {
+      throw new SyncError('UPSTREAM_FORMAT', { message: `Malformed event file during remote check: ${peerId}/${file.name}` });
+    }
+    return loaded.value.events;
+  }, { shouldStop });
+
+  for (let i = 0; i < allEventFiles.length; i++) {
+    const { peerId } = allEventFiles[i];
+    for (const ev of loadedEventFiles[i]) {
+      const isDelete = ev.op === 'delete';
+      mergeRecord({
+        seq: ev.seq ?? 0,
+        domain: ev.domain,
+        entityKey: ev.entityKey,
+        deleted: isDelete,
+        op: isDelete ? 'delete' : 'upsert',
+        payload: isDelete ? null : ev.payload,
+        payloadSha256: isDelete ? '' : payloadDigest('upsert', ev.payload),
+        clientUpdatedAtMs: ev.clientUpdatedAtMs ?? 0,
+        deviceId: ev.deviceId ?? peerId,
+      });
     }
   }
 
@@ -387,13 +448,10 @@ export async function checkFileRemoteHasData(adapter, personalRoot) {
     }
   }
 
-  const queues = { ios: null, windows: null };
-  for (const platform of ['ios', 'windows']) {
-    const q = await readPlainJSON(adapter, joinRemotePath(paths.queuesDir, `${platform}.json`));
-    if (q?.value && typeof q.value === 'object') {
-      queues[platform] = q.value;
-    }
-  }
+  const queues = {
+    ios: (iosQueueRes?.value && typeof iosQueueRes.value === 'object') ? iosQueueRes.value : null,
+    windows: (windowsQueueRes?.value && typeof windowsQueueRes.value === 'object') ? windowsQueueRes.value : null,
+  };
   const hasNonEmptyQueue = (queues.ios != null && queues.ios.trackCount > 0) ||
     (queues.windows != null && queues.windows.trackCount > 0);
 
