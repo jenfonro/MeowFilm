@@ -787,8 +787,6 @@ public partial class FilmPlaybackView : UserControl
         ClosePlayerMenus(animateSettings: false);
         if (enabled)
         {
-            var picture = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(VideoPicture);
-            picture.Clip ??= picture.Compositor.CreateInsetClip();
             shortVideoScrollOffset = PageScroll.VerticalOffset;
             shortVideoLayoutActive = true;
             PageScroll.Visibility = Visibility.Collapsed;
