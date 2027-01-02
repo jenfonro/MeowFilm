@@ -268,15 +268,14 @@ public partial class MusicSearchResultsView : UserControl
     private void ApplyPlaylistCardMetrics(double width)
     {
         if (PlaylistsList.ItemsPanelRoot is not ItemsWrapGrid panel || width <= 0) return;
-        double availableWidth = Math.Min(1490, Math.Max(0, width - 80));
-        int columns = Math.Max(1, (int)Math.Ceiling((availableWidth + 16) / (168 + 16)));
-        double scale = XamlRoot?.RasterizationScale ?? 1;
-        double pitch = Math.Floor(((availableWidth + 16) / columns) * scale) / scale;
-        double cardWidth = Math.Max(0, pitch - 16);
-        double itemHeight = cardWidth + 48 + 20;
-        if (panel.ItemWidth == pitch && panel.ItemHeight == itemHeight) return;
-        panel.ItemWidth = pitch;
-        panel.ItemHeight = itemHeight;
+        double scale = XamlRoot?.RasterizationScale ?? 1d;
+        var layout = MeasuredGridView.MeasureCentered(width, 1490d, 40d, 168d, 16d, scale);
+        double itemHeight = layout.CardWidth + 48d + 20d;
+        var padding = new Thickness(layout.LeftPadding, 0, layout.RightPadding, 24);
+        if (PlaylistsList.Padding != padding) PlaylistsList.Padding = padding;
+        if (panel.MaximumRowsOrColumns != layout.Columns) panel.MaximumRowsOrColumns = layout.Columns;
+        if (panel.ItemWidth != layout.Pitch) panel.ItemWidth = layout.Pitch;
+        if (panel.ItemHeight != itemHeight) panel.ItemHeight = itemHeight;
     }
     private async void End_Visible(FrameworkElement sender, EffectiveViewportChangedEventArgs args)
     {
