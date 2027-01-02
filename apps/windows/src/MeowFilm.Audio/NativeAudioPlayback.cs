@@ -22,6 +22,7 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
 
     private Session? _session;
     private Session? _prepared;
+    private PreparingFlight? _preparing;
     private CancellationTokenSource? _authority;
     private CancellationTokenSource? _activeReconfigureCts;
     private Task? _disposal;
@@ -236,15 +237,13 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
     public Task PrepareHandoffAsync(Uri uri, IReadOnlyDictionary<string, string> headers, CancellationToken token)
     {
         var validated = AudioDecoder.ValidateRequest(uri, headers);
-        return RunSerialAsync(() => PrepareCoreAsync(
-            lifetime => AudioDecoder.OpenValidatedAsync(uri, validated, lifetime), token), token);
+        return PrepareCoreAsync(lifetime => AudioDecoder.OpenValidatedAsync(uri, validated, lifetime), token, lease: null);
     }
 
     public Task PrepareReadHandoffAsync(INativeMediaReadLease lease, CancellationToken token)
     {
         if (lease is null) return Task.FromException(new PlaybackException(PlaybackError.InvalidReadLease));
-        return RunSerialWithLeaseAsync(lease, lifetime => AudioDecoder.OpenReadAsync(lease, lifetime),
-            PrepareCoreAsync, token);
+        return PrepareCoreAsync(lifetime => AudioDecoder.OpenReadAsync(lease, lifetime), token, lease);
     }
 
     public Task CommitHandoffAsync(Action committed, CancellationToken token, Func<Action, Task> commitOnOwner) => RunSerialAsync(async () =>
@@ -311,8 +310,18 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
         }
     }, token);
 
-    public Task DiscardHandoffAsync(CancellationToken owner) => RunSerialAsync(() =>
-        _prepared?.RequestCancellation == owner ? DiscardPreparedCoreAsync() : Task.CompletedTask);
+    public async Task DiscardHandoffAsync(CancellationToken owner)
+    {
+        Task? pendingPreparing = null;
+        await RunSerialAsync(() =>
+        {
+            if (_preparing?.RequestCancellation == owner)
+                pendingPreparing = CancelPreparingCore();
+            return _prepared?.RequestCancellation == owner ? DiscardPreparedCoreAsync() : Task.CompletedTask;
+        }).ConfigureAwait(false);
+        if (pendingPreparing is not null)
+            await pendingPreparing.ConfigureAwait(false);
+    }
 
     public async Task StopAsync()
     {
@@ -333,6 +342,7 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
     private void PreemptInFlight()
     {
         CancelAuthority();
+        Volatile.Read(ref _preparing)?.Cancel();
         lock (_reconfigureGate) _activeReconfigureCts?.Cancel();
         Volatile.Read(ref _session)?.Decoder.Cancel();
     }
@@ -350,6 +360,7 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
         _isBuffering = false;
 
         CancelAuthority();
+        Volatile.Read(ref _preparing)?.Cancel();
         Volatile.Read(ref _prepared)?.Decoder.Cancel();
         var active = Volatile.Read(ref _session);
         if (active is not null)
@@ -460,34 +471,126 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
         }
     }
 
-    private async Task PrepareCoreAsync(Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token)
+    private async Task PrepareCoreAsync(Func<CancellationToken, Task<AudioDecoder>> open, CancellationToken token,
+        INativeMediaReadLease? lease)
     {
-        ThrowIfDisposed();
-        token.ThrowIfCancellationRequested();
-        if (_identity is null || _authority is not { IsCancellationRequested: false })
-            throw new PlaybackException(PlaybackError.CommandFailed);
-        await DiscardPreparedCoreAsync().ConfigureAwait(false);
-        var lifetime = CancellationTokenSource.CreateLinkedTokenSource(_authority.Token);
-        var preparation = token.Register(lifetime.Cancel);
+        bool leaseTransferred = false;
+        PreparingFlight? flight = null;
+        AudioDecoder? decoder = null;
         Session? candidate = null;
+        CancellationTokenRegistration transferredPreparation = default;
+        bool mounted = false;
+
         try
         {
-            candidate = new Session(await open(lifetime.Token).ConfigureAwait(false), lifetime, token) { Preparation = preparation };
-            lifetime.Token.ThrowIfCancellationRequested();
-            _prepared = candidate;
-            candidate = null;
-        }
-        catch
-        {
-            if (candidate is not null)
-                await ReleaseOwnedAsync(candidate).ConfigureAwait(false);
-            else if (!ReferenceEquals(_prepared?.Lifetime, lifetime))
+            ThrowIfDisposed();
+            token.ThrowIfCancellationRequested();
+
+            // Phase 1: short _serial critical section to validate authority, preempt old prepare/prepared, and register flight.
+            await _serial.WaitAsync(token).ConfigureAwait(false);
+            try
             {
-                preparation.Dispose();
-                lifetime.Cancel();
-                lifetime.Dispose();
+                ThrowIfDisposed();
+                token.ThrowIfCancellationRequested();
+                if (lease is { Revoked.IsCancellationRequested: true })
+                    throw new PlaybackException(PlaybackError.ReadRevoked);
+
+                CancellationTokenSource? lifetime = null;
+                lock (_authorityGate)
+                {
+                    if (!_disposed && _identity is not null && _authority is { IsCancellationRequested: false })
+                        lifetime = CancellationTokenSource.CreateLinkedTokenSource(_authority.Token);
+                }
+                if (lifetime is null)
+                    throw new PlaybackException(PlaybackError.CommandFailed);
+
+                _ = CancelPreparingCore();
+                if (_prepared is { } prevPrepared)
+                {
+                    _prepared = null;
+                    prevPrepared.Lifetime.Cancel();
+                    prevPrepared.Decoder.Cancel();
+                    RetireToBackground(prevPrepared);
+                }
+
+                flight = new PreparingFlight(lifetime, token);
+                Volatile.Write(ref _preparing, flight);
+                _retiredTasks.TryAdd(flight.Completion.Task, 0);
             }
-            throw;
+            finally
+            {
+                _serial.Release();
+            }
+
+            // Phase 2: execute open() outside _serial so Pause/Resume/Seek/SetRate/device rebuild are never blocked.
+            flight.Lifetime.Token.ThrowIfCancellationRequested();
+            leaseTransferred = true;
+            decoder = await open(flight.Lifetime.Token).ConfigureAwait(false);
+
+            // Phase 3: short _serial critical section with flight.Lifetime.Token to prevent deadlock with DrainRetiredAsync.
+            await _serial.WaitAsync(flight.Lifetime.Token).ConfigureAwait(false);
+            try
+            {
+                if (_disposed)
+                    throw new PlaybackException(PlaybackError.Disposed);
+                if (!ReferenceEquals(_preparing, flight) || flight.IsCancelled || token.IsCancellationRequested)
+                    throw new OperationCanceledException(token);
+                if (!flight.TryMarkOwnedBySession(out transferredPreparation))
+                    throw new OperationCanceledException(token);
+
+                candidate = new Session(decoder, flight.Lifetime, token);
+                decoder = null;
+                candidate.Preparation = token.Register(candidate.Lifetime.Cancel);
+                if (token.IsCancellationRequested || candidate.Lifetime.IsCancellationRequested)
+                {
+                    Volatile.Write(ref _preparing, null);
+                    throw new OperationCanceledException(token);
+                }
+
+                _prepared = candidate;
+                Volatile.Write(ref _preparing, null);
+                candidate = null;
+                mounted = true;
+            }
+            finally
+            {
+                _serial.Release();
+            }
+        }
+        finally
+        {
+            try
+            {
+                transferredPreparation.Dispose();
+                if (!mounted)
+                {
+                    try
+                    {
+                        if (candidate is not null)
+                            await ReleaseOwnedAsync(candidate).ConfigureAwait(false);
+                        else if (decoder is not null)
+                            await Task.Run(decoder.Dispose).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        if (flight is not null)
+                        {
+                            Interlocked.CompareExchange(ref _preparing, null, flight);
+                            flight.DisposeUnowned();
+                        }
+                        if (lease is not null && !leaseTransferred)
+                            await lease.DisposeAsync().ConfigureAwait(false);
+                    }
+                }
+            }
+            finally
+            {
+                if (flight is not null)
+                {
+                    _retiredTasks.TryRemove(flight.Completion.Task, out _);
+                    flight.Completion.TrySetResult();
+                }
+            }
         }
     }
 
@@ -859,8 +962,17 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
         Failed?.Invoke(this, EventArgs.Empty);
     }
 
+    private Task? CancelPreparingCore()
+    {
+        var old = Interlocked.Exchange(ref _preparing, null);
+        if (old is null) return null;
+        old.Cancel();
+        return old.Completion.Task;
+    }
+
     private async Task DiscardPreparedCoreAsync()
     {
+        _ = CancelPreparingCore();
         var old = _prepared;
         _prepared = null;
         if (old is null) return;
@@ -1065,8 +1177,82 @@ public sealed partial class NativeAudioPlayback : IAsyncDisposable
             Volume = Volatile.Read(ref _volume),
             LastErrorCode = _lastErrorCode,
             HasPrepared = Volatile.Read(ref _prepared) is not null,
+            HasPreparing = Volatile.Read(ref _preparing) is not null,
             Disposed = _disposed
         };
+    }
+
+    private sealed class PreparingFlight
+    {
+        private readonly object _gate = new();
+        private CancellationTokenRegistration _preparation;
+        private bool _cancelled;
+        private bool _lifetimeDisposed;
+        private bool _ownedBySession;
+
+        internal PreparingFlight(CancellationTokenSource lifetime, CancellationToken requestCancellation)
+        {
+            Lifetime = lifetime;
+            RequestCancellation = requestCancellation;
+            _preparation = requestCancellation.Register(Cancel);
+        }
+
+        internal CancellationTokenSource Lifetime { get; }
+        internal CancellationToken RequestCancellation { get; }
+        internal TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal bool IsCancelled
+        {
+            get { lock (_gate) return _cancelled; }
+        }
+
+        internal void Cancel()
+        {
+            lock (_gate)
+            {
+                _cancelled = true;
+                if (_ownedBySession || _lifetimeDisposed) return;
+                try { Lifetime.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+        }
+
+        internal bool TryMarkOwnedBySession(out CancellationTokenRegistration preparation)
+        {
+            lock (_gate)
+            {
+                if (_cancelled || _lifetimeDisposed || _ownedBySession)
+                {
+                    preparation = default;
+                    return false;
+                }
+                _ownedBySession = true;
+                preparation = _preparation;
+                _preparation = default;
+                return true;
+            }
+        }
+
+        internal void DisposeUnowned()
+        {
+            CancellationTokenRegistration preparation;
+            lock (_gate)
+            {
+                if (_ownedBySession) return;
+                _cancelled = true;
+                preparation = _preparation;
+                _preparation = default;
+            }
+            preparation.Dispose();
+            lock (_gate)
+            {
+                if (_ownedBySession || _lifetimeDisposed) return;
+                _lifetimeDisposed = true;
+                try { Lifetime.Cancel(); }
+                catch (ObjectDisposedException) { }
+                Lifetime.Dispose();
+            }
+        }
     }
 
     private sealed class Session(AudioDecoder decoder, CancellationTokenSource lifetime,

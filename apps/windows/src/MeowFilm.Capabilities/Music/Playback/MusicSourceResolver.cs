@@ -90,9 +90,10 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
             .Distinct(StringComparer.Ordinal).ToArray();
 
         var scriptHistory = await audioFiles.ReadScriptHistoryAsync(song.SongId, token);
+        var historyPointers = await cache.ReadHistorySourceKeysAsync(song.SongId, policy.Signature, token);
         MusicQualityPolicy.Tier[] playbackTiers = quality is null ? MusicQualityPolicy.Tiers(policy.Settings) :
             MusicQualityPolicy.Exact(quality, policy.Settings) is { } exact ? [exact] : [];
-        async Task<MusicTierCandidates[]> BuildTiersAsync(MusicSongRecord targetSong, MusicQualityPolicy.Tier[] tiers, CancellationToken buildToken = default)
+        MusicTierCandidates[] BuildTiers(MusicSongRecord targetSong, MusicQualityPolicy.Tier[] tiers, CancellationToken buildToken = default)
         {
             var candidates = new List<MusicTierCandidates>();
             foreach (var tier in tiers)
@@ -183,9 +184,9 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                             return new(reply.Uri, reply.Headers, candidate, scope, signature, receipt, reply.ExpiresAt,
                                 FileScope: fileScope, FileSignature: fileSignature);
                         });
-                        var history = await cache.ReadHistoryAsync("script:" + installation.InstallationId, targetSong.SongId,
-                            policy.Signature, level, buildToken);
-                        if (history?.SourceKey == row.SourceKey) items.Insert(0, candidate);
+                        if (historyPointers.TryGetValue("script:" + installation.InstallationId, out var history) &&
+                            history.RequestedQuality == level && history.SourceKey == row.SourceKey)
+                            items.Insert(0, candidate);
                         else items.Add(candidate);
                     }
                 }
@@ -207,11 +208,11 @@ internal sealed class MusicSourceResolver(MusicPreferencesService preferences, M
                     current = await songs.ReadSongAsync(song.SongId) ?? current;
                 }
                 bool completedAll = canSchedule();
-                return (current, await BuildTiersAsync(current, playbackTiers),
-                    await BuildTiersAsync(current, MusicQualityPolicy.SourceTiers), completedAll);
+                return (current, BuildTiers(current, playbackTiers),
+                    BuildTiers(current, MusicQualityPolicy.SourceTiers), completedAll);
             };
-        var initialPlaybackTiers = await BuildTiersAsync(song, playbackTiers, token);
-        var initialBrowseTiers = await BuildTiersAsync(song, MusicQualityPolicy.SourceTiers, token);
+        var initialPlaybackTiers = BuildTiers(song, playbackTiers, token);
+        var initialBrowseTiers = BuildTiers(song, MusicQualityPolicy.SourceTiers, token);
         return new(song, policy, initialPlaybackTiers, initialBrowseTiers, discover);
     }
 }

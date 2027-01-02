@@ -35,26 +35,14 @@ internal sealed class MusicSourceCache(IStorageDatabase database)
         }, token).ConfigureAwait(false);
     }
 
-    internal async Task<PlaybackSourceEntry?> ReadHistoryAsync(string scope, string song, string policy, string request,
-        CancellationToken token)
+    internal async Task<Dictionary<string, (string RequestedQuality, string SourceKey)>> ReadHistorySourceKeysAsync(
+        string song, string policy, CancellationToken token)
     {
-        if (string.IsNullOrEmpty(scope) || string.IsNullOrEmpty(song) || string.IsNullOrEmpty(policy) ||
-            string.IsNullOrEmpty(request))
-            return null;
-        return await database.ReadSnapshotAsync(db =>
-        {
-            long now = Now;
-            var entry = PlaybackSourceCacheStore.ReadEntry(db, scope, song, "pointers", null);
-            if (entry is null || entry.At <= now - HistoryTtl)
-                return null;
-            if (entry.QualityPolicySignature != policy ||
-                entry.RequestedQuality != request ||
-                entry.Recording is null ||
-                string.IsNullOrEmpty(entry.Platform) ||
-                string.IsNullOrEmpty(entry.SourceKey))
-                return null;
-            return entry;
-        }, token).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(song) || string.IsNullOrEmpty(policy))
+            return new Dictionary<string, (string RequestedQuality, string SourceKey)>(StringComparer.Ordinal);
+        return await database.ReadSnapshotAsync(
+            db => PlaybackSourceCacheStore.ReadHistorySourceKeys(db, song, policy, Now - HistoryTtl),
+            token).ConfigureAwait(false);
     }
 
     internal async Task PutAsync(string scope, string song, string signature, PlaybackSourceEntry info, CancellationToken token)
