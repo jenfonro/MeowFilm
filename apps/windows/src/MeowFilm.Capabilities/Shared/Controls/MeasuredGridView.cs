@@ -5,15 +5,31 @@ namespace MeowFilm.Capabilities;
 
 public sealed class MeasuredGridView : GridView
 {
+    internal readonly record struct GridRowMetrics(int Columns, double Pitch, double CardWidth);
+    internal readonly record struct CenteredGridLayout(int Columns, double Pitch, double CardWidth, double LeftPadding, double RightPadding);
+
     internal ScrollViewer? ScrollHost { get; private set; }
     internal Action<double>? BeforeMeasureWidth { get; set; }
-    internal static (int Columns, double ItemWidth, double SideMargin) MeasureColumns(double width, double minimumWidth, double maximumWidth, double gap)
+
+    internal static GridRowMetrics MeasureRow(double contentWidth, double maxCardWidth, double gap, double scale)
     {
-        int columns = Math.Max(1, (int)Math.Floor((width + gap) / (minimumWidth + gap)));
-        double itemWidth = Math.Min(maximumWidth, (width - (columns - 1) * gap) / columns);
-        double sideMargin = Math.Max(0, (width - (columns * itemWidth + (columns - 1) * gap)) / 2);
-        return (columns, itemWidth, sideMargin);
+        double span = Math.Max(0d, contentWidth) + gap;
+        int columns = Math.Max(1, (int)Math.Ceiling(span / (maxCardWidth + gap)));
+        double pitch = Math.Floor((span / columns) * scale) / scale;
+        return new(columns, pitch, Math.Max(0d, pitch - gap));
     }
+
+    internal static CenteredGridLayout MeasureCentered(
+        double availableWidth, double maxContentWidth, double minHorizontalPadding, double maxCardWidth, double gap, double scale)
+    {
+        double contentWidth = Math.Min(maxContentWidth, Math.Max(0d, availableWidth - minHorizontalPadding * 2d));
+        var row = MeasureRow(contentWidth, maxCardWidth, gap, scale);
+        double leftPadding = Math.Max(minHorizontalPadding,
+            Math.Floor(((availableWidth - contentWidth) / 2d) * scale) / scale);
+        double rightPadding = Math.Max(0d, (Math.Floor((leftPadding - gap) * scale) - 1d) / scale);
+        return new(row.Columns, row.Pitch, row.CardWidth, leftPadding, rightPadding);
+    }
+
     protected override void OnApplyTemplate()
     {
         base.OnApplyTemplate();

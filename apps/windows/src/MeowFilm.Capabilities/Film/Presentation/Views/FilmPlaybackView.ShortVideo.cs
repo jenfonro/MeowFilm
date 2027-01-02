@@ -1,7 +1,5 @@
 using System.Globalization;
-using System.Numerics;
 using MeowFilm.Capabilities.Film.PlaybackCache;
-using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 
@@ -57,7 +55,7 @@ public partial class FilmPlaybackView
             shortVideoPendingFirstFrame is not null && boundPage is { } page)
         {
             float height = (float)Math.Max(1, ShortVideoGesture.ActualHeight > 0 ? ShortVideoGesture.ActualHeight : ActualHeight);
-            SetShortVideoOffset(page, -dir * height);
+            page.Session.VideoStage.SetStageOffsetY(-dir * height);
         }
     }
 
@@ -222,7 +220,7 @@ public partial class FilmPlaybackView
             EnterShortVideoVisualTransition(page);
         }
         if (!CanShortVideoStep(page, delta < 0 ? 1 : -1)) delta *= .25;
-        SetShortVideoOffset(page, (float)delta);
+        page.Session.VideoStage.SetStageOffsetY((float)delta);
         e.Handled = true;
     }
 
@@ -248,36 +246,6 @@ public partial class FilmPlaybackView
         shortVideoDragging = false;
         if (!wasDragging) return;
         await AnimateShortVideoStepAsync(0);
-    }
-
-    private static void SetShortVideoOffset(FilmPlaybackPage page, float offset)
-    {
-        var visual = page.Session.VideoStage.StageVisual;
-        visual.StopAnimation("Offset");
-        visual.Offset = new Vector3(0, offset, 0);
-    }
-
-    private static async Task AnimateShortVideoOffsetAsync(FilmPlaybackPage page, float offset, int durationMs, CancellationToken token)
-    {
-        var visual = page.Session.VideoStage.StageVisual;
-        var compositor = visual.Compositor;
-        using var animation = compositor.CreateVector3KeyFrameAnimation();
-        animation.InsertKeyFrame(1f, new Vector3(0, offset, 0),
-            compositor.CreateCubicBezierEasingFunction(new Vector2(.22f, 1f), new Vector2(.36f, 1f)));
-        animation.Duration = TimeSpan.FromMilliseconds(Math.Clamp(durationMs, 110, 240));
-        using var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
-        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        batch.Completed += Completed;
-        visual.StartAnimation("Offset", animation);
-        batch.End();
-        try
-        {
-            await finished.Task.WaitAsync(token);
-            token.ThrowIfCancellationRequested();
-            SetShortVideoOffset(page, offset);
-        }
-        finally { batch.Completed -= Completed; }
-        void Completed(object sender, CompositionBatchCompletedEventArgs args) => finished.TrySetResult();
     }
 
     private static bool CanShortVideoStep(FilmPlaybackPage page, int direction) => direction > 0 ? page.CanNext : page.CanPrevious;
@@ -312,7 +280,7 @@ public partial class FilmPlaybackView
                 if (Math.Abs(currentOffset) > 0.5f)
                 {
                     int bounceMs = (int)Math.Clamp(Math.Round(200.0 * Math.Clamp(Math.Abs(currentOffset) / height, 0, 1)), 110, 200);
-                    await AnimateShortVideoOffsetAsync(page, 0, bounceMs, token);
+                    await page.Session.VideoStage.AnimateStageOffsetYAsync(0, bounceMs, token);
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -347,7 +315,7 @@ public partial class FilmPlaybackView
             firstFrameWait = shortVideoPendingFirstFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        Task animTask = AnimateShortVideoOffsetAsync(page, targetOffset, durationMs, token);
+        Task animTask = page.Session.VideoStage.AnimateStageOffsetYAsync(targetOffset, durationMs, token);
         Task stepTask = ExecuteAsync(page, () => page.Session.StepAsync(page, direction > 0));
 
         try
@@ -461,7 +429,7 @@ public partial class FilmPlaybackView
             int dir = delta < 0 ? 1 : delta > 0 ? -1 : 0;
             bool canMove = dir != 0 && CanShortVideoStep(page, dir);
             double applied = canMove ? delta : delta * .25;
-            SetShortVideoOffset(page, (float)applied);
+            page.Session.VideoStage.SetStageOffsetY((float)applied);
             return BuildResult(canMove, committed: false, dir, applied, dir != 0 && page.Session.PreviewSlotDirections.Contains(dir));
         }
 
@@ -499,7 +467,7 @@ public partial class FilmPlaybackView
             int visualDir = dir != 0 ? dir : (delta < 0 ? 1 : delta > 0 ? -1 : 0);
             bool canMove = dir != 0 && CanShortVideoStep(page, dir);
             bool previewBound = dir != 0 && page.Session.PreviewSlotDirections.Contains(dir);
-            SetShortVideoOffset(page, (float)(visualDir != 0 && CanShortVideoStep(page, visualDir) ? delta : delta * .25));
+            page.Session.VideoStage.SetStageOffsetY((float)(visualDir != 0 && CanShortVideoStep(page, visualDir) ? delta : delta * .25));
             shortVideoDragging = false;
             bool committed = await AnimateShortVideoStepAsync(dir, token);
             return BuildResult(canMove, committed, dir, delta, previewBound);

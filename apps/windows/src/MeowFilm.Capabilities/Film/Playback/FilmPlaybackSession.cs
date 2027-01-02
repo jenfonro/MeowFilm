@@ -834,9 +834,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         bool recoveredFromNoSources = previous is { NoSources: true } && !next.NoSources;
         bool leavingShortVideo = previous?.Player.ShortVideo == true && !next.Player.ShortVideo;
         media.SetShortVideoEnabled(next.Player.ShortVideo);
-        videoStage.SetShortVideoMode(next.Player.ShortVideo && retainedWindow is null);
+        if (!next.Player.ShortVideo) videoStage.SetShortVideoMode(false);
         if (leavingShortVideo) ExitShortVideoSession(next.SessionId);
-        if (next.Player.ShortVideo) ConsiderShortVideoPrewarm();
         if (mustStopActive && current is { } stoppingActive)
         {
             progressDirty = false;
@@ -844,6 +843,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             StopCurrentNativeOutput();
         }
         page?.Apply(next, preserveExistingPresentation: preserveExistingPresentation);
+        if (next.Player.ShortVideo) ConsiderShortVideoPrewarm();
         page?.SetConnectionError("");
         if (recoveredFromNoSources) notifiedResolveError = "";
         if (resumePlaybackAfterRuntime && page is { CanPlay: true } restorePage && !HasOutput)
