@@ -235,12 +235,29 @@ internal sealed partial class MusicLibrarySyncEngine(MusicCollectionService owne
 
     private async Task Synchronize(string[]? subscriptions)
     {
+        var targets = new List<string>();
         foreach (string platform in MusicCollectionService.SyncPlatforms)
         {
             if (subscriptions is null ? Kinds(platform).Length == 0 : !subscriptions.Contains(platform) || !Enabled(platform, "playlist")) continue;
-            var adapter = await Acquire(platform);
-            var pull = subscriptions is null ? await adapter.ReadAsync(Kinds(platform)) : await ReadSubscriptions(adapter);
-            if (subscriptions is null) Validate(pull, adapter);
+            targets.Add(platform);
+        }
+        if (targets.Count == 0) return;
+        var targetAdapters = new MusicSyncAdapter[targets.Count];
+        for (int i = 0; i < targets.Count; i++)
+            targetAdapters[i] = await Acquire(targets[i]);
+        var pullTasks = new Task<SyncDirectory>[targets.Count];
+        for (int i = 0; i < targets.Count; i++)
+        {
+            string platform = targets[i];
+            var adapter = targetAdapters[i];
+            pullTasks[i] = subscriptions is null ? adapter.ReadAsync(Kinds(platform)) : ReadSubscriptions(adapter);
+        }
+        var results = await Task.WhenAll(pullTasks).ConfigureAwait(false);
+        for (int i = 0; i < targets.Count; i++)
+        {
+            string platform = targets[i];
+            var pull = results[i];
+            if (subscriptions is null) Validate(pull, targetAdapters[i]);
             pulls[platform] = pull;
         }
         if (pulls.Count == 0) return;

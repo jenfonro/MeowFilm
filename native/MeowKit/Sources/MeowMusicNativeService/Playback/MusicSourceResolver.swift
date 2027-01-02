@@ -120,18 +120,51 @@ public actor MusicSourceResolver {
             DebugRuntime.logError(.musicPlayback, sub: "source", event: "scriptOptions.failed", error: error)
             declarations = []
         }
+        let eligibleSources = song.sources.filter { !excluded.contains($0.sourceKey) }
+        let officialTargets: [(index: Int, source: MusicSongSource)] = eligibleSources.enumerated().compactMap { index, source in
+            guard let platform = MusicAccountPlatform(rawValue: source.platform),
+                  settings.officialSources.contains(platform) else { return nil }
+            return (index, source)
+        }
+        var officialResults: [Int: Result<[MusicPlaybackOption], Error>] = [:]
+        if !officialTargets.isEmpty {
+            let officialAudio = self.officialAudio
+            try await withThrowingTaskGroup(of: (Int, Result<[MusicPlaybackOption], Error>).self) { group in
+                for target in officialTargets {
+                    let index = target.index
+                    let source = target.source
+                    group.addTask {
+                        do {
+                            return (index, .success(try await officialAudio.options(source)))
+                        } catch {
+                            if error is CancellationError { throw error }
+                            let failure = MusicServiceError.sanitized(error)
+                            if failure == .cancelled || (!failure.isAuthenticationFailure && !MusicSourceFailureClassifier.mayTryAnother(failure)) {
+                                throw error
+                            }
+                            return (index, .failure(error))
+                        }
+                    }
+                }
+                for try await (index, outcome) in group {
+                    officialResults[index] = outcome
+                }
+            }
+        }
+        try Task.checkCancellation()
         var result: [MusicSourceProbe] = []
         var noCopyrightPlatforms = Set<String>()
-        for source in song.sources where !excluded.contains(source.sourceKey) {
-            if let platform = MusicAccountPlatform(rawValue: source.platform), settings.officialSources.contains(platform) {
-                do {
-                    for option in try await officialAudio.options(source) where try !exclusions.isSourceExcludedSync(songID: song.songID, provider: option.installationId, platform: source.platform) {
+        for (index, source) in eligibleSources.enumerated() {
+            if let outcome = officialResults[index] {
+                switch outcome {
+                case .success(let options):
+                    for option in options where try !exclusions.isSourceExcludedSync(songID: song.songID, provider: option.installationId, platform: source.platform) {
                         result.append(.init(option: option, source: source, script: nil))
                     }
-                } catch {
-                    let failure = MusicServiceError.sanitized(error)
-                    if failure == .noCopyright { noCopyrightPlatforms.insert(source.platform) }
-                    guard failure.isAuthenticationFailure || MusicSourceFailureClassifier.mayTryAnother(failure) else { throw error }
+                case .failure(let error):
+                    if MusicServiceError.sanitized(error) == .noCopyright {
+                        noCopyrightPlatforms.insert(source.platform)
+                    }
                     DebugRuntime.logError(.musicPlayback, sub: "source", event: "officialOptions.failed", error: error)
                 }
             }
