@@ -93,7 +93,7 @@ data owner 统一合并相同请求，在 32 MiB 有界内存缓存中管理成�
 
 ## 读取恢复
 
-`session.open({...,restoreOnly:true})` 只恢复业务会话与展示，不自动取址或准备。会话丢失时可将最后一次 snapshot 的 `hydrate` 原样交回，包含元数据槽、浏览选择、播放意图、来源偏好、竖屏状态、进度与暂停状态。`siteResults` 只保留 `sourceKey` 及条目的 `detailId/rawTitle/remark/seasonHint/attachedDisplayOnly`；按当前来源重装目录，不接受旧媒体权限或爬虫原始行。迟到资料、关联或恢复回执不触发播放，也不覆盖后发选择。已成功原生展示可按[页面契约](../common/pages/data-requests.md#展示与执行生命周期)保留，执行仍核对当前 session、来源和文件资格。
+`session.open({...,restoreOnly:true})` 只恢复业务会话与展示，不自动取址或准备。会话丢失时可将最后一次 snapshot 的 `hydrate` 原样交回，包含元数据槽、浏览选择、播放意图、来源偏好、竖屏状态、进度与暂停状态。`siteResults` 只保留 `sourceKey` 及条目的 `detailId/rawTitle/remark/seasonHint/attachedDisplayOnly`；按当前来源重装目录，不接受旧媒体权限或爬虫原始行。若 `hydrate` 恢复时仍有已启用猫源处于启动中（`sourcesPending:true`），尚未就绪的 `siteResults` 与非元数据浏览目标（`smart` 或具体站点）会在会话内作为待恢复状态保留，期间维持 `browsing.loading:true` 与原浏览目标、不被元数据覆写且跳过空目录自动补搜；随来源分批就绪按批补灌候选，待目标可解析或全部来源启动完毕（`sourcesPending:false`）时一次性完成目录加载或回退，并结算 `entryResolution` 与 `stage`；用户主动切源、热重入覆写或会话停止／销毁时立即清理该暂存状态。迟到资料、关联或恢复回执不触发播放，也不覆盖后发选择。已成功原生展示可按[页面契约](../common/pages/data-requests.md#展示与执行生命周期)保留，执行仍核对当前 session、来源和文件资格。
 
 会话固定关键词；`session.release` 会把会话标记为已脱离并记录脱离时间，脱离超过 30 分钟或超出 24 个脱离热会话上限（按最近脱离顺序淘汰最久者）时销毁并撤销执行与清洗流。`session.open` 命中同关键词热会话时清除脱离标记并恢复附着；该会话已 `matched` 或 `unmatched` 且新入参没有覆写目标季集、类型、年份、元数据槽位或搜索交接内容时直接返回热会话快照，不重置阶段、不清空排除集合、不重跑初始化。恢复资料失败不构造旧文件权限，显式刷新可重跑业务初始化；初始化失败没有可重试的媒体候选。
 
@@ -121,7 +121,7 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 `session.command({action:"select.item",itemId})` 只更新目录选中项和续播意图，不发起播放。`ep:`、`smart:` 对应季集，`cand:`、`raw:` 分别锁定候选与原始线路文件。更换选中项时静默释放旧项预热流。未指定 `mode`、`season` 或 `episode` 的 `play.resolve`（`play` 或 `prepare`）沿用所选意图，直解项不进入智能选源。
 
-`play.resolve` 同时指定 `prewarm:true` 和 `paused:true` 时，`player.current.prewarm` 为真。预热流被替换、停止或释放均不写历史、不上报 `stopped`；只有真实进度（含第 0 秒）之后才保存历史与报告停止。同一目标以 `paused:false` 起播或收到真实播放的 `play.progress` 时退出预热态。
+`play.resolve` 同时指定 `prewarm:true` 和 `paused:true` 时，`player.current.prewarm` 为真，属于静默后台取址准备：不修改 `stage`、`resolvingCandidate`、`error` 或 `lastFailed`，不向 SSE 广播瞬态阶段或失败（安装预热流时仅递增 `sequence` 供 RPC 返回快照消费），失败或中止仅通过 RPC 拒回或静默清理运行态。`stage` 保持 `'idle'` 直至同一目标以 `paused:false` 起播或收到真实播放的 `play.progress` 才退出预热态并晋升为 `'playing'`。预热流被替换、停止或释放均不写历史、不上报 `stopped`；只有真实进度（含第 0 秒）之后才保存历史与报告停止。
 
 `progress/block/chapters` 只接受当前 occurrence。历史来自真实播放回执；只有来源明确 `watchReport:true` 才调用正式 report action，并保留原 Cat flag/id，不接受任意回调 URL。上报失败独立进入 reportError。
 

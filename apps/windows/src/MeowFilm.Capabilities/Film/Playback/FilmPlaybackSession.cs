@@ -550,7 +550,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     targetId = opened.TargetId, kind = opened.Work.Kind, reconnect });
             if (FilmJson.Bool(openParameters, "restoreOnly") && !HasOutput && !pauseCommandSinceDispatch && opened.Player.Current is { } restored)
                 SetPauseIntent(restored.Paused);
-            Apply(opened, replaceSession: reconnect);
+            bool preserveExistingPresentation = reconnect || FilmJson.Bool(openParameters, "restoreOnly");
+            Apply(opened, replaceSession: reconnect, preserveExistingPresentation: preserveExistingPresentation);
             if (reconnect && ExecutionError.Length > 0 && (HasOutput || current is null))
                 SetExecutionError("");
             StartObserving();
@@ -788,7 +789,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             previous.Directory.SameContent(next.Directory);
     }
 
-    private void Apply(FilmPlaybackSnapshot next, bool replaceSession = false)
+    private void Apply(FilmPlaybackSnapshot next, bool replaceSession = false, bool preserveExistingPresentation = false)
     {
         var previous = snapshot;
         if (previous is not null &&
@@ -824,7 +825,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             if (stoppingActive.Started) pendingRuntimeRecovery = Snapshot(stoppingActive, MediaPaused);
             StopCurrentNativeOutput();
         }
-        page?.Apply(next);
+        page?.Apply(next, preserveExistingPresentation: preserveExistingPresentation);
         page?.SetConnectionError("");
         if (recoveredFromNoSources) notifiedResolveError = "";
         if (resumePlaybackAfterRuntime && page is { CanPlay: true } restorePage && !HasOutput)
