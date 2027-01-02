@@ -584,8 +584,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             self.danmaku.update(self.model, visible: self.isPageVisible && !self.dismissing && !audioOnly)
         }
         observeDistinct(model.$switchFeedback.eraseToAnyPublisher(), whenVisible: true) { [weak self] state in
-            guard let self else { return }
-            self.renderSwitchFeedback(state, controlsVisible: self.lastControlsVisible == true)
+            self?.renderSwitchFeedback(state)
         }
         observeDistinct(model.$requestedShortVideoMode.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
             self?.syncModelState()
@@ -1353,13 +1352,15 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         selectMenu(shortVideoRateButton, value: rateValue)
         setTitle(rateLabel, on: shortVideoRateButton)
         let provider = activeSource?.provider ?? snapshot?.player.activePan
-        pan.isHidden = provider?.isEmpty != false
+        let supportedPan = provider.flatMap(FilmPanProvider.init(rawValue:))
+        let hasActiveSource = activeSource != nil || model.liveResolution != nil
+        pan.isHidden = snapshot?.noSources == true
         pan.isEnabled = playable && !pan.optionValues.isEmpty
         quality.isEnabled = playable && !quality.optionValues.isEmpty
         change.isEnabled = playable && snapshot?.player.canSwitchSource == true
         block.isEnabled = playable && snapshot?.player.canBlockSource == true
         block.alpha = block.isEnabled ? 1 : 0.38
-        let panTitle = provider.flatMap(FilmPanProvider.init(rawValue:))?.shortTitle ?? "网盘"
+        let panTitle = supportedPan?.shortTitle ?? (hasActiveSource ? "其他" : "网盘")
         let selectedQuality = snapshot?.player.availableQualities.first(where: { $0.active })?.key
             ?? snapshot?.player.activeQuality
         let qualityTitle = state.qualityBadge ?? selectedQuality.flatMap(FilmResourceQuality.init(rawValue:))?.title ?? "画质"
@@ -1367,7 +1368,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         setTitle(qualityTitle, on: quality)
         if pan.accessibilityValue != panTitle { pan.accessibilityValue = panTitle }
         if quality.accessibilityValue != qualityTitle { quality.accessibilityValue = qualityTitle }
-        selectMenu(pan, value: snapshot?.player.availablePans.first(where: { $0.active })?.key ?? provider)
+        selectMenu(pan, value: snapshot?.player.availablePans.first(where: { $0.active })?.key ?? supportedPan?.rawValue)
         selectMenu(quality, value: selectedQuality?.isEmpty == false ? selectedQuality : state.decodedQuality?.rawValue)
         measureControlGroups()
         let notice = model.playerErrorMessage == nil ? model.currentErrorNotice : nil
@@ -1578,11 +1579,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         rotateButton.isHidden = isShortVideo || drawerOpen
         lockButton.isHidden = isShortVideo || drawerOpen
         let visible = !drawerOpen && (isShortVideo || (!isInteractionLocked && interaction.controls == .visible))
-        if pagerTransitioning {
-            switchFeedbackCapsule.isHidden = true
-        } else {
-            renderSwitchFeedback(model.switchFeedback, controlsVisible: visible)
-        }
+        renderSwitchFeedback(model.switchFeedback)
         updateSkipChapter()
         let controlsAlpha: CGFloat = visible ? 1 : 0
         if lastControlsVisible != visible {
@@ -1621,13 +1618,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         return snapshot?.player.activeEpisodeLabel ?? ""
     }
 
-    private func renderSwitchFeedback(_ state: FilmSwitchFeedbackState, controlsVisible: Bool) {
-        guard interaction.panel != .settings else { switchFeedbackCapsule.isHidden = true; return }
+    private func renderSwitchFeedback(_ state: FilmSwitchFeedbackState) {
+        guard interaction.panel != .settings, !(isShortVideo && shortVideoPager.isTransitionActive) else {
+            switchFeedbackCapsule.isHidden = true
+            return
+        }
         switch state {
         case .none: switchFeedbackCapsule.isHidden = true
-        case .searching:
-            if controlsVisible { switchFeedbackCapsule.show("正在匹配片源", cancel: true) }
-            else { switchFeedbackCapsule.isHidden = true }
+        case .searching: switchFeedbackCapsule.show("正在匹配片源", cancel: true)
         case .failed(let message): switchFeedbackCapsule.show(message, cancel: false)
         case .succeeded: switchFeedbackCapsule.show("换源成功", cancel: true)
         }

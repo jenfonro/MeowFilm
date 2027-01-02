@@ -81,6 +81,7 @@ internal static class Program
                 filmCapability = new FilmCapability(pendingRules, pendingSources, runtime, dataStorage, filmPlayback,
                     capture.CaptureConnectionAsync, pendingMetadata, panAccounts, dispatcher,
                     Path.Combine(effectivePaths.Caches, "film-video"), cacheStorage, cachePreferences!.FilmVideoCacheLimitMb);
+                filmCapability.OnEnterPlaybackAsync = musicCapability.Playback.PauseIfActiveAsync;
                 cachePreferences!.AttachFilmVideoCache(filmCapability.UpdateVideoCacheLimitAsync, filmCapability.ClearVideoCacheAsync);
                 capabilities.Add(filmCapability);
                 // The completed module owns these services. On a constructor

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isCandidateAllowed, isItemBlocked, isLineBlocked } from './policy.js';
 import { contentResults, matchesResults, normalizeDetail, recognizeCandidates } from './recognition.js';
-import { classifySiteContentKind, parseTrailingNumericSeasonCandidate, resolveConsecutiveNumericSeasonSiblings, createRecognitionRules, providerFamily, qualityKey } from './rules.js';
+import { classifySiteContentKind, parseTrailingNumericSeasonCandidate, resolveConsecutiveNumericSeasonSiblings, createRecognitionRules, scoreCandidateQualityTier } from './rules.js';
 import { clone, codeOf, identity, isIdentifier, normalizeWorkKey,
   resultDetailId, text } from './identity.js';
 import { extractMaxEpisodeFromRemark, lineHasUnexpandedShare, manualIdentity, mergeExpandedLines } from './session-helpers.js';
@@ -417,13 +417,10 @@ export function createSessionCandidates({ runtime, metadata }) {
     }
 
     if (!gate || explicit || session.candidates.discoveryComplete) return true;
-    if (session.playback.constraint.action === 'pan') {
-      return ['8k', '4k', '4k_hdr', '4k_fps'].includes(qualityKey(candidate.quality));
-    }
-    if (session.playback.constraint.action === 'quality') {
-      const currentCand = session.playback.current?.candidate;
-      const family = providerFamily(currentCand?.panProvider);
-      return !family || providerFamily(candidate.panProvider) === family;
+    if (session.playback.constraint.action === 'pan' || session.playback.constraint.action === 'switch') {
+      const currentCandidate = session.playback.current?.candidate ?? session.playback.actionCurrent;
+      const currentTier = currentCandidate ? scoreCandidateQualityTier(currentCandidate) : 0;
+      return currentTier <= 0 || scoreCandidateQualityTier(candidate) >= currentTier;
     }
     return true;
   }

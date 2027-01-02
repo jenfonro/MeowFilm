@@ -647,6 +647,7 @@ final class MeowfilmCoordinator: NSObject, MusicUIRouting {
               root.presentedViewController == nil, !root.isBeingPresented, !root.isBeingDismissed,
               root.viewIfLoaded?.window != nil,
               applicationState == .active || restoring && applicationState != .background else { return false }
+        assembly.music?.playback.pauseIfActive()
         let page = FilmPlayerViewController(model: model, themeProvider: assembly.pageAppearance)
         page.noticeHost = root
         filmPlayer = page
