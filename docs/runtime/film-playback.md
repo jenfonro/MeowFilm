@@ -42,7 +42,7 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | `data.metadata.entry` | 同上 → `{value,...}`、请求身份、成功时间、完整度和 cache 状态，刷新失败可带同身份旧成功值 |
 | `data.invalidate` | `{domain}` → 失效指定来源、账号或元数据域并排空 |
 
-`canAutoSwitch` 由运行器按本次解析的智能模式且未指定 `sourceFilter` 计算；播放器快照以 `player.canAutoSwitch` 提供同一能力状态。手动换源、切画质或切线路在解析开始时记录与令牌绑定的回滚上下文；同请求并发复用同一解析，不重复预跳过。取消或保留当前播放的解析失败会恢复解析前的排除项、播放意图、来源亲和与约束。`undo_switch` 精确解析指定候选，不尝试其他候选；成功时移除目标候选的跳过记录，不排除当前源。`retry` 同样精确锁定当前／最近失败候选，可从指定位置恢复。
+`canAutoSwitch` 由运行器按本次解析的智能模式且未指定 `sourceFilter` 计算；播放器快照以 `player.canAutoSwitch` 提供同一能力状态。`action:'switch'` 未携带 `lockQuality` 时建立 `switch` 约束（携带 `lockQuality` 时建立 `quality_locked` 约束）；`pan` 与 `switch` 解析启动写入新约束后立即重置 `discoveryComplete = false`，在全站发现完成前以不含 DDP 加分的画质档位分门控防止低画质抢跑与缓存首帧闪现，发现完成后置 `discoveryComplete = true` 解除门控按画质降序选择。手动换源、切画质或切线路在解析开始时记录与令牌绑定的回滚上下文；同请求并发复用同一解析，不重复预跳过。取消或保留当前播放的解析失败会恢复解析前的排除项、播放意图、来源亲和与约束。`undo_switch` 精确解析指定候选，不尝试其他候选；成功时移除目标候选的跳过记录，不排除当前源。`retry` 同样精确锁定当前／最近失败候选，可从指定位置恢复。
 
 `data.expand` 是内部惰性分享展开能力，没有独立 HTTP 注册端点。事件入口另为 `GET /v1/film/events/{sessionId}?after=<sequence>`。
 
@@ -111,7 +111,7 @@ SSE 只消费单值整数 `after >= -1`，未知查询项不改变观察位置�
 | `work` | 稳定主作品及完整 metadata，不随目录浏览替换身份；真实 TMDB 优先，可靠豆瓣可填空简介 |
 | `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择；站点选项含 `sourceKey/detailId`。`sourceMenu.options[]` 同时给出展开态 `label` 与收起态 `triggerLabel`：站点／手动来源按站源分组，同站源多于 1 条时按展示顺序追加 `①..⑳`（超出 20 用 `(n)`），`triggerLabel` 仅保留站源名与序号，`tmdb`／`douban`／`smart` 两者相同。`lineMenu.visible` 仅在可选线路多于 1 条时为真，单线路仍返回 `selectedId` 与 `options` |
 | `directory` | 真实所选季集、`items/rawItems`、loading／refreshing／error 与分页资格 |
-| `player` | `shortVideo/mode/canRetry/canPrevious/canNext/canSwitchSource/canBlockSource`，以及 `activeSourceLabel/activeEpisodeLabel/activeSeason/activeEpisode/resumePreview/activeQuality/activePan/constraint/availableQualities/availablePans/preferences/history/current`；季集字段与标签严格锚定当前 `playIntent`，匹配期间不随候选变化 |
+| `player` | `shortVideo/mode/canRetry/canPrevious/canNext/canSwitchSource/canBlockSource`，以及 `activeSourceLabel/activeEpisodeLabel/activeSeason/activeEpisode/resumePreview/activeQuality/activePan/constraint/availableQualities/availablePans/preferences/history/current`；季集字段与标签严格锚定当前 `playIntent`，匹配期间不随候选变化；`availablePans` 在非无源会话（`!noSources`，含 `smart` 与 `direct` 模式）下始终按 `panOrder` 投影全部 5 个支持网盘（不注入「其他」项），`noSources` 时为空数组 |
 | `player.history` | 最近一次已保存的真实观看记录 `{candidateId,fileName,season,episode,globalEpisode,position,duration,ended,hasSourceBinding}`，季集字段可为空，`hasSourceBinding` 表达该历史记录是否仍持有有效且未被屏蔽的来源与候选绑定；无记录时为 null。保存成功即更新，禁源命中历史时保留进度并清源绑定（`hasSourceBinding:false`），删除对应历史后清空并重置续播目标与位置 |
 | `player.current` | 当前 `id/occurrenceId/candidateId/position/duration/paused/prewarm/title/season/episode/globalEpisode/episodeLabel/sourceLabel/quality/provider`，以及纯展示字段 `siteLabel/lineLabel/path/fileName`（站源、网盘线路、目录路径与文件名）；无活跃播放时为 null |
 

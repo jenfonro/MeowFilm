@@ -83,7 +83,6 @@ function panRank(candidate, preferences) {
 export function compareCandidates(a, b, {
   preferences = defaultPreferences(),
   constraint = { action: 'default' },
-  current,
   multiSeason = false,
   preferSeason = 0,
 } = {}) {
@@ -99,26 +98,9 @@ export function compareCandidates(a, b, {
     return 0;
   };
 
-  if (constraint.action === 'pan' || constraint.action === 'quality') {
-    const dimension = constraint.action === 'pan' ? 'quality' : 'pan';
-    const currentValue = dimension === 'quality'
-      ? qualityKey(current?.quality)
-      : candidatePanFamily(current);
-    if (currentValue) {
-      const value = candidate => dimension === 'quality'
-        ? qualityKey(candidate.quality)
-        : candidatePanFamily(candidate);
-      const preferred = Number(value(b) === currentValue) - Number(value(a) === currentValue);
-      if (preferred) return preferred;
-    } else if (constraint.action === 'quality' && current?.source && current.lineId !== undefined) {
-      const sameLine = candidate => candidate.source?.key === current.source.key &&
-        (candidate.detailId ?? candidate.source?.detailId) === (current.detailId ?? current.source.detailId) &&
-        candidate.lineId === current.lineId;
-      const preferred = Number(sameLine(b)) - Number(sameLine(a));
-      if (preferred) return preferred;
-    }
-    const secondary = compare(dimension);
-    if (secondary) return secondary;
+  if (constraint.action === 'pan' || constraint.action === 'switch') {
+    const qualityDiff = compare('quality');
+    if (qualityDiff) return qualityDiff;
   }
 
   for (const dimension of preferences.ruleOrder) {

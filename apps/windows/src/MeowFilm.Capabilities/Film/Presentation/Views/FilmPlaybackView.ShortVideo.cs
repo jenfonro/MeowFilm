@@ -168,6 +168,8 @@ public partial class FilmPlaybackView
         StatusSpinner.Visibility = Visibility.Collapsed;
         StatusSpinner.IsActive = false;
         CenterBufferRing.Visibility = Visibility.Collapsed;
+        SwitchFeedbackCapsule.Visibility = Visibility.Collapsed;
+        SwitchFeedbackCapsule.IsHitTestVisible = false;
         shortVideoInteractiveChromeHiddenDuringDrag = true;
     }
 

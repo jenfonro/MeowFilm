@@ -794,9 +794,11 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         Session.FastStartDisplayQuality is { Length: > 0 } cachedQuality ? cachedQuality :
         snapshot?.Player.ActiveQuality is { Length: > 0 } q ? q : snapshot?.Player.Current?.Quality ?? "";
 
+    private bool HasActivePlaybackSource => snapshot?.Player.Current is not null || Session.HasOutput;
+
     public string PlayerPanLabel => PlayerPanValue.Length > 0
         ? PlayerPanName(PlayerPanValue)
-        : "未知";
+        : HasActivePlaybackSource ? "其他" : "网盘";
 
     public string PlayerQualityLabel
     {
@@ -820,7 +822,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     }
 
     private bool PlayerSwitchAllowed => !ConnectionFailed && (!ExecutionFailed || Session.HasOutput);
-    public bool PlayerPanVisible => PlayerSwitchAllowed && PlayerPanValue.Length > 0;
+    public bool PlayerPanVisible => PlayerSwitchAllowed && !NoSources && (PlayerPanOptions.Count > 0 || HasActivePlaybackSource);
     public bool PlayerQualityVisible => PlayerSwitchAllowed && (PlayerHasSmartMode || PlayerQualityValue.Length > 0);
 
     public IReadOnlyList<FilmPlayerOption> PlayerPanOptions

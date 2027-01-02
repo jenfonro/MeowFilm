@@ -55,7 +55,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     const eligible = (result.recognitionCache?.candidates ?? []).filter(candidate =>
       candidates.candidateAllowed(session, candidate, { retry: ignoreHistoryExcluded }));
     if (!eligible.length) return false;
-    if (constraint.action === 'pan' || constraint.action === 'quality' || constraint.action === 'quality_locked') {
+    if (constraint.action === 'pan' || constraint.action === 'quality' || constraint.action === 'quality_locked' || constraint.action === 'switch') {
       return true;
     }
     const preferences = runtime.preferences();
@@ -344,7 +344,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           return compareCandidates(a, b, {
             preferences: runtime.preferences(),
             constraint: session.playback.constraint,
-            current: session.playback.current?.candidate ?? session.playback.actionCurrent,
             multiSeason,
             preferSeason,
           });
@@ -1196,7 +1195,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       const sameFilter = constraint.action === 'pan' && providerFamily(constraint.provider) === providerFamily(currentCandidate?.panProvider) ||
         constraint.action === 'quality' && qualityKey(constraint.quality) === qualityKey(currentCandidate?.quality);
       const addedExcludedKeys = [];
-      if (constraint.action === 'default' || sameFilter) {
+      if (constraint.action === 'switch' || sameFilter) {
         const before = new Set(session.candidates.excluded);
         runtime.excluded(session, currentCandidate);
         for (const key of session.candidates.excluded) if (!before.has(key)) addedExcludedKeys.push(key);
@@ -1226,6 +1225,9 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     session.playback.stopped = false;
     session.playback.selectionError = null;
     session.playback.constraint = clone(constraint);
+    if (constraint.action === 'pan' || constraint.action === 'switch') {
+      session.candidates.discoveryComplete = false;
+    }
     if (session.playback.current) session.playback.actionCurrent = session.playback.current.candidate;
     if (token.prewarm) {
       if (session.candidates.noSources) {
@@ -1344,14 +1346,13 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     const filtered = [...session.candidates.items.values()].filter(value =>
       !isUnexpandedHostedShare(value) && runtime.currentSource(session, value.source) &&
       !(value.fileIdentity && session.candidates.excluded.has(value.fileIdentity)) &&
-      candidates.candidateAllowed(session, value, { intent: next.intent }));
+      candidates.candidateAllowed(session, value, { gate: false, intent: next.intent }));
     filtered.sort((left, right) => {
       const sameLine = value => session.playback.affinity && value.source.key === session.playback.affinity.sourceKey &&
         (value.detailId ?? value.source.detailId) === session.playback.affinity.detailId &&
         (session.playback.affinity.lineId === undefined || value.lineId === session.playback.affinity.lineId);
       return Number(sameLine(right)) - Number(sameLine(left)) || compareCandidates(left, right, {
         preferences: runtime.preferences(), constraint: session.playback.constraint,
-        current: session.playback.current?.candidate ?? session.playback.actionCurrent,
         multiSeason: browsing.isMultiSeasonSession(session), preferSeason: next.intent.season ?? 0,
       });
     });
@@ -1661,7 +1662,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         }
         return compareCandidates(a, b, {
           preferences: runtime.preferences(), constraint: session.playback.constraint,
-          current: session.playback.current?.candidate ?? session.playback.actionCurrent,
           multiSeason: browsing.isMultiSeasonSession(session),
           preferSeason: session.playback.playIntent.season ?? 0,
         });
@@ -2147,7 +2147,8 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           const constraint = action === 'pan' ? { action: 'pan', provider: input.pan }
             : action === 'quality' ? { action: 'quality', quality: input.quality }
               : action === 'switch' && text(input.lockQuality) ? { action: 'quality_locked', quality: text(input.lockQuality) }
-                : { action: 'default' };
+                : action === 'switch' ? { action: 'switch' }
+                  : { action: 'default' };
           const restorePaused = input.paused ?? (action === 'undo_switch' ? session.playback.paused : isTargetSwitch ? false
             : (action === 'retry' || action === 'play' || action === 'switch'
               ? session.playback.lastFailed?.paused : undefined));
