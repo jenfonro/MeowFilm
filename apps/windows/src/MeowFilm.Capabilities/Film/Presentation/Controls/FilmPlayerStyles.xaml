@@ -155,7 +155,7 @@
   <Setter Property="Foreground" Value="#F5F8FAFC" /><Setter Property="FontSize" Value="15" />
   <Setter Property="TextWrapping" Value="Wrap" />
  </Style>
- <Style x:Key="Film.PlayerSeek" TargetType="desktop:SeekBar">
+ <Style x:Key="Film.PlayerSeek" TargetType="desktop:SeekBar" BasedOn="{StaticResource MeowFilm.SeekBar}">
   <Setter Property="IsTabStop" Value="True" /><Setter Property="MinHeight" Value="0" /><Setter Property="Height" Value="14" />
   <Setter Property="Padding" Value="0" /><Setter Property="RailBrush" Value="#40FFFFFF" /><Setter Property="PlayedBrush" Value="{ThemeResource MeowFilm.Brush.Accent}" />
   <Setter Property="TrackHeight" Value="2" /><Setter Property="ManipulationMode" Value="None" />

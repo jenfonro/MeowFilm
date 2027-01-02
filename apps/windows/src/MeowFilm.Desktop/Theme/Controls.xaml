@@ -532,7 +532,7 @@
  <Style TargetType="MenuFlyoutPresenter" BasedOn="{StaticResource MeowFilm.ContextMenu}"/>
  <Style TargetType="FlyoutPresenter" BasedOn="{StaticResource MeowFilm.PopupFlyoutPresenter}"/>
  <Style TargetType="ProgressRing" BasedOn="{StaticResource MeowFilm.LoadingRing}"/>
- <Style TargetType="local:SeekBar">
+ <Style x:Key="MeowFilm.SeekBar" TargetType="local:SeekBar">
   <Setter Property="local:DesktopCursor.Shape" Value="Hand"/>
   <Setter Property="Template">
    <Setter.Value>
@@ -542,6 +542,7 @@
    </Setter.Value>
   </Setter>
  </Style>
+ <Style TargetType="local:SeekBar" BasedOn="{StaticResource MeowFilm.SeekBar}"/>
  <Style x:Key="MeowFilm.PlayerDesktopLyricsButton" TargetType="Button" BasedOn="{StaticResource MeowFilm.GhostButton}">
   <Setter Property="Foreground" Value="{ThemeResource MeowFilm.Player.Foreground}"/>
   <Setter Property="FontWeight" Value="Normal"/><Setter Property="FontSize" Value="{StaticResource MeowFilm.Font.Size.Body}"/>
