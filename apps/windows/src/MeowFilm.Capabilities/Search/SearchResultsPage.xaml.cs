@@ -43,12 +43,12 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemKeySelector(FilmItems, item => ((FilmSearchCardItem)item).Id);
         MeowFilm.Desktop.Artwork.ArtworkItemsScope.SetItemResourcesSelector(FilmItems,
             item => ((ICatalogCardDisplay)item).ArtworkResources);
+        FilmItems.BeforeMeasureWidth = ApplyFilmCardMetrics;
         Loaded += (_, _) =>
         {
             page.PropertyChanged -= PageChanged;
             page.PropertyChanged += PageChanged;
             AttachFilmCards();
-            FilmItems.BeforeMeasureWidth = ApplyFilmCardMetrics;
             page.NovelCards.CollectionChanged += NovelCards_CollectionChanged;
             SnapshotNovelIndices();
             if (page.Novel is not null) PublishNovel();
@@ -117,19 +117,18 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         double scale = XamlRoot?.RasterizationScale ?? 1d;
         var metrics = CatalogCardMetrics.Portrait;
         double gap = metrics.CardGap;
-        var (columns, rawPitch) = Shelf.MeasureCards(Math.Min(1490d, Math.Max(0d, availableWidth - 80d)), metrics.MinimumCardWidth, metrics.MaximumCardWidth, gap);
-        rawPitch = Math.Min(rawPitch, metrics.MaximumCardWidth + gap);
-        double pitch = Math.Floor(rawPitch * scale) / scale;
-        double height = CatalogCard.MeasureHeight(Math.Max(0, pitch - gap), true, scale, NovelBooks.UseLayoutRounding) + gap;
-        double outerPadding = Math.Max(40d, Math.Floor((availableWidth - columns * pitch + gap) / 2d));
-        NovelBooks.Padding = new Thickness(outerPadding, 0, outerPadding, 16);
-        if (novelColumns != columns || panel.ItemWidth != pitch || panel.ItemHeight != height)
+        var layout = MeasuredGridView.MeasureCentered(availableWidth, 1490d, 40d, metrics.MaximumCardWidth, gap, scale);
+        double height = CatalogCard.MeasureHeight(layout.CardWidth, true, scale, NovelBooks.UseLayoutRounding) + gap;
+        var padding = new Thickness(layout.LeftPadding, 0, layout.RightPadding, 16);
+        if (NovelBooks.Padding != padding) NovelBooks.Padding = padding;
+        if (panel.MaximumRowsOrColumns != layout.Columns) panel.MaximumRowsOrColumns = layout.Columns;
+        if (novelColumns != layout.Columns || panel.ItemWidth != layout.Pitch || panel.ItemHeight != height)
         {
-            novelColumns = columns;
+            novelColumns = layout.Columns;
             ClearNovelAnimations();
             SnapshotNovelIndices();
         }
-        if (panel.ItemWidth != pitch) panel.ItemWidth = pitch;
+        if (panel.ItemWidth != layout.Pitch) panel.ItemWidth = layout.Pitch;
         if (panel.ItemHeight != height) panel.ItemHeight = height;
     }
 
@@ -139,16 +138,13 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         double scale = XamlRoot?.RasterizationScale ?? 1d;
         var metrics = CatalogCardMetrics.Portrait;
         double gap = metrics.CardGap;
-        double contentWidth = Math.Min(1490d, Math.Max(0d, availableWidth - 80d));
-        var (columns, rawPitch) = Shelf.MeasureCards(contentWidth, metrics.MinimumCardWidth, metrics.MaximumCardWidth, gap);
-        rawPitch = Math.Min(rawPitch, metrics.MaximumCardWidth + gap);
-        double pitch = Math.Floor(rawPitch * scale) / scale;
-        double width = Math.Max(0, pitch - gap);
-        double height = CatalogCard.MeasureHeight(width, includeSubtitle: true, scale, FilmItems.UseLayoutRounding) + gap;
-        double outerPadding = Math.Max(40d, Math.Floor((availableWidth - columns * pitch + gap) / 2d));
-        FilmItems.Padding = new Thickness(outerPadding, 0, outerPadding, 24);
-        if (panel.ItemWidth == pitch && panel.ItemHeight == height && filmColumns == columns) return;
-        bool columnsChanged = filmColumns != columns;
+        var layout = MeasuredGridView.MeasureCentered(availableWidth, 1490d, 40d, metrics.MaximumCardWidth, gap, scale);
+        double height = CatalogCard.MeasureHeight(layout.CardWidth, includeSubtitle: true, scale, FilmItems.UseLayoutRounding) + gap;
+        var padding = new Thickness(layout.LeftPadding, 0, layout.RightPadding, 24);
+        if (FilmItems.Padding != padding) FilmItems.Padding = padding;
+        if (panel.MaximumRowsOrColumns != layout.Columns) panel.MaximumRowsOrColumns = layout.Columns;
+        if (panel.ItemWidth == layout.Pitch && panel.ItemHeight == height && filmColumns == layout.Columns) return;
+        bool columnsChanged = filmColumns != layout.Columns;
 
         bool hadMetrics = double.IsFinite(panel.ItemHeight) && panel.ItemHeight > 0 && filmColumns > 0;
         var scroll = FilmScroll;
@@ -157,14 +153,14 @@ public partial class SearchResultsView : UserControl, IDesktopHeaderSource
         bool atEnd = hadMetrics && scroll is not null && scroll.VerticalOffset > 0 &&
             Math.Abs(scroll.ScrollableHeight - scroll.VerticalOffset) < .5;
 
-        if (panel.ItemWidth != pitch) panel.ItemWidth = pitch;
+        if (panel.ItemWidth != layout.Pitch) panel.ItemWidth = layout.Pitch;
         if (panel.ItemHeight != height) panel.ItemHeight = height;
-        filmColumns = columns;
+        filmColumns = layout.Columns;
         ResetFilmOrderTracking();
 
         if (columnsChanged && hadMetrics && scroll is { VerticalOffset: > 0 })
         {
-            double offset = atEnd ? scroll.ScrollableHeight : (anchor / columns + row - Math.Floor(row)) * height;
+            double offset = atEnd ? scroll.ScrollableHeight : (anchor / layout.Columns + row - Math.Floor(row)) * height;
             scroll.ChangeView(null, offset, null, true);
         }
     }

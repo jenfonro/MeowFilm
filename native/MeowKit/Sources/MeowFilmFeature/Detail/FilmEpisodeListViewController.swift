@@ -78,11 +78,6 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
             }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
                 self?.scheduleRender()
             }
-            observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
-                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSameDetailPresentation(as: rhs); default: false }
-            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
-                self?.scheduleRender()
-            }
             observeDistinct(model.$presentationStatus.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in
                 self?.updateVisiblePlaybackState()
             }
@@ -188,7 +183,7 @@ public final class FilmEpisodeListViewController: PageViewController, FilmPlayba
     }
 
     private func render() {
-        guard let snapshot = filmPlaybackModel?.presentation ?? filmPlaybackModel?.snapshot else { return }
+        guard let snapshot = filmPlaybackModel?.presentation else { return }
         directory = snapshot.directory
         let items = descending ? Array(snapshot.directory.items.reversed()) : snapshot.directory.items
         rows = items

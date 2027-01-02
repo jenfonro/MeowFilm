@@ -136,6 +136,9 @@ public class AudioEnginePlayer: AudioOutput {
     private var cachedTotalLatency = TimeInterval(0)
     private var renderLock = os_unfair_lock_s()
     private var flushGeneration: UInt64 = 0
+    private var sliceStartPTS = CMTime.invalid
+    private var slicePosition: Int64 = -1
+    private var hasPulledSlice = false
     public weak var renderSource: OutputRenderSourceDelegate?
     private var currentRender: AudioFrame? {
         didSet {
@@ -150,7 +153,10 @@ public class AudioEnginePlayer: AudioOutput {
         set {
             let value = min(32, max(1 / 32, newValue))
             locked { _playbackRate = value }
-            controlQueue.async { [weak self] in guard let self else { return }; self.timePitch.rate = self.locked { self._playbackRate } }
+            controlQueue.async { [weak self] in
+                guard let self, !self.renderActivity.isClosed else { return }
+                self.applyPlaybackRateOnControlQueue(self.locked { self._playbackRate })
+            }
         }
     }
 
@@ -197,13 +203,28 @@ public class AudioEnginePlayer: AudioOutput {
                 if self.locked({ self.isPlayingIntent }) { try? self.engine.start(); self.updateCachedTotalLatencyOnControlQueue() }
             }
         }
-        controlQueue.sync { self.updateCachedTotalLatencyOnControlQueue(); self.applyOutputVolume() }
+        controlQueue.sync {
+            self.timePitch.bypass = abs(self._playbackRate - 1.0) < 0.001
+            self.updateCachedTotalLatencyOnControlQueue()
+            self.applyOutputVolume()
+        }
+    }
+
+    private func applyPlaybackRateOnControlQueue(_ rate: Float) {
+        let shouldBypass = abs(rate - 1.0) < 0.001
+        let bypassChanged = timePitch.bypass != shouldBypass
+        timePitch.rate = rate
+        if bypassChanged {
+            timePitch.bypass = shouldBypass
+            AudioUnitReset(timePitch.audioUnit, kAudioUnitScope_Global, 0)
+            updateCachedTotalLatencyOnControlQueue()
+        }
     }
 
     private func updateCachedTotalLatencyOnControlQueue() {
         let presentationLatency = engine.outputNode.presentationLatency
         let hardwareLatency = presentationLatency > 0 ? presentationLatency : outputLatency
-        let total = hardwareLatency + Double(timePitch.latency)
+        let total = hardwareLatency + (timePitch.bypass ? 0 : Double(timePitch.latency))
         locked { cachedTotalLatency = total }
     }
 
@@ -251,7 +272,13 @@ public class AudioEnginePlayer: AudioOutput {
             sourceNodeAudioFormat = audioFormat
             return (_playbackRate, _volume, _isMuted)
         }
+        let shouldBypass = abs(playbackRate - 1.0) < 0.001
+        let bypassChanged = timePitch.bypass != shouldBypass
         timePitch.rate = playbackRate
+        timePitch.bypass = shouldBypass
+        if bypassChanged {
+            AudioUnitReset(timePitch.audioUnit, kAudioUnitScope_Global, 0)
+        }
         engine.mainMixerNode.outputVolume = isMuted ? 0 : volume
         updateCachedTotalLatencyOnControlQueue()
         if priorRunning && locked({ isPlayingIntent }) { try? engine.start(); updateCachedTotalLatencyOnControlQueue() }
@@ -315,7 +342,12 @@ public class AudioEnginePlayer: AudioOutput {
     public func play() { startPlayback { _ in } }
 
     public func pause() {
-        let shouldPause = locked { () -> Bool in let wasPlaying = isPlayingIntent; isPlayingIntent = false; return wasPlaying }
+        let shouldPause = locked { () -> Bool in
+            let wasPlaying = isPlayingIntent
+            isPlayingIntent = false
+            hasPulledSlice = false
+            return wasPlaying
+        }
         guard shouldPause else { return }
         controlQueue.async { [weak self] in
             guard let self, !self.locked({ self.isPlayingIntent }), self.engine.isRunning else { return }
@@ -324,7 +356,13 @@ public class AudioEnginePlayer: AudioOutput {
     }
 
     public func flush() {
-        locked { flushGeneration &+= 1; currentRender = nil }
+        locked {
+            flushGeneration &+= 1
+            currentRender = nil
+            hasPulledSlice = false
+            sliceStartPTS = .invalid
+            slicePosition = -1
+        }
         controlQueue.async { [weak self] in
             guard let self, !self.renderActivity.isClosed else { return }
             AudioUnitReset(self.timePitch.audioUnit, kAudioUnitScope_Global, 0)
@@ -333,7 +371,11 @@ public class AudioEnginePlayer: AudioOutput {
     }
 
     public func shutdown(completion: @escaping () -> Void) {
-        locked { isPlayingIntent = false; flushGeneration &+= 1 }
+        locked {
+            isPlayingIntent = false
+            flushGeneration &+= 1
+            hasPulledSlice = false
+        }
         renderActivity.close()
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver); self.configurationObserver = nil }
         controlQueue.async { [weak self] in
@@ -386,12 +428,16 @@ public class AudioEnginePlayer: AudioOutput {
         os_unfair_lock_lock(&renderLock)
         defer { os_unfair_lock_unlock(&renderLock) }
         guard isPlayingIntent else {
+            hasPulledSlice = false
             for buffer in ioData where buffer.mData != nil { memset(buffer.mData!, 0, Int(buffer.mDataByteSize)) }
             return
         }
         let renderGeneration = flushGeneration
         var ioDataWriteOffset = 0
         var numberOfSamples = numberOfFrames
+        var capturedSliceStart = false
+        var firstPTS = CMTime.invalid
+        var firstPosition: Int64 = -1
         while numberOfSamples > 0 {
             if currentRender == nil {
                 currentRender = renderSource?.getAudioOutputRender()
@@ -405,6 +451,7 @@ public class AudioEnginePlayer: AudioOutput {
                 continue
             }
             if sourceNodeAudioFormat != currentRender.audioFormat {
+                hasPulledSlice = false
                 for buffer in ioData where buffer.mData != nil { memset(buffer.mData!, 0, Int(buffer.mDataByteSize)) }
                 runOnMainThread { [weak self] in
                     guard let self else {
@@ -415,6 +462,12 @@ public class AudioEnginePlayer: AudioOutput {
                 return
             }
             let framesToCopy = min(numberOfSamples, residueLinesize)
+            if !capturedSliceStart && framesToCopy > 0 && currentRender.numberOfSamples > 0 && currentRender.timestamp != Int64.min {
+                let sliceStartTimestamp = currentRender.timestamp + currentRender.duration * Int64(currentRenderReadOffset) / Int64(currentRender.numberOfSamples)
+                firstPTS = currentRender.timebase.cmtime(for: sliceStartTimestamp)
+                firstPosition = currentRender.position
+                capturedSliceStart = true
+            }
             let bytesToCopy = Int(framesToCopy * sampleSize)
             let offset = Int(currentRenderReadOffset * sampleSize)
             for i in 0 ..< min(ioData.count, currentRender.data.count) {
@@ -426,8 +479,17 @@ public class AudioEnginePlayer: AudioOutput {
             ioDataWriteOffset += bytesToCopy
             currentRenderReadOffset += framesToCopy
         }
-        if renderGeneration != flushGeneration { numberOfSamples = numberOfFrames }
-        let sizeCopied = (numberOfFrames - numberOfSamples) * sampleSize
+        if renderGeneration != flushGeneration {
+            numberOfSamples = numberOfFrames
+            capturedSliceStart = false
+        }
+        let framesCopied = numberOfFrames - numberOfSamples
+        if framesCopied > 0 && capturedSliceStart && firstPTS.isValid && firstPTS.seconds.isFinite && !hasPulledSlice {
+            sliceStartPTS = firstPTS
+            slicePosition = firstPosition
+            hasPulledSlice = true
+        }
+        let sizeCopied = framesCopied * sampleSize
         renderSource?.setAudioUnderrun(numberOfSamples == numberOfFrames)
         for i in 0 ..< ioData.count {
             let sizeLeft = Int(ioData[i].mDataByteSize) - Int(sizeCopied)
@@ -439,17 +501,20 @@ public class AudioEnginePlayer: AudioOutput {
 
     private func audioPlayerDidRenderSample(sampleTimestamp: AudioTimeStamp) {
         os_unfair_lock_lock(&renderLock)
-        defer { os_unfair_lock_unlock(&renderLock) }
-        guard isPlayingIntent else { return }
-        if let currentRender {
-            let currentPreparePosition = currentRender.timestamp + currentRender.duration * Int64(currentRenderReadOffset) / Int64(currentRender.numberOfSamples)
-            if currentPreparePosition > 0 {
-                var time = currentRender.timebase.cmtime(for: currentPreparePosition)
-                let hostTime = sampleTimestamp.mFlags.contains(.hostTimeValid) && sampleTimestamp.mHostTime > 0
-                    ? AVAudioTime.seconds(forHostTime: sampleTimestamp.mHostTime) : CACurrentMediaTime()
-                renderSource?.setAudio(time: time, hostTime: hostTime + cachedTotalLatency, position: currentRender.position)
-            }
+        guard isPlayingIntent, hasPulledSlice else {
+            os_unfair_lock_unlock(&renderLock)
+            return
         }
+        let pts = sliceStartPTS
+        let position = slicePosition
+        let latency = cachedTotalLatency
+        hasPulledSlice = false
+        let source = renderSource
+        os_unfair_lock_unlock(&renderLock)
+        guard pts.isValid, pts.seconds.isFinite else { return }
+        let hostTime = sampleTimestamp.mFlags.contains(.hostTimeValid) && sampleTimestamp.mHostTime > 0
+            ? AVAudioTime.seconds(forHostTime: sampleTimestamp.mHostTime) : CACurrentMediaTime()
+        source?.setAudio(time: pts, hostTime: hostTime + latency, position: position)
     }
 }
 

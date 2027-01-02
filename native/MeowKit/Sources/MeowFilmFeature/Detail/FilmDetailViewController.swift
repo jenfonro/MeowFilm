@@ -71,8 +71,8 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
                                                          horizontalInset: 0, managesVisibility: false)
     let episodeLoadingIndicator = UIActivityIndicatorView(style: .medium)
     let episodeContentSlot = UIView()
-    var noSources: Bool { model?.presentation?.noSources == true || model?.snapshot?.noSources == true }
-    var sourcesPending: Bool { model?.presentation?.sourcesPending == true || model?.snapshot?.sourcesPending == true }
+    var noSources: Bool { effectivePresentation?.noSources == true }
+    var sourcesPending: Bool { effectivePresentation?.sourcesPending == true }
     var terminalNoSources: Bool { noSources && !sourcesPending }
     var displayedSnapshot: FilmPlaybackSnapshot?
     var cachedPresentation: FilmPlaybackSnapshot?
@@ -243,13 +243,9 @@ public final class FilmDetailViewController: PageViewController, UIScrollViewDel
         configureSections()
         observeDistinct(library.$favorites.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.renderFavorite() }
         if let model {
-            observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
-                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSameDetailPresentation(as: rhs); default: false }
-            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
             observeDistinct(model.$presentation.removeDuplicates(by: { lhs, rhs in
                 switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSameDetailPresentation(as: rhs); default: false }
             }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
-            observeDistinct(model.$opening.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
             observeDistinct(model.$presentationStatus.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
             observeDistinct(model.$errorState.eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleRenderPlayback() }
             seedCachedPresentationIfAvailable()
@@ -980,9 +976,9 @@ extension FilmDetailViewController {
     var isDirectoryLoading: Bool {
         guard let model, model.activeDirectoryErrorMessage == nil else { return false }
         guard let snapshot = effectivePresentation else { return true }
+        if !snapshot.directory.items.isEmpty || cachedPresentation != nil { return false }
         if snapshot.noSources && snapshot.sourcesPending { return true }
         guard !terminalNoSources else { return false }
-        if !snapshot.directory.items.isEmpty || cachedPresentation != nil { return false }
         return snapshot.entryResolution == "loading" || snapshot.directory.loading
     }
 
@@ -1013,8 +1009,7 @@ extension FilmDetailViewController {
         let liveSnapshot = model.presentation
         let snapshot = effectivePresentation
         let canStart = model.canStartPlayback
-        let pendingSources = snapshot?.sourcesPending == true || model.snapshot?.sourcesPending == true
-        let noVideo = (model.directoryHasNoVideoSource || noSources) && !pendingSources
+        let noVideo = terminalNoSources
         let loading = isDirectoryLoading
         let playTitle: String
         if loading { playTitle = "加载中" }

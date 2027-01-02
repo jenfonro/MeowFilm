@@ -576,10 +576,14 @@ public final class FilmPlaybackMedia {
 
     private func refreshDiskCoverage(entityID: String) {
         guard let record = current, record.cachedEntityID == entityID, !record.terminatedWithURLExpired else { return }
+        let duration = record.state.duration
+        let nextBuffered = combinedBufferedPosition(record, duration: duration)
+        let reachedDuration = duration > 0 && nextBuffered >= duration && record.state.bufferedPosition < duration
+        guard abs(nextBuffered - record.state.bufferedPosition) >= 0.25 || reachedDuration else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastCoverageEmission >= 0.25 else { return }
+        guard reachedDuration || now - lastCoverageEmission >= 0.25 else { return }
         lastCoverageEmission = now
-        record.state.bufferedPosition = combinedBufferedPosition(record, duration: record.state.duration)
+        record.state.bufferedPosition = nextBuffered
         record.receive(.state(record.state))
     }
 
@@ -617,7 +621,11 @@ public final class FilmPlaybackMedia {
         record.state.buffering = event.isBuffering || event.snapshot.phase == .preparing || event.snapshot.phase == .buffering
         record.state.failed = event.snapshot.phase == .failed
         record.state.engine = event.engine; record.state.chapters = event.chapters; record.state.tracks = event.tracks
-        record.state.diagnostics = event.diagnostics
+        if let diagnostics = event.diagnostics {
+            record.state.diagnostics = diagnostics
+        } else if event.kind != .progress {
+            record.state.diagnostics = nil
+        }
         record.state.videoFPS = event.videoFPS
         record.state.fileSizeBytes = event.fileSizeBytes
         record.state.engineVersion = event.engineVersion

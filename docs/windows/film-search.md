@@ -20,7 +20,7 @@ App 只有一个 `SearchResultsPage`，承载音乐、影视和小说分类。`F
 
 站源进度以 `站源 x/y` 显示在「原始列表」开关左侧，数字采用 Tabular 对齐；TMDB 状态另行显示在左侧，按网络、超时、认证与响应格式错误分类，不暴露豆瓣 Cookie 文本。分类溢出独立横滚。选中分类的底部短横线由 `Capability.UnderlineTab` 模板内置，字重保持 Regular。
 
-WinUI `GridView/ItemsWrapGrid` 配合 `ArtworkItemsScope` 和 `Shelf.MeasureCards` 虚拟化容器。最小列宽 140 DIP，横纵间距 20 DIP，海报 2:3，各列等分视口；水平内边距随视口在 40 DIP 与 1490 DIP 内容区居中之间取值，右侧扣除卡片间距避免末列折行，列距按缩放比向下取整；`MeasuredGridView.BeforeMeasureWidth` 在单次测量中按可用宽度与 `CatalogCardMetrics.Portrait` 的最小／最大卡宽调用 `Shelf.MeasureCards`，设置卡片尺寸和行高；角标宽度由海报网格的 70% 列约束，不依赖尺寸变化回调。尺寸变化仅更新几何，不读取业务。搜索页根内容占满窗口，顶部分类栏自持 `40,12,40,14` 边距并以 1490 DIP 最大宽度居中，与下方音乐、影视和小说内容区左基线对齐；影视与小说结果列表占满剩余区域，滚动条贴齐窗口右缘。
+WinUI `GridView/ItemsWrapGrid` 配合 `ArtworkItemsScope` 和 `MeasuredGridView.MeasureCentered` 虚拟化容器。影视与小说结果均按 `CatalogCardMetrics.Portrait`（最大卡宽 188 DIP、横纵间距 16 DIP、海报 2:3）在 1490 DIP 最大内容宽度内以 `Ceiling` 计算列数并等分可用宽度，避免任意分辨率下出现空白死区；左内边距随视口在 40 DIP 与 1490 DIP 内容区居中之间按 `RasterizationScale` 向下取整，右内边距在扣除卡片间距 16 DIP 的基础上预留 1 物理像素避免 WinRT 布局舍入导致末列折行，列距按缩放比向下取整并同步 `ItemsWrapGrid.MaximumRowsOrColumns`；`FilmItems` 与 `NovelBooks` 均在视图构造时绑定 `MeasuredGridView.BeforeMeasureWidth`，在单次测量中更新卡片尺寸、行高与内边距；角标宽度由海报网格的 70% 列约束，不依赖尺寸变化回调。尺寸变化仅更新几何，不读取业务。搜索页根内容占满窗口，顶部分类栏自持 `40,12,40,14` 边距并以 1490 DIP 最大宽度居中，与下方音乐、影视和小说内容区左基线对齐；影视与小说结果列表占满剩余区域，滚动条贴齐窗口右缘。
 
 所有搜索页均不提供「加载更多」按钮：滚动触底哨兵仅在当前结果数大于 0 且 `CanLoadMore` 为真时自动分页。影视加载态只显示单个 `ProgressRing`：空列表加载在内容区居中，已有卡片加载更多时置底，不显示「加载中」文字。影视搜索取消时保留已有有效结果，不显示取消提示。列表为空时，无可用来源显示「无可用搜索来源」，运行器／搜索服务自身异常显示错误文案，其余上游站源失败或空结果统一显示「暂无结果」。
 
@@ -40,4 +40,4 @@ Shell 保留不透明模块位置、公共页 PageId 和输入草稿，搜索与
 
 ## 网格对齐
 
-影视结果使用 `CatalogCardMetrics.Portrait`。`ItemsWrapGrid` 左对齐，内容区采用对称水平 padding；仅对当前已实现（realized）的卡片在排名变化时应用 `Translation` 位移动画，未实现项不创建动画或触发布局读取。
+影视结果使用 `CatalogCardMetrics.Portrait`。`ItemsWrapGrid` 左对齐，水平内边距由 `MeasuredGridView.MeasureCentered` 计算（左内边距按 1490 DIP 内容区居中，右内边距扣除单卡尾隙 16 DIP 并预留 1 物理像素）并同步 `MaximumRowsOrColumns` 与渲染列数；仅对当前已实现（realized）的卡片在排名变化时应用 `Translation` 位移动画，未实现项不创建动画或触发布局读取。
