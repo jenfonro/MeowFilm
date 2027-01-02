@@ -155,6 +155,22 @@ public static class AppLauncher
         var switched = false;
         var exitRequested = false;
         Task? exitStartupTask = null;
+        Task? exitApplicationTask = null;
+        Task ExitApplicationAsync() => exitApplicationTask ??= ExitApplicationCoreAsync();
+        async Task ExitApplicationCoreAsync()
+        {
+            if (debugServer is not null)
+            {
+                try { await debugServer.DisposeAsync(); }
+                catch (Exception ex)
+                {
+                    cleanDrain = false;
+                    DebugLog.Warn(DebugCategories.Lifecycle, "app.exit", "shutdown.debug_server_error", error: ex);
+                    System.Diagnostics.Trace.TraceError("APP_EXIT_STEP_FAILED:shutdown.debug_server_error");
+                }
+            }
+            application.Exit();
+        }
         var allowLaunchClose = false;
         launchWindow.Closing += (_, args) =>
         {
@@ -214,9 +230,10 @@ public static class AppLauncher
         {
             await startupCancellation.CancelAsync();
             if (startupTask is not null) await startupTask;
+            launchWindow.Hide();
+            await ExitApplicationAsync();
             allowLaunchClose = true;
             launchWindow.Close();
-            application.Exit();
         }
 
         async Task<StartupOutcome> StartCoreAsync(CancellationToken cancellationToken)
@@ -477,7 +494,7 @@ public static class AppLauncher
                     try
                     {
                         await closedShell.ShutdownCompletion;
-                        application.Exit();
+                        await ExitApplicationAsync();
                     }
                     catch (Exception ex)
                     {
@@ -600,7 +617,7 @@ public static class AppLauncher
                     StorageRepairService repair = new(paths.Documents);
                     async Task RestartAsync()
                     {
-                        if (exitRequested) { application.Exit(); return; }
+                        if (exitRequested) { await ExitApplicationAsync(); return; }
                         replacingMaintenance = true;
                         activeDebugHost = null;
                         maintenanceWindow.Close();
@@ -704,14 +721,14 @@ public static class AppLauncher
                     {
                         replacingMaintenance = true;
                         if (maintenance.Preview is { } preview) repair.CancelPreparedRepair(preview.RepairId);
-                        maintenanceWindow.Close(); application.Exit();
+                        maintenanceWindow.Close(); _ = ExitApplicationAsync();
                     };
                     maintenanceWindow.Closed += (_, _) =>
                     {
                         if (!replacingMaintenance)
                         {
                             if (maintenance.Preview is { } preview) repair.CancelPreparedRepair(preview.RepairId);
-                            userData?.Dispose(); application.Exit();
+                            userData?.Dispose(); _ = ExitApplicationAsync();
                         }
                     };
                     activeDebugHost = new StorageMaintenanceDebugHost(maintenance, maintenanceWindow,
@@ -774,7 +791,7 @@ public static class AppLauncher
                         if (!shellClosed) throw new InvalidOperationException("SHUTDOWN_FAILED");
                     }
                     finally { if (!shellClosed) replacing = false; }
-                    if (exitRequested) { application.Exit(); return; }
+                    if (exitRequested) { await ExitApplicationAsync(); return; }
                     switched = false;
                     if (!quietDebug) launchWindow.Activate();
                     await startupCancellation.CancelAsync();
