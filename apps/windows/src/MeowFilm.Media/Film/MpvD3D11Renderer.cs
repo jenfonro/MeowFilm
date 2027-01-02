@@ -139,7 +139,7 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
     internal IFilmVideoTarget Target => target;
     internal Exception? RenderFailure { get { lock (failureGate) return renderFailure; } }
     internal ulong SubmittedFrames => (ulong)Math.Max(0, Interlocked.Read(ref submittedFrames));
-    internal Task FirstPresent => firstPresent.Task;
+    internal Task FirstPresent => Volatile.Read(ref firstPresent).Task;
 
     internal void SetExpectedFps(double fps)
     {
@@ -685,7 +685,7 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
                                 }
                             }
                             Interlocked.Increment(ref submittedFrames);
-                            if (firstPresent.TrySetResult()) MpvNative.mpv_wakeup(mpv);
+                            if (Volatile.Read(ref firstPresent).TrySetResult()) MpvNative.mpv_wakeup(mpv);
                         }
                     }
                 }
@@ -694,7 +694,7 @@ internal sealed class MpvD3D11Renderer : IAsyncDisposable
                     var classified = ClassifyRenderFailure(error);
                     DebugLog.Error(DebugCategories.FilmPlayback, "mpv.d3d11", "render.failed", error: classified);
                     lock (failureGate) renderFailure = classified;
-                    firstPresent.TrySetException(classified);
+                    Volatile.Read(ref firstPresent).TrySetException(classified);
                     MpvNative.mpv_wakeup(mpv);
                     lifetime.Cancel();
                 }
