@@ -399,6 +399,10 @@ internal sealed partial class ShellDebugAdapter
 
     private async Task<object> WaitConditionOnUiAsync(string condition, JsonElement? parameters, int timeoutMs, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (shell.IsClosing || shell.IsClosed)
+            throw DebugApiException.InvalidState("Main shell window is closing.");
+
         var normalized = condition.Trim().ToLowerInvariant();
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(Math.Max(1, timeoutMs));
@@ -418,6 +422,7 @@ internal sealed partial class ShellDebugAdapter
 
         shell.State.PropertyChanged += OnPropertyChanged;
         shell.PresentationChanged += OnEvent;
+        shell.ShutdownStarting += OnEvent;
         shell.ModalHost.OpenStateChanged += OnEvent;
         shell.Notices.NoticesChanged += OnEvent;
         Artwork.ArtworkImage.DebugStateChanged += OnEvent;
@@ -436,16 +441,18 @@ internal sealed partial class ShellDebugAdapter
             "idle" or "route" => DebugCategories.UiNav,
             _ => null
         };
-        if (logCategory is not null && DebugLog.Current is { } logger)
-        {
-            _ = WatchLogsAsync(logger, logCategory, Signal, waitToken);
-        }
+        Task? watchTask = null;
 
         try
         {
+            if (logCategory is not null && DebugLog.Current is { } logger)
+                watchTask = WatchLogsAsync(logger, logCategory, Signal, waitToken);
+
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (shell.IsClosing || shell.IsClosed)
+                    throw DebugApiException.InvalidState("Main shell window is closing.");
                 bool matched = false;
                 object? snapshot = null;
                 switch (normalized)
@@ -552,8 +559,13 @@ internal sealed partial class ShellDebugAdapter
                 }
                 if (matched) return new { matched = true, condition = normalized, snapshot };
                 if (waitToken.IsCancellationRequested)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
                     throw DebugApiException.Timeout($"Timed out waiting for condition '{normalized}' after {timeoutMs}ms.",
                         snapshot is not null ? new { lastSnapshot = snapshot } : null);
+                }
+                if (shell.IsClosing || shell.IsClosed)
+                    throw DebugApiException.InvalidState("Main shell window is closing.");
 
                 var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 Volatile.Write(ref activeWaiter, waiter);
@@ -567,6 +579,7 @@ internal sealed partial class ShellDebugAdapter
             Volatile.Write(ref activeWaiter, null);
             shell.State.PropertyChanged -= OnPropertyChanged;
             shell.PresentationChanged -= OnEvent;
+            shell.ShutdownStarting -= OnEvent;
             shell.ModalHost.OpenStateChanged -= OnEvent;
             shell.Notices.NoticesChanged -= OnEvent;
             Artwork.ArtworkImage.DebugStateChanged -= OnEvent;
@@ -576,6 +589,9 @@ internal sealed partial class ShellDebugAdapter
             foreach (var page in shell.Modules.Pages)
                 if (page.Page is System.ComponentModel.INotifyPropertyChanged observable)
                     observable.PropertyChanged -= OnPropertyChanged;
+            timeoutCts.Cancel();
+            if (watchTask is not null)
+                await watchTask.ConfigureAwait(false);
         }
     }
 

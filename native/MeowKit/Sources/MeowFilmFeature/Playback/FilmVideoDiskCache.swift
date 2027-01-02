@@ -1376,6 +1376,7 @@ public actor FilmVideoDiskCache {
     private var cachedStoredBytes: Int64? = nil
     private var loadingStoredBytes: Task<Void, Error>?
     private var evicting = false
+    private var evictionPending = false
     private var blockRemoval: (key: BlockKey, task: Task<Void, Error>)?
     private var inflightBlocks: [BlockKey: ProgressiveBlockFlight] = [:]
     private var activeBlockDownloadTasks: [UUID: (entityID: String, task: Task<Void, Never>)] = [:]
@@ -3159,12 +3160,31 @@ public actor FilmVideoDiskCache {
     }
 
     private func evictIfNeeded() async throws {
-        guard !evicting, !closed, !clearing, limitBytes > 0 else { return }
+        guard !closed, !clearing, limitBytes > 0 else { return }
+        if evicting {
+            evictionPending = true
+            return
+        }
         activeReads += 1
         defer { finishRead() }
         try await loadStoredBytes()
-        guard cachedStoredBytes! > limitBytes, !evicting, !closed, !clearing else { return }
-        try await evict()
+        guard !closed, !clearing, limitBytes > 0 else { return }
+        if evicting {
+            evictionPending = true
+            return
+        }
+        guard let stored = cachedStoredBytes, stored > limitBytes else { return }
+        evicting = true
+        defer {
+            evicting = false
+            evictionPending = false
+        }
+        repeat {
+            evictionPending = false
+            try await loadStoredBytes()
+            guard !closed, !clearing, limitBytes > 0, let currentStored = cachedStoredBytes, currentStored > limitBytes else { break }
+            try await evict()
+        } while evictionPending && !closed && !clearing && limitBytes > 0 && (cachedStoredBytes.map { $0 > limitBytes } ?? true)
     }
 
     private func readEvictionPage(excluding excludedIDs: [String]?, after cursor: EvictionCandidate?, limit: Int = 64) async throws -> [EvictionCandidate] {
@@ -3193,12 +3213,12 @@ public actor FilmVideoDiskCache {
 
     private func evictCandidate(_ candidate: EvictionCandidate) async throws -> Bool {
         guard !closed, !clearing, limitBytes > 0, let stored = cachedStoredBytes, stored > limitBytes else { return false }
-        guard candidate.key.entityID != activeEntity?.id,
+        guard (shortVideoContext == nil || candidate.key.entityID != activeEntity?.id),
               readingBlocks[candidate.key] == nil,
               inflightBlocks[candidate.key] == nil else { return true }
         if let warming = warmingEntities[candidate.key.entityID] { try await warming.value }
         guard !closed, !clearing, limitBytes > 0, let storedAfterWarm = cachedStoredBytes, storedAfterWarm > limitBytes else { return false }
-        guard candidate.key.entityID != activeEntity?.id,
+        guard (shortVideoContext == nil || candidate.key.entityID != activeEntity?.id),
               readingBlocks[candidate.key] == nil,
               inflightBlocks[candidate.key] == nil else { return true }
         let task = Task {
@@ -3212,8 +3232,6 @@ public actor FilmVideoDiskCache {
     }
 
     private func evict() async throws {
-        evicting = true
-        defer { evicting = false }
         guard !closed, !clearing, limitBytes > 0, let initialStored = cachedStoredBytes, initialStored > limitBytes else { return }
         guard let initialContext = shortVideoContext else {
             var cursor: EvictionCandidate?
@@ -3308,14 +3326,22 @@ public actor FilmVideoDiskCache {
 
     private func removeBlock(_ candidate: EvictionCandidate) async throws {
         let key = candidate.key, length = candidate.length
+        let keepParentEntity = activeEntity?.id == key.entityID
         let (deleted, entityRemoved) = try await database.transaction { db in
             guard try db.execute("DELETE FROM film_video_cache_blocks WHERE entity_id=? AND block_index=? AND pinned=0 AND last_accessed_at_ms=?", [.text(key.entityID), .integer(key.index), .integer(candidate.lastAccess)]) > 0 else { return (false, false) }
             _ = try db.execute("UPDATE film_video_cache_entities SET stored_bytes=stored_bytes-? WHERE entity_id=?", [.integer(length), .text(key.entityID)])
-            let removed = try db.execute("DELETE FROM film_video_cache_entities WHERE entity_id=? AND stored_bytes=0 AND NOT EXISTS (SELECT 1 FROM film_video_cache_blocks WHERE entity_id=?)", [.text(key.entityID), .text(key.entityID)]) > 0
+            let removed: Bool
+            if keepParentEntity {
+                removed = false
+            } else {
+                removed = try db.execute("DELETE FROM film_video_cache_entities WHERE entity_id=? AND stored_bytes=0 AND NOT EXISTS (SELECT 1 FROM film_video_cache_blocks WHERE entity_id=?)", [.text(key.entityID), .text(key.entityID)]) > 0
+            }
             return (true, removed)
         }
         guard deleted else { return }
-        cachedStoredBytes! -= length
+        if let stored = cachedStoredBytes {
+            cachedStoredBytes = max(0, stored - length)
+        }
         if activeEntity?.id == key.entityID, activeCenterBlock == key.index { activeCenterBlock = nil }
         lastTouches.removeValue(forKey: key)
         if entityRemoved { removeShortVideoEntityReferences(entityID: key.entityID) }
