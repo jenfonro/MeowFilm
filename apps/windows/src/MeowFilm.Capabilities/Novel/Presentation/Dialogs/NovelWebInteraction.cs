@@ -299,6 +299,7 @@ internal static class NovelWebInteraction
             }
             browserCreated = true;
             retired.Token.ThrowIfCancellationRequested();
+            if (DebugLog.IsEnabled) core.IsMuted = true;
             core.Settings.AreDevToolsEnabled = false; core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreHostObjectsAllowed = false;

@@ -208,6 +208,8 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         }
     }
 
+    private bool PhysicalMuted => muted || DebugLog.IsEnabled;
+
     public event EventHandler? StateChanged;
     public event EventHandler? ProgressChanged;
     public event EventHandler<FilmPlaybackFailedEventArgs>? Failed;
@@ -749,7 +751,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                             SetVolume(session);
                             SetProperty(session.Handle, "speed", Volatile.Read(ref rate).ToString(CultureInfo.InvariantCulture));
                             SetProperty(session.Handle, "video-aspect-override", aspect ?? "no");
-                            SetProperty(session.Handle, "mute", muted ? "yes" : "no");
+                            SetProperty(session.Handle, "mute", PhysicalMuted ? "yes" : "no");
                             SetProperty(session.Handle, "pause", committedPaused ? "yes" : "no");
                             session.Renderer?.SetActivePlayback(!committedPaused);
 
@@ -1453,7 +1455,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 session.Handle == 0 || session.Token.IsCancellationRequested)
                 return;
             SetVolume(session);
-            SetProperty(session.Handle, "mute", muted ? "yes" : "no");
+            SetProperty(session.Handle, "mute", PhysicalMuted ? "yes" : "no");
         }
         catch (OperationCanceledException) { }
         catch (Exception error)
