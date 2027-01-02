@@ -23,7 +23,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     private FilmWorkSnapshot? workInfo;
     private bool isListLayout, overviewExpanded, favorite, favoriteBusy, searchMoreBusy, episodesMoreBusy;
     private string connectionError = "";
-    private bool seededFromCache, usingCachedPresentation;
+    private bool seededFromCache, retainingLoadedPresentation;
 
     internal FilmPlaybackPage(FilmCardItem item, FilmEntry entry,
         FilmPlaybackSession session, FilmLibrary? library, OwnerDispatcher dispatcher, FilmPlaybackSettings? preferences = null)
@@ -56,6 +56,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     internal void Release()
     {
+        retainingLoadedPresentation = false;
         selectedMetadataSource = null;
         DirectoryView = null;
         EpisodeDirectory.Apply("empty", default, "", "", []);
@@ -176,15 +177,15 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
     public bool CanLoadMoreEpisodes => SourceId == "smart" && HasExecution && !episodesMoreBusy &&
         snapshot?.Directory.CanLoadMore == true && !snapshot.Directory.LoadingMore;
 
-    public bool ListLoading => !(usingCachedPresentation && (Episodes.Count > 0 || Candidates.Count > 0)) && (snapshot is null || snapshot.Directory.Loading);
+    public bool ListLoading => !(retainingLoadedPresentation && (Episodes.Count > 0 || Candidates.Count > 0)) && (snapshot is null || snapshot.Directory.Loading);
     public string ListError => ShowListStatus && snapshot?.Directory.Error is { Length: > 0 } err && err != "NO_VIDEO_SOURCES"
         ? FilmPlaybackError.Message(err, "加载失败")
         : "";
     public bool ShowListStatus => !TerminalNoSources && Episodes.Count == 0 && Candidates.Count == 0;
-    public bool ShowListLoading => ShowListStatus && ListError.Length == 0 && (ListLoading || PlayerBusy || (NoSources && SourcesPending));
+    public bool ShowListLoading => ShowListStatus && ListError.Length == 0 && (ListLoading || (NoSources && SourcesPending));
     public string ListStatus => ListError.Length > 0 ? ListError :
         NoSources && SourcesPending ? "正在加载站点源…" :
-        (ListLoading || PlayerBusy) ? "加载中…" :
+        ListLoading ? "加载中…" :
         DirectoryMode == "movies" ? "暂无片源" : "暂无选集";
     public string ListMessage => ListStatus;
     public bool ShowListMessage => ShowListStatus && !ShowListLoading;
@@ -265,11 +266,11 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
         SynchronizeCards(recommendations, cached.Work.RelatedCards);
         UpdateEpisodeRanges();
         seededFromCache = true;
-        usingCachedPresentation = true;
+        retainingLoadedPresentation = true;
         Changed("");
     }
 
-    internal void Apply(FilmPlaybackSnapshot value)
+    internal void Apply(FilmPlaybackSnapshot value, bool preserveExistingPresentation = false)
     {
         bool oldCanShortVideo = CanShortVideo;
         bool oldCanLoadMore = CanLoadMoreEpisodes;
@@ -287,14 +288,21 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             var previousBackdropCandidates = DisplayBackdropCandidates;
             var previousWork = workInfo;
 
-            bool cachedLoading = usingCachedPresentation && (value.EntryResolution == "loading" ||
-                value.Directory.Loading && value.Directory.Items.ValueKind == JsonValueKind.Array && value.Directory.Items.GetArrayLength() == 0) &&
-                !value.NoSources && string.IsNullOrEmpty(value.Directory.Error);
+            if (preserveExistingPresentation && snapshot is not null && !snapshot.NoSources &&
+                (Episodes.Count > 0 || Candidates.Count > 0 || !string.IsNullOrEmpty(workInfo?.Summary) || snapshot.EntryResolution == "matched"))
+            {
+                retainingLoadedPresentation = true;
+            }
+            bool transitionalRestore = retainingLoadedPresentation && (value.EntryResolution == "loading" ||
+                (value.Directory.Loading && value.Directory.Items.ValueKind == JsonValueKind.Array && value.Directory.Items.GetArrayLength() == 0) ||
+                (value.NoSources && value.SourcesPending)) && string.IsNullOrEmpty(value.Directory.Error);
+            if (transitionalRestore) return;
+            retainingLoadedPresentation = false;
+
             bool onlySourceMenuChanged = previous is not null && !previous.SourceMenu.SameContent(value.SourceMenu) &&
                 previous.SourceMenu.SelectedId == value.SourceMenu.SelectedId && previous.LineMenu.SameContent(value.LineMenu) &&
                 previous.Directory.SameContent(value.Directory) && previous.Work.SameContent(value.Work) &&
                 previous.Player.SamePresentation(value.Player) && previous.NoSources == value.NoSources && previous.SourcesPending == value.SourcesPending;
-            if (cachedLoading) return;
             snapshot = value;
             if (previousBackdrop != DisplayBackdrop) Changed(nameof(DisplayBackdrop));
             if (!previousBackdropCandidates.SequenceEqual(DisplayBackdropCandidates, StringComparer.Ordinal))
@@ -303,13 +311,11 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             if (previousWork?.Logo != workInfo.Logo) { Changed(nameof(Logo)); Changed(nameof(HasLogo)); }
             if (value.NoSources || !string.IsNullOrEmpty(value.Directory.Error))
             {
-                usingCachedPresentation = false;
                 Session.InvalidatePresentationCache(Entry);
             }
             else if (!value.Directory.Loading && value.EntryResolution != "loading" &&
                 (value.EntryResolution == "matched" || value.Directory.Items.ValueKind == JsonValueKind.Array && value.Directory.Items.GetArrayLength() > 0 || value.Work.Summary.Length > 0))
             {
-                usingCachedPresentation = false;
                 Session.RememberPresentation(Entry, value);
             }
 
@@ -390,6 +396,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     internal void ExecutionEnded()
     {
+        retainingLoadedPresentation = false;
         EpisodeDirectory.SyncPlaying(false);
         NotifyPlayback();
     }
@@ -477,6 +484,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     internal void SetConnectionError(string code)
     {
+        if (code.Length > 0) retainingLoadedPresentation = false;
         if (connectionError == code) return;
         connectionError = code;
         NotifyPlayback();
@@ -908,7 +916,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
 
     internal void NotifySessionState()
     {
-        foreach (var name in new[] { nameof(CanTogglePlayback), nameof(PlayerBusy), nameof(PlayerBuffering), nameof(PlayerStatusVisible), nameof(PlayerStatusText), nameof(StatusText), nameof(PlayerPanVisible), nameof(PlayerQualityVisible), nameof(PlayerQualityLabel), nameof(PlayerSourceLabel), nameof(PlayerPanLabel), nameof(ShowListLoading), nameof(ShowListMessage), nameof(ListStatus), nameof(ListMessage) })
+        foreach (var name in new[] { nameof(CanTogglePlayback), nameof(PlayerBusy), nameof(PlayerBuffering), nameof(PlayerStatusVisible), nameof(PlayerStatusText), nameof(StatusText), nameof(PlayerPanVisible), nameof(PlayerQualityVisible), nameof(PlayerQualityLabel), nameof(PlayerSourceLabel), nameof(PlayerPanLabel) })
             Changed(name);
     }
 

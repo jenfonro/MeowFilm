@@ -337,6 +337,8 @@ public actor FilmVideoDiskCache {
     private var activeCenterBlock: Int?
     private var prefetchTask: Task<Void, Never>?
     private var prefetchTaskID: UUID?
+    private var prefetchTaskIsWhole = false
+    private var prefetchInFlight: Set<Int> = []
     private var warmedEntities: Set<String> = []
     private var warmingEntities: [String: Task<Void, Error>] = [:]
     private var readingBlocks: [BlockKey: Int] = [:]
@@ -907,6 +909,8 @@ public actor FilmVideoDiskCache {
             windowBounds = nil
             prefetchTask = nil
             prefetchTaskID = nil
+            prefetchTaskIsWhole = false
+            prefetchInFlight.removeAll()
             await task?.value
         }
         cancelPendingWaiters(entityID: entityID)
@@ -962,6 +966,7 @@ public actor FilmVideoDiskCache {
     public func updatePlaybackWindow(for entity: Entity, positionBytes: Int64, completeToTail: Bool = false) async throws {
         guard !closed, !clearing else { throw CacheError.closed }
         try await warmCoverage(entity)
+        guard !closed, !clearing else { throw CacheError.closed }
         let position = min(max(0, positionBytes), entity.totalBytes - 1)
         let center = Int(position / Int64(Self.blockSize))
         let budget = limitBytes
@@ -969,7 +974,9 @@ public actor FilmVideoDiskCache {
         let sliding = budget > 0 && entity.totalBytes > budget
         let priorID = activeEntity?.id
         let priorCenter = activeCenterBlock
+        let priorBounds = windowBounds
         let previous = prefetchTask
+        let previousTaskID = prefetchTaskID
         let priorState = upstreamBindings[entity.id]?.state
         let effectiveCompleteToTail = completeToTail || (upstreamBindings[entity.id]?.completeToTail == true)
         if priorID == entity.id, priorCenter == center, previous?.isCancelled == false,
@@ -981,69 +988,109 @@ public actor FilmVideoDiskCache {
         let slidingBudget = max(0, budget - Int64(Self.blockSize * 4))
         let first = Int(max(0, position - slidingBudget / 4) / Int64(Self.blockSize))
         let last = Int(min(entity.totalBytes - 1, position + slidingBudget * 3 / 4) / Int64(Self.blockSize))
-        let shouldKeepWholePrefetch = whole && priorID == entity.id && previous?.isCancelled == false &&
+        let suppressPrefetch = isPrefetchSuppressed(entityID: entity.id, completeToTail: completeToTail)
+        let shouldKeepWholePrefetch = whole && !suppressPrefetch && priorID == entity.id &&
+            previous?.isCancelled == false && prefetchTaskIsWhole &&
             (center <= (priorCenter ?? center) || hasBlock(entityID: entity.id, index: center))
-        let upstreamState = upstreamBindings[entity.id]?.state
-        let suppressPrefetch = isPendingOrStandby(upstreamState) && (effectiveCompleteToTail || prefetchSources[entity.id] == nil)
-        let restart = suppressPrefetch || (!shouldKeepWholePrefetch && (sliding || whole) && prefetchSources[entity.id] != nil)
+        let previousWindowLast = priorBounds?.entityID == entity.id ? priorBounds?.last : nil
+        let shouldKeepSlidingPrefetch = sliding && !suppressPrefetch && priorID == entity.id &&
+            previous?.isCancelled == false && !prefetchTaskIsWhole &&
+            previousWindowLast.map { center >= (priorCenter ?? center) && center <= $0 } == true
+        let shouldKeepPrefetch = shouldKeepWholePrefetch || shouldKeepSlidingPrefetch
+        let shouldCancelPrevious = previous != nil && !shouldKeepPrefetch
+        let shouldStartPrefetch = !suppressPrefetch && !shouldKeepPrefetch && (sliding || whole) && prefetchSources[entity.id] != nil
         activeEntity = entity; activePosition = position; activeCenterBlock = center
-        windowBounds = sliding ? (entity.id, first, last) : (whole ? (entity.id, 0, tail) : nil)
-        if restart { previous?.cancel(); await previous?.value }
-        guard !closed, !clearing, activeEntity?.id == entity.id, activeCenterBlock == center, limitBytes == budget else { return }
-        try await database.transaction { db in
-            _ = try db.execute("UPDATE film_video_cache_blocks SET pinned=0 WHERE pinned=1")
-            if sliding {
-                _ = try db.execute("UPDATE film_video_cache_blocks SET pinned=1 WHERE entity_id=? AND (block_index=0 OR block_index=? OR block_index BETWEEN ? AND ?)", [.text(entity.id), .integer(tail), .integer(first), .integer(last)])
-            } else if whole {
-                _ = try db.execute("UPDATE film_video_cache_blocks SET pinned=1 WHERE entity_id=? AND block_index BETWEEN 0 AND ?", [.text(entity.id), .integer(tail)])
+        if shouldCancelPrevious {
+            if priorBounds?.entityID != entity.id { windowBounds = nil }
+            previous?.cancel()
+            await previous?.value
+            if let previousTaskID { finishPrefetch(previousTaskID) }
+            guard !closed, !clearing, activeEntity?.id == entity.id, activeCenterBlock == center, limitBytes == budget else { return }
+        }
+        let nextBounds: (entityID: String, first: Int, last: Int)? = sliding ? (entity.id, first, last) : (whole ? (entity.id, 0, tail) : nil)
+        let skipWholePin = whole && windowBounds.map { $0.entityID == entity.id && $0.first == 0 && $0.last == tail } == true
+        windowBounds = nextBounds
+        if !sliding && !whole {
+            try await database.transaction { db in
+                _ = try db.execute("UPDATE film_video_cache_blocks SET pinned=0 WHERE pinned=1")
+            }
+        } else if !skipWholePin {
+            let windowStart = sliding ? first : 0
+            let windowEnd = sliding ? last : tail
+            try await database.transaction { db in
+                _ = try db.execute(
+                    "UPDATE film_video_cache_blocks SET pinned=0 WHERE pinned=1 AND (entity_id!=? OR (block_index!=0 AND block_index!=? AND (block_index<? OR block_index>?)))",
+                    [.text(entity.id), .integer(tail), .integer(windowStart), .integer(windowEnd)]
+                )
+                _ = try db.execute(
+                    "UPDATE film_video_cache_blocks SET pinned=1 WHERE entity_id=? AND pinned=0 AND (block_index=0 OR block_index=? OR block_index BETWEEN ? AND ?)",
+                    [.text(entity.id), .integer(tail), .integer(windowStart), .integer(windowEnd)]
+                )
             }
         }
         guard !closed, !clearing, activeEntity?.id == entity.id, activeCenterBlock == center, limitBytes == budget else { return }
-        if restart { prefetchTask = nil }
-        if !suppressPrefetch, !shouldKeepWholePrefetch, restart, prefetchSources[entity.id] != nil {
-            let indices = whole ? Array(center...tail) + Array((0..<center).reversed()) : Array(center...last)
+        if shouldStartPrefetch, prefetchTask == nil {
             let taskID = UUID()
             prefetchTaskID = taskID
+            prefetchTaskIsWhole = whole
+            prefetchInFlight.removeAll()
             prefetchTask = Task { [weak self] in
-                defer { Task { await self?.finishPrefetch(taskID) } }
                 let maxConcurrency = 3
-                var cursor = indices.startIndex
-                func nextPendingIndex(in cache: FilmVideoDiskCache) -> Int? {
-                    guard !cache.isUpstreamExpired(entityID: entity.id) else { return nil }
-                    while cursor < indices.endIndex {
-                        let candidate = indices[cursor]
-                        cursor = indices.index(after: cursor)
-                        if !cache.hasBlock(entityID: entity.id, index: candidate) {
-                            return candidate
-                        }
-                    }
-                    return nil
-                }
-                await withTaskGroup(of: Bool.self) { group in
-                    var inflight = 0
-                    while inflight < maxConcurrency, !Task.isCancelled,
-                          let cache = self, let index = nextPendingIndex(in: cache) {
-                        inflight += 1
-                        group.addTask { [weak cache] in
-                            guard !Task.isCancelled, let cache else { return false }
-                            return (try? await cache.prefetch(entity, index: index, center: center, whole: whole)) == true
-                        }
-                    }
-                    while let succeeded = await group.next() {
-                        inflight -= 1
-                        if !succeeded || Task.isCancelled {
-                            group.cancelAll()
-                            return
-                        }
+                while !Task.isCancelled {
+                    let aborted = await withTaskGroup(of: Bool.self) { group -> Bool in
+                        var inflight = 0
                         while inflight < maxConcurrency, !Task.isCancelled,
-                              let cache = self, let index = nextPendingIndex(in: cache) {
+                              let cache = self,
+                              let index = await cache.claimNextPrefetchIndex(taskID: taskID, entityID: entity.id, whole: whole) {
                             inflight += 1
                             group.addTask { [weak cache] in
-                                guard !Task.isCancelled, let cache else { return false }
-                                return (try? await cache.prefetch(entity, index: index, center: center, whole: whole)) == true
+                                guard let cache else { return false }
+                                let ok: Bool
+                                if Task.isCancelled {
+                                    ok = false
+                                } else {
+                                    ok = (try? await cache.prefetch(entity, index: index, whole: whole)) == true
+                                }
+                                await cache.releasePrefetchIndex(index, taskID: taskID)
+                                return ok
                             }
                         }
+                        while let succeeded = await group.next() {
+                            inflight -= 1
+                            if !succeeded || Task.isCancelled {
+                                group.cancelAll()
+                                return true
+                            }
+                            while inflight < maxConcurrency, !Task.isCancelled,
+                                  let cache = self,
+                                  let index = await cache.claimNextPrefetchIndex(taskID: taskID, entityID: entity.id, whole: whole) {
+                                inflight += 1
+                                group.addTask { [weak cache] in
+                                    guard let cache else { return false }
+                                    let ok: Bool
+                                    if Task.isCancelled {
+                                        ok = false
+                                    } else {
+                                        ok = (try? await cache.prefetch(entity, index: index, whole: whole)) == true
+                                    }
+                                    await cache.releasePrefetchIndex(index, taskID: taskID)
+                                    return ok
+                                }
+                            }
+                        }
+                        return Task.isCancelled
                     }
+                    guard let cache = self else { return }
+                    if aborted || Task.isCancelled {
+                        await cache.finishPrefetch(taskID)
+                        return
+                    }
+                    if await cache.tryFinishPrefetch(taskID: taskID, entityID: entity.id, whole: whole) {
+                        return
+                    }
+                }
+                if let cache = self {
+                    await cache.finishPrefetch(taskID)
                 }
             }
         }
@@ -1059,11 +1106,85 @@ public actor FilmVideoDiskCache {
         }
         try? await warmCoverage(entity)
     }
-    private func prefetch(_ entity: Entity, index: Int, center: Int, whole: Bool = false) async throws -> Bool {
+
+    private func isPrefetchSuppressed(entityID: String, completeToTail: Bool = false) -> Bool {
+        let effectiveCompleteToTail = completeToTail || (upstreamBindings[entityID]?.completeToTail == true)
+        return isPendingOrStandby(upstreamBindings[entityID]?.state) && (effectiveCompleteToTail || prefetchSources[entityID] == nil)
+    }
+
+    private func isIndexInActiveWindow(_ index: Int, entity: Entity, whole: Bool) -> Bool {
+        let tail = Int((entity.totalBytes - 1) / Int64(Self.blockSize))
+        if whole {
+            return index >= 0 && index <= tail
+        }
+        guard let bounds = windowBounds, bounds.entityID == entity.id else { return false }
+        return index == 0 || index == tail || (index >= bounds.first && index <= bounds.last)
+    }
+
+    private func nextPrefetchCandidateIndex(entityID: String, whole: Bool) -> Int? {
+        guard !closed, !clearing,
+              let entity = activeEntity, entity.id == entityID,
+              let center = activeCenterBlock,
+              !isUpstreamExpired(entityID: entityID),
+              !isPrefetchSuppressed(entityID: entityID),
+              prefetchSources[entityID] != nil else { return nil }
+        let tail = Int((entity.totalBytes - 1) / Int64(Self.blockSize))
+        let last: Int
+        if whole {
+            last = tail
+        } else {
+            guard let bounds = windowBounds, bounds.entityID == entityID else { return nil }
+            last = min(tail, bounds.last)
+        }
+        let start = min(max(0, center), tail)
+        if start <= last {
+            for candidate in start...last {
+                if !hasBlock(entityID: entityID, index: candidate) && !prefetchInFlight.contains(candidate) {
+                    return candidate
+                }
+            }
+        }
+        if whole, start > 0 {
+            for candidate in stride(from: start - 1, through: 0, by: -1) {
+                if !hasBlock(entityID: entityID, index: candidate) && !prefetchInFlight.contains(candidate) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    private func claimNextPrefetchIndex(taskID: UUID, entityID: String, whole: Bool) -> Int? {
+        guard prefetchTaskID == taskID,
+              let candidate = nextPrefetchCandidateIndex(entityID: entityID, whole: whole) else { return nil }
+        prefetchInFlight.insert(candidate)
+        return candidate
+    }
+
+    private func releasePrefetchIndex(_ index: Int, taskID: UUID) {
+        guard prefetchTaskID == taskID else { return }
+        prefetchInFlight.remove(index)
+    }
+
+    private func tryFinishPrefetch(taskID: UUID, entityID: String, whole: Bool) -> Bool {
+        guard prefetchTaskID == taskID else { return true }
+        if !Task.isCancelled, nextPrefetchCandidateIndex(entityID: entityID, whole: whole) != nil {
+            return false
+        }
+        prefetchTask = nil
+        prefetchTaskID = nil
+        prefetchTaskIsWhole = false
+        prefetchInFlight.removeAll()
+        return true
+    }
+
+    private func prefetch(_ entity: Entity, index: Int, whole: Bool = false) async throws -> Bool {
         guard !closed, !clearing, activeEntity?.id == entity.id,
-              (whole || activeCenterBlock == center), let (fallbackURL, fallbackHeaders) = prefetchSources[entity.id] else { return false }
+              !isUpstreamExpired(entityID: entity.id),
+              !isPrefetchSuppressed(entityID: entity.id),
+              isIndexInActiveWindow(index, entity: entity, whole: whole),
+              let (fallbackURL, fallbackHeaders) = prefetchSources[entity.id] else { return false }
         if hasBlock(entityID: entity.id, index: index) { return true }
-        if let binding = upstreamBindings[entity.id], isPendingOrStandby(binding.state), binding.completeToTail { return false }
         activeReads += 1
         defer { finishRead() }
         let (url, headers) = try await upstreamForRead(entityID: entity.id, fallbackURL: fallbackURL, fallbackHeaders: fallbackHeaders)
@@ -1076,6 +1197,8 @@ public actor FilmVideoDiskCache {
         guard prefetchTaskID == taskID else { return }
         prefetchTask = nil
         prefetchTaskID = nil
+        prefetchTaskIsWhole = false
+        prefetchInFlight.removeAll()
     }
 
     public func pausePrefetch(entityID: String) async {
@@ -1103,6 +1226,8 @@ public actor FilmVideoDiskCache {
         windowBounds = nil
         prefetchTask = nil
         prefetchTaskID = nil
+        prefetchTaskIsWhole = false
+        prefetchInFlight.removeAll()
         await previous?.value
         guard !closed, !clearing, activeEntity == nil else { return }
         try await database.transaction { db in
@@ -1117,7 +1242,13 @@ public actor FilmVideoDiskCache {
         limitBytes = Int64(megabytes) * 1_048_576
         let enabled = limitBytes > 0
         coverageByEntity.withLock { $0.enabled = enabled }
-        if limitBytes == 0 { prefetchTask?.cancel(); await prefetchTask?.value; prefetchTask = nil; prefetchTaskID = nil }
+        if limitBytes == 0 {
+            let previous = prefetchTask
+            let previousID = prefetchTaskID
+            previous?.cancel()
+            await previous?.value
+            if let previousID { finishPrefetch(previousID) }
+        }
         activeCenterBlock = nil
         if let entity = activeEntity {
             try await updatePlaybackWindow(for: entity, positionBytes: activePosition)
@@ -1137,9 +1268,14 @@ public actor FilmVideoDiskCache {
         activeEntity = nil
         activeCenterBlock = nil
         windowBounds = nil
-        await prefetchTask?.value
+        let previous = prefetchTask
+        let previousID = prefetchTaskID
+        await previous?.value
+        if let previousID { finishPrefetch(previousID) }
         prefetchTask = nil
         prefetchTaskID = nil
+        prefetchTaskIsWhole = false
+        prefetchInFlight.removeAll()
         for task in operationTasks { await task.value }
         await waitForReads()
         for task in Array(warmingEntities.values) { _ = try? await task.value }
@@ -1170,10 +1306,15 @@ public actor FilmVideoDiskCache {
     /// Waits for actor-serialized cache writes to finish before the owning database closes.
     public func close() async {
         closed = true
-        prefetchTask?.cancel()
+        let previous = prefetchTask
+        previous?.cancel()
         for entityID in Array(upstreamBindings.keys) { cancelPendingWaiters(entityID: entityID) }
         let operationTasks = cancelInflightOperations()
-        await prefetchTask?.value
+        await previous?.value
+        prefetchTask = nil
+        prefetchTaskID = nil
+        prefetchTaskIsWhole = false
+        prefetchInFlight.removeAll()
         for task in operationTasks { await task.value }
         await waitForReads()
         for task in Array(warmingEntities.values) { _ = try? await task.value }

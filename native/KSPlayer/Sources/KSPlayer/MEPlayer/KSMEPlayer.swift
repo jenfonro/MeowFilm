@@ -370,9 +370,18 @@ extension KSMEPlayer: MediaPlayerProtocol {
         }
     }
 
-    /// 见 `MEPlayerItem.displayedVideoTime`——最近一帧绘制到 display layer 的 PTS，
-    /// 适合驱动需要与画面严格同步的视图（audioClock 因 buffer prefill 跑在画面之前不适用）。
-    public var displayedVideoTime: TimeInterval { playerItem.displayedVideoTime }
+    /// 定时显示层路径直接读取零基 `controlTimebase`，其余路径回退 `MEPlayerItem.displayedVideoTime`。
+    public var displayedVideoTime: TimeInterval {
+        if options.isUseDisplayLayer(),
+           (videoOutput as? MetalPlayView)?.isUsingDisplayLayerForPresentation ?? true,
+           let controlTimebase = videoOutput?.displayLayer.controlTimebase {
+            let seconds = CMTimeGetSeconds(CMTimebaseGetTime(controlTimebase))
+            if seconds.isFinite {
+                return max(0, seconds)
+            }
+        }
+        return playerItem.displayedVideoTime
+    }
 
     public var duration: TimeInterval { playerItem.duration }
 
