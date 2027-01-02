@@ -172,32 +172,58 @@ export class QysgAdapter {
   }
 
   async prepareProgram(program, baseUrl, emptyCode = 'SCRIPT_PROTOCOL_ERROR') {
-    const chunks = [];
-    const append = value => {
-      const code = String(value);
-      if (!code.trim()) return;
-      chunks.push(code);
-    };
     const records = program.records;
     const externalCryptoJs = requiresExternalCryptoJs(records);
+    const plan = [];
     for (const record of records) {
       if (record.source && ignoredExternal(record.source)) continue;
       if (record.type && !/^(?:text\/javascript|application\/javascript|module)$/i.test(record.type)) continue;
       if (record.type.toLowerCase() === 'module') throw sourceFault('UNSUPPORTED_DEPENDENCY');
       if (record.source) {
         if (bundledExternal(record.source, externalCryptoJs)) continue;
-        const response = await this.startupRequest({
+        plan.push({
+          kind: 'external',
+          source: record.source,
+          isCryptoJs: /crypto-js(?:\.min)?\.js(?:$|[?#])/i.test(record.source),
+        });
+      } else if (record.code.trim()) {
+        plan.push({ kind: 'inline', code: record.code });
+      }
+    }
+    const pending = new Map();
+    const externalEntries = plan.filter(entry => entry.kind === 'external');
+    const fetched = await Promise.all(externalEntries.map(entry => {
+      const key = absolute(entry.source, baseUrl);
+      let work = pending.get(key);
+      if (!work) {
+        work = this.startupRequest({
           kind: 'qysg.script',
-          url: record.source,
+          url: entry.source,
           baseUrl,
         });
+        pending.set(key, work);
+      }
+      return work;
+    }));
+    const chunks = [];
+    const append = value => {
+      const code = String(value);
+      if (!code.trim()) return;
+      chunks.push(code);
+    };
+    let fetchIndex = 0;
+    for (const entry of plan) {
+      if (entry.kind === 'inline') {
+        append(entry.code);
+      } else {
+        const response = fetched[fetchIndex++];
         append(response.data);
-        if (/crypto-js(?:\.min)?\.js(?:$|[?#])/i.test(record.source)) {
+        if (entry.isCryptoJs) {
           append(`if (module && module.exports && module.exports.DES) {
             globalThis.CryptoJS = module.exports;
           }`);
         }
-      } else if (record.code.trim()) append(record.code);
+      }
     }
     sourceRequire(chunks.length > 0, emptyCode);
     return chunks.join('\n;\n');
