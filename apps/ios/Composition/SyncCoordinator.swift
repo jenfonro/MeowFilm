@@ -55,10 +55,22 @@ final class SyncCoordinator: ObservableObject {
         return try await task.value
     }
 
-    private func handleAccountIdentityChangedIfNeeded(_ error: Error) async {
+    private static let adminSharedConfigKeys = [
+        "film_scraper",
+        "film_cat_sources",
+        "film_pan_accounts",
+        "music_sources",
+        "novel_sources",
+    ]
+
+    private static func isAccountIdentityChanged(_ error: Error) -> Bool {
         guard let httpError = error as? RuntimeHTTPError,
-              case .remote(let code) = httpError,
-              code == "ACCOUNT_IDENTITY_CHANGED" else { return }
+              case .remote(let code) = httpError else { return false }
+        return code == "ACCOUNT_IDENTITY_CHANGED"
+    }
+
+    private func handleAccountIdentityChangedIfNeeded(_ error: Error) async {
+        guard Self.isAccountIdentityChanged(error) else { return }
         throttledWakeTask?.cancel(); throttledWakeTask = nil
         queueUploadTask?.cancel(); queueUploadTask = nil
         queueHeartbeatTask?.cancel(); queueHeartbeatTask = nil
@@ -329,25 +341,105 @@ final class SyncCoordinator: ObservableObject {
 
         // S2-03 (#13) + R2-05: Admin shared configs (including film_pan_accounts!) flow strictly through G6-fix2 outbox claim -> publish -> delete/revert.
         if profile.isServerAdmin {
-            let pureSharedDomains: Set<String> = ["film_scraper", "film_cat_sources", "film_pan_accounts", "music_sources", "novel_sources"]
-            let dirtySharedKeys = Set(nativeCandidates.map(\.domain)).intersection(pureSharedDomains)
-            for key in dirtySharedKeys.sorted() {
-                guard let claimed = try await SyncNativeStoreBridge.claimAndProjectAdminSharedConfig(
-                    database: resources.database, key: key, nowMs: nowMs, markInflight: true
-                ) else { continue }
+            let pureSharedDomains = Set(Self.adminSharedConfigKeys)
+            let sortedDirtyKeys = Set(nativeCandidates.map(\.domain)).intersection(pureSharedDomains).sorted()
+            if profile.providerKind == .http && sortedDirtyKeys.count > 1 {
+                var claimedList: [SyncClaimedAdminSharedConfig] = []
                 do {
-                    let res = try await client.publishSharedConfig(key: key, data: claimed.data, expectedSha256: claimed.expectedSha256)
-                    try await SyncNativeStoreBridge.completeAdminSharedConfig(
-                        database: resources.database,
-                        key: key,
-                        maxSeqIncluded: claimed.maxSeqIncluded,
-                        nextSha256: res["sha256"].stringValue,
-                        nowMs: SyncOutboxWriter.nowMillis(),
-                        deleteOutbox: true
-                    )
+                    for key in sortedDirtyKeys {
+                        if let claimed = try await SyncNativeStoreBridge.claimAndProjectAdminSharedConfig(
+                            database: resources.database, key: key, nowMs: nowMs, markInflight: true
+                        ) {
+                            claimedList.append(claimed)
+                        }
+                    }
                 } catch {
-                    await SyncNativeStoreBridge.revertAdminSharedConfig(database: resources.database, key: key, maxSeqIncluded: claimed.maxSeqIncluded)
+                    for claimed in claimedList {
+                        await SyncNativeStoreBridge.revertAdminSharedConfig(
+                            database: resources.database, key: claimed.key, maxSeqIncluded: claimed.maxSeqIncluded
+                        )
+                    }
                     throw error
+                }
+
+                if !claimedList.isEmpty {
+                    let client = self.client
+                    var resultsByKey: [String: Result<RuntimeValue, Error>] = [:]
+                    await withTaskGroup(of: (String, Result<RuntimeValue, Error>).self) { group in
+                        for claimed in claimedList {
+                            group.addTask {
+                                do {
+                                    let res = try await client.publishSharedConfig(
+                                        key: claimed.key,
+                                        data: claimed.data,
+                                        expectedSha256: claimed.expectedSha256
+                                    )
+                                    return (claimed.key, .success(res))
+                                } catch {
+                                    return (claimed.key, .failure(error))
+                                }
+                            }
+                        }
+                        for await (key, result) in group {
+                            resultsByKey[key] = result
+                        }
+                    }
+
+                    var identityError: Error?
+                    var firstError: Error?
+                    for claimed in claimedList {
+                        guard let result = resultsByKey[claimed.key] else { continue }
+                        switch result {
+                        case .success(let res):
+                            do {
+                                try await SyncNativeStoreBridge.completeAdminSharedConfig(
+                                    database: resources.database,
+                                    key: claimed.key,
+                                    maxSeqIncluded: claimed.maxSeqIncluded,
+                                    nextSha256: res["sha256"].stringValue,
+                                    nowMs: SyncOutboxWriter.nowMillis(),
+                                    deleteOutbox: true
+                                )
+                            } catch {
+                                await SyncNativeStoreBridge.revertAdminSharedConfig(
+                                    database: resources.database, key: claimed.key, maxSeqIncluded: claimed.maxSeqIncluded
+                                )
+                                if firstError == nil { firstError = error }
+                            }
+                        case .failure(let error):
+                            await SyncNativeStoreBridge.revertAdminSharedConfig(
+                                database: resources.database, key: claimed.key, maxSeqIncluded: claimed.maxSeqIncluded
+                            )
+                            if Self.isAccountIdentityChanged(error), identityError == nil {
+                                identityError = error
+                            }
+                            if firstError == nil { firstError = error }
+                        }
+                    }
+
+                    if let errToThrow = identityError ?? firstError {
+                        throw errToThrow
+                    }
+                }
+            } else {
+                for key in sortedDirtyKeys {
+                    guard let claimed = try await SyncNativeStoreBridge.claimAndProjectAdminSharedConfig(
+                        database: resources.database, key: key, nowMs: nowMs, markInflight: true
+                    ) else { continue }
+                    do {
+                        let res = try await client.publishSharedConfig(key: key, data: claimed.data, expectedSha256: claimed.expectedSha256)
+                        try await SyncNativeStoreBridge.completeAdminSharedConfig(
+                            database: resources.database,
+                            key: key,
+                            maxSeqIncluded: claimed.maxSeqIncluded,
+                            nextSha256: res["sha256"].stringValue,
+                            nowMs: SyncOutboxWriter.nowMillis(),
+                            deleteOutbox: true
+                        )
+                    } catch {
+                        await SyncNativeStoreBridge.revertAdminSharedConfig(database: resources.database, key: key, maxSeqIncluded: claimed.maxSeqIncluded)
+                        throw error
+                    }
                 }
             }
         }
@@ -608,6 +700,76 @@ final class SyncCoordinator: ObservableObject {
         }
     }
 
+    private func publishAllAdminSharedConfigs(profile: SyncProfileDTO) async throws {
+        guard !closed, profile.enabled, profile.isServerAdmin else { return }
+        if profile.providerKind == .http {
+            var payloads: [(key: String, data: RuntimeValue, expectedSha: String?)] = []
+            for key in Self.adminSharedConfigKeys {
+                let data = try await SyncNativeStoreBridge.projectAdminSharedConfig(database: resources.database, key: key)
+                let expectedSha = try await SyncNativeStoreBridge.readSharedCursor(database: resources.database, key: key)
+                payloads.append((key: key, data: data, expectedSha: expectedSha))
+            }
+
+            let client = self.client
+            var resultsByKey: [String: Result<RuntimeValue, Error>] = [:]
+            await withTaskGroup(of: (String, Result<RuntimeValue, Error>).self) { group in
+                for item in payloads {
+                    group.addTask {
+                        do {
+                            let res = try await client.publishSharedConfig(
+                                key: item.key,
+                                data: item.data,
+                                expectedSha256: item.expectedSha
+                            )
+                            return (item.key, .success(res))
+                        } catch {
+                            return (item.key, .failure(error))
+                        }
+                    }
+                }
+                for await (key, result) in group {
+                    resultsByKey[key] = result
+                }
+            }
+
+            var identityError: Error?
+            var firstError: Error?
+            for key in Self.adminSharedConfigKeys {
+                guard let result = resultsByKey[key] else { continue }
+                switch result {
+                case .success(let res):
+                    if let nextSha = res["sha256"].stringValue, !nextSha.isEmpty {
+                        do {
+                            try await SyncNativeStoreBridge.saveSharedCursor(
+                                database: resources.database,
+                                key: key,
+                                sha256: nextSha,
+                                nowMs: SyncOutboxWriter.nowMillis()
+                            )
+                        } catch {
+                            if firstError == nil { firstError = error }
+                        }
+                    }
+                case .failure(let error):
+                    if Self.isAccountIdentityChanged(error), identityError == nil {
+                        identityError = error
+                    }
+                    if firstError == nil { firstError = error }
+                }
+            }
+
+            if let errToThrow = identityError ?? firstError {
+                await handleAccountIdentityChangedIfNeeded(errToThrow)
+                throw errToThrow
+            }
+            return
+        }
+
+        for key in Self.adminSharedConfigKeys {
+            try await publishAdminSharedConfigOrThrow(key: key)
+        }
+    }
+
     // MARK: - Profile, Server Setup, Initial Resolution, Users, Packages & Migration
 
     @discardableResult
@@ -689,9 +851,7 @@ final class SyncCoordinator: ObservableObject {
                     return resolved.profile
                 }
                 if setupResult.profile.isServerAdmin {
-                    for key in ["film_scraper", "film_cat_sources", "film_pan_accounts", "music_sources", "novel_sources"] {
-                        try await self.publishAdminSharedConfigOrThrow(key: key)
-                    }
+                    try await self.publishAllAdminSharedConfigs(profile: setupResult.profile)
                     await self.publishOwnShareableMusicCookies()
                 }
                 return setupResult.profile
@@ -776,9 +936,7 @@ final class SyncCoordinator: ObservableObject {
                 }
             } else if strategy == "use_local" && isColdServerSetup && result.profile.isServerAdmin {
                 // S2-05 (#16): Only cold server creation publishes all 5 admin shared configs (propagating errors).
-                for key in ["film_scraper", "film_cat_sources", "film_pan_accounts", "music_sources", "novel_sources"] {
-                    try await publishAdminSharedConfigOrThrow(key: key)
-                }
+                try await publishAllAdminSharedConfigs(profile: result.profile)
             } else if strategy == "use_local" && !isColdServerSetup && result.profile.mode == .server && result.profile.enabled {
                 // S2-05 (#16): Joining an existing server pulls existing shared configs & shared VIP cookie pool.
                 _ = try await triggerSyncUnlocked()
