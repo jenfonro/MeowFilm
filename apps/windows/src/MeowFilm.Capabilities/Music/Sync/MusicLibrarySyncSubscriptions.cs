@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using MeowFilm.Capabilities.Library;
 
 namespace MeowFilm.Capabilities.Sync;
@@ -107,7 +108,62 @@ internal sealed partial class MusicLibrarySyncEngine
 
     private async Task PushSubscriptions(MusicSyncAdapter adapter)
     {
-        foreach (var reference in library.NetworkPlaylists.Where(r => r.Platform == adapter.Platform && r.IntentAccountId is not null))
+        var pendingRefs = library.NetworkPlaylists
+            .Where(r => r.Platform == adapter.Platform && r.IntentAccountId is not null)
+            .ToArray();
+        if (pendingRefs.Length == 0) return;
+
+        var initialDirectory = pulls[adapter.Platform];
+        var toResolve = new List<MusicNetworkPlaylistRecord>();
+        foreach (var reference in pendingRefs)
+        {
+            if (reference.IntentAccountId != adapter.AccountId) continue;
+            if (initialDirectory.Directory.Any(row => row.Owned && row.Id == reference.RemoteId)) continue;
+            var actual = initialDirectory.Subscriptions.SingleOrDefault(s => s.Id == reference.RemoteId);
+            bool desired = reference.IntentPresent == true;
+            if (actual is null && desired && reference.SubAccountId == adapter.AccountId && reference.SubPresent != true)
+                toResolve.Add(reference);
+        }
+
+        Dictionary<string, (SyncSubscription? Target, Exception? Error)>? resolvedTargets = null;
+        if (toResolve.Count > 0)
+        {
+            var resolvedSlots = new (SyncSubscription? Target, Exception? Error)[toResolve.Count];
+            using (var gate = new SemaphoreSlim(4, 4))
+            {
+                var tasks = new Task[toResolve.Count];
+                for (int i = 0; i < toResolve.Count; i++)
+                {
+                    int index = i;
+                    var reference = toResolve[index];
+                    tasks[index] = ResolveSubscriptionTargetAsync(index, reference);
+                }
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+
+                async Task ResolveSubscriptionTargetAsync(int index, MusicNetworkPlaylistRecord reference)
+                {
+                    await gate.WaitAsync(token).ConfigureAwait(false);
+                    try
+                    {
+                        var target = await adapter.SubscriptionTargetAsync(reference.RemoteId, reference.Name, reference.Cover, reference.SongCount).ConfigureAwait(false);
+                        resolvedSlots[index] = (target, null);
+                    }
+                    catch (Exception error) when (!Fatal(error))
+                    {
+                        resolvedSlots[index] = (null, error);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }
+            }
+            resolvedTargets = new Dictionary<string, (SyncSubscription? Target, Exception? Error)>(toResolve.Count, StringComparer.Ordinal);
+            for (int i = 0; i < toResolve.Count; i++)
+                resolvedTargets[toResolve[i].PlaylistId] = resolvedSlots[i];
+        }
+
+        foreach (var reference in pendingRefs)
         {
             try
             {
@@ -127,7 +183,20 @@ internal sealed partial class MusicLibrarySyncEngine
                 }
                 MusicRules.Require(reference.SubAccountId == adapter.AccountId &&
                     (reference.SubPresent == true) == (actual is not null), "REMOTE_CHANGED");
-                var target = actual ?? await adapter.SubscriptionTargetAsync(reference.RemoteId, reference.Name, reference.Cover, reference.SongCount);
+                SyncSubscription target;
+                if (actual is not null)
+                {
+                    target = actual;
+                }
+                else if (resolvedTargets is not null && resolvedTargets.TryGetValue(reference.PlaylistId, out var preResolved))
+                {
+                    if (preResolved.Error is not null) ExceptionDispatchInfo.Throw(preResolved.Error);
+                    target = preResolved.Target!;
+                }
+                else
+                {
+                    target = await adapter.SubscriptionTargetAsync(reference.RemoteId, reference.Name, reference.Cover, reference.SongCount);
+                }
                 MusicRules.Require(target.Id == reference.RemoteId, "IDENTITY_MISMATCH");
                 await DispatchSubscription(adapter, target, desired);
             }

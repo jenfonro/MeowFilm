@@ -61,6 +61,42 @@ internal static class PlaybackSourceCacheStore
         return ReadEntry(db, latest.Item1, songId, "pointers", latest.Item2);
     }
 
+    internal static Dictionary<string, (string RequestedQuality, string SourceKey)> ReadHistorySourceKeys(
+        DatabaseSession db, string songId, string policySignature, long minUpdated)
+    {
+        var result = new Dictionary<string, (string RequestedQuality, string SourceKey)>(StringComparer.Ordinal);
+        var seenScopes = new HashSet<string>(StringComparer.Ordinal);
+        var rows = db.Query("""
+            SELECT account_scope, updated_at_ms, info_quality_policy_signature, info_requested_quality,
+                   info_platform, info_source_key, rec_source_key, rec_platform
+            FROM windows_music_playback_sources
+            WHERE song_id=$song AND entry_kind='pointers'
+            ORDER BY updated_at_ms DESC
+            """,
+            r => (
+                Scope: r.GetString(0),
+                UpdatedAt: r.GetInt64(1),
+                PolicySignature: r.GetNullableString(2),
+                RequestedQuality: r.GetNullableString(3),
+                Platform: r.GetNullableString(4),
+                SourceKey: r.GetNullableString(5),
+                RecSourceKey: r.GetNullableString(6),
+                RecPlatform: r.GetNullableString(7)),
+            ("$song", songId));
+
+        foreach (var row in rows)
+        {
+            if (!seenScopes.Add(row.Scope)) continue;
+            if (row.UpdatedAt <= minUpdated) continue;
+            if (row.PolicySignature != policySignature) continue;
+            if (string.IsNullOrEmpty(row.RequestedQuality)) continue;
+            if (row.RecSourceKey is null && row.RecPlatform is null) continue;
+            if (string.IsNullOrEmpty(row.Platform) || string.IsNullOrEmpty(row.SourceKey)) continue;
+            result[row.Scope] = (row.RequestedQuality, row.SourceKey);
+        }
+        return result;
+    }
+
     internal static PlaybackSourceEntry? ReadEntry(DatabaseSession db, string scope, string songId, string entryKind, string? signature = null)
     {
         if (!db.TryQuerySingle("""

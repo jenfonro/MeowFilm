@@ -153,11 +153,32 @@ public actor MusicLibrarySyncEngine {
     private func resolve(_ relationships: [MusicSyncRelationshipTarget], account: MusicAccountSnapshot,
                          authorization: MusicQueueAuthorization) async throws -> [MusicSyncRelationshipTarget] {
         var result = relationships
-        for i in result.indices where result[i].before == nil {
-            let row = result[i]
-            let target = try await adapter.call(account, "sync.target", ["id": .string(row.remoteID), "name": .string(row.title)], authorization: authorization)
-            guard target["id"].stringValue == row.remoteID else { throw MusicServiceError.targetChanged }
-            result[i].locator = target
+        let pendingIndices = result.indices.filter { result[$0].before == nil }
+        guard !pendingIndices.isEmpty else { return result }
+        let adapter = self.adapter
+        try await withThrowingTaskGroup(of: (Int, RuntimeValue).self) { group in
+            var next = 0
+            var inFlight = 0
+            while next < pendingIndices.count || inFlight > 0 {
+                while inFlight < 4 && next < pendingIndices.count {
+                    try Task.checkCancellation()
+                    let index = pendingIndices[next]
+                    let row = result[index]
+                    next += 1
+                    inFlight += 1
+                    group.addTask {
+                        let target = try await adapter.call(account, "sync.target", ["id": .string(row.remoteID), "name": .string(row.title)], authorization: authorization)
+                        guard target["id"].stringValue == row.remoteID else { throw MusicServiceError.targetChanged }
+                        return (index, target)
+                    }
+                }
+                if let (index, target) = try await group.next() {
+                    inFlight -= 1
+                    result[index].locator = target
+                } else {
+                    break
+                }
+            }
         }
         return result
     }
@@ -200,6 +221,11 @@ public actor MusicLibrarySyncEngine {
         let selection: MusicLibrarySyncSelection
         let account: MusicAccountSnapshot
         var snapshot: MusicSyncSnapshot
+    }
+
+    private struct PlatformPullError: Error, Sendable {
+        let platform: MusicAccountPlatform
+        let underlying: Error
     }
 
     private static func issue(_ error: Error, platform: MusicAccountPlatform?) -> MusicLibrarySyncIssue {
@@ -281,18 +307,47 @@ public actor MusicLibrarySyncEngine {
                     }
                     round = .full
                 }
-                var pulls: [Pull] = []
+                var pullTargets: [(index: Int, selection: MusicLibrarySyncSelection, subscriptionsOnly: Bool)] = []
                 for selection in selections {
                     let subscriptionsOnly: Bool
                     if case .subscriptionsOnly(let platforms) = round {
                         guard selection.playlists, platforms.contains(selection.platform) else { continue }
                         subscriptionsOnly = true
                     } else { subscriptionsOnly = false }
-                    currentPlatform = selection.platform
-                    let session = try await account(selection.platform, selection: selection)
-                    let raw = try await adapter.read(session, kinds: selection.pullKinds, subscriptionsOnly: subscriptionsOnly, authorization: authorization)
-                    pulls.append(.init(selection: selection, account: session, snapshot: raw))
+                    pullTargets.append((pullTargets.count, selection, subscriptionsOnly))
                 }
+                var indexedPulls: [(Int, Pull)] = []
+                indexedPulls.reserveCapacity(pullTargets.count)
+                if !pullTargets.isEmpty {
+                    try Task.checkCancellation()
+                    let adapter = self.adapter
+                    do {
+                        try await withThrowingTaskGroup(of: (Int, Pull).self) { group in
+                            for target in pullTargets {
+                                let index = target.index
+                                let selection = target.selection
+                                let subscriptionsOnly = target.subscriptionsOnly
+                                group.addTask {
+                                    do {
+                                        try Task.checkCancellation()
+                                        let session = try await self.account(selection.platform, selection: selection)
+                                        let raw = try await adapter.read(session, kinds: selection.pullKinds, subscriptionsOnly: subscriptionsOnly, authorization: authorization)
+                                        return (index, Pull(selection: selection, account: session, snapshot: raw))
+                                    } catch {
+                                        throw PlatformPullError(platform: selection.platform, underlying: error)
+                                    }
+                                }
+                            }
+                            for try await entry in group {
+                                indexedPulls.append(entry)
+                            }
+                        }
+                    } catch let pullError as PlatformPullError {
+                        currentPlatform = pullError.platform
+                        throw pullError.underlying
+                    }
+                }
+                var pulls = indexedPulls.sorted { $0.0 < $1.0 }.map(\.1)
                 try authorization.check()
                 if round == .full {
                     try merge(&pulls, plan: nil, readFavorites: true, issues: &issues, authorization: authorization)

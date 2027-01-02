@@ -159,13 +159,42 @@ internal sealed partial class MusicLibrarySyncEngine
                 relationships.Add(new(remote, false));
                 groups.Add(new(remote.Id, remote.Name, MusicSyncDiffAction.UnsubscribeNetwork, platform, "退订歌单", "取消平台订阅", []));
             }
-            foreach (var r in refs.Values.OrderBy(r => r.RemoteId, StringComparer.Ordinal))
-            {
+            var orderedRefs = refs.Values.OrderBy(r => r.RemoteId, StringComparer.Ordinal).ToArray();
+            foreach (var r in orderedRefs)
                 MusicRules.Require(!pull.Directory.Any(d => d.Owned && d.Id == r.RemoteId), "READ_ONLY");
-                var target = await adapter.SubscriptionTargetAsync(r.RemoteId, r.Name, r.Cover, r.SongCount);
-                MusicRules.Require(target.Id == r.RemoteId, "IDENTITY_MISMATCH");
-                relationships.Add(new(target, true));
-                groups.Add(new(r.PlaylistId, r.Name, MusicSyncDiffAction.SubscribeNetwork, platform, "订阅歌单", "新增平台订阅", []));
+            if (orderedRefs.Length > 0)
+            {
+                var resolved = new SyncSubscription[orderedRefs.Length];
+                using var gate = new SemaphoreSlim(4, 4);
+                var tasks = new Task[orderedRefs.Length];
+                for (int i = 0; i < orderedRefs.Length; i++)
+                {
+                    int index = i;
+                    var r = orderedRefs[index];
+                    tasks[index] = ResolveTargetAsync(index, r);
+                }
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+                for (int i = 0; i < orderedRefs.Length; i++)
+                {
+                    var r = orderedRefs[i];
+                    var target = resolved[i];
+                    MusicRules.Require(target.Id == r.RemoteId, "IDENTITY_MISMATCH");
+                    relationships.Add(new(target, true));
+                    groups.Add(new(r.PlaylistId, r.Name, MusicSyncDiffAction.SubscribeNetwork, platform, "订阅歌单", "新增平台订阅", []));
+                }
+
+                async Task ResolveTargetAsync(int index, MusicNetworkPlaylistRecord r)
+                {
+                    await gate.WaitAsync(token).ConfigureAwait(false);
+                    try
+                    {
+                        resolved[index] = await adapter.SubscriptionTargetAsync(r.RemoteId, r.Name, r.Cover, r.SongCount).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }
             }
         }
 
