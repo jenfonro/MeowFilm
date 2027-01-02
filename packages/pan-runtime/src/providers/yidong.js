@@ -4,7 +4,7 @@ import { PanError, requireValue } from '../errors.js';
 import { decodeUTF8, object, parseJSON, text } from '../values.js';
 import {
   VIDEO_FILE_PATTERN as videoName, active, httpAddress, fileSize, videoMetadata,
-  decodeBodyTextSafe, classifyHttpFallback,
+  decodeBodyTextSafe, classifyHttpFallback, traverseDirectoriesConcurrent,
 } from './shared.js';
 
 const outlinkBase = 'https://share-kd-njs.yun.139.com/yun-share/richlifeApp/devapp/IOutLink/';
@@ -223,19 +223,18 @@ async function* directoryPages(ctx, share, parentId) {
 
 async function list({ share: input }, ctx) {
   const share = parseShare(input);
-  const queue = [{ id: 'root', path: '' }], visited = new Set(['root']), files = [];
-  for (let index = 0; index < queue.length; index += 1) {
-    const directory = queue[index];
-    for await (const page of directoryPages(ctx, share, directory.id)) {
+  const files = await traverseDirectoriesConcurrent(ctx, [{ id: 'root', path: '' }], async (directory, layerSignal) => {
+    const dirCtx = { ...ctx, signal: layerSignal };
+    const directories = [];
+    const foundFiles = [];
+    for await (const page of directoryPages(dirCtx, share, directory.id)) {
       for (const child of page.directories) {
-        if (visited.has(child.id)) continue;
-        visited.add(child.id);
-        queue.push({ id: child.id, path: `${directory.path}/${child.name}` });
+        directories.push({ id: child.id, path: `${directory.path}/${child.name}` });
       }
       for (const item of page.files) {
         if (text(item.coType) !== '3' || !videoName.test(item.coName.trim())) continue;
         const path = `${directory.path}/${item.coName}`, size = fileSize(item.coSize);
-        files.push({
+        foundFiles.push({
           ...videoMetadata(item),
           name: item.coName, rawName: item.coName, path,
           playId: encodePlayId({ coID: item.coID, shareId: share.id, contentId: String(item.contentId ?? ''), password: share.password, name: item.coName }),
@@ -243,7 +242,8 @@ async function list({ share: input }, ctx) {
         });
       }
     }
-  }
+    return { directories, files: foundFiles };
+  }, { concurrency: 4 });
   return { share, files };
 }
 

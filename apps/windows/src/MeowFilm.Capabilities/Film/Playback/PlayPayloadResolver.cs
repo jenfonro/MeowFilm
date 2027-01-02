@@ -44,7 +44,6 @@ internal static class PlayPayloadResolver
                         FilmJson.Text(row, "url") is { Length: > 0 } objectUrl)
                         candidates.Add((FilmJson.Text(row, "name") is { Length: > 0 } name ? name : FilmJson.Text(row, "label"), objectUrl,
                             ReadHeaders(topHeader, topHeaders, FilmJson.Member(row, "header"), FilmJson.Member(row, "headers")), OptionalText(row, "upstreamUrl")));
-                    else throw new FilmPlaybackException("INVALID_RESPONSE");
                 }
             }
         }
@@ -60,23 +59,23 @@ internal static class PlayPayloadResolver
             {
                 foreach (var property in rawUrl.EnumerateObject())
                 {
-                    if (property.Value.ValueKind != JsonValueKind.String)
-                        throw new FilmPlaybackException("INVALID_RESPONSE");
+                    if (property.Value.ValueKind != JsonValueKind.String) continue;
                     candidates.Add((property.Name, property.Value.GetString()!, headers, null));
                 }
             }
         }
-        else throw new FilmPlaybackException("INVALID_RESPONSE");
+        else throw new FilmPlaybackException("MEDIA_UNAVAILABLE");
 
         var addresses = new List<(string Label, Uri Address, IReadOnlyDictionary<string, string> Headers, Uri? DisplayAddress)>(candidates.Count);
         foreach (var (label, value, candidateHeaders, upstream) in candidates)
         {
             if (!Uri.TryCreate(value, UriKind.Absolute, out var address) ||
                 address.Scheme is not ("http" or "https"))
-                throw new FilmPlaybackException("INVALID_RESPONSE");
+                continue;
             Uri? displayAddress = null;
-            if (upstream is not null && (!Uri.TryCreate(upstream, UriKind.Absolute, out displayAddress) || displayAddress.Scheme is not ("http" or "https")))
-                throw new FilmPlaybackException("INVALID_RESPONSE");
+            if (upstream is not null && Uri.TryCreate(upstream, UriKind.Absolute, out var parsedUpstream) &&
+                parsedUpstream.Scheme is "http" or "https")
+                displayAddress = parsedUpstream;
             if (displayAddress is null && !address.IsLoopback) displayAddress = address;
             addresses.Add((label, address, candidateHeaders, displayAddress));
         }
@@ -97,9 +96,7 @@ internal static class PlayPayloadResolver
     private static string? OptionalText(JsonElement value, string name)
     {
         var member = FilmJson.Member(value, name);
-        if (member.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return null;
-        if (member.ValueKind != JsonValueKind.String) throw new FilmPlaybackException("INVALID_RESPONSE");
-        return member.GetString();
+        return member.ValueKind == JsonValueKind.String ? member.GetString() : null;
     }
 
     private static bool IsDrmValue(JsonElement drm, string name, string expected) =>
@@ -121,19 +118,30 @@ internal static class PlayPayloadResolver
 
     private static IReadOnlyDictionary<string, string> ReadHeaders(params JsonElement[] headers)
     {
-        var rawHeaders = new List<KeyValuePair<string, string>>();
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var header in headers) Add(header);
-        return NativeHttpMediaPolicy.NormalizeHeaders(rawHeaders);
+        return result;
 
         void Add(JsonElement raw)
         {
-            if (raw.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return;
-            if (raw.ValueKind != JsonValueKind.Object) throw new FilmPlaybackException("INVALID_RESPONSE");
+            if (raw.ValueKind != JsonValueKind.Object) return;
             foreach (var property in raw.EnumerateObject())
             {
-                if (property.Value.ValueKind != JsonValueKind.String)
-                    throw new FilmPlaybackException("INVALID_RESPONSE");
-                rawHeaders.Add(new KeyValuePair<string, string>(property.Name, property.Value.GetString()!));
+                string? value = property.Value.ValueKind switch
+                {
+                    JsonValueKind.String => property.Value.GetString(),
+                    JsonValueKind.Number => property.Value.GetRawText(),
+                    JsonValueKind.True => "true",
+                    JsonValueKind.False => "false",
+                    _ => null
+                };
+                if (value is null) continue;
+                try
+                {
+                    foreach (var pair in NativeHttpMediaPolicy.NormalizeHeaders([new KeyValuePair<string, string>(property.Name, value)]))
+                        result[pair.Key] = pair.Value;
+                }
+                catch (PlaybackException) { }
             }
         }
     }

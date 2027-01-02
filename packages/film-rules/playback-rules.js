@@ -331,10 +331,14 @@
       const displayParts = typeof displayStripped === 'string' && (displayStripped.includes('/') || displayStripped.includes('\\'))
         ? displayStripped.split(/[/\\]/).map(s => s.trim()).filter(Boolean)
         : [];
+      const rawNameText = typeof item.rawName === 'string' && item.rawName.trim() ? item.rawName.trim() : '';
+      const rawNameParts = rawNameText ? rawNameText.split(/[/\\]/).map(s => s.trim()).filter(Boolean) : [];
       const dirs = pathParts.length > 1
         ? pathParts.slice(0, -1)
-        : (item.hasListDirs && displayParts.length > 0 ? displayParts : (displayParts.length > 1 ? displayParts.slice(0, -1) : []));
-      const fileName = item.file?.name ?? item.fileName ?? (pathParts.length ? pathParts[pathParts.length - 1] : stripDisplayMetaPrefix(item.name));
+        : (item.hasListDirs && displayParts.length > 0
+          ? displayParts
+          : (rawNameParts.length > 1 ? rawNameParts.slice(0, -1) : (displayParts.length > 1 ? displayParts.slice(0, -1) : [])));
+      const fileName = item.file?.name ?? item.fileName ?? (rawNameParts.length ? rawNameParts[rawNameParts.length - 1] : (pathParts.length ? pathParts[pathParts.length - 1] : stripDisplayMetaPrefix(item.name)));
       const currentDir = dirs.length ? dirs[dirs.length - 1] : '';
       const currentPath = dirs.join('/');
       const parentPath = dirs.length >= 2 ? dirs.slice(0, -1).join('/') : '';
@@ -366,6 +370,15 @@
       return hit && hit.qualities.size === 1 ? Array.from(hit.qualities)[0] : '';
     };
     return { prepared, uniqueSeason, uniqueQuality, dirMaxEpisode };
+  }
+
+  const MOVIE_JUNK_PATTERN = /(?:预告片?|先导预告|终极预告|正式预告|花絮|片花|彩蛋|采访|访谈|幕后|特辑|制作特辑|样片|宣传片|广告|番外|(?:^|[^a-z0-9])(?:(?:pv|cm|op|ed|ncop|nced)\d*|trailer|teaser|sample|extra|extras|bonus|featurette|clip|promo|behind[ ._-]*the[ ._-]*scenes|making[ ._-]*of)(?=$|[^a-z0-9]))/i;
+  function isFallbackMovieName(name) {
+    const trimmed = typeof name === 'string' ? name.trim() : '';
+    if (!trimmed || /^\d+$/.test(trimmed)) return false;
+    const stem = trimmed.replace(/\.[a-z0-9]{2,5}$/i, '').trim();
+    if (!stem || /^\d+$/.test(stem)) return false;
+    return !MOVIE_JUNK_PATTERN.test(trimmed);
   }
 
   function candidateTexts(detail, target, source, recognition, panMappings) {
@@ -415,7 +428,8 @@
           seasonRank = 3;
         }
 
-        const movie = target.kind === 'movie' && (recognition.movie(fileName) || episode === undefined);
+        const movie = target.kind === 'movie' &&
+          (recognition.movie(fileName) || (episode === undefined && isFallbackMovieName(fileName)));
         const quality = recognizeQuality(item, [fileName, displayStripped || item.name], folderQuality, displayMeta);
         const panProvider = detectPanProvider(item.provider, [], panMatchers) ?? linePan;
         const dirMax = dirMaxEpisode.get(currentPath) ?? 0;

@@ -34,11 +34,11 @@ flowchart TD
 | 阶段 | 调度与命中规则 |
 | --- | --- |
 | Stage 0：`cached` | 默认策略先试当前 `(sourceKey,detailId,lineId)` 亲和候选，再试会话已识别候选；亲和详情尚未加载时先消费该准确结果，避免原始卡直选误读其他站点 |
-| Stage 1：`history` | 有观看锚点时先执行 `history_list` 分享直展，无需站点详情；未命中再执行 `history_detail`，优先历史线路 |
-| Stage 2：`manual` | 按持久人工绑定读取分享目录或站点详情；成功 bootstrap 清零失败数，连续三次有效 bootstrap 失败且 `autoDisable:true` 时自动停用，继续后续搜索。取消不计数，原生解码失败不计入人工绑定失败 |
-| Stage 3：`searching` | 先预排并消费已有结果，再按 `sourceOrder` 让各合资格站点独立并发读取未完成站点，单站预算 15 秒；每个来源独立游标，取得一页即消费其结果；命中即停止派发后续站点，不等待已在途站点。浏览的 `episodes.more` 同样让各来源独立并发补搜，两处各自持有独立搜索令牌，互不取消 |
+| Stage 1：`history` | 仅默认进场且历史持有有效未屏蔽源绑定（`hasSourceBinding:true`）时执行：先执行 `history_list` 分享直展，无需站点详情；未命中再执行 `history_detail`，优先历史线路。手动换源／切网盘／切画质，或历史缺源绑定时跳过本阶段（缺源绑定仍保留目标季集与续播位置，并清除 `resumeCandidateId`） |
+| Stage 2：`manual` | 按持久人工绑定以受限并发（并发度 4）预展开分享目录或站点详情，并严格按配置顺序依次验收消费；成功 bootstrap 清零失败数，连续三次有效 bootstrap 失败且 `autoDisable:true` 时自动停用，继续后续搜索。取消不计数，原生解码失败不计入人工绑定失败 |
+| Stage 3：`searching` | 先将已有合资格结果按站源分组并发消费，再按 `sourceOrder` 让各合资格站点独立并发读取未完成站点，单站预算 15 秒；单 `detail` 内全部已接管且已登录、未冷却网盘线路并发裂变展开并受单站 10 秒放行门控（未达理论最优前保护同 `detail` 的 `quality > pan` 选优，超时即放行下一 `detail`，不缓存、不回灌、不无限重试）；命中即停止派发后续站点，不等待已在途站点。浏览的 `episodes.more` 与智能列表展开同样跳过已接管未登录／冷却网盘并受限并发展开，与播放搜索持有独立令牌互不取消 |
 
-Stage 3 的结果预排顺序是：有可用缓存详情优先、失败结果靠后；多季目标优先同季提示，再无季提示（目标第 1 季时 `seasonHint === 1` 权重高于无季标，目标更高季时显式同季优先于潜在合集）；更新进度未知或已达到目标集优先；原始标题规范键精确匹配优先；相关度降序；用户来源顺序。实际 `detail/expand` 前检查来源资格、净化词、人工绑定和屏蔽，不对不合格来源发请求。默认站点净化词为 `直播`、`体育`、`听书`、`舞曲`、`哔哩`；显式安装的短剧猫源正常参与智能搜索匹配。
+Stage 3 的结果预排顺序是：有可用缓存详情优先、失败结果靠后；多季目标优先同季提示，再无季提示（目标第 1 季时 `seasonHint === 1` 权重高于无季标，目标更高季时显式同季优先于潜在合集）；更新进度未知或已达到目标集优先；原始标题规范键精确匹配优先；相关度降序；用户来源顺序。实际 `detail/expand` 前检查来源资格、净化词、人工绑定和屏蔽，不对不合格来源发请求。默认站点净化词为 `直播`、`体育`、`听书`、`舞曲`、`哔哩`、`短剧`。
 
 `!discoveryComplete` 时还有早停高门槛：`pan` 约束只让 `8k/4k_hdr/4k_fps/4k` 候选立即起播；`quality` 约束在当前存在盘族时只让同一盘族目标画质候选立即起播，当前为普通站线路、没有盘族时不增加盘族门槛。全站发现完成置 `discoveryComplete:true`，解除此门槛，再从完整可用候选池按比较器选择。盘族／画质约束本身始终保留。
 
@@ -54,7 +54,7 @@ Stage 3 的结果预排顺序是：有可用缓存详情优先、失败结果靠
 | `aggregateRegexRules` | 搜索标题聚合净化及查询尾数保护 |
 | `seasonRules` | 从作品原始标题提取季度／年番线索 |
 
-文件候选先取显式 episode，再文件名，再去 `@` 前缀的展示名。季度按下表顺序选取，`seasonRank` 表达三层置信度：
+文件候选先取显式 episode，再文件名（含从直连／未拦截 `playId` 尾部 `***`／`|||`／`|`／`*` 提取的真实文件名，展示目录段在 `hasListDirs` 成立时完整保留不被截断），再去 `@` 前缀的展示名。电影模式先按 `movieRules` 识别，未命中时仅放行无集号、非纯数字且不含预告片／花絮／PV／CM／OP／ED／trailer／sample／extra 等杂项词的有效文件名。季度按下表顺序选取，`seasonRank` 表达三层置信度：
 
 | rank | 季度证据与顺序 |
 | --- | --- |
@@ -64,7 +64,7 @@ Stage 3 的结果预排顺序是：有可用缓存详情优先、失败结果靠
 
 元数据建立 `(season,episode)` 和 `globalEpisode` 唯一索引。普通季按季号升序累计，`globalEpisode = 前面普通季集数之和 + episode`；特别篇不计入累计。缺失前序季／集数或冲突记录不声明可靠全局偏移。只提供总集数的季可生成数字集号，不生成集名、剧照或日期。
 
-先匹配明确全局坐标且核对局部坐标，再匹配严格季集。多季作品满足“基线资料只有一个普通季或无基线、第一季集数已知、当前目录最大集号大于第一季集数”时，才允许把文件集号当累计 `globalEpisode`，标记 `degraded:true`。无季号的降级候选 rank 置 `0`；有明确季度但严格匹配失败后降级的候选保留其证据 rank。无季号、未降级且 `episode <= 第一季集数` 时可作为 `implicitSeason:true` 的第一季 rank `0` 候选。没有元数据时保留识别出的真实局部坐标，无季标有效集号归第一季低置信度，不虚构跨季偏移。
+先匹配明确全局坐标且核对局部坐标，再匹配严格季集。多季作品满足“基线资料只有一个普通季或无基线、第一季集数已知、当前目录最大集号大于第一季集数”时，才允许把文件集号当累计 `globalEpisode`，标记 `degraded:true`。无季号的降级候选 rank 置 `0`；有明确季度但严格匹配失败后降级的候选保留其证据 rank。无季号、未降级且 `episode <= 第一季集数` 时可作为 `implicitSeason:true` 的第一季 rank `0` 候选。主元数据（TMDB）未命中季集坐标且存在基线资料（豆瓣）时，自动回退按基线资料执行严格季集匹配并关联回主列表。没有元数据时保留识别出的真实局部坐标，无季标有效集号归第一季低置信度，不虚构跨季偏移。
 
 多季判定综合 `requestedSeason > 1`、官方资料普通季数 `> 1`、非屏蔽且非仅展示站点结果的 `seasonHint > 1`，以及已识别（非 `implicitSeason`）候选跨越多个正季或存在 `season > 1` 的证据。智能列表在结果尚未加载详情、缺少识别缓存或仍含未展开分享时，把无季标结果预建到第 1 季桶，避免第 1 季缺失导致自动跳到第 2 季。多季目标下：未加载且无季标的结果，若同站源另有非屏蔽、非仅展示且 `seasonHint > 1` 的分季卡，直接视为第 1 季排除；同站源没有分季卡时保留为潜在单卡多季合集。已完整识别且无未展开分享的结果，只在已识别候选中存在匹配目标季的候选（显式季号或有效 `globalEpisode`）时放行。
 
@@ -88,15 +88,15 @@ Stage 3 的结果预排顺序是：有可用缓存详情优先、失败结果靠
 
 1. 历史续播 `resumeCandidateId` 精确命中优先。
 2. `action === 'default'` 时当前会话 `(sourceKey,detailId,lineId)` 亲和优先。
-3. 当前盘族或画质约束命中优先；实际候选准入也要求命中约束。
-4. 多季作品且目标季有效时，`seasonRank` 降序，即 `4 > 3 > 0`。
-5. 筛选的对向维度粘性与主排序：指定 `pan` 时先保持当前画质，再按画质权重降序；指定 `quality` 时先保持当前盘族，当前无盘族则保持同一普通站来源／详情／线路，再按盘族顺位。
-6. 按用户 `ruleOrder` 逐维比较，默认 `['quality','pan','keyword']`：画质比权重；盘族比默认 `['yidong','tianyi','quark','uc','baidu']` 或用户盘序，未知排末；关键词将 `[name,path,fileName,lineLabel]` 的字符串连接、小写后匹配，首个命中的非空偏好词下标为 `keywordRank`，无命中为关键词数量。
+3. 当前盘族或画质约束命中优先；实际候选准入也要求命中约束（切画质约束按规范画质键精确匹配 UI 档位）。
+4. 筛选的对向维度粘性与主排序：指定 `pan` 时先保持当前画质，再按画质综合分降序；指定 `quality` 时先保持当前盘族，当前无盘族则保持同一普通站来源／详情／线路，再按盘族顺位。
+5. 按用户 `ruleOrder` 逐维比较，默认 `['quality','pan','keyword']`：画质采用分档封顶综合分（`8K=50 > 4K=40 > 2K 与 Remux/BluRay/Web-DL/蓝光/原盘/高码/超清/高清/臻彩/杜比/DDP 等高画质词=30 > 1080P=20 > 720P=10 > 未知=0`，叠加 `HDR(+4)`／`DDP(+2)`／`HDR+DDP(+6)` 且不跨档越级）；盘族比默认 `['yidong','tianyi','quark','uc','baidu']` 或用户盘序，未知排末；关键词将 `[name,rawName,path,fileName,lineLabel]` 的字符串连接、小写后匹配，首个命中的非空偏好词下标为 `keywordRank`，无命中为关键词数量。
+6. 多季作品且目标季有效时，`seasonRank` 降序，即 `4 > 3 > 0`。
 7. 严格匹配 `!degraded` 优先于连续集号 `degraded`。
 8. 用户视频源顺序 `sourceOrder` 升序。
 9. 站内目录原始 `episodeIndex` 升序。
 
-`manual` 为作品持久来源绑定，不因绑定就跳过季集、屏蔽或来源有效性判断。`blocks` 按目标＋来源＋详情保存；有 `lineId` 为单线路屏蔽，`wholeItem` 为整条目屏蔽。`play.block` 在真实落盘成功后清除命中的会话亲和并更新候选资格；客户端停止被屏蔽输出，再请求换源，耗尽时保持停止。
+`manual` 为作品持久来源绑定，不因绑定就跳过季集、屏蔽或来源有效性判断。`blocks` 按目标＋来源＋详情保存；有 `lineId` 为单线路屏蔽，`wholeItem` 为整条目屏蔽。`play.block` 在同一事务中落盘屏蔽项，若该作品历史记录命中被禁源则保留观看进度与季集、仅清空站点源与网盘源绑定字段并写入历史同步队列，同时清除会话内存历史源绑定、会话亲和与 `resumeCandidateId`；客户端停止被屏蔽输出，再请求换源，耗尽时保持停止。
 
 ## 猫源分享拦截与惰性网盘接管
 
@@ -125,7 +125,7 @@ sequenceDiagram
 | operation | 输入与结果 |
 | --- | --- |
 | `play.resolve` | 会话、`mode`、动作、准确目录身份或目标季集／筛选；失败回执可带 `failureStatus`（仅 401／403／410）以失效持久路由 → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}` |
-| `play.progress` | 当前 `occurrenceId`、秒级位置（含第 0 秒）、时长与暂停态及可选 `ended:true` → snapshot，并更新真实观看历史／完播状态 |
+| `play.progress` | 当前 `occurrenceId`、秒级位置（含第 0 秒）、时长与暂停态及可选 `ended:true` → `{ok:true}`，并更新真实观看历史／完播状态；仅结构变化推送 SSE 快照 |
 | `play.block` | 当前 `occurrenceId`、可选 `wholeItem` → 持久屏蔽及 snapshot |
 | `play.chapters` | 当前 `occurrenceId` 与真实章节 → 标准片头／片尾区间，不自动 seek |
 
@@ -133,7 +133,7 @@ sequenceDiagram
 
 播放准备、缓冲和取址不改变 `DesiredPlaying` 暂停意图；播放器可在 `DesiredPlaying=false` 时继续准备与缓冲，但只有显式播放意图才允许输出。
 
-详情预热使用 `play.resolve(prewarm:true, paused:true)`。`player.current.prewarm` 为真期间，换选、停止或释放只回收预热流，不保存历史或上报 `stopped`。以 `paused:false` 起播或收到真实进度后退出预热态。`player.history` 投影最近已保存的 `{candidateId,fileName,season,episode,globalEpisode,position,duration,ended}`，无记录时为 null；返回详情时直接使用最新记录，删除历史同步清空续播信息。
+详情预热使用 `play.resolve(prewarm:true, paused:true)`。`player.current.prewarm` 为真期间，换选、停止或释放只回收预热流，不保存历史或上报 `stopped`。以 `paused:false` 起播或收到真实进度后退出预热态。`player.history` 投影最近已保存的 `{candidateId,fileName,season,episode,globalEpisode,position,duration,ended,hasSourceBinding}`，无记录时为 null；返回详情时直接使用最新记录，删除历史同步清空续播信息。
 
 切换到不同目标季集（显式 `(season, episode)`、`next`/`previous` 或 `direct` 改变目标）时立即释放旧 `current` 并清空 `activePlayIntent`、`lastFailed`、`actionCurrent`、续播位置、播放位置与时长以及排除集合，目标集立即进入干净加载态；`retry`／`switch` 才把旧 `current` 记为 `lastFailed`。显式传入的 `globalEpisode` 原样透传。请求被取消时立即撤销当前解析令牌并复位瞬态解析阶段，阻断后续调度与迟到解析提交。
 
@@ -145,7 +145,7 @@ sequenceDiagram
 
 本地回环路由绑定当次解析作用域，**不设空闲超时**。新选集／候选替换、`session.release`、来源或账号 invalidate、运行器关闭确定性撤销路由和密钥并排空在途流；客户端断开立即关闭对应流请求。上游请求自身的网络截止不构成路由空闲到期策略。普通带头直链不经运行器通用中转。
 
-默认 `siteCleanKeywords` 不包含“短剧”。播放选择失败保留 `session.playback.error`，不将明确的 `NO_MATCH` 或 `NO_VIDEO_SOURCES` 改写为 `MEDIA_UNAVAILABLE`。`NO_MATCH` 表示候选查询未找到匹配项，`MEDIA_UNAVAILABLE` 表示已选媒体暂不可用，`NO_VIDEO_SOURCES` 表示没有可用视频源；三者不可互换。
+默认 `siteCleanKeywords` 包含 `直播`、`体育`、`听书`、`舞曲`、`哔哩`、`短剧`。播放选择失败保留 `session.playback.error`，不将明确的 `NO_MATCH` 或 `NO_VIDEO_SOURCES` 改写为 `MEDIA_UNAVAILABLE`。`NO_MATCH` 表示候选查询未找到匹配项，`MEDIA_UNAVAILABLE` 表示已选媒体暂不可用，`NO_VIDEO_SOURCES` 表示没有可用视频源；三者不可互换。
 
 ## 播放中换源与精确撤销
 
@@ -204,7 +204,7 @@ sequenceDiagram
 
 ## 磁盘缓存快速起播与失效恢复
 
-视频磁盘缓存开启时，完整落盘判定要求文件 `0..尾块` 全部在盘；完整落盘不受历史快速起播偏好门控，可直接从本地缓存零等待起播，后台以 `fastStartCache.skipMediaResolve = true` 仅完成站点详情与托管网盘目录／文件元数据就绪、跳过当前集远端取链并沉淀 `nextEpisodeAffinity` 供后续切集直达。历史快速起播偏好默认关闭，仅门控部分缓存（缺任一块，含仅续播点至尾块连续的情况）：关闭时部分缓存沿原有在线取链流程（代理仍自动复用已落盘块）；开启后满足字节门槛时先从缓存起播并继续后台完整取链。正常播放中地址失效后的切源恢复不受此开关控制。
+视频磁盘缓存开启时，完整落盘判定要求文件 `0..尾块` 全部在盘；完整落盘不受历史快速起播偏好门控，可直接从本地缓存零等待起播，后台以 `fastStartCache.skipMediaResolve = true` 仅完成站点详情与托管网盘目录／文件元数据就绪、跳过当前集远端取链并沉淀 `nextEpisodeAffinity` 供后续切集直达。历史快速起播偏好默认关闭，仅门控部分缓存（缺任一块，含仅续播点至尾块连续的情况）：关闭时部分缓存沿原有在线取链流程（代理仍自动复用已落盘块）；开启后满足字节门槛时先从缓存起播并继续后台完整取链。当历史记录缺少有效来源绑定（`player.history.hasSourceBinding === false`，如原绑定源已被屏蔽解绑）时，进场一律绕过部分缓存快启与完整落盘直起，走正常选源起播以防误播已禁用源。正常播放中地址失效后的切源恢复不受此开关控制。
 
 缓存准入不解析媒体容器或计算缓存时长。要求文件头块（块 0）与尾块（索引块）已落盘，并从起始块统计连续已缓存字节；无历史从块 0 开始，有历史则按 `history.position / history.duration × total_bytes` 估算起始块。若文件全部块已落盘（`isFullyCached`）直接无条件准入；若仅起始块至文件尾连续（部分缓存）或未到尾块，则在历史快速起播开启时按 `total_bytes` 以 1024 进制分档：起始块至尾块连续直接准入，否则不超过 200 MiB 时门槛为 `max(4 MiB, min(16 MiB, 15%))`；200 MiB 至 2 GiB 为 24 MiB；2 GiB 至 10 GiB 为 48 MiB；超过 10 GiB 为 80 MiB。
 

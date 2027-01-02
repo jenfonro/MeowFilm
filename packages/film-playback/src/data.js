@@ -150,25 +150,28 @@ function metadataValue(provider, path, value, completeness) {
     requireValue(Array.isArray(value.subjects?.items), 'UPSTREAM_FORMAT');
     const items = value.subjects.items.filter(row =>
       object(row) && object(row.target) && isIdentifier(row.target_id ?? row.target.id));
-    requireValue(!value.subjects.items.length || items.length, 'UPSTREAM_FORMAT');
     return { ...value, subjects: { ...value.subjects, items } };
   } else if (provider === 'tmdb' && path === '/3/search/multi') {
     requireValue(Array.isArray(value.results), 'UPSTREAM_FORMAT');
     const results = value.results.filter(object);
-    requireValue(!value.results.length || results.length, 'UPSTREAM_FORMAT');
     return { ...value, results };
   } else if (provider === 'tmdb' && /^\/3\/(?:search|discover|trending)\//.test(path)) {
     requireValue(Array.isArray(value.results), 'UPSTREAM_FORMAT');
     const results = value.results.filter(row => object(row) && isIdentifier(row.id));
-    requireValue(!value.results.length || results.length, 'UPSTREAM_FORMAT');
     return { ...value, results };
   } else {
     const season = provider === 'tmdb' && /^\/3\/tv\/\d+\/season\/(\d+)$/.exec(path);
     const detail = /^(?:\/3|\/rexxar\/api\/v2)\/(movie|tv)\/(\d+)$/.exec(path);
     if (season) {
-      requireValue(value.season_number === Number(season[1]) && (value.episodes === undefined ||
-        Array.isArray(value.episodes) && value.episodes.every(row => object(row) &&
-          Number.isSafeInteger(row.episode_number) && row.episode_number >= 0)), 'UPSTREAM_FORMAT');
+      requireValue(value.season_number === Number(season[1]) &&
+        (value.episodes === undefined || Array.isArray(value.episodes)), 'UPSTREAM_FORMAT');
+      if (Array.isArray(value.episodes)) {
+        return {
+          ...value,
+          episodes: value.episodes.filter(row =>
+            object(row) && Number.isSafeInteger(row.episode_number) && row.episode_number >= 0),
+        };
+      }
     } else if (detail) {
       requireValue(String(value.id) === detail[2] && text(value.title ?? value.name), 'UPSTREAM_FORMAT');
       if (completeness === 'complete' && provider === 'tmdb' && detail[1] === 'tv') {
@@ -441,7 +444,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
   const cacheKey = request => identity('film-data', request);
   const record = (request, value, completeness, fetchedAt, expiresAt) =>
     ({ ...request, value, completeness, fetchedAt, expiresAt });
-  async function load(request, producer, { ttl, completeness = 'complete', dependencies, signal, checkSchedule, refresh = false }) {
+  async function load(request, producer, { ttl, completeness = 'complete', dependencies, signal, checkSchedule, refresh = false, onFlight }) {
     open(signal);
     checkSchedule?.();
     return cache.load(cacheKey(request), async producerSignal => {
@@ -450,7 +453,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       const duration = typeof ttl === 'function' ? ttl(value, at, completeness) : ttl;
       return record(request, value, completeness, at, at + duration);
     }, { ttl: (entry, at) => Math.max(0, entry.expiresAt - at), completeness, signal,
-      dependencies: [cacheOwner, ...dependencies], refresh });
+      dependencies: [cacheOwner, ...dependencies], refresh, ...(onFlight ? { onFlight } : {}) });
   }
   const sourceRequest = (kind, source, fields) => ({ kind,
     source: { key: source.key, engine: source.engine, installationId: source.installationId,
@@ -486,9 +489,9 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     requireValue(['home', 'category'].includes(action) && object(payload));
     const deps = scriptDependencies(source);
     return execute(deps, { signal, canSchedule }, async (ownedSignal, checkSchedule) => {
-      await liveSource(source, ownedSignal, checkSchedule);
       const entry = await load(sourceRequest(action, source, { payload: clone(payload) }),
         async producerSignal => {
+          await liveSource(source, producerSignal);
           const raw = await invoke(source, action, payload, producerSignal);
           if (action === 'home') return extractHomeCatalog(raw);
           return extractPagedList(raw, parsePositiveInt(payload.page, payload.pg) ?? 1).raw;
@@ -502,8 +505,8 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     requireValue(text(query) && Number.isSafeInteger(page) && page > 0);
     const deps = scriptDependencies(source);
     return execute(deps, { signal, canSchedule }, async (ownedSignal, checkSchedule) => {
-      await liveSource(source, ownedSignal, checkSchedule);
       const entry = await load(sourceRequest('search', source, { query, page }), async producerSignal => {
+        await liveSource(source, producerSignal);
         const raw = await invoke(source, 'search', {
           ...(source.engine === 'cat' ? { wd: query } : { keyword: query }), quick: false, page,
         }, producerSignal, undefined, timeoutMs);
@@ -518,12 +521,12 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     const panSettings = await interception({ signal });
     const deps = [...scriptDependencies(source), { kind: 'pan-interception', domain: 'cat.interception', revision: panSettings.revision }];
     return execute(deps, { signal, canSchedule }, async (ownedSignal, checkSchedule) => {
-      await liveSource(source, ownedSignal, checkSchedule);
       const entry = await load(sourceRequest('detail', source, { detailId, panInterception: panSettings.revision }), async producerSignal => {
+        await liveSource(source, producerSignal);
         const initialRaw = await invoke(source, 'detail', { id: detailId }, producerSignal, undefined, timeoutMs);
-        const initialNormalized = detailValue(initialRaw, source, detailId, panSettings);
+        let normalized = detailValue(initialRaw, source, detailId, panSettings);
         let raw = initialRaw;
-        if (initialNormalized.navigationItems.length > 0) {
+        if (normalized.navigationItems.length > 0) {
           raw = await expandDetailNavigation({
             source,
             detailId,
@@ -533,16 +536,18 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
             signal: producerSignal,
             panSettings,
           });
-          detailValue(raw, source, detailId, panSettings);
+          normalized = detailValue(raw, source, detailId, panSettings);
         }
-        return { raw, panSettings };
+        const cachedNormalized = { ...normalized };
+        delete cachedNormalized.raw;
+        return { raw, normalized: cachedNormalized, panSettings };
       }, { ttl: HOUR, dependencies: deps, signal: ownedSignal, checkSchedule, refresh });
-      return { ...entry, value: entry.value.raw, panSettings: entry.value.panSettings };
+      return { ...entry, value: entry.value.raw, normalized: entry.value.normalized, panSettings: entry.value.panSettings };
     });
   }
   async function detail(source, detailId, options = {}) {
     const entry = await detailEntry(source, detailId, options);
-    return detailValue(clone(entry.value), source, detailId, entry.panSettings);
+    return clone(entry.normalized);
   }
 
   /** Synchronous memory-cache peek for a page-1 site search (zero network I/O). */
@@ -576,6 +581,18 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     requireValue(Array.isArray(value?.accounts), 'UPSTREAM_FORMAT');
     return value.accounts;
   }
+  const TERMINAL_SHARE_BUSINESS_CODES = new Set([
+    'SHARE_EXPIRED', 'SHARE_NOT_FOUND', 'NOT_FOUND',
+    'SHARE_PASSWORD_REQUIRED', 'SHARE_PASSWORD_INVALID',
+    'INVALID_SHARE', 'INVALID_URL',
+  ]);
+  const NON_NETWORK_PAN_CODES = new Set([
+    'CANCELLED', 'CLOSED', 'NOT_CONFIGURED',
+    'CORRUPT_STORAGE', 'STORAGE_ERROR',
+    'AUTH_REQUIRED', 'AUTH_FAILED', 'LOGIN_EXPIRED',
+    ...TERMINAL_SHARE_BUSINESS_CODES,
+  ]);
+
   function selectedAccount(rows, provider, missing = 'NOT_CONFIGURED') {
     const matches = rows.filter(row => row?.provider === provider);
     requireValue(matches.length, missing);
@@ -583,6 +600,9 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     const account = matches[0];
     if (account.errorCode !== undefined) {
       requireValue(['CORRUPT_STORAGE', 'STORAGE_ERROR', 'CLOSED'].includes(account.errorCode), 'UPSTREAM_FORMAT');
+      if (account.errorCode === 'CORRUPT_STORAGE') {
+        return { provider, configured: true, lazyVerify: true, revision: null };
+      }
       throw fail(account.errorCode);
     }
     requireValue(Number.isSafeInteger(account.revision) && account.revision >= 0 &&
@@ -590,26 +610,87 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     return account;
   }
 
-  async function loadShareFiles(source, account, share, signal, checkSchedule, refresh = false) {
-    const dependency = [...sourceDependencies(source), accountDependency(share.provider, account.revision)];
-    const request = {
-      kind: 'pan-list',
-      source: scopeOf(source),
-      provider: share.provider,
-      revision: account.revision,
-      share: { url: share.url, password: share.password ?? '' },
-    };
-    const entry = await load(request, async producerSignal => {
-      const value = await call('pan', 'list', { provider: share.provider, share: request.share },
-        producerSignal, dependency);
-      requireValue(Array.isArray(value?.files) && value.files.every(item => object(item) &&
-        typeof item.name === 'string' && typeof item.path === 'string' && typeof item.playId === 'string'), 'UPSTREAM_FORMAT');
-      return value;
-    }, { ttl: 5 * 60_000, dependencies: dependency, signal, checkSchedule, refresh });
-    return entry.value.files;
+  async function panAccounts({ signal, canSchedule } = {}) {
+    const deps = providers.map(provider => accountDependency(provider));
+    return execute(deps, { signal, canSchedule }, async (ownedSignal, checkSchedule) => {
+      const rows = await readAccounts(ownedSignal, deps, checkSchedule);
+      const map = new Map();
+      for (const provider of providers) {
+        try {
+          map.set(provider, selectedAccount(rows, provider));
+        } catch (error) {
+          if (['STORAGE_ERROR', 'CLOSED', 'CANCELLED'].includes(error?.code)) throw error;
+        }
+      }
+      return map;
+    });
   }
 
-  async function expand(source, line, { signal, canSchedule, refresh = false, panSettings } = {}) {
+  async function loadShareFiles(account, share, signal, checkSchedule, refresh = false, panHealth = null) {
+    const shareReq = { url: share.url, password: share.password ?? '' };
+    if (account.lazyVerify === true) {
+      const dependency = [accountDependency(share.provider)];
+      try {
+        const value = await call('pan', 'list', { provider: share.provider, share: shareReq },
+          signal, dependency, checkSchedule);
+        requireValue(Array.isArray(value?.files) && value.files.every(item => object(item) &&
+          typeof item.name === 'string' && typeof item.path === 'string' && typeof item.playId === 'string'), 'UPSTREAM_FORMAT');
+        panHealth?.recordSuccess(share.provider);
+        return value.files;
+      } catch (error) {
+        const normalized = safeError(error);
+        if (TERMINAL_SHARE_BUSINESS_CODES.has(normalized.code)) {
+          panHealth?.recordSuccess(share.provider);
+        } else if (!NON_NETWORK_PAN_CODES.has(normalized.code)) {
+          panHealth?.recordNetworkFailure(share.provider);
+        }
+        throw normalized;
+      }
+    }
+    const dependency = [accountDependency(share.provider, account.revision)];
+    const request = {
+      kind: 'pan-list',
+      provider: share.provider,
+      revision: account.revision,
+      share: shareReq,
+    };
+    let joined = false;
+    try {
+      const entry = await load(request, async producerSignal => {
+        try {
+          const value = await call('pan', 'list', { provider: share.provider, share: shareReq },
+            producerSignal, dependency);
+          requireValue(Array.isArray(value?.files) && value.files.every(item => object(item) &&
+            typeof item.name === 'string' && typeof item.path === 'string' && typeof item.playId === 'string'), 'UPSTREAM_FORMAT');
+          return value;
+        } catch (error) {
+          const normalized = safeError(error);
+          if (TERMINAL_SHARE_BUSINESS_CODES.has(normalized.code)) {
+            return { terminalErrorCode: normalized.code, files: [] };
+          }
+          throw normalized;
+        }
+      }, {
+        ttl: 5 * 60_000,
+        dependencies: dependency,
+        signal,
+        checkSchedule,
+        refresh,
+        onFlight: (_meta, isJoined) => { joined = isJoined; },
+      });
+      panHealth?.recordSuccess(share.provider);
+      if (entry.value.terminalErrorCode) throw fail(entry.value.terminalErrorCode);
+      return entry.value.files;
+    } catch (error) {
+      const normalized = safeError(error);
+      if (!joined && !NON_NETWORK_PAN_CODES.has(normalized.code)) {
+        panHealth?.recordNetworkFailure(share.provider);
+      }
+      throw normalized;
+    }
+  }
+
+  async function expand(source, line, { signal, canSchedule, refresh = false, panSettings, panHealth } = {}) {
     source = playbackSource(source);
     requireValue(object(line) && isIdentifier(line.id) && Array.isArray(line.episodes));
     panSettings ??= await interception({ signal });
@@ -638,11 +719,17 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
       if (!shares.size) return line;
       const rows = await readAccounts(ownedSignal, deps, checkSchedule);
       const lists = new Map();
+      let anySkipped = false;
       await Promise.all([...shares].map(async ([key, share]) => {
         open(ownedSignal);
         const account = selectedAccount(rows, share.provider);
-        const files = await loadShareFiles(source, account, share, ownedSignal, checkSchedule, refresh);
-        lists.set(key, { files, share });
+        if ((account.configured === false && !account.lazyVerify) || panHealth?.shouldSkip(share.provider)) {
+          anySkipped = true;
+          lists.set(key, { files: [], share, skipped: true });
+          return;
+        }
+        const files = await loadShareFiles(account, share, ownedSignal, checkSchedule, refresh, panHealth);
+        lists.set(key, { files, share, skipped: false });
       }));
       const episodes = [];
       const expanded = new Set();
@@ -661,7 +748,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
           });
         }
       }
-      return { ...line, episodes, expanded: true };
+      return { ...line, episodes, expanded: !anySkipped };
     });
   }
 
@@ -936,14 +1023,15 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
           { query, page }), { signal, checkSchedule }));
         pages = Number(response.total_pages ?? 1);
         requireValue(Number.isSafeInteger(pages) && pages >= 0, 'UPSTREAM_FORMAT');
+        if (!response.results.length) break;
         const key = identity(response.results);
-        requireValue(page >= pages || response.results.length > 0 && !seen.has(key), 'UPSTREAM_FORMAT');
+        if (seen.has(key)) break;
         seen.add(key);
         for (const row of response.results) found.push({ ...row, title: row.title ?? row.name,
           kind: target.kind, metadataProvider: 'tmdb', metadataId: row.id });
         if (strongMatchOnPage(response.results)) break;
         page++;
-      } while (page <= pages);
+      } while (page <= Math.min(pages, 3));
     }
 
     const doubanSeasons = [];
@@ -1004,15 +1092,17 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
           if (signal?.aborted) throw signal.reason ?? fail('CANCELLED');
           return { row, actualSeason, provider, existing, value, verified };
         }));
+      const doubanTvConfirmed = confirmed.filter(({ provider }) => provider === 'douban' && target.kind === 'tv');
       checkSchedule?.();
-      const verifiedRows = confirmed.length ? await recognition.batch(confirmed.flatMap(({ row, verified }) => [
-        { kind: 'match', record: verified, target: { ...row, kind: target.kind } },
-        { kind: 'metadata', record: verified, contentKind: target.kind },
-      ]), { signal }) : [];
-      for (const [index, { row, actualSeason, provider, existing, value }] of confirmed.entries()) {
-        if (!verifiedRows[index * 2]) continue;
+      const doubanHints = doubanTvConfirmed.length ? await recognition.batch(
+        doubanTvConfirmed.map(({ verified }) => ({ kind: 'metadata', record: verified, contentKind: target.kind })),
+        { signal },
+      ) : [];
+      const doubanHintByItem = new Map(doubanTvConfirmed.map((item, idx) => [item, doubanHints[idx]]));
+      for (const item of confirmed) {
+        const { row, actualSeason, provider, existing, value } = item;
         const verifiedTitleSeason = provider === 'douban' && target.kind === 'tv'
-          ? verifiedRows[index * 2 + 1]?.season : undefined;
+          ? doubanHintByItem.get(item)?.season : undefined;
         const rowMetadata = Number.isSafeInteger(verifiedTitleSeason) && verifiedTitleSeason > 0
           ? { ...value, titleSeason: verifiedTitleSeason } : value;
         if (!existing) result.push({ provider, metadataId: row.metadataId, kind: target.kind,
@@ -1021,7 +1111,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
             targetProvider: target.metadataProvider, targetMetadataId: target.metadataId,
           } });
         if (provider === 'douban' && actualSeason !== undefined) {
-          const selected = seasonEvidence(value, row.metadataId, verifiedRows[index * 2 + 1].season ?? undefined);
+          const selected = seasonEvidence(value, row.metadataId, verifiedTitleSeason ?? undefined);
           if (selected) doubanSeasons.push(selected);
         }
       }
@@ -1079,25 +1169,50 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
 
   const addressIdentity = (candidate, source) => identity(scopeOf(source), candidate.playId, candidate.flag);
 
-  async function resolveValue(candidate, source, signal, checkSchedule, { refresh = false } = {}) {
+  async function resolveValue(candidate, source, signal, checkSchedule, { refresh = false, account: preloadedAccount } = {}) {
     if (source.engine !== 'pan') await liveSource(source, signal, checkSchedule);
     if (candidate.share) {
       const panDependencies = [...sourceDependencies(source), accountDependency(candidate.share.provider),
         { kind: 'address', identity: addressIdentity(candidate, source) }];
       const resolveFromFiles = async forceRefresh => {
-        const account = selectedAccount(await readAccounts(signal, panDependencies, checkSchedule), candidate.share.provider);
-        const files = await loadShareFiles(source, account, candidate.share, signal, checkSchedule, forceRefresh);
-        const file = files.find(value => value.playId === candidate.playId) ??
-          files.find(value => value.path === candidate.path &&
-            [candidate.fileName, candidate.rawName, candidate.name].some(name => name &&
-              (value.name === name || value.rawName === name)));
-        requireValue(file, 'NOT_FOUND');
+        const account = preloadedAccount ?? selectedAccount(await readAccounts(signal, panDependencies, checkSchedule), candidate.share.provider);
+        let filePlayId = null;
+        if (!forceRefresh && typeof candidate.playId === 'string' && candidate.playId.length > 0 && parseShare(candidate.playId) === null) {
+          filePlayId = candidate.playId;
+        } else {
+          const files = await loadShareFiles(account, candidate.share, signal, checkSchedule, forceRefresh);
+          const file = files.find(value => value.playId === candidate.playId) ??
+            files.find(value => value.path === candidate.path &&
+              [candidate.fileName, candidate.rawName, candidate.name].some(name => name &&
+                (value.name === name || value.rawName === name)));
+          requireValue(file, 'NOT_FOUND');
+          filePlayId = file.playId;
+        }
+        if (account.lazyVerify === true) {
+          const dependency = [...sourceDependencies(source), accountDependency(candidate.share.provider),
+            { kind: 'address', identity: addressIdentity(candidate, source) }];
+          const rawValue = await call('pan', 'play', {
+            provider: candidate.share.provider, flag: candidate.flag, id: filePlayId,
+          }, signal, dependency, checkSchedule);
+          const at = time();
+          const credentialSource = rawValue?.credentialSource === 'shared' ? 'shared' : 'own';
+          const sharedRevision = credentialSource === 'shared' ? (rawValue?.sharedRevision ?? 0) : 0;
+          return {
+            ...mediaValue(clone(rawValue)),
+            credentialSource,
+            ...(sharedRevision > 0 ? { sharedRevision } : {}),
+            skipRouteCache: true,
+            resolvedAt: at,
+            expiresAt: at + addressTTL(rawValue, at),
+            scope: { ...scopeOf(source), accountProvider: candidate.share.provider },
+          };
+        }
         const dependency = [...sourceDependencies(source), accountDependency(candidate.share.provider, account.revision),
           { kind: 'address', identity: addressIdentity(candidate, source) }];
         const request = { kind: 'pan-play', source: scopeOf(source), provider: candidate.share.provider,
-          revision: account.revision, playId: file.playId };
+          revision: account.revision, playId: filePlayId };
         const entry = await load(request, producerSignal => call('pan', 'play', {
-          provider: candidate.share.provider, flag: candidate.flag, id: file.playId,
+          provider: candidate.share.provider, flag: candidate.flag, id: filePlayId,
         }, producerSignal, dependency), { ttl: addressTTL, dependencies: dependency, signal, checkSchedule, refresh: forceRefresh });
         const credentialSource = entry.value?.credentialSource === 'shared' ? 'shared' : 'own';
         const sharedRevision = credentialSource === 'shared' ? (entry.value?.sharedRevision ?? 0) : 0;
@@ -1125,14 +1240,24 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     requireValue(mode === undefined || ['streaming', 'download'].includes(mode));
     const source = playbackSource(candidate.source);
     const resolveInScope = async (ownedSignal, checkSchedule) => {
+      let account = null;
       let accountRevision = '';
+      let skipRouteCache = false;
       if (candidate.share) {
         const accounts = await readAccounts(ownedSignal, [accountDependency(candidate.share.provider)], checkSchedule);
-        accountRevision = String(selectedAccount(accounts, candidate.share.provider).revision);
+        account = selectedAccount(accounts, candidate.share.provider);
+        if (account.lazyVerify === true) {
+          skipRouteCache = true;
+        } else {
+          accountRevision = String(account.revision);
+        }
       }
       const routeKey = playRouteKey(source, candidate, accountRevision);
-      const scope = { ...scopeOf(source), ...(candidate.share ? { accountProvider: candidate.share.provider, accountRevision } : {}) };
-      if (!refresh) {
+      const scope = {
+        ...scopeOf(source),
+        ...(candidate.share ? { accountProvider: candidate.share.provider, ...(skipRouteCache ? {} : { accountRevision }) } : {}),
+      };
+      if (!refresh && !skipRouteCache) {
         const saved = await playRoutes.read(routeKey);
         if (saved && saved.sourceKey === source.key && saved.siteKey === (source.siteId ?? source.detailId ?? '') &&
             saved.accountRevision === accountRevision) return { url: saved.urls.length === 1 ? saved.urls[0].url :
@@ -1152,15 +1277,16 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
           }
         }
       }
-      const resolved = await resolveValue(candidate, source, ownedSignal, checkSchedule, { refresh });
-      const actualRevision = String(resolved.scope?.accountRevision ?? accountRevision);
+      const resolved = await resolveValue(candidate, source, ownedSignal, checkSchedule, { refresh, account });
+      const actualRevision = skipRouteCache ? '' : String(resolved.scope?.accountRevision ?? accountRevision);
       return { ...resolved, routeKey: playRouteKey(source, candidate, actualRevision), routeCacheHit: false,
+        ...(skipRouteCache ? { skipRouteCache: true } : {}),
         accountRevision: actualRevision };
     };
     return execute(candidateDependencies(candidate, source), { signal, canSchedule }, resolveInScope);
   }
   async function savePlayRoute(candidate, descriptor, cleaned) {
-    if (descriptor.routeCacheHit || descriptor.drm != null) return;
+    if (descriptor.routeCacheHit || descriptor.skipRouteCache || descriptor.drm != null) return;
     const source = playbackSource(candidate.source);
     const rawValue = descriptor.url ?? descriptor.playUrl ?? descriptor.play_url;
     const rawRows = Array.isArray(rawValue)
@@ -1295,7 +1421,7 @@ export function createPlaybackData({ providerPorts, normalizeTmdbQuery, cache, d
     };
   }
   return {
-    catalog, search, detail, detailEntry, expand, interceptionSettings, invalidateInterception,
+    catalog, search, detail, detailEntry, expand, panAccounts, interceptionSettings, invalidateInterception,
     cachedSearch, cachedInterceptionRevision,
     metadata, metadataEntry, cachedTargetMetadataEntry, targetMetadataEntry, tmdbTargetEntry, doubanTargetEntry,
     seasonMetadataEntry, metadataSources, isMetadataConfigured, hasDoubanCookie,

@@ -1,11 +1,9 @@
-import { providerFamily, qualityKey } from './rules.js';
-import { SERVER_QUALITY_ORDER } from '@meowfilm/film-rules/quality';
+import { providerFamily, qualityKey, scoreCandidateQuality } from './rules.js';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 
 const ruleOrder = ['quality', 'pan', 'keyword'];
 const panOrder = ['yidong', 'tianyi', 'quark', 'uc', 'baidu'];
-const siteCleanKeywords = ['直播', '体育', '听书', '舞曲', '哔哩'];
-const qualityRanks = Object.fromEntries(SERVER_QUALITY_ORDER.map((quality, index) => [quality, SERVER_QUALITY_ORDER.length - index]));
+const siteCleanKeywords = ['直播', '体育', '听书', '舞曲', '哔哩', '短剧'];
 
 export function defaultPreferences() {
   return { ruleOrder: [...ruleOrder], panOrder: [...panOrder], keywords: [],
@@ -70,7 +68,7 @@ function matchesConstraint(candidate, constraint) {
 }
 
 function keywordRank(candidate, keywords) {
-  const text = [candidate.name, candidate.path, candidate.fileName, candidate.lineLabel]
+  const text = [candidate.name, candidate.rawName, candidate.path, candidate.fileName, candidate.lineLabel]
     .filter(value => typeof value === 'string').join(' ').toLowerCase();
   const rank = keywords.findIndex(keyword => text.includes(keyword.toLowerCase()));
   return rank < 0 ? keywords.length : rank;
@@ -92,17 +90,9 @@ export function compareCandidates(a, b, {
   const allowed = Number(matchesConstraint(b, constraint)) - Number(matchesConstraint(a, constraint));
   if (allowed) return allowed;
 
-  // Aligned with match_core.go:smartCompareSeasonRank — explicit file/folder season (4)
-  // > title/manual season (3) > implicit Season 1 fallback (0) when multi-season is active.
-  if (multiSeason && preferSeason > 0) {
-    const rankA = a.seasonRank ?? 0;
-    const rankB = b.seasonRank ?? 0;
-    if (rankA !== rankB) return rankB - rankA;
-  }
-
   const compare = dimension => {
     if (dimension === 'quality') {
-      return (qualityRanks[qualityKey(b.quality)] ?? 0) - (qualityRanks[qualityKey(a.quality)] ?? 0);
+      return scoreCandidateQuality(b) - scoreCandidateQuality(a);
     }
     if (dimension === 'pan') return panRank(a, preferences) - panRank(b, preferences);
     if (dimension === 'keyword') return keywordRank(a, preferences.keywords) - keywordRank(b, preferences.keywords);
@@ -134,6 +124,12 @@ export function compareCandidates(a, b, {
   for (const dimension of preferences.ruleOrder) {
     const result = compare(dimension);
     if (result) return result;
+  }
+
+  if (multiSeason && preferSeason > 0) {
+    const rankA = a.seasonRank ?? 0;
+    const rankB = b.seasonRank ?? 0;
+    if (rankA !== rankB) return rankB - rankA;
   }
 
   // Degraded single-baseline mapping ranks after strict season/episode matches.

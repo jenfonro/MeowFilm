@@ -1,11 +1,70 @@
 import { isDeepStrictEqual } from 'node:util';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
-import { fields, identity, text } from './identity.js';
+import { fields, identity, isIdentifier, text } from './identity.js';
+import { isLineBlocked } from './policy.js';
 import { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey } from './rules.js';
 
 export { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey };
 
 export const addressLifetime = 3 * 60_000;
+const PAN_COOLDOWN_FAILURES = 3;
+const PAN_COOLDOWN_MS = 10 * 60_000;
+
+export function createPanHealth() {
+  const states = new Map();
+  const keyOf = provider => typeof provider === 'string' ? provider.trim().toLowerCase() : '';
+  return {
+    shouldSkip(provider) {
+      const key = keyOf(provider);
+      if (!key) return false;
+      const state = states.get(key);
+      if (!state || !state.cooldownUntil) return false;
+      if (Date.now() < state.cooldownUntil) return true;
+      state.failures = 0;
+      state.cooldownUntil = 0;
+      return false;
+    },
+    recordNetworkFailure(provider) {
+      const key = keyOf(provider);
+      if (!key) return;
+      let state = states.get(key);
+      if (!state) states.set(key, state = { failures: 0, cooldownUntil: 0 });
+      if (state.cooldownUntil && Date.now() >= state.cooldownUntil) {
+        state.failures = 0;
+        state.cooldownUntil = 0;
+      }
+      state.failures += 1;
+      if (state.failures >= PAN_COOLDOWN_FAILURES) {
+        state.failures = 0;
+        state.cooldownUntil = Date.now() + PAN_COOLDOWN_MS;
+      }
+    },
+    recordSuccess(provider) {
+      const key = keyOf(provider);
+      if (!key) return;
+      const state = states.get(key);
+      if (state) {
+        state.failures = 0;
+        state.cooldownUntil = 0;
+      }
+    },
+  };
+}
+
+export function historyHasSourceBinding(history, blocks = []) {
+  if (!history || typeof history !== 'object') return false;
+  const sourceKey = text(history.sourceKey);
+  if (!sourceKey || !isIdentifier(history.detailId) || !isIdentifier(history.lineId) || !text(history.candidateId)) {
+    return false;
+  }
+  if (sourceKey.startsWith('manual:') && !text(history.share?.url)) return false;
+  if (Array.isArray(blocks) && blocks.length > 0 && text(history.targetId)) {
+    if (isLineBlocked(blocks, history.targetId, sourceKey, history.detailId, history.lineId)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function createSessionRecord({ id, registryKey, sessionKey, targetId, keyword, fallbackTitle,
   fallbackTitleSeason = null, fallbackPoster, kind, year, requestedSeason, requestedEpisode, restoreOnly,
@@ -21,7 +80,7 @@ export function createSessionRecord({ id, registryKey, sessionKey, targetId, key
       loadingMoreToken: null, error: null, userBrowsedSource: false, activeBrowse: null, pendingBrowse: null, browseWork: null },
     candidates: { rules: capturedRules, sources: liveSources, sourcesPending: Boolean(sourcesPending), noSources: false,
       results: [], resultKeys: new Set(), items: new Map(), excluded: new Set(), search: new Map(),
-      discoveryComplete: false, activeSearch: null, pendingNumericSiblings: new Map() },
+      discoveryComplete: false, activeSearch: null, pendingNumericSiblings: new Map(), panHealth: createPanHealth() },
     playback: { stage: 'loading', error: null, errorStage: null, selectionError: null, reportError: null,
       feedbackFailure: null, userSelected: false, playIntent, activePlayIntent: null, affinity: null,
       currentSource: null, nextEpisodeAffinity: null, stopped: false, released: false, current: null, lastFailed: null,
@@ -71,11 +130,12 @@ export function formatEpisodeLabel(intent, { hasTmdb = false, directTarget = nul
 
 export function matchesPlayIntentHistory(intent, history, hasTmdb = false) {
   if (!history || history.ended || !(history.position > 0) || !(history.duration > 0)) return false;
+  const histCandidateId = text(history.candidateId);
   if (intent?.kind === 'movie') return hasTmdb || intent.mode === 'direct'
-    ? (intent.mode !== 'direct' || history.candidateId === intent.candidateId) : true;
+    ? (intent.mode !== 'direct' || Boolean(histCandidateId && histCandidateId === intent.candidateId)) : true;
   const saved = history.episode;
   if (!saved) return false;
-  if (intent?.mode === 'direct' && intent.candidateId && history.candidateId === intent.candidateId) return true;
+  if (intent?.mode === 'direct' && intent.candidateId && histCandidateId && histCandidateId === intent.candidateId) return true;
   if (intent?.globalEpisode !== undefined && saved.globalEpisode !== undefined) return intent.globalEpisode === saved.globalEpisode;
   return intent?.season === saved.season && intent?.episode === saved.episode;
 }

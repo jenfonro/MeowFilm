@@ -230,28 +230,57 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         data: { sessionId: session.identity.id, sourceKey: result.source.key, detailId: result.source.detailId, error: codeOf(error) }, error });
       return;
     }
-    for (let i = 0; admitted() && i < result.detail.lines.length; i++) {
+    if (!admitted() || !result.detail?.lines?.length) return;
+    const panHealth = session.candidates.panHealth;
+    const accounts = await data.panAccounts({ canSchedule: admitted }).catch(() => null);
+    if (!admitted() || !result.detail?.lines?.length) return;
+    const pendingLines = [];
+    for (let i = 0; i < result.detail.lines.length; i++) {
       const current = result.detail.lines[i];
       if (!pendingShare(session, result, current)) continue;
       const line = result.baseDetail?.lines.find(base => base.id === current.id) ?? current;
-      try {
-        const expanded = await data.expand(result.source, line, { canSchedule: admitted });
-        if (!admitted()) return;
-        if (result.detail.lines[i] !== current) continue;
-        replaceLine(result, result.detail, i, expanded);
-        await candidates.ensureRecognized(session, result, 'session', { canSchedule: admitted });
-        if (!admitted()) return;
-        if (preferredSeason !== undefined) {
-          if (result.recognitionCache?.candidates.some(c => c.episode > 0 &&
-            (c.season > 0 ? c.season : 1) === preferredSeason)) break;
-        } else if (!automatic && expanded.episodes.some(item =>
-            !isUnexpandedShareEpisode(item, { isManual: result.source.engine === 'pan', lineExpanded: Boolean(expanded.expanded) }))) {
-          break;
-        }
-      } catch (error) {
-        runtime.debug?.emit({ level: 'debug', cat: 'film-playback', sub: 'film.playback', event: 'playback.share.expand.failed', data: { sessionId: session.identity.id, sourceKey: result.source.key, detailId: result.source.detailId, lineId: line.id, error: codeOf(error) } });
-      }
+      const shareProviders = [...new Set(line.episodes.map(ep => ep.share?.provider).filter(Boolean))];
+      if (shareProviders.length > 0 && shareProviders.every(provider => {
+        if (panHealth?.shouldSkip(provider)) return true;
+        const account = accounts?.get(provider);
+        return Boolean(account && account.configured === false && !account.lazyVerify);
+      })) continue;
+      pendingLines.push({ lineId: current.id, line });
     }
+    if (!pendingLines.length) return;
+    let stopAdmitting = false;
+    let cursor = 0;
+    const workerAdmitted = () => !stopAdmitting && admitted();
+    const workerCount = Math.min(4, pendingLines.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (workerAdmitted()) {
+        const index = cursor;
+        if (index >= pendingLines.length) return;
+        cursor += 1;
+        const { lineId, line } = pendingLines[index];
+        try {
+          const expanded = await data.expand(result.source, line, {
+            canSchedule: workerAdmitted,
+            panHealth: session.candidates.panHealth,
+          });
+          if (!admitted()) return;
+          const lineIdx = result.detail?.lines?.findIndex(value => value.id === lineId) ?? -1;
+          if (lineIdx < 0 || result.detail.lines[lineIdx].expanded) continue;
+          replaceLine(result, result.detail, lineIdx, expanded);
+          await candidates.ensureRecognized(session, result, 'session', { canSchedule: admitted });
+          if (!admitted()) return;
+          if (preferredSeason !== undefined) {
+            if (result.recognitionCache?.candidates.some(c => c.episode > 0 &&
+              (c.season > 0 ? c.season : 1) === preferredSeason)) stopAdmitting = true;
+          } else if (!automatic && expanded.episodes.some(item =>
+            !isUnexpandedShareEpisode(item, { isManual: result.source.engine === 'pan', lineExpanded: Boolean(expanded.expanded) }))) {
+            stopAdmitting = true;
+          }
+        } catch (error) {
+          runtime.debug?.emit({ level: 'debug', cat: 'film-playback', sub: 'film.playback', event: 'playback.share.expand.failed', data: { sessionId: session.identity.id, sourceKey: result.source.key, detailId: result.source.detailId, lineId: line.id, error: codeOf(error) } });
+        }
+      }
+    }));
   }
 
   async function ensureSmartListSeasonPopulated(session, preferredResultId = null, token = session.browsing.activeBrowse, {
@@ -480,7 +509,9 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         throw fail('STALE_SOURCE');
       }
       if (refresh || !result.detail || !isDeepStrictEqual(result.detailEntry?.value, value.value)) {
-        const baseDetail = normalizeDetail(clone(value.value), { source: result.source, panSettings: value.panSettings });
+        const baseDetail = value.normalized
+          ? clone(value.normalized)
+          : normalizeDetail(clone(value.value), { source: result.source, panSettings: value.panSettings });
         candidates.reconcileDetailContentKind(session, result, baseDetail);
         result.baseDetail = baseDetail;
         result.detail = refresh

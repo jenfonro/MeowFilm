@@ -4,6 +4,11 @@ import Combine
 import MeowContracts
 import MeowDebug
 
+@MainActor
+public protocol PlaybackVideoLoopbackExpiryConfigurable: AnyObject {
+    var isLoopbackEntityExpired: ((String) -> Bool)? { get set }
+}
+
 /// Coordinates video playback across `KSPlayer` and `AetherKernel`, enforcing
 /// two-phase audio takeover via `PlaybackOwnershipCoordinator`, explicit
 /// `0.5...engine.maximumRate` rate validation, and Decision 4 post-commit
@@ -27,6 +32,12 @@ public final class VideoPlaybackCoordinator: ObservableObject {
 
     private let core: PlaybackCoordinatorCore
     private let decoderFactory: PlaybackVideoDecoderFactory?
+    public var isLoopbackEntityExpired: ((String) -> Bool)? {
+        didSet {
+            (activeTransport?.kernel as? any PlaybackVideoLoopbackExpiryConfigurable)?.isLoopbackEntityExpired = isLoopbackEntityExpired
+            (candidateTransport?.kernel as? any PlaybackVideoLoopbackExpiryConfigurable)?.isLoopbackEntityExpired = isLoopbackEntityExpired
+        }
+    }
     public private(set) var videoBufferPolicy: PlaybackVideoBufferPolicy
     private var controlsRate: Double = 1
     private var temporaryVideoRate: Double?
@@ -160,7 +171,11 @@ public final class VideoPlaybackCoordinator: ObservableObject {
 
     func makeVideoDecoder(engine: PlaybackVideoEngine? = nil, bufferPolicy: PlaybackVideoBufferPolicy? = nil) throws -> any PlaybackVideoDecoding {
         guard let decoderFactory else { throw PlaybackVideoError.unsupportedFormat }
-        return try decoderFactory(engine, bufferPolicy ?? videoBufferPolicy)
+        let decoder = try decoderFactory(engine, bufferPolicy ?? videoBufferPolicy)
+        if let configurable = decoder as? any PlaybackVideoLoopbackExpiryConfigurable {
+            configurable.isLoopbackEntityExpired = isLoopbackEntityExpired
+        }
+        return decoder
     }
 
     public func updateVideoBufferPolicy(_ policy: PlaybackVideoBufferPolicy) {
@@ -228,9 +243,22 @@ public final class VideoPlaybackCoordinator: ObservableObject {
             requestedRate = min(controlsRate, maxRate)
         }
 
-        await flushVolumePersistence()
-        let savedVolume = await core.ownership.resolvedVolume(for: lease.owner)
-        guard !isClosed, candidateTransport === transport else { throw PlaybackVideoError.staleAttempt }
+        let cachedVolume: Double?
+        if let pending = pendingVolumePersist, pending.owner == lease.owner {
+            cachedVolume = pending.value
+        } else if core.state.attempt?.owner == lease.owner {
+            cachedVolume = controlsVolume
+        } else {
+            cachedVolume = nil
+        }
+        let savedVolume: Double
+        if let cachedVolume {
+            savedVolume = cachedVolume
+        } else {
+            await flushVolumePersistence()
+            savedVolume = await core.ownership.resolvedVolume(for: lease.owner)
+            guard !isClosed, candidateTransport === transport else { throw PlaybackVideoError.staleAttempt }
+        }
 
         let finishHandoff = lease.willCommit()
         guard candidateTransport === transport else {

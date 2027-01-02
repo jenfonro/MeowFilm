@@ -5,7 +5,7 @@ import { decodeUTF8, object, parseJSON, text } from '../values.js';
 import {
   VIDEO_FILE_PATTERN, active, requireRecord, httpAddress, fileSize, delay,
   followRedirects, requestJSON, requestText, videoMetadata,
-  parseJsonBodySafe, classifyHttpFallback,
+  parseJsonBodySafe, classifyHttpFallback, traverseDirectoriesConcurrent,
 } from './shared.js';
 
 const browserUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36 Edg/121.0.0.0';
@@ -293,39 +293,35 @@ async function list(config, { share: input }, ctx) {
   const rootDirectories = rootItems.filter(isDirectory);
   const rootFiles = rootItems.filter(item => !isDirectory(item));
   const logicalRoot = rootDirectories.length === 1 && rootFiles.length === 0 ? itemId(rootDirectories[0]) : '0';
-  const queue = [{ id: logicalRoot, path: '' }];
-  const seenDirectories = new Set([logicalRoot]);
-  const seenFiles = new Set();
-  const files = [];
-  for (let index = 0; index < queue.length; index += 1) {
-    const current = queue[index];
+  const files = await traverseDirectoriesConcurrent(ctx, [{ id: logicalRoot, path: '' }], async (current, layerSignal) => {
+    const dirCtx = { ...ctx, signal: layerSignal };
     const items = current.id === '0' ? rootItems
-      : await directory(config, ctx, { share, token, parent: current.id });
+      : await directory(config, dirCtx, { share, token, parent: current.id });
+    const directories = [];
+    const foundFiles = [];
     for (const item of items) {
       const id = itemId(item);
       const name = itemName(item);
       if (isDirectory(item)) {
         requireValue(name, 'UPSTREAM_FORMAT');
-        if (!seenDirectories.has(id)) {
-          seenDirectories.add(id);
-          queue.push({ id, path: `${current.path}/${name}` });
-        }
+        directories.push({ id, path: `${current.path}/${name}` });
       } else if (VIDEO_FILE_PATTERN.test(name.trim())) {
         const fileToken = itemToken(item);
         requireValue(fileToken, 'UPSTREAM_FORMAT');
-        if (seenFiles.has(id)) continue;
-        seenFiles.add(id);
         const path = `${current.path}/${name}`;
-        const entry = { name, rawName: name, path,
-        playId: `${share.id}*${token}*${id}*${fileToken}***${name}`, ...videoMetadata(item) };
+        const entry = {
+          name, rawName: name, path,
+          playId: `${share.id}*${token}*${id}*${fileToken}***${name}`, ...videoMetadata(item),
+        };
         if (item.size !== undefined && item.size !== null) {
           const rawSize = fileSize(item.size);
           if (rawSize !== undefined) entry.size = rawSize;
         }
-        files.push(entry);
+        foundFiles.push({ key: id, entry });
       }
     }
-  }
+    return { directories, files: foundFiles };
+  }, { concurrency: 4, fileKey: item => item.key });
   return { share, files };
 }
 

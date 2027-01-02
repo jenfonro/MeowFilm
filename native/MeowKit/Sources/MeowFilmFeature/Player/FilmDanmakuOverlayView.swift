@@ -131,12 +131,60 @@ final class FilmDanmakuOverlayView: UIView {
         if rate == 0 {
             if clock != nil { clock?.invalidate(); clock = nil; maskEngine.stop() }
             if sampleChanged || lastTime == nil { drawMessages(at: basePosition) }
-        } else if clock == nil, !messages.isEmpty {
-            let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-            if #available(iOS 15, *) { link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
-            link.add(to: .main, forMode: .common)
-            clock = link
+        } else {
+            let currentTime = playbackTime(at: CACurrentMediaTime())
+            if needsDisplayLink(at: currentTime) {
+                if clock == nil {
+                    let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+                    link.add(to: .main, forMode: .common)
+                    clock = link
+                }
+            } else if clock != nil {
+                clock?.invalidate()
+                clock = nil
+                maskEngine.stop()
+            }
         }
+    }
+
+    private func isBlocked(_ message: Message, by p: FilmDanmakuPreferences) -> Bool {
+        (p.blockFixed && (message.mode == .top || message.mode == .bottom))
+            || (p.blockScroll && message.mode == .scroll)
+            || (p.blockAdvanced && message.mode == .advanced)
+            || (p.blockColor && message.color != 0xffffff)
+    }
+
+    private func firstIndex(startingAt minStart: Double) -> Int {
+        var low = 0, high = messages.count
+        while low < high {
+            let mid = (low + high) / 2
+            if messages[mid].start < minStart { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
+
+    private func nextUnblockedMessageTime(from index: Int) -> Double? {
+        let p = preferences
+        if p.blockFixed && p.blockScroll && p.blockAdvanced { return nil }
+        var i = index
+        while i < messages.count {
+            if !isBlocked(messages[i], by: p) { return messages[i].start }
+            i += 1
+        }
+        return nil
+    }
+
+    private func needsDisplayLink(at time: Double) -> Bool {
+        guard !messages.isEmpty else { return false }
+        if !tracks.isEmpty { return true }
+        let searchStart: Int
+        if lastTime == nil || time < (lastTime ?? 0) - 0.3 || time - (lastTime ?? 0) > 1 {
+            searchStart = firstIndex(startingAt: time - 6)
+        } else {
+            searchStart = nextIndex
+        }
+        guard let nextStart = nextUnblockedMessageTime(from: searchStart) else { return false }
+        return nextStart - time <= 0.5
     }
 
     private func playbackTime(at time: Double) -> Double {
@@ -171,11 +219,16 @@ final class FilmDanmakuOverlayView: UIView {
                 var merged: [Message] = []
                 var byContent: [MergeKey: Int] = [:]
                 for value in try reply.filmArray("items") {
-                    let item = try value.filmRequiredObject()
-                    let time = try item.filmNumber("timeMs") / 1000
-                    let text = try item.filmString("text")
-                    guard let mode = Mode(rawValue: try item.filmString("mode")) else { throw FilmPlaybackError.invalidResponse }
-                    let key = MergeKey(text: text, mode: mode, color: Int(try item.filmNumber("color")))
+                    guard let item = value.filmObject,
+                          let timeMs = item["timeMs"]?.filmNumber, timeMs.isFinite, timeMs >= 0,
+                          let text = item["text"]?.filmText,
+                          let modeRaw = item["mode"]?.filmText,
+                          let mode = Mode(rawValue: modeRaw),
+                          let colorNum = item["color"]?.filmNumber, colorNum.isFinite, colorNum >= 0, colorNum <= 9_007_199_254_740_991 else {
+                        continue
+                    }
+                    let time = timeMs / 1000
+                    let key = MergeKey(text: text, mode: mode, color: Int(colorNum))
                     if let i = byContent[key], time - merged[i].start <= 3 {
                         merged[i].count += 1
                     } else {
@@ -193,7 +246,7 @@ final class FilmDanmakuOverlayView: UIView {
         guard let model, let loaded, loaded == model.controlIdentity else { stop(); return }
         let state = model.mediaState
         drawMessages(at: playbackTime(at: clock.targetTimestamp))
-        guard model.preferencesStore.danmaku.personMask, !state.paused, !state.buffering,
+        guard self.clock != nil, !tracks.isEmpty, model.preferencesStore.danmaku.personMask, !state.paused, !state.buffering,
               let output = model.media.videoOutput, output.rate > 0,
               state.videoWidth > 0, state.videoHeight > 0 else { maskEngine.stop(); return }
         let scale = model.media.effectiveVideoScale
@@ -209,12 +262,7 @@ final class FilmDanmakuOverlayView: UIView {
         if lastSize != bounds.size { reset(); lastSize = bounds.size }
         if lastTime == nil || time < (lastTime ?? 0) - 0.3 || time - (lastTime ?? 0) > 1 {
             reset()
-            var low = 0, high = messages.count
-            while low < high {
-                let mid = (low + high) / 2
-                if messages[mid].start < time - 6 { low = mid + 1 } else { high = mid }
-            }
-            nextIndex = low
+            nextIndex = firstIndex(startingAt: time - 6)
         }
         lastTime = time
         let p = preferences
@@ -228,9 +276,7 @@ final class FilmDanmakuOverlayView: UIView {
         }
         while nextIndex < messages.count && messages[nextIndex].start <= time {
             let message = messages[nextIndex]; nextIndex += 1
-            if p.blockFixed && (message.mode == .top || message.mode == .bottom) ||
-                p.blockScroll && message.mode == .scroll || p.blockAdvanced && message.mode == .advanced ||
-                p.blockColor && message.color != 0xffffff { continue }
+            if isBlocked(message, by: p) { continue }
             let bottom = message.mode == .bottom
             let scrolling = message.mode == .scroll || message.mode == .advanced
             guard let offset = (0..<lanes).first(where: { index in
@@ -254,6 +300,14 @@ final class FilmDanmakuOverlayView: UIView {
             let width = track.label.bounds.width
             let x = track.scrolling ? bounds.width - (bounds.width + width) * CGFloat((time - track.start) / 6) : (bounds.width - width) / 2
             track.label.layer.position = CGPoint(x: x + width * 0.5, y: track.centerY)
+        }
+        if tracks.isEmpty, clock != nil {
+            let nextStart = nextUnblockedMessageTime(from: nextIndex)
+            if nextStart.map({ $0 - time > 0.5 }) ?? true {
+                clock?.invalidate()
+                clock = nil
+                maskEngine.stop()
+            }
         }
     }
 }

@@ -337,7 +337,6 @@ public actor FilmVideoDiskCache {
     private var activeCenterBlock: Int?
     private var prefetchTask: Task<Void, Never>?
     private var prefetchTaskID: UUID?
-    private var upstreamFailureStatuses: [String: Int] = [:]
     private var warmedEntities: Set<String> = []
     private var warmingEntities: [String: Task<Void, Error>] = [:]
     private var readingBlocks: [BlockKey: Int] = [:]
@@ -499,7 +498,6 @@ public actor FilmVideoDiskCache {
     public func read(_ entity: Entity, url: URL?, headers: [String: String] = [:], offset: Int64, length: Int) async throws -> Data {
         guard !closed, !clearing else { throw CacheError.closed }
         guard offset >= 0, length > 0, offset < entity.totalBytes else { return Data() }
-        upstreamFailureStatuses.removeValue(forKey: entity.id)
         let end = offset + min(Int64(length), entity.totalBytes - offset) - 1
         activeReads += 1
         defer { finishRead() }
@@ -568,7 +566,6 @@ public actor FilmVideoDiskCache {
             return result
         } catch {
             if let cacheError = error as? CacheError { if case .incompleteBlock = cacheError { invalidateMissingCoverage(entityID: entity.id) } } else if (error as NSError).domain == NSPOSIXErrorDomain && (error as NSError).code == ENOENT { invalidateMissingCoverage(entityID: entity.id) }
-            if let status = error as? UpstreamStatusError { upstreamFailureStatuses[entity.id] = status.statusCode }
             throw error
         }
     }
@@ -917,7 +914,6 @@ public actor FilmVideoDiskCache {
         prefetchSources.removeValue(forKey: entityID)
         refreshHandlers.removeValue(forKey: entityID)
         refreshedDifferentEntities.removeValue(forKey: entityID)
-        upstreamFailureStatuses.removeValue(forKey: entityID)
         warmedEntities.remove(entityID)
         for (key, operation) in inflightBlocks where key.entityID == entityID {
             operation.task?.cancel()
@@ -959,11 +955,6 @@ public actor FilmVideoDiskCache {
                 Entity(id: try c.text(0), totalBytes: try c.int64(1), contentType: try c.text(2), headSHA256: try c.text(3), tailSHA256: try c.text(4))
             }
         }
-    }
-
-    public func failureStatus(forRouteKey routeKey: String) async throws -> Int? {
-        guard let entity = try await entity(forRouteKey: routeKey) else { return nil }
-        return upstreamFailureStatuses.removeValue(forKey: entity.id)
     }
 
     /// Sets the active byte position and sliding retention window. For files larger than
@@ -1009,17 +1000,52 @@ public actor FilmVideoDiskCache {
         }
         guard !closed, !clearing, activeEntity?.id == entity.id, activeCenterBlock == center, limitBytes == budget else { return }
         if restart { prefetchTask = nil }
-        if !suppressPrefetch, !shouldKeepWholePrefetch, restart, let (url, headers) = prefetchSources[entity.id] {
+        if !suppressPrefetch, !shouldKeepWholePrefetch, restart, prefetchSources[entity.id] != nil {
             let indices = whole ? Array(center...tail) + Array((0..<center).reversed()) : Array(center...last)
             let taskID = UUID()
             prefetchTaskID = taskID
             prefetchTask = Task { [weak self] in
                 defer { Task { await self?.finishPrefetch(taskID) } }
-                for index in indices {
-                    guard !Task.isCancelled, (try? await self?.prefetch(entity, index: index, center: center, whole: whole)) == true else { return }
+                let maxConcurrency = 3
+                var cursor = indices.startIndex
+                func nextPendingIndex(in cache: FilmVideoDiskCache) -> Int? {
+                    guard !cache.isUpstreamExpired(entityID: entity.id) else { return nil }
+                    while cursor < indices.endIndex {
+                        let candidate = indices[cursor]
+                        cursor = indices.index(after: cursor)
+                        if !cache.hasBlock(entityID: entity.id, index: candidate) {
+                            return candidate
+                        }
+                    }
+                    return nil
+                }
+                await withTaskGroup(of: Bool.self) { group in
+                    var inflight = 0
+                    while inflight < maxConcurrency, !Task.isCancelled,
+                          let cache = self, let index = nextPendingIndex(in: cache) {
+                        inflight += 1
+                        group.addTask { [weak cache] in
+                            guard !Task.isCancelled, let cache else { return false }
+                            return (try? await cache.prefetch(entity, index: index, center: center, whole: whole)) == true
+                        }
+                    }
+                    while let succeeded = await group.next() {
+                        inflight -= 1
+                        if !succeeded || Task.isCancelled {
+                            group.cancelAll()
+                            return
+                        }
+                        while inflight < maxConcurrency, !Task.isCancelled,
+                              let cache = self, let index = nextPendingIndex(in: cache) {
+                            inflight += 1
+                            group.addTask { [weak cache] in
+                                guard !Task.isCancelled, let cache else { return false }
+                                return (try? await cache.prefetch(entity, index: index, center: center, whole: whole)) == true
+                            }
+                        }
+                    }
                 }
             }
-            _ = url; _ = headers
         }
         try await evictIfNeeded()
     }
@@ -1131,7 +1157,7 @@ public actor FilmVideoDiskCache {
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             for file in files where file.pathExtension == "block" { try FileManager.default.removeItem(at: file) }
         }
-        prefetchSources.removeAll(); refreshHandlers.removeAll(); upstreamFailureStatuses.removeAll()
+        prefetchSources.removeAll(); refreshHandlers.removeAll()
         upstreamBindings.removeAll(); refreshedDifferentEntities.removeAll()
     }
     public func statistics() async throws -> Statistics {
@@ -1711,19 +1737,50 @@ public actor FilmVideoDiskCache {
     private enum CacheError: Error { case rangeUnsupported, closed, invalidLimit, incompleteBlock }
     private struct RangeResult { let data: Data; let total: Int64?; let type: String }
     private static func range(_ url: URL, _ start: Int64, _ end: Int64, _ headers: [String: String], _ session: URLSession) async throws -> RangeResult {
-        var request = URLRequest(url: url); request.httpMethod = "GET"; request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
-        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw CacheError.rangeUnsupported }
-        if [401, 403, 410].contains(http.statusCode) { throw UpstreamStatusError(statusCode: http.statusCode) }
-        guard http.statusCode == 206 else { throw CacheError.rangeUnsupported }
-        let contentRange = http.value(forHTTPHeaderField: "Content-Range")
-        guard let parts = contentRange?.split(separator: " ").last?.split(separator: "/"), parts.count == 2,
-              let total = Int64(parts[1]) else { throw CacheError.rangeUnsupported }
-        let interval = parts[0].split(separator: "-")
-        guard interval.count == 2,
-              let actualStart = Int64(interval[0]), let actualEnd = Int64(interval[1]), actualStart == start,
-              actualEnd == min(end, total - 1), Int64(data.count) == actualEnd - actualStart + 1 else { throw CacheError.rangeUnsupported }
-        return RangeResult(data: data, total: total, type: http.value(forHTTPHeaderField: "Content-Type") ?? "")
+        let hasAcceptEncoding = headers.keys.contains { $0.caseInsensitiveCompare("Accept-Encoding") == .orderedSame }
+        var cursor = start
+        var resolvedTotal: Int64?
+        var targetEnd = end
+        var contentType = ""
+        var assembled = Data()
+        while cursor <= targetEnd {
+            try Task.checkCancellation()
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.setValue("bytes=\(cursor)-\(targetEnd)", forHTTPHeaderField: "Range")
+            if !hasAcceptEncoding {
+                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            }
+            for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw CacheError.rangeUnsupported }
+            if [401, 403, 410].contains(http.statusCode) { throw UpstreamStatusError(statusCode: http.statusCode) }
+            guard http.statusCode == 206 else { throw CacheError.rangeUnsupported }
+            let contentRange = http.value(forHTTPHeaderField: "Content-Range")
+            guard let parts = contentRange?.split(separator: " ").last?.split(separator: "/"), parts.count == 2,
+                  let total = Int64(parts[1]), total > 0 else { throw CacheError.rangeUnsupported }
+            if let existingTotal = resolvedTotal {
+                guard existingTotal == total else { throw CacheError.rangeUnsupported }
+            } else {
+                resolvedTotal = total
+                targetEnd = min(end, total - 1)
+                guard cursor <= targetEnd else { throw CacheError.rangeUnsupported }
+                contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+            }
+            let interval = parts[0].split(separator: "-")
+            guard interval.count == 2,
+                  let actualStart = Int64(interval[0]), let actualEnd = Int64(interval[1]),
+                  actualStart == cursor, actualEnd >= cursor, actualEnd <= targetEnd,
+                  Int64(data.count) == actualEnd - actualStart + 1 else { throw CacheError.rangeUnsupported }
+            if assembled.isEmpty && actualEnd == targetEnd {
+                return RangeResult(data: data, total: total, type: contentType)
+            }
+            if assembled.isEmpty {
+                assembled.reserveCapacity(Int(targetEnd - start + 1))
+            }
+            assembled.append(data)
+            cursor = actualEnd + 1
+        }
+        return RangeResult(data: assembled, total: resolvedTotal, type: contentType)
     }
 }

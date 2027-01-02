@@ -27,12 +27,32 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
             else { continuation.resume() }
         }
     }
+    private final class ReceiveWaiter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<(Data?, Bool), Error>?
+        func install(_ continuation: CheckedContinuation<(Data?, Bool), Error>) {
+            let cancelled = lock.withLock { () -> Bool in
+                if self.continuation == nil { self.continuation = continuation; return false }
+                return true
+            }
+            if cancelled { continuation.resume(throwing: CancellationError()) }
+        }
+        func resume(_ result: Result<(Data?, Bool), Error>) {
+            let continuation = lock.withLock { () -> CheckedContinuation<(Data?, Bool), Error>? in
+                let value = self.continuation
+                self.continuation = nil
+                return value
+            }
+            continuation?.resume(with: result)
+        }
+    }
     private final class ActiveConnection: @unchecked Sendable {
         let id: UUID
         let connection: NWConnection
         var entityID: String?
         var task: Task<Void, Never>?
         var pendingSend: SendWaiter?
+        var pendingReceive: ReceiveWaiter?
         var dead = false
         var finished = false
         init(id: UUID, connection: NWConnection) { self.id = id; self.connection = connection }
@@ -408,106 +428,156 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
             guard let self, let entry else { return }
             switch state {
             case .waiting, .failed, .cancelled:
-                let state = self.lock.withLock { () -> (Task<Void, Never>?, SendWaiter?, Bool) in
-                    guard self.activeConnections[entry.id] === entry else { return (nil, nil, true) }
+                let state = self.lock.withLock { () -> (Task<Void, Never>?, SendWaiter?, ReceiveWaiter?, Bool) in
+                    guard self.activeConnections[entry.id] === entry else { return (nil, nil, nil, true) }
                     entry.dead = true
-                    return (entry.task, entry.pendingSend, entry.task == nil)
+                    return (entry.task, entry.pendingSend, entry.pendingReceive, entry.task == nil)
                 }
                 state.0?.cancel()
                 state.1?.resume(CancellationError())
-                if state.2 { self.finish(entry.id) }
+                state.2?.resume(.failure(CancellationError()))
+                if state.3 { self.finish(entry.id) }
             default: break
             }
         }
         connection.start(queue: requestQueue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self, weak entry] data, _, _, error in
-            guard let self, let entry else { return }
-            guard error == nil, let data, let request = String(data: data, encoding: .utf8),
-                  let path = request.components(separatedBy: " ").dropFirst().first,
-                  !self.isConnectionDead(entry.id) else { self.finish(entry.id); return }
+        let task = Task {
+            defer { self.finish(entry.id) }
+            guard let request = try? await self.receiveRequestHeaders(on: connection, id: entry.id),
+                  !self.isConnectionDead(entry.id) else { return }
             let lines = request.components(separatedBy: "\r\n")
-            let method = lines[0].components(separatedBy: " ").first ?? ""
+            let requestLineParts = lines[0].components(separatedBy: " ")
+            guard requestLineParts.count >= 2 else { return }
+            let method = requestLineParts[0]
+            let path = requestLineParts[1]
             if path.split(separator: "?").first == "/__health" {
                 let response = Data("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
-                Task { defer { self.finish(entry.id) }; try? await self.send(response, on: connection, id: entry.id) }
+                try? await self.send(response, on: connection, id: entry.id)
                 return
             }
-            guard let id = path.split(separator: "?").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
-                  let source = self.source(id) else { self.finish(entry.id); return }
-            self.lock.withLock { entry.entityID = id }
-            let rangeHeader = lines.first(where: { $0.lowercased().hasPrefix("range:") })
+            guard method == "GET" || method == "HEAD" else {
+                let response = Data("HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+                try? await self.send(response, on: connection, id: entry.id)
+                return
+            }
+            guard let entityID = path.split(separator: "?").first.map(String.init)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+                  !entityID.isEmpty,
+                  let source = self.source(entityID) else {
+                let response = Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+                try? await self.send(response, on: connection, id: entry.id)
+                return
+            }
+            self.lock.withLock { entry.entityID = entityID }
+            let rangeHeader = lines.dropFirst().first(where: { $0.lowercased().hasPrefix("range:") })
             let range = rangeHeader.map { String($0.dropFirst("range:".count)).trimmingCharacters(in: .whitespaces).lowercased() }
             var start: Int64 = 0
             var end = source.entity.totalBytes - 1
-            var valid = method == "GET" || method == "HEAD"
+            var rangeValid = true
             if let range {
                 let parts = range.hasPrefix("bytes=") ? range.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false) : []
-                valid = valid && parts.count == 2
+                rangeValid = parts.count == 2
                 if parts.count == 2, parts[0].isEmpty {
                     if let suffix = Int64(parts[1]), suffix > 0 { start = max(0, source.entity.totalBytes - suffix) }
-                    else { valid = false }
+                    else { rangeValid = false }
                 } else if parts.count == 2 {
                     if let parsedStart = Int64(parts[0]), parsedStart >= 0 { start = parsedStart }
-                    else { valid = false }
+                    else { rangeValid = false }
                     if !parts[1].isEmpty {
-                        if let parsedEnd = Int64(parts[1]), parsedEnd >= 0 { end = parsedEnd } else { valid = false }
+                        if let parsedEnd = Int64(parts[1]), parsedEnd >= 0 { end = parsedEnd } else { rangeValid = false }
                     }
                 }
             }
-            valid = valid && start < source.entity.totalBytes && end >= start && start >= 0
-            let safeEnd = min(end, source.entity.totalBytes - 1)
-            let requestValid = valid
+            rangeValid = rangeValid && start >= 0 && start < source.entity.totalBytes && end >= start
+            if !rangeValid {
+                let response = Data("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(source.entity.totalBytes)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+                try? await self.send(response, on: connection, id: entry.id)
+                return
+            }
             let requestStart = start
-            let requestEnd = safeEnd
+            let requestEnd = min(end, source.entity.totalBytes - 1)
             let requestHasRange = range != nil
-            let requestMethod = method
-            let requestSource = source
-            let task = Task {
-                defer { self.finish(entry.id) }
-                if !requestValid {
-                    let response = Data("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(requestSource.entity.totalBytes)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
-                    try? await self.send(response, on: connection, id: entry.id)
-                    return
+            let length = requestEnd - requestStart + 1
+            let blockSize = Int64(FilmVideoDiskCache.blockSize)
+            func alignedChunkLength(from offset: Int64) -> Int {
+                let blockEnd = min(requestEnd, ((offset / blockSize) + 1) * blockSize - 1)
+                return Int(blockEnd - offset + 1)
+            }
+            var headersSent = false
+            do {
+                var initial = Data()
+                if method == "GET" {
+                    let count = alignedChunkLength(from: requestStart)
+                    initial = try await self.readWithRecovery(entityID: entityID, offset: requestStart, length: count)
                 }
-                let length = requestEnd - requestStart + 1
-                var headersSent = false
-                do {
-                    var initial = Data()
-                    if requestMethod == "GET" {
-                        let count = Int(min(Int64(FilmVideoDiskCache.blockSize), length))
-                        initial = try await self.readWithRecovery(entityID: id, offset: requestStart, length: count)
+                let contentRange = requestHasRange ? "Content-Range: bytes \(requestStart)-\(requestEnd)/\(source.entity.totalBytes)\r\n" : ""
+                let status = requestHasRange ? "206 Partial Content" : "200 OK"
+                let header = "HTTP/1.1 \(status)\r\nAccept-Ranges: bytes\r\nContent-Length: \(length)\r\n\(contentRange)Content-Type: \(source.entity.contentType)\r\nConnection: close\r\n\r\n"
+                try await self.send(Data(header.utf8), on: connection, id: entry.id)
+                headersSent = true
+                if method == "GET" {
+                    var offset = requestStart
+                    if !initial.isEmpty { try await self.send(initial, on: connection, id: entry.id); offset += Int64(initial.count) }
+                    while offset <= requestEnd {
+                        try Task.checkCancellation()
+                        let count = alignedChunkLength(from: offset)
+                        let body = try await self.readWithRecovery(entityID: entityID, offset: offset, length: count)
+                        guard !body.isEmpty else { break }
+                        try await self.send(body, on: connection, id: entry.id)
+                        offset += Int64(body.count)
                     }
-                    let partial = requestHasRange
-                    let contentRange = partial ? "Content-Range: bytes \(requestStart)-\(requestEnd)/\(requestSource.entity.totalBytes)\r\n" : ""
-                    let status = partial ? "206 Partial Content" : "200 OK"
-                    let header = "HTTP/1.1 \(status)\r\nAccept-Ranges: bytes\r\nContent-Length: \(length)\r\n\(contentRange)Content-Type: \(requestSource.entity.contentType)\r\nConnection: close\r\n\r\n"
-                    try await self.send(Data(header.utf8), on: connection, id: entry.id)
-                    headersSent = true
-                    if requestMethod == "GET" {
-                        var offset = requestStart
-                        if !initial.isEmpty { try await self.send(initial, on: connection, id: entry.id); offset += Int64(initial.count) }
-                        while offset <= requestEnd {
-                            try Task.checkCancellation()
-                            let count = Int(min(Int64(FilmVideoDiskCache.blockSize), requestEnd - offset + 1))
-                            let body = try await self.readWithRecovery(entityID: id, offset: offset, length: count)
-                            guard !body.isEmpty else { break }
-                            try await self.send(body, on: connection, id: entry.id)
-                            offset += Int64(body.count)
-                        }
-                    }
-                } catch {
-                    if error is CancellationError || Task.isCancelled || (error as? URLError)?.code == .cancelled
-                        || headersSent || self.isConnectionDead(entry.id) || self.isStopped { return }
-                    let response: Data
-                    if error is FilmVideoDiskCache.UpstreamExpiredError {
-                        response = Data("HTTP/1.1 410 Gone\r\nX-MeowFilm-Error: MEDIA_URL_EXPIRED\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
-                    } else {
-                        response = Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
-                    }
-                    try? await self.send(response, on: connection, id: entry.id)
+                }
+            } catch {
+                if error is CancellationError || Task.isCancelled || (error as? URLError)?.code == .cancelled
+                    || headersSent || self.isConnectionDead(entry.id) || self.isStopped { return }
+                let response: Data
+                if error is FilmVideoDiskCache.UpstreamExpiredError {
+                    response = Data("HTTP/1.1 410 Gone\r\nX-MeowFilm-Error: MEDIA_URL_EXPIRED\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+                } else {
+                    response = Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+                }
+                try? await self.send(response, on: connection, id: entry.id)
+            }
+        }
+        self.install(task, for: entry)
+    }
+
+    private func receiveRequestHeaders(on connection: NWConnection, id: UUID) async throws -> String? {
+        let maxHeaderBytes = 16_384
+        let terminator = Data("\r\n\r\n".utf8)
+        var buffer = Data()
+        while buffer.count < maxHeaderBytes {
+            try Task.checkCancellation()
+            let (chunk, isComplete) = try await receiveChunk(on: connection, id: id, maximumLength: maxHeaderBytes - buffer.count)
+            if let chunk, !chunk.isEmpty {
+                buffer.append(chunk)
+                if let range = buffer.range(of: terminator) {
+                    return String(data: buffer[..<range.lowerBound], encoding: .utf8)
                 }
             }
-            self.install(task, for: entry)
+            if isComplete || (chunk?.isEmpty ?? true) {
+                return nil
+            }
+        }
+        return nil
+    }
+
+    private func receiveChunk(on connection: NWConnection, id: UUID, maximumLength: Int) async throws -> (Data?, Bool) {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data?, Bool), Error>) in
+            let waiter = ReceiveWaiter()
+            waiter.install(continuation)
+            let accepted = lock.withLock { () -> Bool in
+                guard let entry = activeConnections[id], !entry.finished, !entry.dead, !stopped else { return false }
+                entry.pendingReceive = waiter
+                return true
+            }
+            guard accepted else { waiter.resume(.failure(CancellationError())); return }
+            connection.receive(minimumIncompleteLength: 1, maximumLength: maximumLength) { data, _, isComplete, error in
+                self.lock.withLock {
+                    if let entry = self.activeConnections[id], entry.pendingReceive === waiter { entry.pendingReceive = nil }
+                }
+                if let error { waiter.resume(.failure(error)) }
+                else { waiter.resume(.success((data, isComplete))) }
+            }
         }
     }
 
@@ -527,19 +597,22 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
     }
 
     private func finish(_ id: UUID) {
-        let result = lock.withLock { () -> (ActiveConnection, Task<Void, Never>?, SendWaiter?)? in
+        let result = lock.withLock { () -> (ActiveConnection, Task<Void, Never>?, SendWaiter?, ReceiveWaiter?)? in
             guard let entry = activeConnections[id], !entry.finished else { return nil }
             entry.finished = true
             activeConnections.removeValue(forKey: id)
             let task = entry.task
             let waiter = entry.pendingSend
+            let receiveWaiter = entry.pendingReceive
             entry.task = nil
             entry.pendingSend = nil
-            return (entry, task, waiter)
+            entry.pendingReceive = nil
+            return (entry, task, waiter, receiveWaiter)
         }
-        guard let (entry, task, waiter) = result else { return }
+        guard let (entry, task, waiter, receiveWaiter) = result else { return }
         task?.cancel()
         waiter?.resume(CancellationError())
+        receiveWaiter?.resume(.failure(CancellationError()))
         entry.connection.stateUpdateHandler = nil
         entry.connection.cancel()
         drainGroup.leave()

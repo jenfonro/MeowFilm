@@ -28,11 +28,11 @@ struct CatFilmHomeSource: Sendable {
                   canSchedule: @escaping @MainActor @Sendable () -> Bool) async throws -> Home {
         let fields = try await invoke("home", cat: cat, video: video)
         let filters = fields["filters"]?.filmObject
-        let categories = try (fields["class"]?.filmArray ?? []).map { row -> CatFilmCategoryDescriptor in
+        let categories: [CatFilmCategoryDescriptor] = (fields["class"]?.filmArray ?? []).compactMap { row in
             guard let id = row["type_id"].filmScalar, let title = row["type_name"].filmText else {
-                throw FilmHomeError.invalidResponse
+                return nil
             }
-            return CatFilmCategoryDescriptor(id: id, title: title, filterRows: try filterRows(filters?[id]),
+            return CatFilmCategoryDescriptor(id: id, title: title, filterRows: filterRows(filters?[id]),
                                              cat: cat, video: video)
         }
         var recommendations = fields["list"]?.filmArray ?? []
@@ -45,7 +45,7 @@ struct CatFilmHomeSource: Sendable {
         }
         var sections: [FilmHomeSection] = []
         if !recommendations.isEmpty {
-            sections.append(FilmHomeSection(id: "recommend", title: "推荐", items: try items(recommendations, video: video)))
+            sections.append(FilmHomeSection(id: "recommend", title: "推荐", items: items(recommendations, video: video)))
         }
         let previews = try await withThrowingTaskGroup(of: (Int, Result<[FilmItem], FilmHomeError>).self) { group in
             for (index, category) in categories.prefix(Self.previewCount).enumerated() {
@@ -81,7 +81,7 @@ struct CatFilmHomeSource: Sendable {
             "filters": .object(RuntimeObject(active.mapValues(RuntimeValue.string)))
         ])
         guard let list = fields["list"]?.filmArray else { throw FilmHomeError.invalidResponse }
-        let videos = try items(list, video: category.video)
+        let videos = items(list, video: category.video)
         let current = fields["page"]?.filmScalar.flatMap(Int.init) ?? page
         let count = fields["pagecount"]?.filmScalar.flatMap(Int.init)
         let hasMore = count.map { current < $0 } ?? !videos.isEmpty
@@ -106,27 +106,26 @@ struct CatFilmHomeSource: Sendable {
         }
     }
 
-    private func filterRows(_ value: RuntimeValue?) throws -> [FilmCategoryFilter] {
-        try (value?.filmArray ?? []).map { row in
+    private func filterRows(_ value: RuntimeValue?) -> [FilmCategoryFilter] {
+        (value?.filmArray ?? []).compactMap { row in
             guard let key = row["key"].filmText, let title = row["name"].filmText,
-                  let options = row["value"].filmArray else { throw FilmHomeError.invalidResponse }
-            return FilmCategoryFilter(id: key, title: title, options: try options.map { option in
+                  let options = row["value"].filmArray else { return nil }
+            let tags: [FilterTag] = options.compactMap { option in
                 guard let id = option["v"].filmScalar, let name = option["n"].filmText else {
-                    throw FilmHomeError.invalidResponse
+                    return nil
                 }
                 return FilterTag(id: id, title: name)
-            })
+            }
+            return FilmCategoryFilter(id: key, title: title, options: tags)
         }
     }
 
-    private func items(_ list: [RuntimeValue], video: FilmVideoSource) throws -> [FilmItem] {
+    private func items(_ list: [RuntimeValue], video: FilmVideoSource) -> [FilmItem] {
         let sourceKey = "\(video.key.installationId):\(video.key.siteKey)"
         var seen = Set<FilmItemIdentity>()
-        return try list.compactMap { row in
-            guard let name = row["vod_name"].filmText else { throw FilmHomeError.invalidResponse }
-            let vodID: FilmPlaybackIdentifier
-            do { vodID = try FilmPlaybackIdentifier(row["vod_id"]) }
-            catch { throw FilmHomeError.invalidResponse }
+        return list.compactMap { row in
+            guard let name = row["vod_name"].filmText else { return nil }
+            guard let vodID = try? FilmPlaybackIdentifier(row["vod_id"]) else { return nil }
             let poster = row["vod_pic"].filmText ?? ""
             let remark = row["vod_remarks"].filmText ?? ""
             let ref = FilmSiteEntryRef(sourceKey: sourceKey, installationId: video.key.installationId,

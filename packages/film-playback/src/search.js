@@ -159,7 +159,15 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   }
 
   // Keep only the latest pending projection while SQLite is writing the previous one.
-  function checkpoint(session) {
+  const CHECKPOINT_THROTTLE_MS = 1800;
+  function clearCheckpointTimer(session) {
+    if (session.checkpointTimer) {
+      clearTimeout(session.checkpointTimer);
+      session.checkpointTimer = null;
+    }
+  }
+  function flushCheckpoint(session) {
+    clearCheckpointTimer(session);
     if (session.invalidated || session.released) return;
     if (session.saving) {
       session.writePending = true;
@@ -179,6 +187,22 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       } while (session.writePending && !session.invalidated);
       session.saving = null;
     }));
+  }
+  function checkpoint(session, { immediate = false } = {}) {
+    if (session.invalidated || session.released) {
+      clearCheckpointTimer(session);
+      return;
+    }
+    if (immediate) {
+      flushCheckpoint(session);
+      return;
+    }
+    if (session.checkpointTimer) return;
+    session.checkpointTimer = setTimeout(() => {
+      session.checkpointTimer = null;
+      flushCheckpoint(session);
+    }, CHECKPOINT_THROTTLE_MS);
+    session.checkpointTimer.unref?.();
   }
 
   function display(session, runToken) {
@@ -407,7 +431,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
         if (active(session, runToken)) session.error = codeOf(error);
       } finally {
         if (session.activeRun === runToken && !session.closed) {
-          session.loading = false; publish(session); checkpoint(session);
+          session.loading = false; publish(session); checkpoint(session, { immediate: true });
         }
       }
     })());
@@ -511,11 +535,15 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   function stop(session) {
     session.activeRun = null;
     session.projectWork = null;
-    if (session.stopped) return false;
+    const hadPendingCheckpoint = Boolean(session.checkpointTimer);
+    if (session.stopped) {
+      if (hadPendingCheckpoint) checkpoint(session, { immediate: true });
+      return false;
+    }
     const unfinished = session.loading;
     session.stopped = true;
     session.loading = false;
-    if (unfinished) checkpoint(session);
+    if (unfinished || hadPendingCheckpoint) checkpoint(session, { immediate: true });
     publish(session, { force: true });
     return true;
   }
@@ -523,6 +551,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
   function invalidateSession(session) {
     const alreadyInvalidated = session.invalidated;
     session.invalidated = true;
+    clearCheckpointTimer(session);
     if (byKey.get(session.cacheKey) === session) byKey.delete(session.cacheKey);
     const published = stop(session);
     session.controller.abort();
@@ -646,6 +675,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
       void session.saving.then(() => recycle(session));
       return;
     }
+    clearCheckpointTimer(session);
     session.closed = true;
     session.released = true;
     sessions.delete(session.id);
@@ -757,6 +787,7 @@ export function createFilmSearchService({ data, rules, catalog, sourceRegistry, 
     close() {
       return closing ??= (async () => {
         for (const session of sessions.values()) {
+          clearCheckpointTimer(session);
           stop(session); session.released = true;
           session.closed = true;
           session.controller.abort();

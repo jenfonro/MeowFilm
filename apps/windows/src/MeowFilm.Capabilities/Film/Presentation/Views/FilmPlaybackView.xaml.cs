@@ -1435,7 +1435,7 @@ public partial class FilmPlaybackView : UserControl
         if (panel is "settings" or "danmaku")
         {
             ClosePlayerMenus();
-            if (panel == "danmaku") DanmakuSettings_Click(DanmakuSettingsButton, new RoutedEventArgs()); else Settings_Click(SettingsButton, new RoutedEventArgs());
+            ShowSettingsPopover(panel == "danmaku" ? PlayerPopoverKind.Danmaku : PlayerPopoverKind.Settings);
             ShowPlayerControls(); return;
         }
         if (panel == "rate")
@@ -1861,16 +1861,33 @@ public partial class FilmPlaybackView : UserControl
         ClosePlayerMenus(animateSettings: false); CancelSeek();
         CenterBufferRing.Visibility = Visibility.Collapsed; CenterPlayButton.Visibility = Visibility.Collapsed; centerBufferStoryboard?.Stop(); wasBuffering = false;
     }
+    private void ShowSettingsPopover(PlayerPopoverKind kind)
+    {
+        bool danmaku = kind == PlayerPopoverKind.Danmaku;
+        playerPopoverKind = kind;
+        PlayerCards.Visibility = danmaku ? Visibility.Collapsed : Visibility.Visible;
+        DanmakuSettingsSubpage.Visibility = danmaku ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(SettingsPopover, danmaku ? "弹幕设置菜单" : "播放器设置菜单");
+        SettingsPopover.Visibility = Visibility.Visible;
+        SetPlayerButtonActive(SettingsButton, true);
+        AutomationProperties.SetItemStatus(SettingsButton, "已展开");
+        SettingsScroll.ChangeView(null, 0, null, disableAnimation: true);
+        PositionPlayerMenus();
+    }
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
-        bool opening = playerPopoverKind != PlayerPopoverKind.Settings; ClosePlayerMenus();
-        if (opening) { playerPopoverKind = PlayerPopoverKind.Settings; SettingsPopover.Visibility = Visibility.Visible; SetPlayerButtonActive(SettingsButton, true); AutomationProperties.SetItemStatus(SettingsButton, "已展开"); PositionPlayerMenus(); }
+        bool opening = playerPopoverKind is not (PlayerPopoverKind.Settings or PlayerPopoverKind.Danmaku); ClosePlayerMenus();
+        if (opening) ShowSettingsPopover(PlayerPopoverKind.Settings);
         ShowPlayerControls();
     }
-    private void DanmakuSettings_Click(object sender, RoutedEventArgs e)
+    private void OpenDanmakuSettings_Click(object sender, RoutedEventArgs e)
     {
-        bool opening = playerPopoverKind != PlayerPopoverKind.Danmaku; ClosePlayerMenus();
-        if (opening) { playerPopoverKind = PlayerPopoverKind.Danmaku; DanmakuPopover.Visibility = Visibility.Visible; SetPlayerButtonActive(DanmakuSettingsButton, true); AutomationProperties.SetItemStatus(DanmakuSettingsButton, "已展开"); PositionPlayerMenus(); }
+        ShowSettingsPopover(PlayerPopoverKind.Danmaku);
+        ShowPlayerControls();
+    }
+    private void BackFromDanmakuSettings_Click(object sender, RoutedEventArgs e)
+    {
+        ShowSettingsPopover(PlayerPopoverKind.Settings);
         ShowPlayerControls();
     }
     private void ClosePlayerMenus(bool animateSettings = false)
@@ -1878,7 +1895,6 @@ public partial class FilmPlaybackView : UserControl
         pictureClickTimer.Stop(); pendingClickPage = null;
         if (DesktopVisual.Focused(PlayerOverlay) is Control focused
             && (DesktopVisual.Contains(SettingsPopover, focused)
-                || DesktopVisual.Contains(DanmakuPopover, focused)
                 || DesktopVisual.Contains(ExtraMenuPanel, focused)))
         {
             VideoHost.IsTabStop = true;
@@ -1886,9 +1902,11 @@ public partial class FilmPlaybackView : UserControl
             VideoHost.Focus(FocusState.Programmatic);
         }
         ExtraMenuPanel.Visibility = Visibility.Collapsed; ExtraMenuOffset.X = 0; ExtraMenuItems.Children.Clear();
-        SettingsPopover.Visibility = Visibility.Collapsed; DanmakuPopover.Visibility = Visibility.Collapsed;
-        SetPlayerButtonActive(SettingsButton, false); SetPlayerButtonActive(DanmakuSettingsButton, false);
-        AutomationProperties.SetItemStatus(SettingsButton, "已收起"); AutomationProperties.SetItemStatus(DanmakuSettingsButton, "已收起");
+        SettingsPopover.Visibility = Visibility.Collapsed;
+        PlayerCards.Visibility = Visibility.Visible; DanmakuSettingsSubpage.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetName(SettingsPopover, "播放器设置菜单");
+        SetPlayerButtonActive(SettingsButton, false);
+        AutomationProperties.SetItemStatus(SettingsButton, "已收起");
         if (extraMenuAnchor is { } button) { SetPlayerButtonActive(button, false); AutomationProperties.SetItemStatus(button, "已收起"); }
         extraMenuAnchor = null; playerPopoverKind = PlayerPopoverKind.None; SetPlayerButtonActive(ShortVideoRateButton, false);
     }
@@ -1942,6 +1960,19 @@ public partial class FilmPlaybackView : UserControl
         UpdateTopControlBar();
         UpdateCornerMask();
         UpdateControlLayout(); UpdateDanmakuSafeInsets();
+    }
+    private void UpdateBottomGradientScrim()
+    {
+        bool showBottom = !shortVideoMode;
+        BottomGradientScrim.Visibility = showBottom ? Visibility.Visible : Visibility.Collapsed;
+        if (showBottom && ControlBar.ActualHeight > 0)
+            BottomGradientScrim.Height = Math.Max(140, ControlBar.ActualHeight + 68);
+    }
+    private void ControlBar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateBottomGradientScrim();
+        PositionPlayerMenus();
+        UpdateDanmakuSafeInsets();
     }
     private void UpdateTopControlBar()
     {
@@ -2013,6 +2044,7 @@ public partial class FilmPlaybackView : UserControl
         shortVideoMode = page.ShortVideo;
         page.Session.VideoStage.SetShortVideoMode(page.ShortVideo && playerWindow is null);
         ControlBar.Visibility = page.ShortVideo ? Visibility.Collapsed : Visibility.Visible;
+        UpdateBottomGradientScrim();
         ShortVideoChrome.Visibility = page.ShortVideo && !suppressOverlay ? Visibility.Visible : Visibility.Collapsed;
         UpdateTopControlBar();
         ShortVideoRateButton.Content = page.Session.PlaybackRate.ToString("0.##", CultureInfo.InvariantCulture) + "×";
@@ -2063,7 +2095,7 @@ public partial class FilmPlaybackView : UserControl
     { if (boundPage is { } page) await ExecuteAsync(page, page.Session.CancelActiveSourceSwitchAsync); }
     private void InitializePlayerControls()
     {
-        iconButtons = [PlayButton, PreviousButton, NextButton, MuteButton, PipButton, SettingsButton, DanmakuButton, DanmakuSettingsButton, FullscreenButton, ExitShortVideoButton, ShortVideoFullscreenButton];
+        iconButtons = [PlayButton, PreviousButton, NextButton, MuteButton, PipButton, SettingsButton, DanmakuButton, FullscreenButton, ExitShortVideoButton, ShortVideoFullscreenButton];
         playerIcons = [PlayIcon, PreviousIcon, NextIcon, VolumeIcon, SettingsIcon, FullscreenIcon, ExitShortVideoIcon, ShortVideoFullscreenIcon];
         collapsibleButtons = [PanButton, QualityButton, SwitchButton, BlockButton, PipButton];
         ControlBar.PointerEntered += (_, _) => { controlsHovered = true; controlsTimer.Stop(); SetPlayerControls(true); };
@@ -2137,7 +2169,6 @@ public partial class FilmPlaybackView : UserControl
         MediaInfoPanel.MaxHeight = Math.Max(180, PlayerOverlay.ActualHeight - 24);
         double bottom = shortVideoMode ? (ShortVideoBottom.ActualHeight > 0 ? ShortVideoBottom.ActualHeight : 86) + 10 : (ControlBar.ActualHeight > 0 ? ControlBar.ActualHeight + 10 : 90);
         PositionAnchoredPopover(SettingsPopover, SettingsPopoverOffset, SettingsButton, bottom);
-        PositionAnchoredPopover(DanmakuPopover, DanmakuPopoverOffset, DanmakuSettingsButton, bottom);
         if (ExtraMenuPanel.Visibility == Visibility.Visible)
             ExtraMenuPanel.MaxHeight = Math.Max(0, PlayerOverlay.ActualHeight - bottom - 12);
         if (extraMenuAnchor is { Visibility: Visibility.Visible } anchor && ExtraMenuPanel.Visibility == Visibility.Visible)
@@ -2198,6 +2229,7 @@ public partial class FilmPlaybackView : UserControl
         if (sizingControls || ControlsRow is null || PlayerOverlay.ActualWidth <= 0) return;
         if (shortVideoMode)
         {
+            UpdateBottomGradientScrim();
             PositionPlayerMenus();
             UpdateDanmakuSafeInsets();
             return;
@@ -2220,7 +2252,6 @@ public partial class FilmPlaybackView : UserControl
                 { button.Width = button.Height = buttonSize; button.CornerRadius = new CornerRadius(buttonSize / 2); }
                 if (playerIcons is not null) foreach (var icon in playerIcons) icon.Size = iconSize;
                 PipIconBox.Width = PipIconBox.Height = iconSize;
-                DanmakuSettingsIconBox.Width = DanmakuSettingsIconBox.Height = iconSize;
                 foreach (var button in new[] { PanButton, QualityButton, SwitchButton, BlockButton })
                 { button.Height = buttonSize; button.CornerRadius = new CornerRadius(buttonSize / 2); }
                 PlayerTime.FontSize = full ? Math.Clamp(pillHeight * .28, 12, 14) : 12;
@@ -2256,6 +2287,7 @@ public partial class FilmPlaybackView : UserControl
                 button.Visibility = nextVisibility;
                 if (!visible && ReferenceEquals(extraMenuAnchor, button)) ClosePlayerMenus();
             }
+            UpdateBottomGradientScrim();
             PositionPlayerMenus();
             if (menuVisibilityChanged)
                 DispatcherQueue.TryEnqueue(() => { if (ExtraMenuPanel.Visibility == Visibility.Visible) PositionPlayerMenus(); });

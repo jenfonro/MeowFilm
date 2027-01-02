@@ -42,7 +42,7 @@ public struct DoubanFilmSource: Sendable {
                                           refresh: refresh)
         try Task.checkCancellation()
         let rows = try Self.rows(value)
-        let items = try Self.parseRows(rows, sourceID: descriptor.id)
+        let items = Self.parseRows(rows, sourceID: descriptor.id)
         let count = rows.count
         return FilmCategoryPage(items: items, nextOffset: count < 24 ? nil : offset + count, cache: cache)
     }
@@ -94,7 +94,7 @@ public struct DoubanFilmSource: Sendable {
     }
 
     private static func parseValue(_ value: RuntimeValue, sourceID: String) throws -> [FilmItem] {
-        try parseRows(rows(value), sourceID: sourceID)
+        parseRows(try rows(value), sourceID: sourceID)
     }
 
     private static func rows(_ value: RuntimeValue) throws -> [RuntimeValue] {
@@ -104,7 +104,7 @@ public struct DoubanFilmSource: Sendable {
         return rows
     }
 
-    private static func parseRows(_ rows: [RuntimeValue], sourceID: String) throws -> [FilmItem] {
+    private static func parseRows(_ rows: [RuntimeValue], sourceID: String) -> [FilmItem] {
         var items: [FilmItem] = []
         var identities = Set<String>()
         for row in rows {
@@ -145,7 +145,6 @@ public struct DoubanFilmSource: Sendable {
                 entry: entry
             ))
         }
-        guard rows.isEmpty || !items.isEmpty else { throw FilmHomeError.invalidResponse }
         return items
     }
 

@@ -34,7 +34,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         internal CancellationTokenSource? AttemptLifetime;
         internal readonly object SeekGate = new();
         internal SeekCompletion? Seek;
-        internal bool DisplayHdr, EofReached;
+        internal bool DisplayHdr, EofReached, DolbyVision;
         internal bool EventLoopStarted, EventDisposed, Loaded, VideoConfigured, HasPresentedFrame;
         internal int Width, Height;
         internal long FileSize;
@@ -245,6 +245,11 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    private static bool IsCurrentSeek(Session active, SeekCompletion seek)
+    {
+        lock (active.SeekGate) return ReferenceEquals(active.Seek, seek);
+    }
+
     public async Task SeekAsync(string expectedOccurrenceId, double positionSeconds, CancellationToken cancellationToken = default)
     {
         if (!double.IsFinite(positionSeconds) || positionSeconds < 0) throw new PlaybackException(PlaybackError.InvalidSeek);
@@ -254,18 +259,76 @@ public sealed partial class FilmPlayback : IAsyncDisposable
             throw new PlaybackException(PlaybackError.CommandFailed);
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(active.Token, cancellationToken);
-        await commands.WaitAsync(linked.Token);
         var seek = new SeekCompletion();
+
+        // Phase 1: short hold on commands lock to preempt any older seek and issue mpv time-pos.
+        await commands.WaitAsync(linked.Token);
         try
         {
             linked.Token.ThrowIfCancellationRequested();
             if (!ReferenceEquals(Volatile.Read(ref current), active) || active.Handle == 0)
                 throw new PlaybackException(PlaybackError.CommandFailed);
-            lock (active.SeekGate) active.Seek = seek;
+            lock (active.SeekGate)
+            {
+                active.Seek?.Completed.TrySetCanceled();
+                active.Seek = seek;
+            }
             SetProperty(active.Handle, "time-pos", positionSeconds.ToString(CultureInfo.InvariantCulture));
+        }
+        catch (Exception)
+        {
+            bool isCurrent;
+            lock (active.SeekGate)
+            {
+                isCurrent = ReferenceEquals(active.Seek, seek);
+                if (isCurrent) active.Seek = null;
+            }
+            if (isCurrent)
+            {
+                Volatile.Write(ref position, Volatile.Read(ref lastConfirmedPosition));
+                Interlocked.Exchange(ref lastProgressPublishTicks, Stopwatch.GetTimestamp());
+                ProgressChanged?.Invoke(this, EventArgs.Empty);
+            }
+            throw;
+        }
+        finally
+        {
+            commands.Release();
+        }
+
+        // Phase 2: wait for seek completion outside commands lock so pause/volume/rate/tracks/new seeks never stall.
+        try
+        {
             await seek.Completed.Task.WaitAsync(linked.Token);
+        }
+        catch (OperationCanceledException) when (!linked.Token.IsCancellationRequested && !IsCurrentSeek(active, seek))
+        {
+            return;
+        }
+        catch (Exception)
+        {
+            bool isCurrent;
+            lock (active.SeekGate)
+            {
+                isCurrent = ReferenceEquals(active.Seek, seek);
+                if (isCurrent) active.Seek = null;
+            }
+            if (!isCurrent) return;
+            Volatile.Write(ref position, Volatile.Read(ref lastConfirmedPosition));
+            Interlocked.Exchange(ref lastProgressPublishTicks, Stopwatch.GetTimestamp());
+            ProgressChanged?.Invoke(this, EventArgs.Empty);
+            throw;
+        }
+
+        // Phase 3: short hold on commands lock to confirm landed position unless preempted by a newer seek.
+        bool acquired = false;
+        try
+        {
+            await commands.WaitAsync(linked.Token);
+            acquired = true;
+            if (!IsCurrentSeek(active, seek)) return;
             linked.Token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(Volatile.Read(ref current), active))
+            if (!ReferenceEquals(Volatile.Read(ref current), active) || active.Handle == 0)
                 throw new PlaybackException(PlaybackError.CommandFailed);
             double confirmed = ReadNumber(active.Handle, "time-pos");
             if (!double.IsFinite(confirmed) || confirmed < 0) confirmed = positionSeconds;
@@ -279,6 +342,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         }
         catch (Exception)
         {
+            if (!IsCurrentSeek(active, seek)) return;
             Volatile.Write(ref position, Volatile.Read(ref lastConfirmedPosition));
             Interlocked.Exchange(ref lastProgressPublishTicks, Stopwatch.GetTimestamp());
             ProgressChanged?.Invoke(this, EventArgs.Empty);
@@ -288,7 +352,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         {
             lock (active.SeekGate)
                 if (ReferenceEquals(active.Seek, seek)) active.Seek = null;
-            commands.Release();
+            if (acquired) commands.Release();
         }
     }
 
@@ -393,6 +457,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                         await StopAttemptForReuseAsync(session);
                         session.SelectedCandidate = candidate;
                         session.IsLocalComplete = false;
+                        session.DolbyVision = false;
                         session.Loaded = session.VideoConfigured = session.HasPresentedFrame = session.EventDisposed = false;
                         session.Width = session.Height = 0;
                         Interlocked.Exchange(ref session.FileSize, 0);
@@ -462,7 +527,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                     canSeek = ReadFlag(session.Handle, "seekable") != 0;
                     tracks = CaptureTracks(session);
                     chapters = CaptureChapters(session);
-                    output = CaptureOutput(session, tracks);
+                    output = CaptureOutput(session, tracks, session.DolbyVision);
                     Interlocked.Exchange(ref lastProgressPublishTicks, Stopwatch.GetTimestamp());
                     StateChanged?.Invoke(this, EventArgs.Empty);
                     return;
@@ -983,7 +1048,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 var nextTracks = CaptureTracks(session);
                 tracks = nextTracks;
                 var prevTrackOutput = output;
-                var nextTrackOutput = CaptureOutput(session, nextTracks);
+                var nextTrackOutput = CaptureOutput(session, nextTracks, session.DolbyVision);
                 output = nextTrackOutput;
                 if (ReferenceEquals(prevTracks, nextTracks) && SameOutputCapabilities(prevTrackOutput, nextTrackOutput)) return;
                 break;
@@ -1212,19 +1277,34 @@ public sealed partial class FilmPlayback : IAsyncDisposable
 
     private FilmMediaTracks CaptureTracks(Session session)
     {
-        var list = ReadNode<FilmMediaTrack[]>(session.Handle, "track-list", root => NodeArray(root).Select(row =>
+        bool dolbyVision = false;
+        var list = ReadNode<FilmMediaTrack[]>(session.Handle, "track-list", root =>
         {
-            FilmTrackKind kind = NodeText(NodeMember(row, "type")) switch
+            var items = new List<FilmMediaTrack>();
+            foreach (var row in NodeArray(root))
             {
-                "video" => FilmTrackKind.Video,
-                "audio" => FilmTrackKind.Audio,
-                "sub" => FilmTrackKind.Subtitle,
-                _ => throw new PlaybackException(PlaybackError.TrackMetadataInvalid)
-            };
-            return new FilmMediaTrack(checked((int)NodeInteger(NodeMember(row, "id"))), kind,
-                NodeText(NodeMember(row, "codec")), NodeText(NodeMember(row, "lang")), NodeText(NodeMember(row, "title")),
-                NodeBoolean(NodeMember(row, "selected")));
-        }).ToArray(), []);
+                if (row.Format != MpvNative.FormatNodeMap) continue;
+                FilmTrackKind kind;
+                switch (NodeText(NodeMember(row, "type")))
+                {
+                    case "video": kind = FilmTrackKind.Video; break;
+                    case "audio": kind = FilmTrackKind.Audio; break;
+                    case "sub": kind = FilmTrackKind.Subtitle; break;
+                    default: continue;
+                }
+                long? id = TryNodeInteger(NodeMember(row, "id"));
+                if (id is null || id.Value < int.MinValue || id.Value > int.MaxValue) continue;
+                bool selected = NodeBoolean(NodeMember(row, "selected"));
+                if (kind == FilmTrackKind.Video && selected &&
+                    NodeMember(row, "dolby-vision-profile") is { Format: MpvNative.FormatInt64, Value.Int64: > 0 })
+                    dolbyVision = true;
+                items.Add(new FilmMediaTrack((int)id.Value, kind,
+                    NodeText(NodeMember(row, "codec")), NodeText(NodeMember(row, "lang")),
+                    NodeText(NodeMember(row, "title")), selected));
+            }
+            return items.ToArray();
+        }, []);
+        session.DolbyVision = dolbyVision;
         var result = new FilmMediaTracks(list.Where(t => t.Kind == FilmTrackKind.Video).ToArray(),
             list.Where(t => t.Kind == FilmTrackKind.Audio).ToArray(), list.Where(t => t.Kind == FilmTrackKind.Subtitle).ToArray(),
             Selected(list, FilmTrackKind.Video), Selected(list, FilmTrackKind.Audio), Selected(list, FilmTrackKind.Subtitle));
@@ -1239,8 +1319,17 @@ public sealed partial class FilmPlayback : IAsyncDisposable
 
     private IReadOnlyList<FilmMediaChapter> CaptureChapters(Session session)
     {
-        var rows = ReadNode<(double Time, string Title)[]>(session.Handle, "chapter-list", root => NodeArray(root).Select(row =>
-            (Time: NodeNumber(NodeMember(row, "time")), Title: NodeText(NodeMember(row, "title")))).ToArray(), []);
+        var rows = ReadNode<(double Time, string Title)[]>(session.Handle, "chapter-list", root =>
+        {
+            var items = new List<(double Time, string Title)>();
+            foreach (var row in NodeArray(root))
+            {
+                if (row.Format != MpvNative.FormatNodeMap) continue;
+                if (TryNodeNumber(NodeMember(row, "time")) is not { } time) continue;
+                items.Add((time, NodeText(NodeMember(row, "title"))));
+            }
+            return items.ToArray();
+        }, []);
         double endOfMedia = ReadNumber(session.Handle, "duration");
         var result = new List<FilmMediaChapter>();
         for (int index = 0; index < rows.Length; index++)
@@ -1253,18 +1342,15 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         return chapters.SequenceEqual(result) ? chapters : result;
     }
 
-    private FilmOutputObservation CaptureOutput(Session session, FilmMediaTracks? effectiveTracks = null)
+    private FilmOutputObservation CaptureOutput(Session session, FilmMediaTracks? effectiveTracks = null, bool? dolbyVision = null)
     {
         string gamma = ReadString(session.Handle, "video-params/gamma");
         bool hdrSource = gamma is "pq" or "hlg";
         string decoder = ReadString(session.Handle, "hwdec-current");
-        bool dolbyVision = ReadNode<bool>(session.Handle, "track-list", root => NodeArray(root).Any(row =>
-            NodeText(NodeMember(row, "type")) == "video" && NodeBoolean(NodeMember(row, "selected")) &&
-            NodeMember(row, "dolby-vision-profile") is { Format: MpvNative.FormatInt64, Value.Int64: > 0 }), false);
         bool hasAudio = (effectiveTracks ?? tracks)?.Audio.Any(track => track.Selected) == true;
         bool audioAvailable = ReadString(session.Handle, "current-ao").Length > 0;
         return new(session.Renderer?.SubmittedFrames ?? 0,
-            hdrSource && session.DisplayHdr, hdrSource && !session.DisplayHdr, dolbyVision,
+            hdrSource && session.DisplayHdr, hdrSource && !session.DisplayHdr, dolbyVision ?? session.DolbyVision,
             decoder.Length > 0 && decoder != "no", hasAudio && !audioAvailable);
     }
 
@@ -1279,8 +1365,9 @@ public sealed partial class FilmPlayback : IAsyncDisposable
 
     private static IReadOnlyList<MpvNative.Node> NodeArray(MpvNative.Node node)
     {
-        if (node.Format != MpvNative.FormatNodeArray) throw new PlaybackException(PlaybackError.TrackMetadataInvalid);
+        if (node.Format != MpvNative.FormatNodeArray) return [];
         var list = Marshal.PtrToStructure<MpvNative.NodeList>(node.Value.List);
+        if (list.Count <= 0) return [];
         var values = new MpvNative.Node[list.Count];
         int size = Marshal.SizeOf<MpvNative.Node>();
         for (int index = 0; index < list.Count; index++)
@@ -1290,7 +1377,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
 
     private static MpvNative.Node NodeMember(MpvNative.Node node, string key)
     {
-        if (node.Format != MpvNative.FormatNodeMap) throw new PlaybackException(PlaybackError.TrackMetadataInvalid);
+        if (node.Format != MpvNative.FormatNodeMap) return default;
         var list = Marshal.PtrToStructure<MpvNative.NodeList>(node.Value.List);
         int size = Marshal.SizeOf<MpvNative.Node>();
         for (int index = 0; index < list.Count; index++)
@@ -1302,22 +1389,21 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     private static string NodeText(MpvNative.Node node) => node.Format switch
     {
         MpvNative.FormatString => Marshal.PtrToStringUTF8(node.Value.String) ?? "",
-        MpvNative.FormatNone => "",
-        _ => throw new PlaybackException(PlaybackError.TrackMetadataInvalid)
+        _ => ""
     };
-    private static long NodeInteger(MpvNative.Node node) => node.Format == MpvNative.FormatInt64
-        ? node.Value.Int64 : throw new PlaybackException(PlaybackError.TrackMetadataInvalid);
+    private static long? TryNodeInteger(MpvNative.Node node) => node.Format == MpvNative.FormatInt64
+        ? node.Value.Int64 : null;
     private static bool NodeBoolean(MpvNative.Node node) => node.Format switch
     {
         MpvNative.FormatFlag => node.Value.Flag != 0,
-        MpvNative.FormatNone => false,
-        _ => throw new PlaybackException(PlaybackError.TrackMetadataInvalid)
+        MpvNative.FormatInt64 => node.Value.Int64 != 0,
+        _ => false
     };
-    private static double NodeNumber(MpvNative.Node node) => node.Format switch
+    private static double? TryNodeNumber(MpvNative.Node node) => node.Format switch
     {
         MpvNative.FormatDouble => node.Value.Double,
         MpvNative.FormatInt64 => node.Value.Int64,
-        _ => throw new PlaybackException(PlaybackError.TrackMetadataInvalid)
+        _ => null
     };
 
     private async Task RetireAsync(Session session)

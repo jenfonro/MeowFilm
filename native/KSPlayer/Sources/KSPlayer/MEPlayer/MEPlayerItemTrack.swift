@@ -31,7 +31,7 @@ protocol PlayerItemTrackProtocol: CapacityProtocol, AnyObject {
     func shutdownAndWait()
 }
 
-private struct VideoDecodeMetrics: Sendable {
+private struct VideoDecodeMetrics: Sendable, Equatable {
     var isHardwareDecoding = false
     var hwDecodeFallback = false
     var videoPixelFormat = ""
@@ -52,6 +52,7 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
     private var decodingPaused = false
     private var releaseDecoderOnFlush = false
     private let videoDecodeMetrics = OSAllocatedUnfairLock(initialState: VideoDecodeMetrics())
+    private var lastPublishedVideoDecodeMetrics = VideoDecodeMetrics()
     private let activeDecoderLock = NSLock()
     private var activeDecoder: DecodeProtocol?
 
@@ -98,10 +99,12 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
         releaseDecoderOnFlush = false
         stateLock.unlock()
         if release {
+            let hadDecoders = !decoderMap.isEmpty
             decoderMap.values.forEach { $0.shutdown() }
             decoderMap.removeAll()
             lastPacketMap.removeAll()
             appliedGeneration = 0
+            if hadDecoders { refreshVideoDecodeMetrics() }
         } else {
             decoderMap.values.forEach { $0.doFlushCodec() }
         }
@@ -143,12 +146,23 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
 
     private func refreshVideoDecodeMetrics() {
         guard mediaType == .video else { return }
-        let decoders = Array(decoderMap.values)
+        var isHardwareDecoding = false
+        var hwDecodeFallback = false
+        var videoPixelFormat = ""
+        for decoder in decoderMap.values {
+            if decoder.isHardwareDecoding { isHardwareDecoding = true }
+            if decoder.hwDecodeFallback { hwDecodeFallback = true }
+            if videoPixelFormat.isEmpty, !decoder.videoPixelFormat.isEmpty {
+                videoPixelFormat = decoder.videoPixelFormat
+            }
+        }
         let metrics = VideoDecodeMetrics(
-            isHardwareDecoding: decoders.contains { $0.isHardwareDecoding },
-            hwDecodeFallback: decoders.contains { $0.hwDecodeFallback },
-            videoPixelFormat: decoders.first { !$0.videoPixelFormat.isEmpty }?.videoPixelFormat ?? ""
+            isHardwareDecoding: isHardwareDecoding,
+            hwDecodeFallback: hwDecodeFallback,
+            videoPixelFormat: videoPixelFormat
         )
+        guard metrics != lastPublishedVideoDecodeMetrics else { return }
+        lastPublishedVideoDecodeMetrics = metrics
         videoDecodeMetrics.withLock { $0 = metrics }
     }
     var packetBytes: Int64 { 0 }
@@ -230,11 +244,14 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
     }
 
     func releaseInactiveDecoders(keepingTrackID: Int32) {
+        guard decoderMap.count > 1 || (decoderMap.count == 1 && decoderMap[keepingTrackID] == nil) else { return }
+        var removed = false
         for trackID in decoderMap.keys where trackID != keepingTrackID {
             decoderMap.removeValue(forKey: trackID)?.shutdown()
             lastPacketMap.removeValue(forKey: trackID)
+            removed = true
         }
-        refreshVideoDecodeMetrics()
+        if removed { refreshVideoDecodeMetrics() }
     }
 
     func canSeekInBuffer(to targetSeconds: TimeInterval) -> Bool {
@@ -353,6 +370,7 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
             } else {
                 decoder = try makeDecode(assetTrack: packet.assetTrack)
                 decoderMap[packet.assetTrack.trackID] = decoder
+                refreshVideoDecodeMetrics()
             }
         } catch {
             state = .failed
@@ -416,16 +434,23 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
                 self.outputRenderQueue.push(frame)
                 self.outputRenderQueue.fps = packet.assetTrack.nominalFrameRate
             }
-            refreshVideoDecodeMetrics()
+            if mediaType == .video,
+               decoder.isHardwareDecoding != lastPublishedVideoDecodeMetrics.isHardwareDecoding
+                || decoder.hwDecodeFallback != lastPublishedVideoDecodeMetrics.hwDecodeFallback
+                || decoder.videoPixelFormat != lastPublishedVideoDecodeMetrics.videoPixelFormat
+            {
+                refreshVideoDecodeMetrics()
+            }
         } catch {
             KSLog("Decoder did Failed : \(error)")
-            refreshVideoDecodeMetrics()
             if decoder is VideoToolboxDecode, !packet.assetTrack.requiresDolbyVision {
                 decoder.shutdown()
                 self.decoderMap[packet.assetTrack.trackID] = FFmpegDecode(assetTrack: packet.assetTrack, options: self.options)
+                refreshVideoDecodeMetrics()
                 KSLog("VideoCodec switch to software decompression")
                 self.doDecode(packet: packet)
             } else {
+                refreshVideoDecodeMetrics()
                 self.state = .failed
                 self.delegate?.codecDidFail(error: error)
             }

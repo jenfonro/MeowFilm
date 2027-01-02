@@ -458,7 +458,9 @@ export function createSessionCandidates({ runtime, metadata }) {
       // recognition: a newer refresh may have started and failed in between.
       if (!cached && (!result.detail || ownsLoading())) {
         if (!result.detail || !isDeepStrictEqual(result.detailEntry?.value, value.value)) {
-          result.baseDetail = normalizeDetail(clone(value.value), { source: result.source, panSettings: value.panSettings });
+          result.baseDetail = value.normalized
+            ? clone(value.normalized)
+            : normalizeDetail(clone(value.value), { source: result.source, panSettings: value.panSettings });
           reconcileDetailContentKind(session, result, result.baseDetail);
           if (!result.detail && !result.loadingOwner) result.loadingOwner = owner;
           result.detail = refresh

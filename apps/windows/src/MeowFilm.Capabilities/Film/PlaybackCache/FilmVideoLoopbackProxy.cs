@@ -50,15 +50,6 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
         return new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/{id}");
     }
 
-    internal void SwapUpstream(string entityId, FilmVideoSource source)
-    {
-        foreach (var route in routes.Values.Where(route => route.Identity.EntityId == entityId))
-        {
-            route.Source = source;
-            route.Binding = null;
-        }
-    }
-
     internal void DiscardEntity(string entityId)
     {
         foreach (var pair in routes.Where(pair => pair.Value.Identity.EntityId == entityId).ToArray())
@@ -74,7 +65,11 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
     internal Task HotSwapUpstreamAsync(string entityId, FilmVideoSource source, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        foreach (var route in routes.Values.Where(route => route.Identity.EntityId == entityId)) route.Source = source;
+        foreach (var route in routes.Values.Where(route => route.Identity.EntityId == entityId))
+        {
+            route.Source = source;
+            route.Binding = null;
+        }
         return Task.CompletedTask;
     }
 
@@ -96,61 +91,62 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
     private async Task HandleAsync(TcpClient client, CancellationToken token)
     {
         using (client)
-        using (var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
-          Task? disconnectWatcher = null;
           FilmVideoDiskCache.PreparedBlockRead? preparedFirst = null;
           try
           {
             client.NoDelay = true;
             var stream = client.GetStream();
-            CancellationToken requestToken = requestLifetime.Token;
             using var reader = new StreamReader(stream, Encoding.ASCII, false, 4096, leaveOpen: true);
-            string? line = await reader.ReadLineAsync(requestToken);
+            string? line = await reader.ReadLineAsync(token);
             if (line is null) return;
             string[] request = line.Split(' ', 3);
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            while (!string.IsNullOrEmpty(line = await reader.ReadLineAsync(requestToken)))
+            while (!string.IsNullOrEmpty(line = await reader.ReadLineAsync(token)))
             {
                 int colon = line.IndexOf(':'); if (colon > 0) headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
             }
-            disconnectWatcher = WatchDisconnectAsync(stream, requestLifetime);
             if (request.Length < 2 || !routes.TryGetValue(request[1].Trim('/'), out var route))
-            { await WriteHeader(stream, "404 Not Found", 0, null, requestToken); return; }
+            { await WriteHeader(stream, "404 Not Found", 0, null, token); return; }
             bool head = request[0] == "HEAD";
-            if (request[0] is not ("GET" or "HEAD")) { await WriteHeader(stream, "405 Method Not Allowed", 0, "Allow: GET, HEAD\r\n", requestToken); return; }
+            if (request[0] is not ("GET" or "HEAD")) { await WriteHeader(stream, "405 Method Not Allowed", 0, "Allow: GET, HEAD\r\n", token); return; }
             long start = 0, end = route.Identity.TotalBytes - 1;
             bool partial = false;
             if (headers.TryGetValue("Range", out var range) && range.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
             {
                 var parts = range[6..].Split('-', 2);
-                if (parts.Length != 2 || range.Contains(',')) { await WriteUnsatisfied(stream, route.Identity.TotalBytes, requestToken); return; }
+                if (parts.Length != 2 || range.Contains(',')) { await WriteUnsatisfied(stream, route.Identity.TotalBytes, token); return; }
                 if (parts[0].Length == 0)
                 {
                     if (!long.TryParse(parts[1], out long suffix) || suffix <= 0 || route.Identity.TotalBytes <= 0)
-                    { await WriteUnsatisfied(stream, route.Identity.TotalBytes, requestToken); return; }
+                    { await WriteUnsatisfied(stream, route.Identity.TotalBytes, token); return; }
                     start = Math.Max(0, route.Identity.TotalBytes - suffix);
                 }
                 else
                 {
                     if (!long.TryParse(parts[0], out start) || start < 0 || start >= route.Identity.TotalBytes ||
                         (parts[1].Length > 0 && (!long.TryParse(parts[1], out end) || end < start)))
-                    { await WriteUnsatisfied(stream, route.Identity.TotalBytes, requestToken); return; }
+                    { await WriteUnsatisfied(stream, route.Identity.TotalBytes, token); return; }
                 }
                 partial = true;
             }
             end = Math.Min(end, route.Identity.TotalBytes - 1);
-            if (start < 0 || end < start) { await WriteUnsatisfied(stream, route.Identity.TotalBytes, requestToken); return; }
+            if (start < 0 || end < start) { await WriteUnsatisfied(stream, route.Identity.TotalBytes, token); return; }
             if (!head)
             {
                 try
                 {
                     long firstBlock = start / FilmVideoDiskCache.BlockSize;
-                    preparedFirst = await cache.PrepareFirstBlockAsync(route.Identity.EntityId, firstBlock, requestToken);
+                    preparedFirst = await cache.PrepareFirstBlockAsync(route.Identity.EntityId, firstBlock, token);
                 }
                 catch (FilmVideoUpstreamExpiredException)
                 {
-                    await WriteHeader(stream, "410 Gone", 0, "X-MeowFilm-Error: MEDIA_URL_EXPIRED\r\n", requestToken);
+                    await WriteHeader(stream, "410 Gone", 0, "X-MeowFilm-Error: MEDIA_URL_EXPIRED\r\n", token);
+                    return;
+                }
+                catch (Exception) when (!token.IsCancellationRequested)
+                {
+                    await WriteHeader(stream, "502 Bad Gateway", 0, null, token);
                     return;
                 }
             }
@@ -158,13 +154,14 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
             long length = end - start + 1;
             string extras = $"Content-Type: {route.Identity.ContentType}\r\nAccept-Ranges: bytes\r\n" +
                 (partial ? $"Content-Range: bytes {start}-{end}/{route.Identity.TotalBytes}\r\n" : "");
-            await WriteHeader(stream, status, length, extras, requestToken);
+            await WriteHeader(stream, status, length, extras, token);
             if (head) return;
-            try { await cache.StreamRangeAsync(route.Identity.EntityId, start, end, stream, preparedFirst, requestToken); }
-            catch (OperationCanceledException) { }
-            catch (IOException) { }
-            catch (SocketException) { }
-            catch (HttpRequestException) { }
+            try { await cache.StreamRangeAsync(route.Identity.EntityId, start, end, stream, preparedFirst, token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception)
+            {
+                AbortConnection(client);
+            }
           }
           catch (OperationCanceledException) { }
           catch (IOException) { }
@@ -172,25 +169,19 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
           finally
           {
               preparedFirst?.Dispose();
-              requestLifetime.Cancel();
-              if (disconnectWatcher is not null)
-                  try { await disconnectWatcher; } catch (OperationCanceledException) { } catch (IOException) { } catch (SocketException) { } catch (ObjectDisposedException) { }
           }
         }
     }
 
-    private static async Task WatchDisconnectAsync(NetworkStream stream, CancellationTokenSource requestLifetime)
+    private static void AbortConnection(TcpClient client)
     {
-        byte[] buffer = new byte[1];
         try
         {
-            while (await stream.ReadAsync(buffer, requestLifetime.Token) != 0) { }
-            requestLifetime.Cancel();
+            client.Client.LingerState = new LingerOption(true, 0);
+            client.Close();
         }
-        catch (OperationCanceledException) { }
-        catch (IOException) { }
-        catch (SocketException) { }
         catch (ObjectDisposedException) { }
+        catch (SocketException) { }
     }
 
     private static Task WriteUnsatisfied(NetworkStream stream, long totalBytes, CancellationToken token) =>

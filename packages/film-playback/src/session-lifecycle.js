@@ -676,7 +676,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
           session.browsing.season = initialSeason;
           if (previousHistory?.episode?.season === initialSeason && previousHistory?.episode?.episode === initialEpisode) {
             session.playback.resumePosition = historyPosition(previousHistory);
-            session.playback.resumeCandidateId = previousHistory.candidateId;
+            session.playback.resumeCandidateId = text(previousHistory.candidateId) || null;
           }
         }
       }
@@ -1177,9 +1177,16 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       event,
     };
     session.playback.reportQueue = session.playback.reportQueue.then(() => data.report(selected.candidate, payload)).then(() => {
-      if (!session.playback.released && session.playback.current?.id === selected.id) { session.playback.reportError = null; runtime.publish(session); }
+      if (!session.playback.released && session.playback.current?.id === selected.id && session.playback.reportError !== null) {
+        session.playback.reportError = null;
+        runtime.publish(session);
+      }
     }, error => {
-      if (!session.playback.released && session.playback.current?.id === selected.id) { session.playback.reportError = codeOf(error); runtime.publish(session); }
+      const nextError = codeOf(error);
+      if (!session.playback.released && session.playback.current?.id === selected.id && session.playback.reportError !== nextError) {
+        session.playback.reportError = nextError;
+        runtime.publish(session);
+      }
     });
     runtime.tracked(session.playback.reportQueue);
   }

@@ -5,7 +5,7 @@ import { CookieJar, mergeCookie } from '@meowfilm/runtime-bridge/cookies';
 import {
   VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as address,
   joinPath, fileSize, requestJSON, followRedirects, videoMetadata,
-  parseJsonBodySafe, classifyHttpFallback,
+  parseJsonBodySafe, classifyHttpFallback, traverseDirectoriesConcurrent,
 } from './shared.js';
 import { jsonObject, object, parseJSON, text } from '../values.js';
 
@@ -368,16 +368,13 @@ export const baidu = {
     const parsed = shareInput(share);
     const auth = authorization(ctx);
     await verify(ctx, auth, parsed.id, parsed.password);
-    const files = [];
-    const queue = [{ path: '/', root: true }];
-    const directories = new Set(['/']);
-    const directoryIds = new Set();
-    const fileIds = new Set();
     let shareId;
     let uk;
-    for (let index = 0; index < queue.length; index++) {
-      const current = queue[index];
-      await pages(ctx, auth, '/share/list', {
+    const files = await traverseDirectoriesConcurrent(ctx, [{ path: '/', root: true }], async (current, layerSignal) => {
+      const dirCtx = { ...ctx, signal: layerSignal };
+      const directories = [];
+      const foundFiles = [];
+      await pages(dirCtx, auth, '/share/list', {
         shorturl: parsed.id, root: current.root ? '1' : '0',
         ...(current.root ? {} : { dir: current.path, t: String(ctx.now() * 1000) }),
         order: current.root ? 'time' : 'other', desc: '1', showempty: '0',
@@ -397,23 +394,26 @@ export const baidu = {
         requireValue(typeof itemPath === 'string' && itemPath.startsWith('/') && !itemPath.includes('\0'), 'UPSTREAM_FORMAT');
         if (folder) {
           const key = posix.normalize(itemPath);
-          if (!directories.has(key) && (!itemId || !directoryIds.has(itemId))) {
-            directories.add(key);
-            if (itemId) directoryIds.add(itemId);
-            queue.push({ path: key, root: false });
-          }
-        } else if (video.test(name.trim()) && !fileIds.has(itemId)) {
+          directories.push({ path: key, id: itemId || '', root: false });
+        } else if (video.test(name.trim())) {
           requireValue(shareId && uk, 'UPSTREAM_FORMAT');
-          fileIds.add(itemId);
-          files.push({
-            ...videoMetadata(item),
-            name, rawName: name, path: itemPath, playId: baiduPlayId({
-              fileId: itemId, shareId, uk, surl: parsed.id, password: parsed.password, name,
-            }), ...(item.size === undefined ? {} : { size: fileSize(item.size) }),
+          foundFiles.push({
+            key: itemId,
+            entry: {
+              ...videoMetadata(item),
+              name, rawName: name, path: itemPath, playId: baiduPlayId({
+                fileId: itemId, shareId, uk, surl: parsed.id, password: parsed.password, name,
+              }), ...(item.size === undefined ? {} : { size: fileSize(item.size) }),
+            },
           });
         }
       }, { headers: { 'User-Agent': qrUA }, isShareRequest: true, hasPassword: Boolean(parsed.password.trim()) });
-    }
+      return { directories, files: foundFiles };
+    }, {
+      concurrency: 4,
+      dirKeys: dir => [dir.path, dir.id ? `id:${dir.id}` : ''],
+      fileKey: item => item.key,
+    });
     return { share: parsed, files };
   },
 

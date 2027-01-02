@@ -167,7 +167,6 @@ export function createDanmakuService({ data, get, debug }) {
       let recover = false;
       try {
         receipt.items = await load(original, owns);
-        recover = cached && !receipt.items.length;
       } catch (error) {
         if (!cached && !routes(original).some(local)) throw error;
         recover = true;

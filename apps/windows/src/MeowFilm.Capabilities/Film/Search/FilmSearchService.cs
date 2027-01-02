@@ -225,17 +225,15 @@ public sealed class FilmSearchService : IAsyncDisposable
                 return;
             }
             session.Connection!.Revoked.ThrowIfCancellationRequested();
-            var snapshot = await session.Client!.CallAsync("search.snapshot", new { sessionId = session.Id }, session.Connection.Revoked);
-            if (!CanResume()) return;
-            var identity = FilmSearchPreparedSnapshot.ReadIdentity(snapshot);
-            session.CheckIdentity(identity.Id, identity.QueryKey);
-            if (FilmJson.Bool(snapshot, "invalidated")) throw new FilmPlaybackException("STALE_SESSION");
             await session.Control.WaitAsync();
             try
             {
                 if (!CanResume()) return;
-                snapshot = await session.Client.CallAsync("search.command", new { sessionId = session.Id, attachmentId = session.AttachmentId, action = "resume" }, session.Connection.Revoked);
+                var snapshot = await session.Client!.CallAsync("search.command", new { sessionId = session.Id, attachmentId = session.AttachmentId, action = "resume" }, session.Connection.Revoked);
                 if (!CanResume()) return;
+                var identity = FilmSearchPreparedSnapshot.ReadIdentity(snapshot);
+                session.CheckIdentity(identity.Id, identity.QueryKey);
+                if (FilmJson.Bool(snapshot, "invalidated")) throw new FilmPlaybackException("STALE_SESSION");
                 session.Stopped = false;
                 await ApplySnapshotAsync(session, snapshot, refresh: true);
                 await session.Observing;

@@ -816,9 +816,10 @@ public final class AetherVideoSession {
         guard !cancelled, committed else { return }
         if backgroundAudioOnly {
             guard backgroundProgressTimer == nil else { return }
-            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.emitProgressIfDue() }
             }
+            timer.tolerance = 0.5
             backgroundProgressTimer = timer
             RunLoop.main.add(timer, forMode: .common)
             return

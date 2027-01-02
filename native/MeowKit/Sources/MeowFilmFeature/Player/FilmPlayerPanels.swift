@@ -178,11 +178,15 @@ extension FilmPlayerViewController {
             if !model.canControlPlayback { audioTitle = busyText; audioEnabled = false }
             else if audios.isEmpty { audioTitle = "无"; audioEnabled = false }
             else { audioTitle = Self.trackDisplayTitle(audios.first(where: \.isEnabled) ?? audios[0], index: audios.firstIndex(where: \.isEnabled) ?? 0); audioEnabled = audios.count > 1 }
-            videoTrackButton.setTitle(videoTitle, for: .normal); videoTrackButton.isEnabled = videoEnabled
-            audioTrackButton.setTitle(audioTitle, for: .normal); audioTrackButton.isEnabled = audioEnabled
+            if videoTrackButton.currentTitle != videoTitle { videoTrackButton.setTitle(videoTitle, for: .normal) }
+            if videoTrackButton.isEnabled != videoEnabled { videoTrackButton.isEnabled = videoEnabled }
+            if audioTrackButton.currentTitle != audioTitle { audioTrackButton.setTitle(audioTitle, for: .normal) }
+            if audioTrackButton.isEnabled != audioEnabled { audioTrackButton.isEnabled = audioEnabled }
             let active = model.canControlPlayback ? model.actualEngine : model.playerPreferences.engine
-            engineButton.setTitle(model.switchingEngine == nil ? active.title : "切换中…", for: .normal)
-            engineButton.isEnabled = model.switchingEngine == nil && !model.preferencesStore.hasLoadError
+            let engineTitle = model.switchingEngine == nil ? active.title : "切换中…"
+            let engineEnabled = model.switchingEngine == nil && !model.preferencesStore.hasLoadError
+            if engineButton.currentTitle != engineTitle { engineButton.setTitle(engineTitle, for: .normal) }
+            if engineButton.isEnabled != engineEnabled { engineButton.isEnabled = engineEnabled }
             let prefs = model.playerPreferences
             let title = "\(prefs.defaultRate)x"
             if defaultRateButton.currentTitle != title { defaultRateButton.setTitle(title, for: .normal) }

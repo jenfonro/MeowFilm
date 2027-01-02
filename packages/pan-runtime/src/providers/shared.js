@@ -135,3 +135,86 @@ export function delay(ms, signal) {
     timer = setTimeout(() => finish(), ms);
   });
 }
+
+const TRAVERSE_ABORT_CODES = new Set([
+  'CANCELLED', 'AUTH_REQUIRED', 'AUTH_FAILED', 'LOGIN_EXPIRED',
+  'SHARE_EXPIRED', 'SHARE_NOT_FOUND', 'SHARE_PASSWORD_REQUIRED', 'SHARE_PASSWORD_INVALID',
+]);
+
+export async function traverseDirectoriesConcurrent(
+  ctx,
+  initialDirs,
+  visitDir,
+  { concurrency = 4, dirKeys = dir => [dir.id ?? dir.path], fileKey = null } = {},
+) {
+  active(ctx);
+  const limit = Math.max(1, Math.trunc(concurrency) || 4);
+  const seenDirs = new Set();
+  const seenFiles = new Set();
+  const files = [];
+  let level = [];
+  for (const dir of initialDirs) {
+    const keys = dirKeys(dir).filter(Boolean);
+    if (keys.some(key => seenDirs.has(key))) continue;
+    for (const key of keys) seenDirs.add(key);
+    level.push(dir);
+  }
+  while (level.length > 0) {
+    active(ctx);
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    if (ctx.signal?.aborted) throw new PanError('CANCELLED');
+    ctx.signal?.addEventListener('abort', onAbort, { once: true });
+    const slots = new Array(level.length);
+    let cursor = 0;
+    let firstError = null;
+    const workerCount = Math.min(limit, level.length);
+    try {
+      await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+          if (controller.signal.aborted || firstError) return;
+          const index = cursor;
+          if (index >= level.length) return;
+          cursor += 1;
+          try {
+            slots[index] = await visitDir(level[index], controller.signal);
+          } catch (error) {
+            if (!firstError) firstError = error;
+            if (TRAVERSE_ABORT_CODES.has(error?.code) || !controller.signal.aborted) {
+              controller.abort();
+            }
+            return;
+          }
+        }
+      }));
+    } finally {
+      ctx.signal?.removeEventListener('abort', onAbort);
+    }
+    if (ctx.signal?.aborted) throw new PanError('CANCELLED');
+    if (firstError) throw firstError;
+    const nextLevel = [];
+    for (const slot of slots) {
+      if (!slot) continue;
+      for (const dir of slot.directories ?? []) {
+        const keys = dirKeys(dir).filter(Boolean);
+        if (keys.some(key => seenDirs.has(key))) continue;
+        for (const key of keys) seenDirs.add(key);
+        nextLevel.push(dir);
+      }
+      for (const item of slot.files ?? []) {
+        if (fileKey) {
+          const key = fileKey(item);
+          if (key) {
+            if (seenFiles.has(key)) continue;
+            seenFiles.add(key);
+          }
+          files.push(item.entry ?? item);
+        } else {
+          files.push(item);
+        }
+      }
+    }
+    level = nextLevel;
+  }
+  return files;
+}

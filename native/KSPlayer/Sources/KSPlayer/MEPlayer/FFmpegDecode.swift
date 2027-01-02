@@ -22,6 +22,8 @@ class FFmpegDecode: DecodeProtocol {
     private(set) var isHardwareDecoding = false
     private(set) var hwDecodeFallback = false
     private(set) var videoPixelFormat = ""
+    private var lastAVPixelFormat: AVPixelFormat?
+    private var lastCVPixelFormat: OSType?
     private let frameChange: FrameChange
     private let filter: MEFilter
     private let seekByBytes: Bool
@@ -200,10 +202,27 @@ class FFmpegDecode: DecodeProtocol {
                     if let ambientViewingEnvironment { cachedAmbientData = ambientViewingEnvironment }
                     ambientViewingEnvironment = cachedAmbientData
                 }
+                let isVideo = packet.assetTrack.mediaType == .video
                 let pixelFormat = AVPixelFormat(rawValue: inputFrame.pointee.format)
-                isHardwareDecoding = pixelFormat == AV_PIX_FMT_VIDEOTOOLBOX
-                hwDecodeFallback = options.hardwareDecode && !isHardwareDecoding
-                if let formatName = av_get_pix_fmt_name(pixelFormat) { videoPixelFormat = String(cString: formatName) }
+                if isVideo {
+                    isHardwareDecoding = pixelFormat == AV_PIX_FMT_VIDEOTOOLBOX
+                    hwDecodeFallback = options.hardwareDecode && !isHardwareDecoding
+                    if pixelFormat != AV_PIX_FMT_VIDEOTOOLBOX {
+                        lastCVPixelFormat = nil
+                        if lastAVPixelFormat != pixelFormat {
+                            lastAVPixelFormat = pixelFormat
+                            if let formatName = av_get_pix_fmt_name(pixelFormat) {
+                                videoPixelFormat = String(cString: formatName)
+                            }
+                        }
+                    } else if lastAVPixelFormat != pixelFormat {
+                        lastAVPixelFormat = pixelFormat
+                        lastCVPixelFormat = nil
+                        if let formatName = av_get_pix_fmt_name(pixelFormat) {
+                            videoPixelFormat = String(cString: formatName)
+                        }
+                    }
+                }
                 var outputError: Error?
                 filter.filter(options: options, inputFrame: inputFrame) { avframe in
                     do {
@@ -217,7 +236,11 @@ class FFmpegDecode: DecodeProtocol {
                             }
                             if let pixel = pixelBuffer.cvPixelBuffer {
                                 if pixelFormat == AV_PIX_FMT_VIDEOTOOLBOX {
-                                    videoPixelFormat = Self.fourCC(CVPixelBufferGetPixelFormatType(pixel))
+                                    let cvFormat = CVPixelBufferGetPixelFormatType(pixel)
+                                    if lastCVPixelFormat != cvFormat {
+                                        lastCVPixelFormat = cvFormat
+                                        videoPixelFormat = Self.fourCC(cvFormat)
+                                    }
                                 }
                                 if var displayData {
                                     CVBufferSetAttachment(pixel, kCVImageBufferMasteringDisplayColorVolumeKey,
