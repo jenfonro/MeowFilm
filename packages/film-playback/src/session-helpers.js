@@ -7,48 +7,10 @@ import { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey } fr
 export { formatQualityBadge, extractMaxEpisodeFromRemark, normalizeTitleKey };
 
 export const addressLifetime = 3 * 60_000;
-const PAN_COOLDOWN_FAILURES = 3;
-const PAN_COOLDOWN_MS = 10 * 60_000;
 
-export function createPanHealth() {
-  const states = new Map();
-  const keyOf = provider => typeof provider === 'string' ? provider.trim().toLowerCase() : '';
-  return {
-    shouldSkip(provider) {
-      const key = keyOf(provider);
-      if (!key) return false;
-      const state = states.get(key);
-      if (!state || !state.cooldownUntil) return false;
-      if (Date.now() < state.cooldownUntil) return true;
-      state.failures = 0;
-      state.cooldownUntil = 0;
-      return false;
-    },
-    recordNetworkFailure(provider) {
-      const key = keyOf(provider);
-      if (!key) return;
-      let state = states.get(key);
-      if (!state) states.set(key, state = { failures: 0, cooldownUntil: 0 });
-      if (state.cooldownUntil && Date.now() >= state.cooldownUntil) {
-        state.failures = 0;
-        state.cooldownUntil = 0;
-      }
-      state.failures += 1;
-      if (state.failures >= PAN_COOLDOWN_FAILURES) {
-        state.failures = 0;
-        state.cooldownUntil = Date.now() + PAN_COOLDOWN_MS;
-      }
-    },
-    recordSuccess(provider) {
-      const key = keyOf(provider);
-      if (!key) return;
-      const state = states.get(key);
-      if (state) {
-        state.failures = 0;
-        state.cooldownUntil = 0;
-      }
-    },
-  };
+export function isPanAccountUnavailable(account) {
+  if (!account || account.lazyVerify === true || account.sharedConfigured === true) return false;
+  return account.configured === false || account.status === 'expired';
 }
 
 export function historyHasSourceBinding(history, blocks = []) {
@@ -80,7 +42,7 @@ export function createSessionRecord({ id, registryKey, sessionKey, targetId, key
       loadingMoreToken: null, error: null, userBrowsedSource: false, activeBrowse: null, pendingBrowse: null, browseWork: null },
     candidates: { rules: capturedRules, sources: liveSources, sourcesPending: Boolean(sourcesPending), noSources: false,
       results: [], resultKeys: new Set(), items: new Map(), excluded: new Set(), search: new Map(),
-      discoveryComplete: false, activeSearch: null, pendingNumericSiblings: new Map(), panHealth: createPanHealth() },
+      discoveryComplete: false, activeSearch: null, pendingNumericSiblings: new Map() },
     playback: { stage: 'loading', error: null, errorStage: null, selectionError: null, reportError: null,
       feedbackFailure: null, userSelected: false, playIntent, activePlayIntent: null, affinity: null,
       currentSource: null, nextEpisodeAffinity: null, stopped: false, released: false, current: null, lastFailed: null,

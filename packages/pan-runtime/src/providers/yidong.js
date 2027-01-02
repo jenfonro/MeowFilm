@@ -94,11 +94,11 @@ function classifyYidongError(value, { hasPassword = false, hasCredentials = fals
   if (shareExpiredCodes.has(code)) return 'SHARE_EXPIRED';
   if (shareNotFoundCodes.has(code)) return 'SHARE_NOT_FOUND';
   if (authCodes.has(code)) return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
+  if (sharePasswordInvalidPattern.test(msg)) return 'SHARE_PASSWORD_INVALID';
+  if (sharePasswordRequiredPattern.test(msg)) return hasPassword ? 'SHARE_PASSWORD_INVALID' : 'SHARE_PASSWORD_REQUIRED';
   if (challengeMessagePattern.test(msg)) return 'CHALLENGE_REQUIRED';
   if (rateLimitMessagePattern.test(msg)) return 'RATE_LIMITED';
   if (authMessagePattern.test(msg)) return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
-  if (sharePasswordInvalidPattern.test(msg)) return 'SHARE_PASSWORD_INVALID';
-  if (sharePasswordRequiredPattern.test(msg)) return hasPassword ? 'SHARE_PASSWORD_INVALID' : 'SHARE_PASSWORD_REQUIRED';
   if (permissionDeniedPattern.test(msg)) return 'PERMISSION_DENIED';
   if (shareExpiredPattern.test(msg)) return 'SHARE_EXPIRED';
   if (shareNotFoundPattern.test(msg)) return isShareRequest ? 'SHARE_NOT_FOUND' : 'NOT_FOUND';

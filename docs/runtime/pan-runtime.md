@@ -37,14 +37,14 @@ await runtime.close();
 | operation | 请求 | 成功 value |
 | --- | --- | --- |
 | `refresh` | `{provider}` | `{refreshed:true,account:账号状态或单项错误}` |
-| `settings.get` | `{}` | `{accounts:[账号状态]}`，按 provider 顺序返回全部账号的投影状态 |
+| `settings.get` | `{}` | `{accounts:[账号状态]}`，按 provider 顺序返回全部账号的投影状态（含正常投影、单项错误及 `CORRUPT_STORAGE` 分支均附带 `sharedConfigured` 布尔字段） |
 
 
 
 账号按 SQLite provider 关系读取，不预检其他账号或当前动作未使用的凭据。provider 只能取得自己声明的字段，并在实际读取该字段时检查类型及头值约束；例如天翼使用健康 Cookie 列分享时，不预检未用的密码。持久凭据中的未知字段不参与 configured/fields，也不会成为 HTTP 头或取得认证权限。选定账号的 revision 必须有效，不能给坏记录补造身份。
 
 
-可投影账号状态中的 `status` 为 `signedIn/expired/signedOut`。无凭据为 `signedOut`；已有凭据且本进程未收到明确账号认证失败时为 `signedIn`，不是永久有效性保证。`refresh` 成功后为 `signedIn`，仅针对已选账号的明确账号级认证失败（`AUTH_REQUIRED`／`AUTH_FAILED`）才将该账号标为 `expired` 并广播状态变更事件；`list`／`play` 命中已选账号的账号级 `AUTH_REQUIRED`／`AUTH_FAILED` 同样触发该标记。分享级错误（如分享过期、不存在、缺少提取码或提取码错误）、权限不足、安全验证、频控、网络、超时与上游格式／未知错误绝不改变账号健康状态，也不删除凭据。刷新只证明实际使用的凭据路径；未用字段仍损坏时，刷新可以成功，但 account 仍返回上述显式单项错误，不把坏材料投影成健康配置。此观察状态不另建持久库，配置读取本身不执行在线验证；原生离线配置投影与显式验证见[设置页](#设置页)。
+可投影账号状态中的 `status` 为 `signedIn/expired/signedOut`，且每项账号投影（含单项错误与 `CORRUPT_STORAGE` 分支）均附带 `sharedConfigured` 布尔字段，表达多用户共享网盘是否已配置该平台兜底账号。无凭据为 `signedOut`；已有凭据且本进程未收到明确账号认证失败时为 `signedIn`，不是永久有效性保证。`refresh` 成功后为 `signedIn`，仅针对已选账号的明确账号级认证失败（`AUTH_REQUIRED`／`AUTH_FAILED`）才将该账号标为 `expired` 并广播 `status-expired` 状态变更事件。`list`／`play` 使用自有账号命中 `AUTH_REQUIRED`／`AUTH_FAILED` 且同代次账号尚未标记为 `expired` 时：若并发刷新已推进 `rowRevision` 则直接用最新凭据重试一次；若支持 `refresh` 则按同代次单飞触发一次 `refresh` 核实或轮换凭据（轮换成功后自动重试一次当前请求，确认账号认证失效由 `refresh` 标记 `expired` 并广播 `status-expired`，遇网络或超时等瞬时故障不标记 `expired`，遇 `CANCELLED`／`CLOSED`／`STALE_ACCOUNT` 立即终止且不回退共享账号）；仅当 provider 不支持 `refresh` 时直接标记 `expired`。分享级错误（如分享过期、不存在、缺少提取码或提取码错误）、权限不足、安全验证、频控、网络、超时与上游格式／未知错误绝不改变账号健康状态，也不删除凭据。刷新只证明实际使用的凭据路径；未用字段仍损坏时，刷新可以成功，但 account 仍返回上述显式单项错误，不把坏材料投影成健康配置。此观察状态不另建持久库，配置读取本身不执行在线验证；原生离线配置投影与显式验证见[设置页](#设置页)。
 
 五个 provider 均支持 `refresh`。Cookie-only 账号使用只读账号接口检测，不列分享、不转存；支持密码或 token 的账号按其协议刷新。天翼只有 Cookie 时也可检测；用户名与密码仍用于普通登录，不绕过验证码。本地保存凭据不等于验证成功；保存凭据或登录完成后，由账号所有者在退出写锁或登录流程后立即发起一次在线验证，不阻塞本地提交。只有真实在线回执才报告已验证；认证失败标记失效，离线或瞬时错误保留凭据，后续实际使用时再复核。
 
@@ -161,13 +161,13 @@ await client.call('pan.login.poll', { sessionId }, { timeout: 45000 });
 
 ### 共享账号回退与账号过期隔离规则
 
-- **`NON_FALLBACK_ERRORS` 不回退边界**：分享级错误（`SHARE_EXPIRED`、`SHARE_NOT_FOUND`、`SHARE_PASSWORD_REQUIRED`、`SHARE_PASSWORD_INVALID`）、权限与风控限制（`PERMISSION_DENIED`、`CHALLENGE_REQUIRED`、`RATE_LIMITED`、`NOT_FOUND`）以及请求／生命周期／存储错误（`CANCELLED`、`CLOSED`、`INVALID_REQUEST`、`STORAGE_ERROR`、`CORRUPT_STORAGE`）均不切换共享账号重试，直接返回准确错误码。
-- **账号过期隔离边界**：仅针对已选账号的 `AUTH_FAILED`／`AUTH_REQUIRED` 才触发该账号失效标记（`status: "expired"`）；分享提取码缺失／错误、分享过期／不存在、权限不足、安全验证、频控及一般网络或上游错误绝不标记账号失效，避免分享级故障污染用户账号健康态。
+- **`NON_FALLBACK_ERRORS` 不回退边界**：分享级错误（`SHARE_EXPIRED`、`SHARE_NOT_FOUND`、`SHARE_PASSWORD_REQUIRED`、`SHARE_PASSWORD_INVALID`）、权限与风控限制（`PERMISSION_DENIED`、`CHALLENGE_REQUIRED`、`RATE_LIMITED`、`NOT_FOUND`）以及请求／生命周期／存储错误（`CANCELLED`、`CLOSED`、`STALE_ACCOUNT`、`INVALID_REQUEST`、`STORAGE_ERROR`、`CORRUPT_STORAGE`）均不切换共享账号重试，直接返回准确错误码；其中 `STALE_ACCOUNT` 确保换号或清号触发的过期账号错误绝不穿透回退共享账号。
+- **账号过期隔离与防误判边界**：各 provider 的错误分类均将分享提取码错误（`SHARE_PASSWORD_INVALID`／`SHARE_PASSWORD_REQUIRED`）严格置于宽泛账号认证文案正则之前（含天翼 `api()` 的内联重试刷新判定），绝不将提取码缺失或错误误判为账号认证失败。仅针对已选账号的 `AUTH_FAILED`／`AUTH_REQUIRED` 才触发单飞刷新核实并在确认认证失效时标记账号失效（`status: "expired"`）；分享提取码缺失／错误、分享过期／不存在、权限不足、安全验证、频控及一般网络或上游错误绝不标记账号失效，避免分享级故障污染用户账号健康态。
 
 
 ## 验证与分页边界
 
-分享与播放流程不隐式探测账号；在线验证仅由显式 `refresh` 发起。计时器延迟受有符号 32-bit 毫秒上限约束，长于上限的到期工作按该上限分段等待。分页按 provider 返回的 continuation/游标推进并消费实际页，不以固定页数截断；上游错误按封闭错误码透传分类，认证、限流、格式与网络失败不伪装为空结果。
+正常分享与播放流程不预检或隐式探测账号；在线验证由显式 `refresh` 发起，仅在自有账号实际命中 `AUTH_REQUIRED`／`AUTH_FAILED` 且同代次尚未 `expired` 时才按同代次单飞触发一次 `refresh` 核实或轮换凭据。计时器延迟受有符号 32-bit 毫秒上限约束，长于上限的到期工作按该上限分段等待。分页按 provider 返回的 continuation/游标推进并消费实际页，不以固定页数截断；上游错误按封闭错误码透传分类，认证、限流、格式与网络失败不伪装为空结果。
 
 ## 分享标识、刷新与设置同步
 

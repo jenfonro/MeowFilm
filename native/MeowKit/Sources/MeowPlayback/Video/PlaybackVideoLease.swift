@@ -596,6 +596,7 @@ extension PlaybackVideoLease {
         let kernel: any PlaybackVideoDecoding
         var output: any PlaybackVideoOutput { kernel.output }
         private var input: PlaybackVideoInput?
+        private var cancelled = false
         private var localClosing: Task<Void, Never>?
         private var closing: Task<Void, Error>?
         private(set) var attempt: PlayAttempt?
@@ -650,11 +651,13 @@ extension PlaybackVideoLease {
         }
 
         func cancel() {
+            guard !cancelled else { return }
+            cancelled = true
             input = nil; output.onDisplayLayerChanged = nil
-            kernel.cancel()
             #if os(iOS)
             pictureInPicture?.stop()
             #endif
+            kernel.cancel()
         }
 
         func closeLocal() async {

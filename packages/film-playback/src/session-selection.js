@@ -4,7 +4,7 @@ import { compareCandidates, isItemBlocked, isLineBlocked } from './policy.js';
 import { providerFamily, qualityKey, scoreCandidateQuality } from './rules.js';
 import { parseShare } from '@meowfilm/runtime-bridge/pan-resource';
 import { clone, codeOf, fail, fields, identity, isIdentifier, object, requireValue, text } from './identity.js';
-import { formatEpisodeLabel, historyHasSourceBinding, historyPosition, manualIdentity, raceBudget, replaceLine, samePlayIntent } from './session-helpers.js';
+import { formatEpisodeLabel, historyHasSourceBinding, historyPosition, isPanAccountUnavailable, manualIdentity, raceBudget, replaceLine, samePlayIntent } from './session-helpers.js';
 
 const PLAYBACK_SEARCH_TIMEOUT_MS = 15_000;
 const DETAIL_PAN_GATE_MS = 10_000;
@@ -68,7 +68,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     const active = () => canSchedule ? canSchedule() : runtime.isActive(session, 'playback', token);
     const withinDeadline = () => deadline === undefined || Date.now() < deadline;
     if (!active() || !withinDeadline()) return false;
-    const panHealth = session.candidates.panHealth;
     const accounts = await data.panAccounts({ canSchedule: active }).catch(() => null);
     if (!active() || !withinDeadline()) return false;
 
@@ -99,11 +98,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           providerFamily(line.provider) !== providerFamily(session.playback.constraint.provider)) continue;
       if (line.expanded || !line.episodes.some(item => item.share && parseShare(item.playId) !== null)) continue;
       const shareProviders = [...new Set(line.episodes.map(item => item.share?.provider).filter(Boolean))];
-      if (shareProviders.length > 0 && shareProviders.every(provider => {
-        if (panHealth?.shouldSkip(provider)) return true;
-        const account = accounts?.get(provider);
-        return Boolean(account && account.configured === false && !account.lazyVerify);
-      })) continue;
+      if (shareProviders.length > 0 && shareProviders.every(provider => isPanAccountUnavailable(accounts?.get(provider)))) continue;
       tasks.push(line);
     }
     if (!tasks.length) return false;
@@ -137,7 +132,6 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
           accountProviders: line.episodes.map(item => item.share?.provider ?? item.provider ?? line.provider),
         }, () => data.expand(result.source, line, {
           canSchedule: lineAdmitted,
-          panHealth,
         }));
         if (!lineAdmitted() || !result.detail) return;
         const currentIndex = result.detail.lines.findIndex(value => value.id === line.id);
@@ -288,6 +282,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
     const attempted = new Set(skipCandidateIds);
     const multiSeason = browsing.isMultiSeasonSession(session);
     const preferSeason = session.playback.playIntent.season ?? 0;
+    let accounts = null;
 
     while (runtime.isActive(session, 'playback', token)) {
       let candidate = session.playback.explicitCandidateId ? session.candidates.items.get(session.playback.explicitCandidateId) : null;
@@ -299,11 +294,20 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
       if (session.playback.explicitCandidateId && !candidate) return false;
 
       if (!candidate) {
-        const available = [...session.candidates.items.values()].filter(value =>
+        let available = [...session.candidates.items.values()].filter(value =>
           !attempted.has(value.id) &&
           (ignoreHistoryExcluded || (!session.candidates.excluded.has(value.id) &&
           !(value.fileIdentity && session.candidates.excluded.has(value.fileIdentity)))) &&
           candidates.candidateAllowed(session, value, { retry: ignoreHistoryExcluded }));
+
+        if (accounts === null && available.some(value => Boolean(value.share?.provider))) {
+          accounts = await data.panAccounts({ canSchedule: () => runtime.isActive(session, 'playback', token) }).catch(() => null);
+          if (!runtime.isActive(session, 'playback', token)) return false;
+        }
+        if (accounts !== null) {
+          available = available.filter(value =>
+            !(value.share?.provider && isPanAccountUnavailable(accounts.get(value.share.provider))));
+        }
 
         const filtered = affinityOnly && session.playback.affinity
           ? available.filter(value =>
@@ -411,8 +415,9 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         attempted.add(candidate.id);
       } catch (error) {
         if (!runtime.isActive(session, 'playback', token)) return false;
+        const errCode = codeOf(error);
         if (session.playback.lockExplicitCandidate) {
-          session.playback.selectionError = codeOf(error);
+          session.playback.selectionError = errCode;
           return false;
         }
         attempted.add(candidate.id);
@@ -430,9 +435,16 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
         };
         if (!ignoreHistoryExcluded && !session.playback.lockExplicitCandidate) runtime.excluded(session, candidate);
         if (session.playback.playIntent.mode === 'direct' || Boolean(session.playback.playIntent.sourceFilter)) {
-          session.playback.selectionError = codeOf(error);
+          session.playback.selectionError = errCode;
         }
         runtime.publish(session);
+        if (!(explicit && session.playback.playIntent.mode === 'direct') &&
+            !session.playback.lockExplicitCandidate &&
+            candidate.share?.provider &&
+            (errCode === 'AUTH_REQUIRED' || errCode === 'AUTH_FAILED') &&
+            [...session.candidates.items.values()].some(v => v.share?.provider === candidate.share.provider && !attempted.has(v.id))) {
+          accounts = await data.panAccounts({ canSchedule: () => runtime.isActive(session, 'playback', token) }).catch(() => accounts);
+        }
       }
       if (explicit && session.playback.playIntent.mode === 'direct') return false;
     }
@@ -477,7 +489,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
             name: savedHistory.title || session.identity.fallbackTitle,
             share: { ...savedHistory.share },
           }],
-        }, { canSchedule: () => runtime.isActive(session, 'playback', token), panHealth: session.candidates.panHealth }));
+        }, { canSchedule: () => runtime.isActive(session, 'playback', token) }));
       if (!runtime.isActive(session, 'playback', token)) return false;
 
       await candidates.addResults(session, source, [{ id: savedHistory.detailId, title: savedHistory.title }], {
@@ -711,7 +723,7 @@ export function createSessionSelection({ runtime, metadata, candidates, browsing
                   label: row.name || row.provider,
                   provider: row.provider,
                   episodes: [{ id: row.id, name: row.name || session.identity.fallbackTitle, share: { ...row.share, provider: row.provider } }],
-                }, { canSchedule: manualAdmitted, panHealth: session.candidates.panHealth }));
+                }, { canSchedule: manualAdmitted }));
               return { kind: 'pan', row, source, line };
             } catch (error) {
               return { kind: 'pan', row, source, error };

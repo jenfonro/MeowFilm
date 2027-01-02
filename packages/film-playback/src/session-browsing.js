@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { isItemBlocked, isLineBlocked } from './policy.js';
 import { clone, codeOf, fail, identity, isIdentifier, requireValue, text } from './identity.js';
-import { cancelled, extractMaxEpisodeFromRemark, formatQualityBadge, isUnexpandedShareEpisode,
+import { cancelled, extractMaxEpisodeFromRemark, formatQualityBadge, isPanAccountUnavailable, isUnexpandedShareEpisode,
   lineHasUnexpandedShare, mergeExpandedLines, raceBudget, replaceLine } from './session-helpers.js';
 import { normalizeDetail } from './recognition.js';
 import { providerFamily, qualityKey } from './rules.js';
@@ -231,7 +231,6 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       return;
     }
     if (!admitted() || !result.detail?.lines?.length) return;
-    const panHealth = session.candidates.panHealth;
     const accounts = await data.panAccounts({ canSchedule: admitted }).catch(() => null);
     if (!admitted() || !result.detail?.lines?.length) return;
     const pendingLines = [];
@@ -240,11 +239,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
       if (!pendingShare(session, result, current)) continue;
       const line = result.baseDetail?.lines.find(base => base.id === current.id) ?? current;
       const shareProviders = [...new Set(line.episodes.map(ep => ep.share?.provider).filter(Boolean))];
-      if (shareProviders.length > 0 && shareProviders.every(provider => {
-        if (panHealth?.shouldSkip(provider)) return true;
-        const account = accounts?.get(provider);
-        return Boolean(account && account.configured === false && !account.lazyVerify);
-      })) continue;
+      if (shareProviders.length > 0 && shareProviders.every(provider => isPanAccountUnavailable(accounts?.get(provider)))) continue;
       pendingLines.push({ lineId: current.id, line });
     }
     if (!pendingLines.length) return;
@@ -261,7 +256,6 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         try {
           const expanded = await data.expand(result.source, line, {
             canSchedule: workerAdmitted,
-            panHealth: session.candidates.panHealth,
           });
           if (!admitted()) return;
           const lineIdx = result.detail?.lines?.findIndex(value => value.id === lineId) ?? -1;

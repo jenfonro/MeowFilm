@@ -101,21 +101,21 @@ async function ensureCookie(ctx) {
 }
 
 function classifyTianyiError({ status, errorCode, message, isShareRequest = false, hasPassword = false, hasCredentials = false }) {
-  if (status === 401 || /^InvalidSessionKey$/i.test(errorCode) || sessionExpiredPattern.test(message)) {
-    return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
-  }
-  if (challengePattern.test(message)) return 'CHALLENGE_REQUIRED';
-  if (status === 429 || /^TooManyRequests$/i.test(errorCode) || rateLimitPattern.test(message)) {
-    return 'RATE_LIMITED';
-  }
   if (/^InvalidAccessCode$/i.test(errorCode) || sharePasswordInvalidPattern.test(message)) {
     return 'SHARE_PASSWORD_INVALID';
   }
   if (/^NeedAccessCode$/i.test(errorCode) || sharePasswordRequiredPattern.test(message)) {
     return 'SHARE_PASSWORD_REQUIRED';
   }
-  if (/accesscode|访问码|提取码/i.test(message)) {
+  if (isShareRequest && /accesscode|访问码|提取码/i.test(message)) {
     return hasPassword ? 'SHARE_PASSWORD_INVALID' : 'SHARE_PASSWORD_REQUIRED';
+  }
+  if (status === 401 || /^InvalidSessionKey$/i.test(errorCode) || sessionExpiredPattern.test(message)) {
+    return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
+  }
+  if (challengePattern.test(message)) return 'CHALLENGE_REQUIRED';
+  if (status === 429 || /^TooManyRequests$/i.test(errorCode) || rateLimitPattern.test(message)) {
+    return 'RATE_LIMITED';
   }
   if (shareExpiredCodePattern.test(errorCode) || shareExpiredMsgPattern.test(message)) {
     return 'SHARE_EXPIRED';
@@ -156,7 +156,14 @@ async function api(ctx, path, query, { mode, referer = `${cloud}/`, isShareReque
   };
   const usedCookie = await ensureCookie(ctx);
   let result = await sendApiRequest(usedCookie);
-  if (result.failed && (result.response.status === 401 || /^InvalidSessionKey$/i.test(result.errorCode) || sessionExpiredPattern.test(result.message)) && canLogin(ctx.credentials)) {
+  if (result.failed && isAccountAuthError(classifyTianyiError({
+    status: result.response.status,
+    errorCode: result.errorCode,
+    message: result.message,
+    isShareRequest,
+    hasPassword,
+    hasCredentials: true,
+  })) && canLogin(ctx.credentials)) {
     const cookie = ctx.credentials.cookie !== usedCookie ? ctx.credentials.cookie : (await ctx.refresh(), ctx.credentials.cookie);
     result = await sendApiRequest(cookie);
   }

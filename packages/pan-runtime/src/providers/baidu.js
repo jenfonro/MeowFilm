@@ -107,11 +107,11 @@ function classifyBaiduError(value, {
   if (permissionDeniedErrnos.has(code)) return 'PERMISSION_DENIED';
   if (challengeErrnos.has(code)) return 'CHALLENGE_REQUIRED';
   if (rateLimitErrnos.has(code)) return 'RATE_LIMITED';
+  if (sharePasswordInvalidPattern.test(msg)) return 'SHARE_PASSWORD_INVALID';
+  if (sharePasswordRequiredPattern.test(msg)) return 'SHARE_PASSWORD_REQUIRED';
   if (authMessagePattern.test(msg)) return hasCredentials ? 'AUTH_FAILED' : 'AUTH_REQUIRED';
   if (challengeMessagePattern.test(msg)) return 'CHALLENGE_REQUIRED';
   if (rateLimitMessagePattern.test(msg)) return 'RATE_LIMITED';
-  if (sharePasswordInvalidPattern.test(msg)) return 'SHARE_PASSWORD_INVALID';
-  if (sharePasswordRequiredPattern.test(msg)) return 'SHARE_PASSWORD_REQUIRED';
   if (permissionDeniedPattern.test(msg)) return 'PERMISSION_DENIED';
   if (shareExpiredPattern.test(msg)) return 'SHARE_EXPIRED';
   if (shareNotFoundPattern.test(msg)) return isShareRequest ? 'SHARE_NOT_FOUND' : 'NOT_FOUND';
