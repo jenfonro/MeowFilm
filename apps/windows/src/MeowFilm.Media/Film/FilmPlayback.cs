@@ -10,8 +10,15 @@ namespace MeowFilm.Media;
 /// <summary>App-owned off-UI libmpv playback and D3D11 renderer for one resolved runtime occurrence.</summary>
 public sealed partial class FilmPlayback : IAsyncDisposable
 {
-    private sealed class SeekCompletion
+    private const double AlignToleranceSeconds = 0.25;
+    private const double AlignRepeatedLandingEpsilonSeconds = 0.05;
+    private const int MaxAlignAttempts = 3;
+    private static readonly TimeSpan AlignTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan AlignFramePresentWait = TimeSpan.FromMilliseconds(500);
+
+    private sealed class SeekCompletion(double targetPosition)
     {
+        internal readonly double TargetPosition = targetPosition;
         internal readonly TaskCompletionSource Completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool Started;
     }
@@ -46,6 +53,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     private readonly SemaphoreSlim operations = new(1, 1);
     private readonly SemaphoreSlim commands = new(1, 1);
     private readonly HashSet<Session> sessions = [];
+    private readonly HashSet<Task> retiring = [];
     private readonly object sessionsGate = new();
     private IFilmVideoTarget? target, previousTarget, nextTarget;
     private volatile bool disposed;
@@ -200,6 +208,8 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         }
     }
 
+    private bool PhysicalMuted => muted || DebugLog.IsEnabled;
+
     public event EventHandler? StateChanged;
     public event EventHandler? ProgressChanged;
     public event EventHandler<FilmPlaybackFailedEventArgs>? Failed;
@@ -225,6 +235,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
             current = null;
             if (active is not null) await RetireAsync(active);
             await DrainShortVideoRingAsync();
+            await DrainRetiringAsync();
             ClearOutput();
 
         }
@@ -235,13 +246,30 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     public async Task SetPausedAsync(string expectedOccurrenceId, bool value)
     {
         if (Volatile.Read(ref pending)?.Identity == expectedOccurrenceId) return;
-        await RunCommandAsync(expectedOccurrenceId, active =>
+        IDisposable? permit = null;
+        if (!value && acquireOutput is not null)
         {
-            SetProperty(active.Handle, "pause", value ? "yes" : "no");
-            active.Renderer?.SetActivePlayback(!value);
-            return true;
-        });
-        paused = value;
+            ThrowIfDisposed();
+            var active = Volatile.Read(ref current);
+            if (active is null || active.Identity != expectedOccurrenceId)
+                throw new PlaybackException(PlaybackError.CommandFailed);
+            permit = await acquireOutput(active.Token).ConfigureAwait(false);
+            if (desiredPaused || !ReferenceEquals(Volatile.Read(ref current), active))
+            {
+                permit.Dispose();
+                return;
+            }
+        }
+        using (permit)
+        {
+            await RunCommandAsync(expectedOccurrenceId, active =>
+            {
+                SetProperty(active.Handle, "pause", value ? "yes" : "no");
+                active.Renderer?.SetActivePlayback(!value);
+                paused = value;
+                return true;
+            });
+        }
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -259,7 +287,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
             throw new PlaybackException(PlaybackError.CommandFailed);
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(active.Token, cancellationToken);
-        var seek = new SeekCompletion();
+        var seek = new SeekCompletion(positionSeconds);
 
         // Phase 1: short hold on commands lock to preempt any older seek and issue mpv time-pos.
         await commands.WaitAsync(linked.Token);
@@ -314,6 +342,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 if (isCurrent) active.Seek = null;
             }
             if (!isCurrent) return;
+            if (!ReferenceEquals(Volatile.Read(ref current), active)) return;
             Volatile.Write(ref position, Volatile.Read(ref lastConfirmedPosition));
             Interlocked.Exchange(ref lastProgressPublishTicks, Stopwatch.GetTimestamp());
             ProgressChanged?.Invoke(this, EventArgs.Empty);
@@ -327,8 +356,9 @@ public sealed partial class FilmPlayback : IAsyncDisposable
             await commands.WaitAsync(linked.Token);
             acquired = true;
             if (!IsCurrentSeek(active, seek)) return;
+            if (!ReferenceEquals(Volatile.Read(ref current), active)) return;
             linked.Token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(Volatile.Read(ref current), active) || active.Handle == 0)
+            if (active.Handle == 0)
                 throw new PlaybackException(PlaybackError.CommandFailed);
             double confirmed = ReadNumber(active.Handle, "time-pos");
             if (!double.IsFinite(confirmed) || confirmed < 0) confirmed = positionSeconds;
@@ -343,6 +373,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         catch (Exception)
         {
             if (!IsCurrentSeek(active, seek)) return;
+            if (!ReferenceEquals(Volatile.Read(ref current), active)) return;
             Volatile.Write(ref position, Volatile.Read(ref lastConfirmedPosition));
             Interlocked.Exchange(ref lastProgressPublishTicks, Stopwatch.GetTimestamp());
             ProgressChanged?.Invoke(this, EventArgs.Empty);
@@ -354,6 +385,200 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 if (ReferenceEquals(active.Seek, seek)) active.Seek = null;
             if (acquired) commands.Release();
         }
+    }
+
+    private bool IsLiveDonorActive(Session? donor) =>
+        donor is not null && ReferenceEquals(Volatile.Read(ref current), donor) &&
+        !donor.Closed && !donor.EventDisposed && !donor.EofReached &&
+        donor.Error is null && donor.Handle != 0 && !donor.Token.IsCancellationRequested;
+
+    private double ReadLiveDonorTargetPosition(Session donor, double fallback)
+    {
+        lock (donor.SeekGate)
+            if (donor.Seek is { } activeSeek) return activeSeek.TargetPosition;
+        double currentPos = Volatile.Read(ref position);
+        return double.IsFinite(currentPos) && currentPos >= 0 ? currentPos : fallback;
+    }
+
+    private async Task AlignCandidateToDonorAsync(Session candidate, Session donor, CancellationToken token)
+    {
+        if (ReadFlag(candidate.Handle, "seekable") == 0)
+        {
+            LogHandoffAlign(donor, candidate, 0, TryReadNumber(candidate.Handle, "time-pos"), ReadLiveDonorTargetPosition(donor, 0), "not_seekable");
+            return;
+        }
+        double candidateDuration = ReadNumber(candidate.Handle, "duration");
+        long deadlineTicks = Stopwatch.GetTimestamp() + (long)(AlignTimeout.TotalSeconds * Stopwatch.Frequency);
+        int attempts = 0;
+        double? lastLanded = null;
+        string exitReason = "converged";
+        double? finalLanded = null;
+        double finalTarget = 0;
+
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            candidate.Token.ThrowIfCancellationRequested();
+            if (!IsLiveDonorActive(donor))
+            {
+                exitReason = "donor_inactive";
+                break;
+            }
+
+            double targetPos = ReadLiveDonorTargetPosition(donor, 0);
+            double landed = TryReadNumber(candidate.Handle, "time-pos") ?? 0;
+            finalTarget = targetPos;
+            finalLanded = landed;
+
+            if (candidateDuration > 0 && targetPos >= candidateDuration - 0.5)
+            {
+                exitReason = "target_past_duration";
+                break;
+            }
+            if (Math.Abs(landed - targetPos) <= AlignToleranceSeconds)
+            {
+                exitReason = "within_tolerance";
+                break;
+            }
+            if (attempts >= MaxAlignAttempts)
+            {
+                exitReason = "max_attempts";
+                break;
+            }
+            if (Stopwatch.GetTimestamp() >= deadlineTicks)
+            {
+                exitReason = "timeout";
+                break;
+            }
+
+            long alignStartTicks = Stopwatch.GetTimestamp();
+            await SeekCandidateForAlignAsync(candidate, targetPos, deadlineTicks, token).ConfigureAwait(false);
+            attempts++;
+
+            token.ThrowIfCancellationRequested();
+            candidate.Token.ThrowIfCancellationRequested();
+            if (!IsLiveDonorActive(donor))
+            {
+                exitReason = "donor_inactive";
+                break;
+            }
+
+            double alignElapsedSec = (Stopwatch.GetTimestamp() - alignStartTicks) / (double)Stopwatch.Frequency;
+            double? postLandedOpt = TryReadNumber(candidate.Handle, "time-pos");
+            double postLanded = postLandedOpt ?? targetPos;
+            double postTarget = ReadLiveDonorTargetPosition(donor, targetPos);
+            double postDelta = Math.Abs(postLanded - postTarget);
+            finalLanded = postLanded;
+            finalTarget = postTarget;
+
+            bool repeatedLanding = lastLanded.HasValue && Math.Abs(lastLanded.Value - postLanded) < AlignRepeatedLandingEpsilonSeconds;
+            lastLanded = postLanded;
+            double remainingSec = (deadlineTicks - Stopwatch.GetTimestamp()) / (double)Stopwatch.Frequency;
+            bool cannotConvergeWithinBudget = remainingSec <= 0 || remainingSec < alignElapsedSec;
+            bool donorDriftExceedsTolerance = !desiredPaused && alignElapsedSec >= 1.0 &&
+                alignElapsedSec * Math.Max(Volatile.Read(ref rate), 1.0) >= 2.0;
+
+            if (!double.IsFinite(postDelta))
+            {
+                exitReason = "non_finite_delta";
+                break;
+            }
+            if (postDelta <= AlignToleranceSeconds)
+            {
+                exitReason = "converged";
+                break;
+            }
+            if (attempts >= MaxAlignAttempts)
+            {
+                exitReason = "max_attempts";
+                break;
+            }
+            if (repeatedLanding)
+            {
+                exitReason = "repeated_landing";
+                break;
+            }
+            if (cannotConvergeWithinBudget)
+            {
+                exitReason = "budget_exhausted";
+                break;
+            }
+            if (donorDriftExceedsTolerance)
+            {
+                exitReason = "donor_drift";
+                break;
+            }
+        }
+
+        LogHandoffAlign(donor, candidate, attempts, finalLanded, finalTarget, exitReason);
+    }
+
+    private async Task SeekCandidateForAlignAsync(Session candidate, double targetPos, long deadlineTicks, CancellationToken token)
+    {
+        double remainingSec = (deadlineTicks - Stopwatch.GetTimestamp()) / (double)Stopwatch.Frequency;
+        if (remainingSec <= 0) return;
+        TimeSpan remaining = TimeSpan.FromSeconds(remainingSec);
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(candidate.Token, token);
+        var renderer = candidate.Renderer;
+        if (renderer?.RenderFailure is { } renderFailure) throw renderFailure;
+        ulong beforeFrames = renderer?.SubmittedFrames ?? 0;
+        renderer?.ResetFirstPresent();
+
+        var seek = new SeekCompletion(targetPos);
+        lock (candidate.SeekGate)
+            candidate.Seek = seek;
+        try
+        {
+            SetProperty(candidate.Handle, "time-pos", targetPos.ToString(CultureInfo.InvariantCulture));
+            await seek.Completed.Task.WaitAsync(remaining, linked.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (candidate.SeekGate)
+                if (ReferenceEquals(candidate.Seek, seek)) candidate.Seek = null;
+        }
+
+        if (renderer is not null && renderer.SubmittedFrames == beforeFrames)
+        {
+            double postSeekRemainingSec = (deadlineTicks - Stopwatch.GetTimestamp()) / (double)Stopwatch.Frequency;
+            if (postSeekRemainingSec > 0)
+            {
+                TimeSpan presentWait = TimeSpan.FromSeconds(postSeekRemainingSec);
+                if (presentWait > AlignFramePresentWait) presentWait = AlignFramePresentWait;
+                try
+                {
+                    await renderer.FirstPresent.WaitAsync(presentWait, linked.Token).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    renderer.RequestRedraw();
+                }
+            }
+            else
+            {
+                renderer.RequestRedraw();
+            }
+        }
+    }
+
+    private void LogHandoffAlign(Session donor, Session candidate, int attempts, double? landedSec, double donorSec, string exitReason)
+    {
+        if (!DebugLog.IsEnabled) return;
+        double? deltaSec = landedSec.HasValue && double.IsFinite(landedSec.Value) && double.IsFinite(donorSec)
+            ? Math.Round(Math.Abs(landedSec.Value - donorSec), 3)
+            : null;
+        DebugLog.Info(DebugCategories.FilmPlayback, "mpv", "handoff.align", new
+        {
+            donorIdentity = donor.Identity,
+            candidateIdentity = candidate.Identity,
+            attempts,
+            landedSec = landedSec.HasValue && double.IsFinite(landedSec.Value) ? Math.Round(landedSec.Value, 3) : (double?)null,
+            donorSec = double.IsFinite(donorSec) ? Math.Round(donorSec, 3) : (double?)null,
+            deltaSec,
+            paused = desiredPaused,
+            exitReason
+        });
     }
 
     public Task PlayAsync(string occurrenceId, IReadOnlyList<FilmPlaybackCandidate> candidates,
@@ -373,19 +598,16 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         SignalSessions(cancelCurrent: false);
         await operations.WaitAsync(token);
         Session? session = null;
+        Session? deferredResumeSession = null;
         try
         {
             ThrowIfDisposed();
+            await DrainRetiringAsync();
+            ThrowIfDisposed();
+            token.ThrowIfCancellationRequested();
             var oldCurrent = current;
             bool preserveOldFrame = preserveFrameOnSwitch && oldCurrent is not null;
             if (!preserveOldFrame) current = null;
-            if (preserveOldFrame)
-            {
-                oldCurrent!.Renderer?.SetActivePlayback(false);
-                await commands.WaitAsync(token);
-                try { SetProperty(oldCurrent!.Handle, "pause", "yes"); }
-                finally { commands.Release(); }
-            }
             int? direction = shortVideo ? shortVideoDirection : null;
             session = direction is { } step
                 ? await TakeShortVideoSessionAsync(step, occurrenceId, candidates, activeTarget) : null;
@@ -440,8 +662,8 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 ClearOutput();
                 identity = occurrenceId;
             }
-            lastError = null;
-            if (!hotPromote) StateChanged?.Invoke(this, EventArgs.Empty);
+            if (!preserveOldFrame) lastError = null;
+            if (!hotPromote && !preserveOldFrame) StateChanged?.Invoke(this, EventArgs.Empty);
 
             var candidateErrorCode = PlaybackError.OpenFailed;
             foreach (var candidate in candidates)
@@ -450,6 +672,9 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 session.Token.ThrowIfCancellationRequested();
                 try
                 {
+                    double openStartPosition = preserveOldFrame && IsLiveDonorActive(oldCurrent)
+                        ? ReadLiveDonorTargetPosition(oldCurrent!, startPosition)
+                        : startPosition;
                     bool prepared = session.Loaded && session.SelectedCandidate?.Id == candidate.Id &&
                         session.SelectedCandidate.Address == candidate.Address;
                     if (!prepared)
@@ -464,9 +689,9 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                         session.Error = null;
                         session.FirstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
                         if (session.Handle == 0)
-                            await InitializeSessionAsync(session, activeTarget, candidate, startPosition);
+                            await InitializeSessionAsync(session, activeTarget, candidate, openStartPosition);
                         else
-                            ConfigureMedia(session.Handle, candidate, startPosition);
+                            ConfigureMedia(session.Handle, candidate, openStartPosition);
                         session.Renderer!.ResetFirstPresent();
                         StartEventLoop(session);
                         Command(session.Handle, "loadfile", candidate.Address.AbsoluteUri, "replace");
@@ -475,62 +700,121 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                     token.ThrowIfCancellationRequested();
                     session.Token.ThrowIfCancellationRequested();
 
-                    await session.Renderer!.CommitToTargetAsync(session.Token, activeTarget);
-                    session.Token.ThrowIfCancellationRequested();
-                    bool requestOutput = !desiredPaused;
-                    IDisposable? permit = requestOutput ? await AcquireOutputAsync(session) : null;
-                    using (permit)
+                    if (preserveOldFrame && IsLiveDonorActive(oldCurrent))
+                    {
+                        await AlignCandidateToDonorAsync(session, oldCurrent!, token);
+                        token.ThrowIfCancellationRequested();
+                        session.Token.ThrowIfCancellationRequested();
+                    }
+
+                    if (session.Renderer?.RenderFailure is { } preCommitFailure) throw preCommitFailure;
+                    IDisposable? permit = !desiredPaused ? await AcquireOutputAsync(session) : null;
+                    try
                     {
                         ThrowIfDisposed();
+                        token.ThrowIfCancellationRequested();
                         session.Token.ThrowIfCancellationRequested();
                         if (!ReferenceEquals(pending, session)) throw new OperationCanceledException(session.Token);
-                        SetVolume(session);
-                        SetProperty(session.Handle, "mute", muted ? "yes" : "no");
-                        SetProperty(session.Handle, "pause", desiredPaused ? "yes" : "no");
-                        session.Renderer?.SetActivePlayback(!desiredPaused);
-                        if (preserveOldFrame)
+                        if (session.Renderer?.RenderFailure is { } postAcquireFailure) throw postAcquireFailure;
+
+                        if (permit is null && acquireOutput is not null && !desiredPaused)
                         {
-                            oldCurrent!.Renderer?.DetachTarget();
+                            permit = await AcquireOutputAsync(session);
+                            ThrowIfDisposed();
+                            token.ThrowIfCancellationRequested();
+                            session.Token.ThrowIfCancellationRequested();
+                            if (!ReferenceEquals(pending, session)) throw new OperationCanceledException(session.Token);
+                            if (session.Renderer?.RenderFailure is { } postRetryFailure) throw postRetryFailure;
+                        }
+
+                        bool hasDonor = preserveOldFrame && oldCurrent is not null && ReferenceEquals(current, oldCurrent);
+                        if (hasDonor) oldCurrent!.Renderer?.DetachTarget();
+                        await session.Renderer!.CommitToTargetAsync(CancellationToken.None, activeTarget);
+
+                        double? donorCommitPos = hasDonor ? Volatile.Read(ref position) : null;
+                        bool hasAdmission = acquireOutput is null || permit is not null;
+                        bool committedPaused;
+                        double committedPos;
+                        await commands.WaitAsync(CancellationToken.None);
+                        try
+                        {
+                            if (hasDonor && oldCurrent!.Handle != 0)
+                            {
+                                try
+                                {
+                                    MpvNative.mpv_set_property_string(oldCurrent.Handle, "mute", "yes");
+                                    MpvNative.mpv_set_property_string(oldCurrent.Handle, "pause", "yes");
+                                }
+                                catch { }
+                            }
+                            committedPaused = !hasAdmission ? true : desiredPaused;
+                            SetVolume(session);
+                            SetProperty(session.Handle, "speed", Volatile.Read(ref rate).ToString(CultureInfo.InvariantCulture));
+                            SetProperty(session.Handle, "video-aspect-override", aspect ?? "no");
+                            SetProperty(session.Handle, "mute", PhysicalMuted ? "yes" : "no");
+                            SetProperty(session.Handle, "pause", committedPaused ? "yes" : "no");
+                            session.Renderer?.SetActivePlayback(!committedPaused);
+
                             current = session;
                             pending = null;
                             identity = occurrenceId;
+
+                            ReadFileSize(session);
+                            Interlocked.Exchange(ref fileSizeBytes, session.FileSize > 0 ? session.FileSize : 0);
+                            double initialPos = TryReadNumber(session.Handle, "time-pos") is >= 0 and var confirmed ? confirmed : openStartPosition;
+                            committedPos = initialPos;
+                            currentAddress = session.SelectedCandidate?.Address;
+                            currentDisplayAddress = session.SelectedCandidate?.DisplayAddress ?? session.SelectedCandidate?.Address;
+                            lastError = null;
+                            Volatile.Write(ref videoWidth, session.Width);
+                            Volatile.Write(ref videoHeight, session.Height);
+                            double initialFps = TryReadNumber(session.Handle, "container-fps") is > 0 and var fps ? fps : 0;
+                            if (initialFps > 0)
+                            {
+                                Volatile.Write(ref videoFps, initialFps);
+                                session.Renderer?.SetExpectedFps(initialFps);
+                            }
+                            Volatile.Write(ref position, initialPos);
+                            Volatile.Write(ref lastConfirmedPosition, initialPos);
+                            Volatile.Write(ref duration, Math.Max(0, ReadNumber(session.Handle, "duration")));
+                            hasOutput = true;
+                            Volatile.Write(ref bufferedUntil, Math.Max(initialPos, ReadNumber(session.Handle, "demuxer-cache-time")));
+                            paused = committedPaused;
+                            buffering = ReadFlag(session.Handle, "paused-for-cache") != 0;
+                            canSeek = ReadFlag(session.Handle, "seekable") != 0;
+                            tracks = CaptureTracks(session);
+                            chapters = CaptureChapters(session);
+                            output = CaptureOutput(session, tracks, session.DolbyVision);
+                            Interlocked.Exchange(ref lastProgressPublishTicks, Stopwatch.GetTimestamp());
                         }
-                        else
+                        finally { commands.Release(); }
+
+                        permit?.Dispose();
+                        permit = null;
+
+                        if (DebugLog.IsEnabled && hasDonor)
                         {
-                            current = session;
-                            pending = null;
-                            identity = occurrenceId;
+                            DebugLog.Info(DebugCategories.FilmPlayback, "mpv", "handoff.committed", new
+                            {
+                                donorIdentity = oldCurrent!.Identity,
+                                candidateIdentity = occurrenceId,
+                                donorSec = donorCommitPos.HasValue && double.IsFinite(donorCommitPos.Value) ? Math.Round(donorCommitPos.Value, 3) : (double?)null,
+                                candidateSec = double.IsFinite(committedPos) ? Math.Round(committedPos, 3) : (double?)null,
+                                deltaSec = donorCommitPos.HasValue && double.IsFinite(donorCommitPos.Value) && double.IsFinite(committedPos)
+                                    ? Math.Round(Math.Abs(committedPos - donorCommitPos.Value), 3) : (double?)null,
+                                paused = committedPaused,
+                                deferredResume = !hasAdmission && !desiredPaused
+                            });
                         }
+                        StateChanged?.Invoke(this, EventArgs.Empty);
+                        if (hasDonor) BeginRetire(oldCurrent!);
+                        if (!hasAdmission && !desiredPaused) deferredResumeSession = session;
+                        break;
                     }
-                    if (preserveOldFrame) await RetireAsync(oldCurrent!);
-                    ReadFileSize(session);
-                    Interlocked.Exchange(ref fileSizeBytes, session.FileSize > 0 ? session.FileSize : 0);
-                    double initialPos = TryReadNumber(session.Handle, "time-pos") is >= 0 and var confirmed ? confirmed : startPosition;
-                    currentAddress = session.SelectedCandidate?.Address;
-                    currentDisplayAddress = session.SelectedCandidate?.DisplayAddress ?? session.SelectedCandidate?.Address;
-                    lastError = null;
-                    Volatile.Write(ref videoWidth, session.Width);
-                    Volatile.Write(ref videoHeight, session.Height);
-                    double initialFps = TryReadNumber(session.Handle, "container-fps") is > 0 and var fps ? fps : 0;
-                    if (initialFps > 0)
+                    finally
                     {
-                        Volatile.Write(ref videoFps, initialFps);
-                        session.Renderer?.SetExpectedFps(initialFps);
+                        permit?.Dispose();
                     }
-                    Volatile.Write(ref position, initialPos);
-                    Volatile.Write(ref lastConfirmedPosition, initialPos);
-                    Volatile.Write(ref duration, Math.Max(0, ReadNumber(session.Handle, "duration")));
-                    hasOutput = true;
-                    Volatile.Write(ref bufferedUntil, Math.Max(initialPos, ReadNumber(session.Handle, "demuxer-cache-time")));
-                    paused = desiredPaused;
-                    buffering = ReadFlag(session.Handle, "paused-for-cache") != 0;
-                    canSeek = ReadFlag(session.Handle, "seekable") != 0;
-                    tracks = CaptureTracks(session);
-                    chapters = CaptureChapters(session);
-                    output = CaptureOutput(session, tracks, session.DolbyVision);
-                    Interlocked.Exchange(ref lastProgressPublishTicks, Stopwatch.GetTimestamp());
-                    StateChanged?.Invoke(this, EventArgs.Empty);
-                    return;
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested || session.Token.IsCancellationRequested)
                 {
@@ -549,9 +833,15 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 }
             }
 
-            lastError = candidateErrorCode;
-            StateChanged?.Invoke(this, EventArgs.Empty);
-            throw new PlaybackException(candidateErrorCode);
+            if (!ReferenceEquals(current, session))
+            {
+                if (!preserveOldFrame || !IsLiveDonorActive(oldCurrent))
+                {
+                    lastError = candidateErrorCode;
+                    StateChanged?.Invoke(this, EventArgs.Empty);
+                }
+                throw new PlaybackException(candidateErrorCode);
+            }
         }
         finally
         {
@@ -561,17 +851,31 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 await RetireAsync(session);
                 if (current is null && pending is null) ClearOutput();
             }
-            if (preserveFrameOnSwitch && current is not null && current.Identity != occurrenceId)
+            operations.Release();
+        }
+
+        if (deferredResumeSession is { } resumed && acquireOutput is not null && !desiredPaused &&
+            ReferenceEquals(Volatile.Read(ref current), resumed) && !disposed && !resumed.Token.IsCancellationRequested)
+        {
+            try
             {
-                await commands.WaitAsync(CancellationToken.None);
+                using var resumePermit = await acquireOutput(resumed.Token).ConfigureAwait(false);
+                bool didResume = false;
+                await commands.WaitAsync(resumed.Token).ConfigureAwait(false);
                 try
                 {
-                    SetProperty(current.Handle, "pause", desiredPaused ? "yes" : "no");
-                    current.Renderer?.SetActivePlayback(!desiredPaused);
+                    if (ReferenceEquals(Volatile.Read(ref current), resumed) && !desiredPaused && !disposed && resumed.Handle != 0)
+                    {
+                        SetProperty(resumed.Handle, "pause", "no");
+                        resumed.Renderer?.SetActivePlayback(true);
+                        paused = false;
+                        didResume = true;
+                    }
                 }
                 finally { commands.Release(); }
+                if (didResume) StateChanged?.Invoke(this, EventArgs.Empty);
             }
-            operations.Release();
+            catch (OperationCanceledException) { }
         }
     }
 
@@ -678,6 +982,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         {
             foreach (var session in sessions)
             {
+                if (session.Closed) continue;
                 if (!cancelCurrent && !ReferenceEquals(session, pending)) continue;
                 session.Lifetime.Cancel();
                 if (session.Handle != 0) MpvNative.mpv_wakeup(session.Handle);
@@ -1150,7 +1455,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
                 session.Handle == 0 || session.Token.IsCancellationRequested)
                 return;
             SetVolume(session);
-            SetProperty(session.Handle, "mute", muted ? "yes" : "no");
+            SetProperty(session.Handle, "mute", PhysicalMuted ? "yes" : "no");
         }
         catch (OperationCanceledException) { }
         catch (Exception error)
@@ -1189,15 +1494,23 @@ public sealed partial class FilmPlayback : IAsyncDisposable
     public async Task RateAsync(string expectedOccurrenceId, double value)
     {
         if (!double.IsFinite(value) || value is < .25 or > 4) throw new PlaybackException(PlaybackError.InvalidRate);
-        await RunCommandAsync(expectedOccurrenceId, active => { SetProperty(active.Handle, "speed", value.ToString(CultureInfo.InvariantCulture)); return true; });
-        Volatile.Write(ref rate, value);
+        await RunCommandAsync(expectedOccurrenceId, active =>
+        {
+            SetProperty(active.Handle, "speed", value.ToString(CultureInfo.InvariantCulture));
+            Volatile.Write(ref rate, value);
+            return true;
+        });
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task AspectAsync(string expectedOccurrenceId, string? value)
     {
-        await RunCommandAsync(expectedOccurrenceId, active => { SetProperty(active.Handle, "video-aspect-override", value ?? "no"); return true; });
-        aspect = value;
+        await RunCommandAsync(expectedOccurrenceId, active =>
+        {
+            SetProperty(active.Handle, "video-aspect-override", value ?? "no");
+            aspect = value;
+            return true;
+        });
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -1406,6 +1719,44 @@ public sealed partial class FilmPlayback : IAsyncDisposable
         _ => null
     };
 
+    private void BeginRetire(Session session)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (sessionsGate) retiring.Add(done.Task);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RetireAsync(session).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                if (DebugLog.IsEnabled)
+                    DebugLog.Warn(DebugCategories.FilmPlayback, "mpv", "retire.background_failed",
+                        new { identity = session.Identity }, error: error);
+            }
+            finally
+            {
+                lock (sessionsGate) retiring.Remove(done.Task);
+                done.TrySetResult();
+            }
+        });
+    }
+
+    private async Task DrainRetiringAsync()
+    {
+        while (true)
+        {
+            Task[] pendingRetires;
+            lock (sessionsGate)
+            {
+                if (retiring.Count == 0) return;
+                pendingRetires = retiring.ToArray();
+            }
+            await Task.WhenAll(pendingRetires).ConfigureAwait(false);
+        }
+    }
+
     private async Task RetireAsync(Session session)
     {
         lock (sessionsGate)
@@ -1415,9 +1766,12 @@ public sealed partial class FilmPlayback : IAsyncDisposable
             session.Lifetime.Cancel();
         }
         await CloseAttemptAsync(session);
-        lock (sessionsGate) session.Wakeup.Dispose();
-        session.Lifetime.Dispose();
-        lock (sessionsGate) sessions.Remove(session);
+        lock (sessionsGate)
+        {
+            sessions.Remove(session);
+            session.Wakeup.Dispose();
+            session.Lifetime.Dispose();
+        }
     }
 
     private async Task CloseAttemptAsync(Session session)
@@ -1538,6 +1892,7 @@ public sealed partial class FilmPlayback : IAsyncDisposable
             lock (sessionsGate) owned = sessions.ToArray();
             pending = current = null;
             await Task.WhenAll(owned.Select(RetireAsync));
+            await DrainRetiringAsync();
             ClearOutput();
             AttachTargets(null, null, null);
             leaseRegistration?.Dispose();

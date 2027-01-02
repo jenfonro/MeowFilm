@@ -49,12 +49,12 @@ extension FilmPlaybackModel {
             }
         }
         if executionStage != nil, let title = snapshot?.loadingStageTitle { return title }
-        return playbackTask != nil ? "加载片源…" : nil
+        return (playbackTask != nil || pendingOpenActionTask != nil || (snapshot?.noSources == true && snapshot?.sourcesPending == true)) ? "加载片源…" : nil
     }
 
     public var playerErrorMessage: String? {
         if hasVideoOutput && nativeStatus != .failed { return nil }
-        if snapshot?.noSources == true { return "暂无可用视频源" }
+        if snapshot?.noSources == true && snapshot?.sourcesPending != true { return "暂无可用视频源" }
         let errors: [FilmPlaybackError?] = [actionError, observationError,
                                             snapshot?.error.map { FilmPlaybackError(code: $0) }]
         guard let error = errors.compactMap({ $0 })

@@ -205,6 +205,7 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     }
     if (runtime.isClosed() || session.playback.released || session.playback.current !== current) return { ok: true };
     if (input.ended === true) session.playback.stage = 'ended';
+    else if (wasPrewarm) session.playback.stage = 'playing';
     if (input.ended !== true || changedPause) lifecycle.report(session, 'progress', current, changedPause);
     if (input.ended === true || changedPause || wasPrewarm) runtime.publish(session);
     return { ok: true };

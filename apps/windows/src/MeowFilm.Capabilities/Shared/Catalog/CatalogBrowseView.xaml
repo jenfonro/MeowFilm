@@ -117,7 +117,12 @@
     </Border>
     <Grid MinHeight="260">
      <ProgressRing x:Name="DataLoadingRing" x:Load="{x:Bind Controller.BrowseActiveData.ShowLoading, Mode=OneWay, FallbackValue=False}" IsActive="True" />
-     <local:MeasuredGridView x:Name="DataItems" Loaded="DataPanel_Loaded" ItemsSource="{x:Bind Controller.BrowseActiveData.Items, Mode=OneWay}" AutomationProperties.Name="{x:Bind Controller.DataListAutomationName, Mode=OneWay}" Visibility="{x:Bind Controller.BrowseActiveData.HasItems, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" SelectionMode="None" IsItemClickEnabled="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Padding="0">
+     <local:MeasuredGridView x:Name="DataItems" Loaded="DataPanel_Loaded" ItemsSource="{x:Bind Controller.BrowseActiveData.Items, Mode=OneWay}" AutomationProperties.Name="{x:Bind Controller.DataListAutomationName, Mode=OneWay}" Visibility="{x:Bind Controller.BrowseActiveData.HasItems, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}}" SelectionMode="None" IsItemClickEnabled="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Margin="0,0,-17,0" Padding="0">
+      <GridView.ItemContainerStyle>
+       <Style TargetType="GridViewItem" BasedOn="{StaticResource MeowFilm.BareGridViewItem}">
+        <Setter Property="Padding" Value="0,0,16,24" />
+       </Style>
+      </GridView.ItemContainerStyle>
       <local:MeasuredGridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left"/></ItemsPanelTemplate></local:MeasuredGridView.ItemsPanel>
       <local:MeasuredGridView.ItemTemplate>
        <DataTemplate x:DataType="local:ICatalogCardDisplay">
