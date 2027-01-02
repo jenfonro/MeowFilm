@@ -1955,6 +1955,8 @@ extension FilmPlaybackModel {
         let previousResolution = replacesPlaybackTarget ? liveResolution : nil
         let hotShortVideoTarget = snapshot?.player.shortVideo == true && (action == "next" || action == "previous") &&
             shortVideoWarmSlot(offset: action == "next" ? 1 : -1)?.isReady == true
+        let preservesPictureInPictureTarget = replacesPlaybackTarget && previousResolution != nil && !hotShortVideoTarget && hasSystemOwner
+        let defersPreviousTeardown = hotShortVideoTarget || preservesPictureInPictureTarget
         isPromotingHotShortVideoTarget = hotShortVideoTarget
         let previousState = mediaState
         let previousEntityID = activeVideoCacheEntityID ?? media.activeVideoCacheEntityID(for: self)
@@ -1964,7 +1966,7 @@ extension FilmPlaybackModel {
             : nil
         let prewarmTaskToDrain = cancelShortVideoPrewarm()
         let previousProgressWasConfirmed = previousResolution.map { progressReporter.isConfirmed(for: $0.occurrenceID) } ?? false
-        let previousProgressFields = previousResolution.map { progressFields($0, state: previousState) }
+        let previousProgressFields = previousResolution.map { progressFields($0, state: previousState, ended: previousWasEnded) }
         let previousReportsProgress = reportsUserProgress
         if let previousShortVideoOrder, previousState.videoWidth > 0 || previousState.duration > 0 {
             let pos = previousState.position
@@ -2017,11 +2019,11 @@ extension FilmPlaybackModel {
                 shortVideoPreloadCoordinator?.invalidateNeighborsForTransition()
             }
         }
-        let detachPreviousOccurrenceID = (snapshot?.player.shortVideo == true && (action == "next" || action == "previous") && !hotShortVideoTarget)
+        let detachPreviousOccurrenceID = (snapshot?.player.shortVideo == true && (action == "next" || action == "previous") && !defersPreviousTeardown)
             ? previousResolution?.occurrenceID : nil
         if let previousResolution {
             isChangingPlaybackTarget = true
-            if !hotShortVideoTarget {
+            if !defersPreviousTeardown {
                 liveResolution = nil
                 if committingResolution?.occurrenceID == previousResolution.occurrenceID { committingResolution = nil }
                 progressReporter.reset()
@@ -2058,18 +2060,16 @@ extension FilmPlaybackModel {
             if let previousResolution {
                 if previousProgressWasConfirmed, previousReportsProgress,
                    previousResolution.sessionID == sessionID, let previousProgressFields {
-                    let transport = self.transport
-                    Task { @MainActor [weak self] in
-                        do { _ = try await transport.call("play.progress", parameters: .object(previousProgressFields)) }
-                        catch {
-                            if !FilmPlaybackError.isCancelled(error), !FilmPlaybackError.isStaleSession(error) {
-                                self?.actionError = FilmPlaybackError.from(error)
-                            }
+                    do { _ = try await self.transport.call("play.progress", parameters: .object(previousProgressFields)) }
+                    catch {
+                        if !FilmPlaybackError.isCancelled(error), !FilmPlaybackError.isStaleSession(error),
+                           self.playbackTask == owner, !Task.isCancelled {
+                            self.actionError = FilmPlaybackError.from(error)
                         }
                     }
                 }
                 guard self.playbackTask == owner, !Task.isCancelled else { throw CancellationError() }
-                if !hotShortVideoTarget {
+                if !defersPreviousTeardown {
                     try await self.media.stop(for: self, occurrenceID: previousResolution.occurrenceID)
                     guard self.playbackTask == owner, !Task.isCancelled else { throw CancellationError() }
                     await prewarmTaskToDrain?.value
@@ -2126,6 +2126,7 @@ extension FilmPlaybackModel {
             catch { failedError = error }
             guard let self, self.playbackTask == owned else { return }
             self.playbackTask = nil
+            self.isChangingPlaybackTarget = false
             self.isPromotingHotShortVideoTarget = false
             self.resetShortVideoStepTracking()
             if let error = failedError {
@@ -4147,7 +4148,7 @@ extension FilmPlaybackModel {
                     isPromotingHotShortVideoTarget = false
                 } else {
                     isPromotingHotShortVideoTarget = false
-                    if let replaced = replacedResolution, liveResolution?.occurrenceID == replaced.occurrenceID {
+                    if let replaced = replacedResolution, liveResolution?.occurrenceID == replaced.occurrenceID, !hasSystemOwner {
                         liveResolution = nil
                         progressReporter.reset()
                         mediaState = FilmMediaState()
@@ -4212,6 +4213,9 @@ extension FilmPlaybackModel {
                 }
                 if desiredPlaying, paused { _ = media.resume(sessionID: sessionID, userInitiated: true) }
                 if !desiredPlaying, !paused { _ = media.pause(sessionID: sessionID) }
+                if replacedResolution != nil && liveResolution?.occurrenceID == replacedResolution?.occurrenceID {
+                    progressReporter.reset()
+                }
                 isChangingPlaybackTarget = false
                 resetShortVideoStepTracking()
                 liveResolution = resolution
@@ -4406,7 +4410,7 @@ extension FilmPlaybackModel {
         case .failed(let occurrenceID, let error):
             guard occurrenceID == resolution.occurrenceID else { return }
             guard !FilmPlaybackError.isCancelled(error) else { return }
-            guard matches(liveResolution), !closed || retained, playerExitTask == nil || hasSystemOwner else { return }
+            guard matches(liveResolution), !isChangingPlaybackTarget, !closed || retained, playerExitTask == nil || hasSystemOwner else { return }
             if backgroundPaused && !desiredPlaying { needsRecoveryOnResume = true; return }
             if runtimeClosed || recoveryTask != nil {
                 // A direct stream can fail before the new Node session is ready.
@@ -4468,6 +4472,7 @@ extension FilmPlaybackModel {
             }
         case .ended(let occurrenceID):
             guard occurrenceID == resolution.occurrenceID else { return }
+            guard !(isChangingPlaybackTarget && matches(liveResolution)) else { return }
             nativeStatus = .ended
             if snapshot?.player.shortVideo == true {
                 let sid = resolution.sessionID
@@ -4479,14 +4484,13 @@ extension FilmPlaybackModel {
                 finishBackgroundPlayback(sessionID: resolution.sessionID)
                 return
             }
-            Task { [weak self] in
-                guard let self, self.reportsUserProgress else { return }
-                await self.reportProgressWithFeedback(ended: true)
-            }
+            var handledByNextAction = false
             if snapshot?.player.canNext == true {
                 if snapshot?.player.shortVideo != true || onShortVideoAutoAdvanceRequested?() != true {
                     if isApplicationInBackground && (hasSystemOwner || isBackgroundAudioOnlyActive) { beginBackgroundTransitionTask() }
-                    if enqueueAction("next", parameters: [:], ui: false) == nil {
+                    if enqueueAction("next", parameters: [:], ui: false) != nil {
+                        handledByNextAction = true
+                    } else {
                         clearActiveVideoCacheEntity()
                         finishBackgroundPlayback(sessionID: resolution.sessionID)
                     }
@@ -4494,6 +4498,12 @@ extension FilmPlaybackModel {
             } else {
                 clearActiveVideoCacheEntity()
                 finishBackgroundPlayback(sessionID: resolution.sessionID)
+            }
+            if !handledByNextAction {
+                Task { [weak self] in
+                    guard let self, self.reportsUserProgress else { return }
+                    await self.reportProgressWithFeedback(ended: true)
+                }
             }
         case .systemOwnerEnded:
             guard closed, retained, retainedMediaReleaseTask == nil else { return }

@@ -94,7 +94,7 @@ function accountRevision(account) {
 }
 
 const NON_FALLBACK_ERRORS = new Set([
-  'CANCELLED', 'CLOSED', 'INVALID_REQUEST', 'STORAGE_ERROR', 'CORRUPT_STORAGE',
+  'CANCELLED', 'CLOSED', 'STALE_ACCOUNT', 'INVALID_REQUEST', 'STORAGE_ERROR', 'CORRUPT_STORAGE',
   'SHARE_EXPIRED', 'SHARE_NOT_FOUND', 'SHARE_PASSWORD_REQUIRED', 'SHARE_PASSWORD_INVALID',
   'PERMISSION_DENIED', 'CHALLENGE_REQUIRED', 'RATE_LIMITED', 'NOT_FOUND',
 ]);
@@ -143,17 +143,18 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
   }
   function accountStatus(id) {
     const account = accounts.get(id);
-    if (providerErrors.has(id)) return { provider: id, errorCode: providerErrors.get(id).code };
+    const sharedConfigured = Boolean(syncContext?.getSharedAccount?.(id));
+    if (providerErrors.has(id)) return { provider: id, errorCode: providerErrors.get(id).code, sharedConfigured };
     try {
       accountRevision(account);
       const configured = Object.entries(credentialView(providers.get(id), account.credentials))
         .filter(([name, value]) => name === 'password' ? value !== '' :
           typeof value === 'string' ? value.trim() !== '' : value !== 0).map(([name]) => name);
       return { provider: id, revision: account.revision, configured: configured.length > 0, fields: configured,
-        status: configured.length ? account.status ?? 'signedIn' : 'signedOut' };
+        status: configured.length ? account.status ?? 'signedIn' : 'signedOut', sharedConfigured };
     } catch (error) {
       if (error?.code !== 'CORRUPT_STORAGE') throw error;
-      return { provider: id, errorCode: 'CORRUPT_STORAGE' };
+      return { provider: id, errorCode: 'CORRUPT_STORAGE', sharedConfigured };
     }
   }
   function invalidate(id, old, completedLogin) {
@@ -309,8 +310,7 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
           } catch (error) {
             assertCurrent(id, account, ctx.signal);
             if (isAccountAuthError(error?.code)) {
-              accounts.set(id, freezeAccount({ ...accounts.get(id), status: 'expired' }));
-              accountChanged(id, 'status-expired');
+              markExpired(id, account);
             }
             throw error;
           }
@@ -549,6 +549,35 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
     else assertCurrent(login.provider.id, login.account, signal);
     return result;
   }
+  async function runOwnWithRefresh(provider, account, ctx, signal, runOwn) {
+    const startedRowRevision = account.rowRevision;
+    try {
+      return await runOwn();
+    } catch (ownError) {
+      if (!isAccountAuthError(ownError?.code)) throw ownError;
+      const current = accounts.get(provider.id);
+      if (!current?.present || current.revision !== account.revision || current.status === 'expired') {
+        throw ownError;
+      }
+      if (current.rowRevision !== startedRowRevision) {
+        return await runOwn();
+      }
+      if (typeof provider.refresh !== 'function') {
+        markExpired(provider.id, account);
+        throw ownError;
+      }
+      try {
+        await ctx.refresh(signal);
+      } catch (refreshError) {
+        if (['CANCELLED', 'CLOSED', 'STALE_ACCOUNT'].includes(refreshError?.code)) throw refreshError;
+        throw isAccountAuthError(refreshError?.code) ? refreshError : ownError;
+      }
+      if (accounts.get(provider.id)?.rowRevision !== startedRowRevision) {
+        return await runOwn();
+      }
+      throw ownError;
+    }
+  }
   async function dispatch(operation, params, signal) {
     requireValue(!closed, 'CLOSED');
     requireValue(!signal?.aborted, 'CANCELLED');
@@ -591,11 +620,8 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
         };
         if (hasConfiguredCredential(provider, account.credentials)) {
           try {
-            result = await runOwnList();
+            result = await runOwnWithRefresh(provider, account, ctx, signal, runOwnList);
           } catch (ownError) {
-            if (isAccountAuthError(ownError?.code)) {
-              markExpired(provider.id, account);
-            }
             const sharedAccount = !NON_FALLBACK_ERRORS.has(ownError?.code)
               ? syncContext?.getSharedAccount?.(provider.id) : null;
             if (!sharedAccount) throw ownError;
@@ -630,11 +656,8 @@ export function createPanService({ dataRoot, openDatabase, debug, syncContext = 
         };
         if (hasConfiguredCredential(provider, account.credentials)) {
           try {
-            result = await runOwnPlay();
+            result = await runOwnWithRefresh(provider, account, ctx, signal, runOwnPlay);
           } catch (ownError) {
-            if (isAccountAuthError(ownError?.code)) {
-              markExpired(provider.id, account);
-            }
             const sharedAccount = !NON_FALLBACK_ERRORS.has(ownError?.code)
               ? syncContext?.getSharedAccount?.(provider.id) : null;
             if (!sharedAccount) throw ownError;

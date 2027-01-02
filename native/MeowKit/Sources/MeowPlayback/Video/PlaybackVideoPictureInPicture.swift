@@ -58,6 +58,10 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
     private var systemOwnerAttempt: PlayAttempt?
     private var didStartActive = false
     private var isRestoringUI = false
+    private var startIssued = false
+    private var deferredStartTask: Task<Void, Never>?
+    private var startTimeoutTask: Task<Void, Never>?
+    private var closeTimeoutTask: Task<Void, Never>?
 
     init(
         transport: PlaybackVideoLease.OutputSession, lease: PlaybackVideoLease, coordinator: VideoPlaybackCoordinator,
@@ -65,7 +69,85 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
     ) {
         source = .init(transport: transport, lease: lease, coordinator: coordinator, attempt: attempt)
         super.init()
-        bind(transport: transport)
+        if source.allowsAutomaticStart {
+            bind(transport: transport)
+        }
+    }
+
+    private func canCreateController(for transport: PlaybackVideoLease.OutputSession?) -> Bool {
+        AVPictureInPictureController.isPictureInPictureSupported() && transport.flatMap(contentSource) != nil
+    }
+
+    private func unbindController() {
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
+        startTimeoutTask?.cancel()
+        startTimeoutTask = nil
+        observation?.invalidate()
+        observation = nil
+        controller?.delegate = nil
+        controller?.contentSource = nil
+        controller = nil
+    }
+
+    private func issueStartIfReady() {
+        guard isCurrent, startRequested, !stopRequested, !startIssued,
+              let controller, !controller.isPictureInPictureActive, controller.isPictureInPicturePossible else {
+            return
+        }
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
+        startIssued = true
+        controller.invalidatePlaybackState()
+        controller.startPictureInPicture()
+    }
+
+    private func armStartTimeout() {
+        startTimeoutTask?.cancel()
+        startTimeoutTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(2000)) }
+            catch { return }
+            guard let self else { return }
+            self.startTimeoutTask = nil
+            guard self.startRequested, !self.invalidated, self.controller?.isPictureInPictureActive != true else { return }
+            self.cancelUnstartedStart(publishFailure: true)
+        }
+    }
+
+    private func handlePossibleChanged(becamePossible: Bool) {
+        if startRequested {
+            if !startIssued, !stopRequested, becamePossible || deferredStartTask == nil {
+                issueStartIfReady()
+            }
+            return
+        }
+        publishActualState()
+    }
+
+    private func cancelUnstartedStart(publishFailure: Bool) {
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
+        startTimeoutTask?.cancel()
+        startTimeoutTask = nil
+        let issued = startIssued
+        startRequested = false
+        startIssued = false
+        if issued, let controller, !controller.isPictureInPictureActive {
+            controller.stopPictureInPicture()
+        }
+        if !invalidated, !source.allowsAutomaticStart, controller?.isPictureInPictureActive != true {
+            unbindController()
+        }
+        if publishFailure {
+            DebugRuntime.log(.filmPlayback, sub: "pip", event: "failed", level: .error, data: .object([
+                "attemptId": .optional(source.transport?.media.attemptID),
+                "reason": .string("picture_in_picture_start_timeout")
+            ]))
+            publish(.failed, endReason: .failed)
+            if !invalidated { publishActualState() }
+        } else {
+            publishActualState()
+        }
     }
 
     private func bind(transport: PlaybackVideoLease.OutputSession) {
@@ -74,9 +156,11 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         let pip = AVPictureInPictureController(contentSource: content)
         self.controller = pip
         pip.delegate = self
-        syncAutomaticStart(allowed: source.allowsAutomaticStart)
-        observation = pip.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
-            Task { @MainActor [weak self] in self?.publishActualState() }
+        pip.canStartPictureInPictureAutomaticallyFromInline = source.allowsAutomaticStart && isCurrent && !stopRequested
+        pip.invalidatePlaybackState()
+        observation = pip.observe(\.isPictureInPicturePossible, options: [.old, .new]) { [weak self] _, change in
+            let becamePossible = change.oldValue == false && change.newValue == true
+            Task { @MainActor [weak self] in self?.handlePossibleChanged(becamePossible: becamePossible) }
         }
     }
 
@@ -90,10 +174,27 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
 
     private var isCurrent: Bool { !invalidated && source.isCurrent }
     func syncAutomaticStart(allowed: Bool) {
-        guard let controller else { return }
         let enabled = allowed && isCurrent && !stopRequested
-        if controller.canStartPictureInPictureAutomaticallyFromInline != enabled {
-            controller.canStartPictureInPictureAutomaticallyFromInline = enabled
+        if enabled {
+            if controller == nil {
+                if !invalidated, let transport = source.transport {
+                    bind(transport: transport)
+                    publishActualState()
+                }
+                return
+            }
+            if let controller, controller.canStartPictureInPictureAutomaticallyFromInline != true {
+                controller.canStartPictureInPictureAutomaticallyFromInline = true
+            }
+        } else if let controller {
+            if controller.canStartPictureInPictureAutomaticallyFromInline != false {
+                controller.canStartPictureInPictureAutomaticallyFromInline = false
+            }
+            if !startRequested, !stopRequested,
+               !controller.isPictureInPictureActive, systemOwnerAttempt == nil {
+                unbindController()
+                publishActualState()
+            }
         }
     }
 
@@ -106,11 +207,12 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
     }
     var hasSystemOwner: Bool { systemOwnerAttempt != nil || controller?.isPictureInPictureActive == true }
     var state: PlaybackVideoPictureInPictureState {
-        guard let controller, !invalidated else { return .unavailable }
+        guard !invalidated else { return .unavailable }
         if stopRequested { return .stopping }
         if isActive { return .active }
         if startRequested { return .starting }
-        return controller.isPictureInPicturePossible ? .possible : .unavailable
+        if let controller { return controller.isPictureInPicturePossible ? .possible : .unavailable }
+        return canCreateController(for: source.transport) ? .possible : .unavailable
     }
 
     func rebind(
@@ -125,12 +227,19 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
             previousTransport?.output.setPictureInPictureActive(false)
         }
         guard let content else {
+            let shouldStopController = startIssued || self.controller?.isPictureInPictureActive == true
+            deferredStartTask?.cancel()
+            deferredStartTask = nil
+            startTimeoutTask?.cancel()
+            startTimeoutTask = nil
             observation?.invalidate()
             observation = nil
-            self.controller?.stopPictureInPicture()
+            if shouldStopController {
+                self.controller?.stopPictureInPicture()
+            }
             self.controller?.delegate = nil
             self.controller?.contentSource = nil
-            self.controller = nil; startRequested = false; stopRequested = false
+            self.controller = nil; startRequested = false; startIssued = false; stopRequested = false
             systemOwnerAttempt = nil
             didStartActive = false; isRestoringUI = false
             Task { @MainActor [weak self] in
@@ -143,39 +252,96 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
             return
         }
         if owned { systemOwnerAttempt = attempt }
+        let needsController = owned || startRequested || source.allowsAutomaticStart
         rebinding = true
         if let pictureInPicture = self.controller {
-            pictureInPicture.contentSource = content
-        } else {
+            if needsController {
+                pictureInPicture.contentSource = content
+            } else {
+                unbindController()
+            }
+        } else if needsController {
             bind(transport: transport)
         }
         rebinding = false
         controller?.invalidatePlaybackState()
         if owned || isStartingOrActive { transport.output.setPictureInPictureActive(true) }
         syncAutomaticStart(allowed: source.allowsAutomaticStart)
+        if startRequested, !startIssued, deferredStartTask == nil {
+            issueStartIfReady()
+        }
         Task { @MainActor [weak self] in self?.publishActualState() }
     }
 
     func start() -> Bool {
-        guard isCurrent, let controller, controller.isPictureInPicturePossible,
-              !controller.isPictureInPictureActive, !startRequested, !stopRequested else { return false }
+        guard isCurrent, !startRequested, !stopRequested, let transport = source.transport else {
+            return false
+        }
+        let newlyBound = controller == nil
+        if newlyBound {
+            guard canCreateController(for: transport) else { return false }
+            bind(transport: transport)
+        }
+        guard let controller, !controller.isPictureInPictureActive else { return false }
         startRequested = true
+        startIssued = false
         DebugRuntime.log(.filmPlayback, sub: "pip", event: "start.request", level: .info, data: .object([
             "attemptId": .optional(source.transport?.media.attemptID)
         ]))
         publishActualState()
-        guard isCurrent else { startRequested = false; return false }
-        controller.startPictureInPicture()
+        guard isCurrent else {
+            cancelUnstartedStart(publishFailure: false)
+            return false
+        }
+        armStartTimeout()
+        if newlyBound {
+            deferredStartTask?.cancel()
+            deferredStartTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(250)) }
+                catch { return }
+                guard let self else { return }
+                self.deferredStartTask = nil
+                self.issueStartIfReady()
+            }
+        } else if controller.isPictureInPicturePossible {
+            issueStartIfReady()
+        }
         return true
     }
 
     func stop() {
-        guard let controller else { return }
-        if startRequested || controller.isPictureInPictureActive { stopRequested = true }
-        DebugRuntime.log(.filmPlayback, sub: "pip", event: "stop.request", level: .info, data: .object([
-            "attemptId": .optional(source.transport?.media.attemptID)
-        ]))
-        controller.stopPictureInPicture()
+        guard !stopRequested, let controller else { return }
+        if controller.isPictureInPictureActive {
+            deferredStartTask?.cancel()
+            deferredStartTask = nil
+            startTimeoutTask?.cancel()
+            startTimeoutTask = nil
+            stopRequested = true
+            DebugRuntime.log(.filmPlayback, sub: "pip", event: "stop.request", level: .info, data: .object([
+                "attemptId": .optional(source.transport?.media.attemptID)
+            ]))
+            publishActualState()
+            controller.stopPictureInPicture()
+            return
+        }
+        guard startRequested else { return }
+        let issued = startIssued
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
+        startTimeoutTask?.cancel()
+        startTimeoutTask = nil
+        startRequested = false
+        startIssued = false
+        if issued {
+            DebugRuntime.log(.filmPlayback, sub: "pip", event: "stop.request", level: .info, data: .object([
+                "attemptId": .optional(source.transport?.media.attemptID)
+            ]))
+            controller.stopPictureInPicture()
+        }
+        if !invalidated, !source.allowsAutomaticStart {
+            unbindController()
+        }
+        publishActualState()
     }
 
     func invalidateState() { controller?.invalidatePlaybackState() }
@@ -183,23 +349,54 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
     func close() async {
         invalidated = true
         didStartActive = false; isRestoringUI = false
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
+        startTimeoutTask?.cancel()
+        startTimeoutTask = nil
         observation?.invalidate()
         observation = nil
         if let controller, controller.isPictureInPictureActive {
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    closing.append(continuation)
-                    controller.stopPictureInPicture()
-                }
-            } onCancel: {
-                Task { @MainActor [weak self] in self?.finishClose() }
+            if !stopRequested {
+                stopRequested = true
+                DebugRuntime.log(.filmPlayback, sub: "pip", event: "stop.request", level: .info, data: .object([
+                    "attemptId": .optional(source.transport?.media.attemptID)
+                ]))
+                controller.stopPictureInPicture()
             }
+            if !Task.isCancelled {
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { continuation in
+                        if !controller.isPictureInPictureActive || Task.isCancelled {
+                            continuation.resume()
+                            return
+                        }
+                        closing.append(continuation)
+                        closeTimeoutTask?.cancel()
+                        closeTimeoutTask = Task { @MainActor [weak self] in
+                            do { try await Task.sleep(for: .milliseconds(1500)) }
+                            catch { return }
+                            guard let self, !self.closing.isEmpty else { return }
+                            DebugRuntime.log(.filmPlayback, sub: "pip", event: "close.timeout", level: .warn, data: .object([
+                                "attemptId": .optional(self.source.transport?.media.attemptID)
+                            ]))
+                            self.finishClose()
+                        }
+                    }
+                } onCancel: {
+                    Task { @MainActor [weak self] in self?.finishClose() }
+                }
+            }
+        } else if let controller, startIssued, !stopRequested {
+            stopRequested = true
+            controller.stopPictureInPicture()
         }
+        closeTimeoutTask?.cancel()
+        closeTimeoutTask = nil
         controller?.delegate = nil
         controller?.contentSource = nil
         controller = nil
         source.transport?.output.setPictureInPictureActive(false)
-        startRequested = false; stopRequested = false; systemOwnerAttempt = nil
+        startRequested = false; startIssued = false; stopRequested = false; systemOwnerAttempt = nil
     }
 
     private func publishActualState() {
@@ -224,12 +421,20 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
     }
 
     func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
         startRequested = true
+        startIssued = true
         guard isCurrent else { controller.stopPictureInPicture(); return }
         publishActualState()
     }
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
+        startTimeoutTask?.cancel()
+        startTimeoutTask = nil
         startRequested = false
+        startIssued = false
         DebugRuntime.log(.filmPlayback, sub: "pip", event: "started", level: .info, data: .object([
             "attemptId": .optional(source.transport?.media.attemptID)
         ]))
@@ -240,12 +445,22 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
     func pictureInPictureController(
         _ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error
     ) {
-        startRequested = false; stopRequested = false
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
+        startTimeoutTask?.cancel()
+        startTimeoutTask = nil
+        startRequested = false; startIssued = false; stopRequested = false
         DebugRuntime.log(.filmPlayback, sub: "pip", event: "failed", level: .error, data: .object([
             "attemptId": .optional(source.transport?.media.attemptID), "reason": .string(error.localizedDescription)
         ]))
         didStartActive = false; isRestoringUI = false
+        if !invalidated, !source.allowsAutomaticStart {
+            unbindController()
+        }
         publish(.failed, endReason: .failed)
+        if !invalidated, self.controller == nil {
+            publishActualState()
+        }
         finishClose()
     }
     func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
@@ -253,12 +468,19 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         publishActualState()
     }
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
-        startRequested = false; stopRequested = false
+        deferredStartTask?.cancel()
+        deferredStartTask = nil
+        startTimeoutTask?.cancel()
+        startTimeoutTask = nil
+        startRequested = false; startIssued = false; stopRequested = false
         DebugRuntime.log(.filmPlayback, sub: "pip", event: "stopped", level: .info, data: .object([
             "attemptId": .optional(source.transport?.media.attemptID)
         ]))
         let reason: PlaybackVideoEvent.SystemOwnerEndReason = didStartActive && !isRestoringUI ? .stopped : .released
         didStartActive = false; isRestoringUI = false
+        if !invalidated, !source.allowsAutomaticStart {
+            unbindController()
+        }
         publish(state, endReason: reason)
         finishClose()
     }
@@ -278,6 +500,8 @@ final class PlaybackVideoPictureInPicture: NSObject, AVPictureInPictureControlle
         }
     }
     private func finishClose() {
+        closeTimeoutTask?.cancel()
+        closeTimeoutTask = nil
         let waiters = closing
         closing.removeAll()
         waiters.forEach { $0.resume() }
