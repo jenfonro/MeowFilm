@@ -35,7 +35,7 @@ export function createSessionRecord({ id, registryKey, sessionKey, targetId, key
     identity: { id, registryKey, sessionKey, targetId, keyword, fallbackTitle,
       fallbackTitleSeason: Number.isSafeInteger(fallbackTitleSeason) && fallbackTitleSeason > 0 ? fallbackTitleSeason : null,
       fallbackPoster, kind, kindExplicit: Boolean(kindExplicit), year, requestedSeason, requestedEpisode, restoreOnly },
-    entry: { initialHistory: null, siteEntryKey: null, displayIdentity: null, resolution: 'loading', initializationError: null, activeInit: null, initialization: null },
+    entry: { initialHistory: null, siteEntryKey: null, displayIdentity: null, pendingHydrate: null, resolution: 'loading', initializationError: null, activeInit: null, initialization: null },
     metadata: { tmdbSlot: null, doubanSlot: null, sources: [], views: new Map(), playbackSourceId: null,
       error: null, activeTask: null },
     browsing: { sourceId: null, lineId: null, season: requestedSeason ?? null, loading: true, refreshing: false,

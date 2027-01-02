@@ -131,6 +131,9 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     const browse = session.browsing;
     const selected = browse.sourceId;
     if (!selected) return false;
+    if (session.candidates.sourcesPending && session.entry.pendingHydrate?.browsing?.sourceId === selected) {
+      return false;
+    }
     if (selected.startsWith('meta:')) {
       if (session.metadata.sources.some(row => row.id === selected)) return false;
       const displayIdentity = session.entry.displayIdentity;
@@ -554,6 +557,17 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
     };
   }
 
+  function settlePendingHydrateOnManualSwitch(session) {
+    session.entry.pendingHydrate = null;
+    if (session.entry.resolution === 'loading') {
+      session.entry.resolution = session.metadata.sources.length || session.candidates.results.length ? 'matched' : 'unmatched';
+    }
+    if (session.playback.stage === 'loading') {
+      session.playback.stage = session.candidates.noSources ? 'unavailable' : 'idle';
+      if (session.candidates.noSources) session.playback.error = 'NO_VIDEO_SOURCES';
+    }
+  }
+
   async function switchSource(session, sourceId, { lineId, season, signal } = {}) {
     requireValue(text(sourceId), 'INVALID_REQUEST');
     if ((sourceId === 'smart' || sourceId.startsWith('meta:')) && lineId !== undefined && lineId !== null) {
@@ -644,6 +658,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
           error: null,
           userBrowsedSource: true,
         };
+        settlePendingHydrateOnManualSwitch(session);
         runtime.publish(session);
         return;
       }
@@ -677,6 +692,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
           error: null,
           userBrowsedSource: true,
         };
+        settlePendingHydrateOnManualSwitch(session);
         runtime.publish(session);
         return;
       }
@@ -741,6 +757,7 @@ export function createSessionBrowsing({ runtime, metadata, candidates }) {
         error: null,
         userBrowsedSource: true,
       };
+      settlePendingHydrateOnManualSwitch(session);
       runtime.publish(session);
     } finally {
       signal?.removeEventListener('abort', finishPending);

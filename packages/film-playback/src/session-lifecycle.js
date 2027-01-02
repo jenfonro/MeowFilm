@@ -3,7 +3,7 @@ import { createRecognitionRules, providerFamily } from './rules.js';
 import { codeOf, fields, identity, isIdentifier, normalizeWorkKey, object,
   requireValue, text, workTargetId } from './identity.js';
 import { parseStandardSeasonTitle } from './rules.js';
-import { createSessionRecord, historyPosition, metadataIdentity, parseMetadataSourceId, raceBudget } from './session-helpers.js';
+import { cancelled, createSessionRecord, historyPosition, metadataIdentity, parseMetadataSourceId, raceBudget } from './session-helpers.js';
 import { isItemBlocked } from './policy.js';
 
 export function createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot }) {
@@ -480,7 +480,8 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
 
   async function selectSmartDirectory(session, season, preferredSmartResultId) {
     const selected = await browsing.selectSource(session, 'smart', { season, preferredSmartResultId });
-    if (!selected || session.browsing.sourceId !== 'smart' || session.browsing.userBrowsedSource) return;
+    if (!selected) return false;
+    if (session.browsing.sourceId !== 'smart' || session.browsing.userBrowsedSource) return true;
     const { seasonEpisodes } = browsing.smartListSeasons(session);
     const activeSeason = session.browsing.season ?? season ?? 1;
     const eps = [...(seasonEpisodes.get(activeSeason)?.keys() ?? [])].sort((a, b) => a - b);
@@ -491,6 +492,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         episode: eps.length && !eps.includes(session.playback.playIntent.episode) ? eps[0] : session.playback.playIntent.episode,
       };
     }
+    return true;
   }
 
   async function enrichMetadataProvider(session, provider, slot, admitted) {
@@ -574,6 +576,26 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     ]);
   }
 
+  function isPendingHydrateTargetReady(session, pending) {
+    const target = pending?.browsing;
+    if (!target?.sourceId) return false;
+    if (target.sourceId === 'smart') {
+      return browsing.hasSmartList(session) &&
+        (pending.siteResults.length === 0 || !session.candidates.sourcesPending);
+    }
+    return session.candidates.results.some(item => item.id === target.sourceId);
+  }
+
+  function settlePendingHydrate(session) {
+    if (session.playback.released) return;
+    session.entry.resolution = session.metadata.sources.length || session.candidates.results.length ? 'matched' : 'unmatched';
+    if (session.playback.stage === 'loading') {
+      session.playback.stage = session.candidates.noSources ? 'unavailable' : 'idle';
+      if (session.candidates.noSources) session.playback.error = 'NO_VIDEO_SOURCES';
+    }
+    runtime.publish(session);
+  }
+
   async function initialize(session, entryIntent) {
     const token = {};
     session.entry.activeInit = token;
@@ -590,13 +612,35 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         const { sourceId, lineId, season } = session.browsing;
         session.entry.hydrated = null;
         session.candidates.noSources = computeNoSources(session);
+        const pending = session.entry.pendingHydrate;
+        if (pending?.browsing) {
+          if (session.candidates.sourcesPending && !isPendingHydrateTargetReady(session, pending)) {
+            session.browsing.sourceId = pending.browsing.sourceId;
+            session.browsing.loading = true;
+            session.browsing.error = null;
+            runtime.detached(session, enrichMetadata(session, admitted));
+            return;
+          }
+          if (!session.candidates.sourcesPending && !isPendingHydrateTargetReady(session, pending)) {
+            session.entry.pendingHydrate = null;
+          }
+        }
         const selected = session.candidates.results.find(item => item.id === sourceId);
         if (selected || (sourceId === 'smart' && browsing.hasSmartList(session)) ||
             session.metadata.sources.some(row => row.id === sourceId)) {
-          await browsing.selectSource(session, sourceId, { lineId, season });
-          if (!admitted()) return;
+          if (session.entry.pendingHydrate?.browsing?.sourceId === sourceId) {
+            session.entry.pendingHydrate.browsing = null;
+            if (session.entry.pendingHydrate.siteResults.length === 0 || !session.candidates.sourcesPending) {
+              session.entry.pendingHydrate = null;
+            }
+          }
+          const completed = await browsing.selectSource(session, sourceId, { lineId, season });
+          if (!admitted() || !completed) return;
           session.entry.resolution = 'matched';
-          if (session.playback.stage === 'loading') session.playback.stage = session.candidates.noSources ? 'unavailable' : 'idle';
+          if (session.playback.stage === 'loading') {
+            session.playback.stage = session.candidates.noSources ? 'unavailable' : 'idle';
+            if (session.candidates.noSources) session.playback.error = 'NO_VIDEO_SOURCES';
+          }
           runtime.publish(session);
           return;
         }
@@ -856,6 +900,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
 
     } catch (error) {
       if (admitted()) {
+        session.entry.pendingHydrate = null;
         session.browsing = { ...session.browsing, loading: false, refreshing: false, error: codeOf(error) };
         session.entry.resolution = 'error';
         session.entry.initializationError = codeOf(error);
@@ -985,6 +1030,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       existing.candidates.activeSearch = null;
       browsing.endBrowse(existing);
       existing.entry.displayIdentity = null;
+      existing.entry.pendingHydrate = null;
       existing.browsing.sourceId = null;
       existing.browsing.lineId = null;
       existing.browsing.error = null;
@@ -1037,6 +1083,9 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     }
 
     const hydrate = object(input.hydrate) ? input.hydrate : null;
+    const unmatchedSiteResults = [];
+    const hydratedSourceId = hydrate && typeof hydrate.browsing?.sourceId === 'string' ? hydrate.browsing.sourceId : null;
+    const isNonMetaHydratedSource = Boolean(hydratedSourceId && !hydratedSourceId.startsWith('meta:'));
     if (hydrate) {
       for (const [provider, slot] of [['tmdb', hydrate.tmdb], ['douban', hydrate.douban]]) {
         if (!object(slot) || !['movie', 'tv'].includes(slot.kind) || !isIdentifier(slot.id)) continue;
@@ -1065,7 +1114,10 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       for (const receipt of Array.isArray(hydrate.siteResults) ? hydrate.siteResults : []) {
         if (!object(receipt) || typeof receipt.sourceKey !== 'string' || !Array.isArray(receipt.items)) continue;
         const source = liveSources.find(value => value.key === receipt.sourceKey);
-        if (!source) continue;
+        if (!source) {
+          if (receipt.items.length > 0) unmatchedSiteResults.push(receipt);
+          continue;
+        }
         for (const attachedDisplayOnly of [false, true]) {
           const rows = receipt.items.filter(row => Boolean(row.attachedDisplayOnly) === attachedDisplayOnly);
           batches.push(candidates.addResults(session, source, rows, { kind: 'hydrate', attachedDisplayOnly }));
@@ -1113,6 +1165,25 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         season: session.identity.requestedSeason ?? 1, episode: 1 };
     }
     session.candidates.noSources = computeNoSources(session);
+    if (hydrate && session.candidates.sourcesPending) {
+      const targetReady = !isNonMetaHydratedSource
+        ? true
+        : hydratedSourceId === 'smart'
+          ? (browsing.hasSmartList(session) && unmatchedSiteResults.length === 0)
+          : session.candidates.results.some(r => r.id === hydratedSourceId);
+      if (unmatchedSiteResults.length > 0 || !targetReady) {
+        session.entry.pendingHydrate = {
+          browsing: !targetReady
+            ? { sourceId: hydratedSourceId, lineId: session.browsing.lineId, season: session.browsing.season }
+            : null,
+          siteResults: unmatchedSiteResults,
+        };
+        if (session.entry.pendingHydrate.browsing) {
+          session.browsing.loading = true;
+          session.browsing.error = null;
+        }
+      }
+    }
     sessions.set(session.identity.id, session);
     sessionsByKey.set(registryKey, session);
 
@@ -1213,6 +1284,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     session.candidates.activeSearch = null;
     browsing.endBrowse(session);
     session.entry.activeInit = null;
+    session.entry.pendingHydrate = null;
     session.metadata.activeTask = null;
     let error;
     try {
@@ -1250,6 +1322,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     if (releases.has(session)) return releases.get(session);
     cancelSyncTimer(session);
     session.playback.released = true;
+    session.entry.pendingHydrate = null;
     session.candidates.pendingNumericSiblings.clear();
     if (sessionsByKey.get(session.identity.registryKey) === session) {
       sessionsByKey.delete(session.identity.registryKey);
@@ -1309,13 +1382,171 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
 
   async function refreshSources() {
     const { sources: freshSources, pending: sourcesPending } = await sourceRegistry.liveSourcesState();
+    const freshSourceByKey = new Map(freshSources.map(source => [source.key, source]));
     for (const session of sessions.values()) {
       if (session.playback.released) continue;
       const wasNoSources = session.candidates.noSources;
       session.candidates.sources = freshSources;
+      for (const res of session.candidates.results) {
+        const freshSource = freshSourceByKey.get(res.source?.key);
+        if (freshSource && freshSource.generation === res.source.generation) {
+          res.source = {
+            ...res.source,
+            ...freshSource,
+            detailId: res.source.detailId,
+            rawTitle: res.source.rawTitle,
+            remark: res.source.remark,
+          };
+        }
+      }
       session.candidates.sourcesPending = Boolean(sourcesPending);
       const cursorsChanged = syncSearchCursors(session, freshSources);
       session.candidates.noSources = computeNoSources(session);
+
+      if (session.entry.pendingHydrate) {
+        if (session.browsing.userBrowsedSource) {
+          session.entry.pendingHydrate = null;
+        } else {
+          const pending = session.entry.pendingHydrate;
+          if (pending.siteResults.length > 0 && freshSources.length > 0) {
+            const remaining = [];
+            const batches = [];
+            for (const receipt of pending.siteResults) {
+              const source = freshSources.find(value => value.key === receipt.sourceKey);
+              if (!source) {
+                remaining.push(receipt);
+                continue;
+              }
+              for (const attachedDisplayOnly of [false, true]) {
+                const rows = receipt.items.filter(row => Boolean(row.attachedDisplayOnly) === attachedDisplayOnly);
+                if (rows.length > 0) {
+                  batches.push(candidates.addResults(session, source, rows, { kind: 'hydrate', attachedDisplayOnly }));
+                }
+              }
+            }
+            pending.siteResults = remaining;
+            if (batches.length > 0) {
+              await Promise.all(batches);
+              if (session.playback.released) continue;
+              session.candidates.noSources = computeNoSources(session);
+            }
+          }
+
+          if (!session.entry.pendingHydrate || session.browsing.userBrowsedSource) {
+            session.entry.pendingHydrate = null;
+          } else {
+            const currentPending = session.entry.pendingHydrate;
+            const target = currentPending.browsing;
+            if (target) {
+              if (isPendingHydrateTargetReady(session, currentPending)) {
+                session.browsing.loading = true;
+                session.browsing.error = null;
+                currentPending.browsing = null;
+                if (currentPending.siteResults.length === 0 || !session.candidates.sourcesPending) {
+                  session.entry.pendingHydrate = null;
+                }
+                if (!session.candidates.noSources && (wasNoSources || session.playback.error === 'NO_VIDEO_SOURCES')) {
+                  if (session.playback.stage === 'unavailable') session.playback.stage = 'idle';
+                  if (session.playback.error === 'NO_VIDEO_SOURCES') session.playback.error = null;
+                }
+                runtime.publish(session);
+                runtime.detached(session, (async () => {
+                  await session.entry.initialization;
+                  if (session.playback.released || session.browsing.userBrowsedSource) return;
+                  session.entry.displayIdentity = displayIdentityFromSourceId(session, target.sourceId);
+                  let completed = false;
+                  try {
+                    completed = await browsing.selectSource(session, target.sourceId, {
+                      lineId: target.lineId,
+                      season: target.season,
+                    });
+                  } catch (error) {
+                    if (cancelled(error) || session.playback.released || session.browsing.userBrowsedSource) return;
+                    session.browsing = {
+                      ...session.browsing,
+                      loading: false,
+                      refreshing: false,
+                      error: codeOf(error),
+                    };
+                    completed = true;
+                  }
+                  if (session.playback.released || !completed) return;
+                  settlePendingHydrate(session);
+                })());
+                continue;
+              }
+              if (session.candidates.sourcesPending) {
+                session.browsing.loading = true;
+                session.browsing.error = null;
+                if (session.candidates.noSources && session.playback.stage !== 'playing') {
+                  session.playback.stage = 'unavailable';
+                  session.playback.error = 'NO_VIDEO_SOURCES';
+                } else if (!session.candidates.noSources && (wasNoSources || session.playback.error === 'NO_VIDEO_SOURCES')) {
+                  if (session.playback.stage === 'unavailable') session.playback.stage = 'idle';
+                  if (session.playback.error === 'NO_VIDEO_SOURCES') session.playback.error = null;
+                }
+                runtime.publish(session);
+                continue;
+              }
+              session.entry.pendingHydrate = null;
+              if (session.candidates.noSources && session.playback.stage !== 'playing') {
+                session.playback.stage = 'unavailable';
+                session.playback.error = 'NO_VIDEO_SOURCES';
+              } else if (!session.candidates.noSources && (wasNoSources || session.playback.error === 'NO_VIDEO_SOURCES')) {
+                if (session.playback.stage === 'unavailable') session.playback.stage = 'idle';
+                if (session.playback.error === 'NO_VIDEO_SOURCES') session.playback.error = null;
+              }
+              runtime.detached(session, (async () => {
+                await session.entry.initialization;
+                if (session.playback.released || session.browsing.userBrowsedSource) return;
+                let completed = false;
+                try {
+                  if (session.candidates.noSources) {
+                    const displayMeta = session.metadata.sources[0] ?? null;
+                    if (displayMeta) {
+                      session.entry.displayIdentity = displayIdentityFromSourceId(session, displayMeta.id);
+                      completed = await browsing.selectSource(session, displayMeta.id, { season: session.browsing.season ?? undefined });
+                    } else {
+                      browsing.endBrowse(session);
+                      session.browsing = { ...session.browsing, sourceId: null, lineId: null, loading: false, refreshing: false, error: null };
+                      completed = true;
+                    }
+                  } else if (session.metadata.sources.length > 0) {
+                    const { sourceId, lineId } = browsing.metadataDirectory(session);
+                    session.entry.displayIdentity = displayIdentityFromSourceId(session, sourceId);
+                    completed = await browsing.selectSource(session, sourceId, { lineId, season: session.browsing.season ?? undefined });
+                  } else if (browsing.hasSmartList(session)) {
+                    session.entry.displayIdentity = displayIdentityFromSourceId(session, 'smart');
+                    completed = await selectSmartDirectory(session, session.browsing.season ?? undefined);
+                  } else {
+                    const firstSite = browsing.initialSite(session);
+                    if (firstSite) {
+                      session.entry.displayIdentity = displayIdentityFromSourceId(session, firstSite.result.id);
+                      completed = await browsing.selectSource(session, firstSite.result.id, { lineId: firstSite.line?.id });
+                    } else {
+                      browsing.endBrowse(session);
+                      session.browsing = { ...session.browsing, sourceId: null, lineId: null, loading: false, refreshing: false, error: null };
+                      completed = true;
+                    }
+                  }
+                } catch (error) {
+                  if (cancelled(error) || session.playback.released || session.browsing.userBrowsedSource) return;
+                  browsing.endBrowse(session);
+                  session.browsing = { ...session.browsing, loading: false, refreshing: false, error: codeOf(error) };
+                  completed = true;
+                }
+                if (session.playback.released || !completed) return;
+                settlePendingHydrate(session);
+              })());
+              continue;
+            }
+            if (currentPending.siteResults.length === 0 || !session.candidates.sourcesPending) {
+              session.entry.pendingHydrate = null;
+            }
+          }
+        }
+      }
+
       if (session.candidates.noSources && session.playback.stage !== 'playing') {
         session.playback.stage = 'unavailable';
         session.playback.error = 'NO_VIDEO_SOURCES';
@@ -1383,6 +1614,29 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         : domain === 'source' ? source.engine !== 'pan' : source.key === domain);
     const matchesAccount = provider => Boolean(provider) && (domain === 'pan' || providerFamily(provider) === providerFamily(domain));
 
+    const reloadBrowsingMap = new Map();
+    if (accountScope) {
+      for (const session of sessions.values()) {
+        if (session.playback.released) continue;
+        const affectedResults = session.candidates.results.filter(r => matchesSource(r.source));
+        if (!affectedResults.length) continue;
+        const browsingAffected = Boolean(
+          session.browsing.sourceId &&
+          (session.browsing.sourceId === 'smart' || affectedResults.some(r => r.id === session.browsing.sourceId)),
+        );
+        if (!browsingAffected) continue;
+        browsing.endBrowse(session);
+        if (session.sse.attached && !session.playback.stopped) {
+          reloadBrowsingMap.set(session, {
+            sourceId: session.browsing.sourceId,
+            season: session.browsing.season,
+          });
+          session.browsing.loading = true;
+          session.browsing.error = null;
+        }
+      }
+    }
+
     for (const session of sessions.values()) {
       if (session.playback.released) continue;
       if (['tmdb', 'douban'].includes(domain)) {
@@ -1405,13 +1659,29 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
         }
       }
       if (affectedResults.length) {
-        session.candidates.results = session.candidates.results.filter(r => !matchesSource(r.source));
-        session.candidates.resultKeys = new Set(session.candidates.results.map(r => r.id));
-        if (session.entry.displayIdentity?.kind === 'site' &&
-            affectedResults.some(r => r.id === session.entry.displayIdentity.sourceId)) {
-          session.entry.displayIdentity = null;
+        if (accountScope) {
+          for (const res of affectedResults) {
+            res.detail = null;
+            res.baseDetail = null;
+            res.recognitionCache = null;
+            res.smartMatchCache = null;
+            res.state = 'idle';
+            res.error = null;
+          }
+          const saved = reloadBrowsingMap.get(session);
+          if (saved && session.browsing.sourceId === saved.sourceId && !session.browsing.activeBrowse) {
+            session.browsing.loading = true;
+            session.browsing.error = null;
+          }
+        } else {
+          session.candidates.results = session.candidates.results.filter(r => !matchesSource(r.source));
+          session.candidates.resultKeys = new Set(session.candidates.results.map(r => r.id));
+          if (session.entry.displayIdentity?.kind === 'site' &&
+              affectedResults.some(r => r.id === session.entry.displayIdentity.sourceId)) {
+            session.entry.displayIdentity = null;
+          }
+          if (browsing.reconcileSource(session)) runtime.publish(session);
         }
-        if (browsing.reconcileSource(session)) runtime.publish(session);
       }
       for (const [id, cand] of session.candidates.items) {
         if (matchesAccount(cand.panProvider)) session.candidates.items.delete(id);
@@ -1448,6 +1718,54 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
       runtime.publish(session);
     }
     await refreshSources();
+    for (const [session, saved] of reloadBrowsingMap) {
+      if (session.playback.released || session.playback.stopped || !session.sse.attached ||
+          session.browsing.sourceId !== saved.sourceId || session.browsing.activeBrowse) {
+        continue;
+      }
+      if (saved.sourceId !== 'smart') {
+        const res = session.candidates.results.find(r => r.id === saved.sourceId);
+        const live = Boolean(res && session.candidates.sources.some(s =>
+          s.key === res.source.key && s.generation === res.source.generation));
+        if (!live) {
+          session.candidates.results = session.candidates.results.filter(r => r.id !== saved.sourceId);
+          session.candidates.resultKeys = new Set(session.candidates.results.map(r => r.id));
+          if (session.entry.displayIdentity?.kind === 'site' && session.entry.displayIdentity.sourceId === saved.sourceId) {
+            session.entry.displayIdentity = null;
+          }
+          if (browsing.reconcileSource(session)) runtime.publish(session);
+          if (session.entry.resolution === 'loading' || session.playback.stage === 'loading') {
+            settlePendingHydrate(session);
+          }
+          continue;
+        }
+      }
+      runtime.detached(session, (async () => {
+        await session.entry.initialization;
+        if (session.playback.released || session.playback.stopped || !session.sse.attached ||
+            session.browsing.sourceId !== saved.sourceId || session.browsing.activeBrowse) return;
+        let completed = false;
+        try {
+          completed = saved.sourceId === 'smart'
+            ? await selectSmartDirectory(session, saved.season ?? undefined)
+            : await browsing.selectSource(session, saved.sourceId, { season: saved.season ?? undefined });
+        } catch (error) {
+          if (cancelled(error) || session.playback.released || session.browsing.sourceId !== saved.sourceId) return;
+          session.browsing = {
+            ...session.browsing,
+            loading: false,
+            refreshing: false,
+            error: codeOf(error),
+          };
+          runtime.publish(session);
+          completed = true;
+        }
+        if (completed && !session.playback.released &&
+            (session.entry.resolution === 'loading' || session.playback.stage === 'loading')) {
+          settlePendingHydrate(session);
+        }
+      })());
+    }
   }
 
   async function updateSourceDisplay(_engine, _instances) {

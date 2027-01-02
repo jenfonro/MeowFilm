@@ -20,7 +20,7 @@
 
 页面按来源结果、typed 线路、资料入口与季度持有成功浏览切片、目录控件和滚动位置；切片不保存媒体 stage/current。已加载选择切回恢复原切片，未加载选择同步进入 loading。相同目录由 `FilmEpisodeDirectory.Apply` 复用条目，`HasExecution/SnapshotFor` 单独计算执行资格；迟到回执只归属自己的切片。
 
-`SuspendPresentation` 停止可见页面读取。Shell 通过 `DesktopPresentation.IsHiddenToTray` 明确通知入托盘；该状态不等同于常规离页，不调用 `Catalog.Suspend()`。只有准备中的会话没有实际媒体输出时才退休该会话；已有输出按 occurrence 保留。宿主的 `DesktopPresentation.IsHostVisible` 变为真时调用 `ResumePresentation`，恢复存活会话观察，或以 `restoreOnly:true` 和原 entry 重开。页内模态遮挡不构成入托盘。真正导航离开经 `LeaveNavigationAsync` 退休普通输出，显式 PiP 由媒体 owner 保留。恢复边界见[读取恢复](../runtime/film-playback.md#读取恢复)及[页面生命周期](../common/pages/data-requests.md#展示与执行生命周期)。
+`SuspendPresentation` 停止可见页面读取。Shell 通过 `DesktopPresentation.IsHiddenToTray` 明确通知入托盘；该状态不等同于常规离页，不调用 `Catalog.Suspend()`。只有准备中的会话没有实际媒体输出时才退休该会话；已有输出按 occurrence 保留。宿主的 `DesktopPresentation.IsHostVisible` 变为真时调用 `ResumePresentation`，恢复存活会话观察，或以 `restoreOnly:true` 和原 entry 重开。运行器重启重连（`ReconnectAsync`）及托盘隐藏／离页返回恢复（`restoreOnly:true`）期间，页面与缓存预填充共用单一展示保留态原地保留已加载的作品资料、目录与封面，过滤恢复期入口加载、空目录加载及 `noSources && sourcesPending` 中间快照，直至新会话快照结算或出现真实目录错误、终态无源、连接错误及会话释放时解除保留。页内模态遮挡不构成入托盘。真正导航离开经 `LeaveNavigationAsync` 退休普通输出，显式 PiP 由媒体 owner 保留。恢复边界见[读取恢复](../runtime/film-playback.md#读取恢复)及[页面生命周期](../common/pages/data-requests.md#展示与执行生命周期)。
 
 关闭询问或取消不退休系统媒体会话。准确入托盘隐藏保留已有实际输出、occurrence 与暂停进度，恢复不重开；准备中无实际输出则取消排空。进程内重置等待排空，托盘退出及真正进程退出调用 `StopForProcessExitAsync` 立即停输出后结束进程，见[App 生命周期](app-runtime.md)。
 
@@ -32,7 +32,7 @@
 
 简介默认展示 3 行截断文本，「更多／收起」切换完整正文；推荐和剧照使用各自内容列表。标题、主简介、总量及推荐来自稳定 work.metadata，不从当前文件数推导。资料视图偏好经原生 `FilmPreferences.MetadataViewProvider` 保存，切回已加载切片仍保留控件与滚动位置。相关推荐使用 `Shelf`（最小 190 / 最大 236 DIP、间距 20、封面比例 0.6667），翻页按钮沿用统一圆形样式。
 
-仅当分集和电影候选均为空时，目录区才显示加载、错误或空态提示。已有条目时保留其展示与选择，不因目录附带错误隐藏选集。
+仅当分集和电影候选均为空时，目录区才显示加载、错误或空态提示，且目录加载态与状态文案仅取决于目录自身加载状态、目录错误及 `noSources && sourcesPending`，与播放解析忙态（`PlayerBusy`）彻底解耦。已有条目时保留其展示与选择，不因目录附带错误隐藏选集。
 
 分集区外边距为 `0,20,0,10`；横向选集卡片最小卡片宽 204 DIP，封面 16:9（`ImageAspectRatio="1.7778"`）使用输入底色占位，缩略图启用 `SmartCrop` 与 `DisplayIdentity`；无简介折叠不占位。当前集数常驻绿底与白色播放／暂停图标（`CardPlayMark` 绑定 `IsActive`/`IsPlaying`），点击已选中的当前集数切换暂停/继续。列表视图缩略图为 148×83 DIP，`EpisodeList` 关闭容器过渡并用负外边距为悬停放大留出空间。仅在智能来源且目录允许追加时，在「更多」前显示「加载更多」，由点击触发 `episodes.more`，滚动不加载分集；当前集数身份变更时自动滚动定位到对应页与列表项，切源时按稳定槽位原地 `Rebind` 复用条目避免容器重建；智能列表的剧照优先于作品海报及背景候选，候选列表增量变化不重置稳定图片身份，支持无闪烁降级和竖图重点裁切。刷新目录期间同一来源与季度的既有选集及其加载状态保持不变，来源菜单变化只通知相关投影属性。搜索卡片按 selection identity 在原集合中 `Move` 排序并就地更新，主海报稳定时尾部候选扩充不触发海报重载。详情演示快照由会话持有有界 LRU 缓存；重入先投影缓存，等待中间加载快照不覆盖既有展示，稳定快照更新缓存，运行器恢复或会话关闭时清除。电影候选为紧凑 `{画质} - {站源}` 胶囊列表，当前项高亮，无片源时显示「暂无片源」。
 

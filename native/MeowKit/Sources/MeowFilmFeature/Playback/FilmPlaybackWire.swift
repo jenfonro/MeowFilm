@@ -916,13 +916,22 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         return result
     }
 
+    var isSettledForDetailRestore: Bool {
+        entryResolution != "loading" && !directory.loading && !(noSources && sourcesPending)
+    }
+
     func retainingLoadedPresentation(_ previous: Self?) -> Self {
         guard let previous else { return self }
         var result = self
-        if directory.loading && directory.items.isEmpty &&
-           sourceMenu.selectedID == previous.sourceMenu.selectedID &&
-           lineMenu.selectedID == previous.lineMenu.selectedID &&
-           directory.selectedSeason == previous.directory.selectedSeason {
+        let previousHasDirectory = !previous.directory.items.isEmpty || !previous.directory.rawItems.isEmpty
+        let currentDirectoryEmpty = directory.items.isEmpty && directory.rawItems.isEmpty
+        let sameBrowseScope = sourceMenu.selectedID == previous.sourceMenu.selectedID &&
+            lineMenu.selectedID == previous.lineMenu.selectedID &&
+            directory.selectedSeason == previous.directory.selectedSeason
+        let pendingSourcesWithoutSelection = noSources && sourcesPending && sourceMenu.selectedID == nil
+        if previousHasDirectory && currentDirectoryEmpty &&
+           (directory.loading || (noSources && sourcesPending)) &&
+           (sameBrowseScope || pendingSourcesWithoutSelection) {
             result.directory.items = previous.directory.items
             result.directory.rawItems = previous.directory.rawItems
             result.directory.seasons = previous.directory.seasons
@@ -956,15 +965,13 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
     }
 
     public func hasSameDetailPresentation(as other: Self) -> Bool {
-        var lhs = player, rhs = other.player
-        lhs.current = nil; rhs.current = nil
         let lhsSource = sourceMenu.selectedID.flatMap { id in sourceMenu.options.first { $0.id == id } }
         let rhsSource = other.sourceMenu.selectedID.flatMap { id in other.sourceMenu.options.first { $0.id == id } }
         let lhsLine = lineMenu.selectedID.flatMap { id in lineMenu.options.first { $0.id == id } }
         let rhsLine = other.lineMenu.selectedID.flatMap { id in other.lineMenu.options.first { $0.id == id } }
         return sessionID == other.sessionID && targetID == other.targetID && keyword == other.keyword &&
-        entryResolution == other.entryResolution && stage == other.stage && error == other.error && errorStage == other.errorStage &&
-        reportError == other.reportError && noSources == other.noSources && sourcesPending == other.sourcesPending && work == other.work &&
+        entryResolution == other.entryResolution &&
+        noSources == other.noSources && sourcesPending == other.sourcesPending && work == other.work &&
         sourceMenu.selectedID == other.sourceMenu.selectedID &&
         lhsSource?.kind == rhsSource?.kind &&
         lhsSource?.displayTitle == rhsSource?.displayTitle &&
@@ -973,11 +980,7 @@ public struct FilmPlaybackSnapshot: Equatable, Sendable {
         lhsLine?.displayTitle == rhsLine?.displayTitle &&
         lhsLine?.triggerLabel == rhsLine?.triggerLabel &&
         directory == other.directory &&
-        lhs == rhs && current?.prewarm == other.current?.prewarm &&
-        current?.occurrenceID == other.current?.occurrenceID &&
-        current?.candidateID == other.current?.candidateID &&
-        current?.siteLabel == other.current?.siteLabel && current?.lineLabel == other.current?.lineLabel &&
-        current?.path == other.current?.path && current?.fileName == other.current?.fileName
+        player.history == other.player.history
     }
 
 }
