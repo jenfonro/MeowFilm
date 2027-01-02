@@ -44,7 +44,7 @@ EarPods 和部分 AirPods 的单次、双次、三次操作由耳机与系统解
 控制器的状态与清理资源由私有 MainActor lifetime holder 持有，正常停止和最终清理复用同一资源移除路径。控制器使用 nonisolated 析构，避开旧系统 runtime 的 isolated-deinit 回部署路径：主线程最后释放时同步清理；其他线程最后释放时，只把 holder 交给主队列，不捕获或保活控制器、不阻塞等待主线程。观察移除、媒体／系统会话释放提交先于未完成 seek 的单次终态回调，并在同一 MainActor 执行段内完成；内部会话、观察集合和 seek 回调集合也在 MainActor 同步释放并校验执行器。
 owner lease 同样使用 nonisolated 析构：只转交初始化时建立的 MainActor 单次取消动作，弱引用路由器且按绑定身份移除；显式取消保持同步，迟到清理不能移除同 owner 的新绑定。
 
-停止和关闭清理音乐命令、元数据与媒体资源。音乐（`MusicPlaybackCoordinator`）与影视（`VideoPlaybackCoordinator`）共用 `PlaybackOwnershipCoordinator` 和同一个系统媒体会话。视频先静默准备，真实首帧及音频准入成功后才接管音乐；准备、准入失败或取消时，音乐保持原播放尝试及播放／暂停意图，不提前停止。
+停止和关闭清理音乐命令、元数据与媒体资源。音乐（`MusicPlaybackCoordinator`）与影视（`VideoPlaybackCoordinator`）共用 `PlaybackOwnershipCoordinator` 和同一个系统媒体会话。详情页静默预热不打断当前音乐；用户实际进入视频播放器呈现入口时，壳层立即调用音乐单向暂停能力暂停活跃或待播音乐（不保存恢复状态、退出播放器后不自动恢复）。影视播放输出本身仍以真实首帧及音频准入成功后经 `PlaybackOwnershipCoordinator` 正式接管系统媒体所有权。
 
 成功接管时撤销旧音乐待播放、恢复及导航请求，防止残留命令或迟到结果夺回视频的播放所有权。音乐队列保留，已接受的播放及退出事实继续按原身份和授权记账，但不能触发旧选择的自动续播。用户可随后明确播放音乐；视频关闭后不自动恢复音乐。
 

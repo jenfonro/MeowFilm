@@ -875,6 +875,13 @@ public sealed partial class MusicPlaybackCoordinator : MusicStateObject, IAsyncD
         Publish();
         if (OwnsCurrent && audio.HasMedia) await audio.PauseAsync();
     }
+    public Task PauseIfActiveAsync()
+    {
+        if (closed || dispatcher.IsClosing) return Task.CompletedTask;
+        if (!desiredPlaying && !(OwnsCurrent && audio.HasMedia && (audio.IsPlaying || audio.IsBuffering)))
+            return Task.CompletedTask;
+        return PausePlaybackAsync();
+    }
     public Task SeekAsync(double seconds) => audio.SeekAsync(seconds);
     public Task ChangePlaybackRateAsync(double rate) => current?.EntryId is { } id ? audio.SetRateAsync(id, rate) : Task.CompletedTask;
     public async Task StepAsync(bool next, string reason = "manual")
