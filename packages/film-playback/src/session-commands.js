@@ -171,6 +171,13 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     const position = playbackTime(input.position), duration = playbackTime(input.duration);
     requireValue(typeof input.paused === 'boolean');
     requireValue(input.ended === undefined || typeof input.ended === 'boolean');
+    const ended = input.ended === true;
+    const alreadyCommitted = lifecycle.isProgressCommitted(current, {
+      position,
+      duration,
+      paused: input.paused,
+      ended,
+    });
     const wasPrewarm = Boolean(current.prewarm);
     current.hasProgress = true;
     current.prewarm = false;
@@ -178,19 +185,22 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     session.playback.position = position;
     session.playback.duration = duration;
     session.playback.paused = input.paused;
-    if (input.ended === true) {
+    if (ended) {
       lifecycle.cancelSyncTimer(session);
-      await lifecycle.saveHistory(session, current, true, { immediate: true });
+      if (!alreadyCommitted) {
+        await lifecycle.saveHistory(session, current, true, { immediate: true });
+      }
       current.endedRecorded = true;
-      current.lastCommittedState = { position, duration, paused: input.paused, ended: true };
     } else if (input.paused === true) {
       // R1-14: Only start pause final-sync timer on transition into paused (changedPause) or if already running;
       // repeated paused heartbeats AFTER the pause-final timer already fired and stopped do NOT restart a new 60s timer!
       if (changedPause) {
         session.playback.pendingPauseFinalSync = true;
         const cycleEndMs = session.playback.syncCycleEndMs || lifecycle.scheduleSyncTimer(session);
-        await lifecycle.saveHistory(session, current, false, { immediate: false, availableAtMs: cycleEndMs });
-      } else {
+        if (!alreadyCommitted) {
+          await lifecycle.saveHistory(session, current, false, { immediate: false, availableAtMs: cycleEndMs });
+        }
+      } else if (!alreadyCommitted) {
         const availableAtMs = session.playback.syncTimer ? session.playback.syncCycleEndMs : Number.MAX_SAFE_INTEGER;
         await lifecycle.saveHistory(session, current, false, { immediate: false, availableAtMs });
       }
@@ -201,13 +211,15 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
         lifecycle.cancelSyncTimer(session);
       }
       const cycleEndMs = lifecycle.scheduleSyncTimer(session);
-      await lifecycle.saveHistory(session, current, false, { immediate: false, availableAtMs: cycleEndMs });
+      if (!alreadyCommitted) {
+        await lifecycle.saveHistory(session, current, false, { immediate: false, availableAtMs: cycleEndMs });
+      }
     }
     if (runtime.isClosed() || session.playback.released || session.playback.current !== current) return { ok: true };
-    if (input.ended === true) session.playback.stage = 'ended';
+    if (ended) session.playback.stage = 'ended';
     else if (wasPrewarm) session.playback.stage = 'playing';
-    if (input.ended !== true || changedPause) lifecycle.report(session, 'progress', current, changedPause);
-    if (input.ended === true || changedPause || wasPrewarm) runtime.publish(session);
+    if (!ended || changedPause) lifecycle.report(session, 'progress', current, changedPause);
+    if (ended || changedPause || wasPrewarm) runtime.publish(session);
     return { ok: true };
   }
 

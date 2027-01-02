@@ -139,12 +139,22 @@ export function createPlaybackService({
   const selection = createSessionSelection({ runtime, metadata, candidates, browsing });
   const snapshot = createSessionSnapshot({ runtime, metadata, browsing, selection });
   const lifecycle = createSessionLifecycle({ runtime, metadata, candidates, browsing, selection, snapshot });
-  onReplacingCurrent = (session, previous) => {
+  onReplacingCurrent = async (session, previous) => {
     lifecycle.cancelSyncTimer(session);
     if (!previous || !previous.hasProgress) return;
     lifecycle.report(session, 'stopped', previous, true);
-    if (previous.endedRecorded) return;
-    return lifecycle.saveHistory(session, previous, false, { immediate: true });
+    const ended = Boolean(previous.endedRecorded);
+    const unchanged = lifecycle.isProgressCommitted(previous, {
+      position: session.playback.position,
+      duration: session.playback.duration,
+      paused: session.playback.paused,
+      ended,
+    });
+    if (!unchanged) {
+      await lifecycle.saveHistory(session, previous, ended, { immediate: true });
+    } else if (!previous.lastCommittedState?.immediate) {
+      await syncHooks?.releaseHistoryOutbox?.(session.identity.targetId);
+    }
   };
   const commands = createSessionCommands({ runtime, metadata, candidates, browsing, selection, lifecycle, snapshot });
 
@@ -225,6 +235,7 @@ export function createPlaybackService({
         for (const session of sessions.values()) {
           if (input.id != null && session.identity.targetId !== input.id) continue;
           session.entry.initialHistory = null;
+          if (session.playback.current) session.playback.current.lastCommittedState = null;
           session.playback.resumePosition = 0;
           session.playback.resumeCandidateId = null;
           if (session.playback.current == null) {

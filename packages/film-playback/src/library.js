@@ -371,59 +371,64 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
           ? syncOptions.availableAtMs : 0;
         const values = historyValues(value, 1);
         const updateSet = historyColumns.slice(1, -1).map(col => `${col}=excluded.${col}`).join(',');
+        const upsertSql = `INSERT INTO film_history(${historyColumns.join(',')}) VALUES(${values.map(() => '?').join(',')}) ` +
+          `ON CONFLICT(target_id) DO UPDATE SET ${updateSet}, row_revision=film_history.row_revision+1`;
+        const syncActive = Boolean(syncHooks?.isEnabled());
+        if (!syncActive) {
+          await database.execute(upsertSql, values, { expectChanges: 1 });
+          return { targetId: value.targetId };
+        }
+        if (immediate) {
+          await database.transaction([
+            {
+              sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+                    SELECT 'film_history', ?, 'upsert', 'pending', 0, ?
+                    WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
+              params: [value.targetId, nowMs],
+            },
+            { sql: upsertSql, params: values, expectChanges: 1 },
+          ]);
+          syncHooks.onHistoryOutboxReady(value.targetId);
+          return { targetId: value.targetId };
+        }
         const statements = [
           { sql: 'SELECT row_revision FROM film_history WHERE target_id=?', params: [value.targetId], rows: true },
         ];
         // F7 + G6-fix2: Insert typed dirty-pointer outbox row in the exact same SQLite transaction BEFORE upserting film_history
         // so NOT EXISTS accurately detects isNew === true atomically.
-        if (syncHooks) {
-          if (immediate) {
-            statements.push({
-              sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
-                    SELECT 'film_history', ?, 'upsert', 'pending', 0, ?
-                    WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
-              params: [value.targetId, nowMs],
-            });
-          } else if (value.paused === true) {
-            // Paused update: isNew -> 0; existing -> ALWAYS currentCycleEndMs (never inherits 0).
-            statements.push({
-              sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
-                    SELECT 'film_history', ?, 'upsert', 'pending',
-                      CASE WHEN NOT EXISTS (SELECT 1 FROM film_history WHERE target_id = ?) THEN 0 ELSE ? END,
-                      ?
-                    WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
-              params: [value.targetId, value.targetId, availableAtMs, nowMs],
-            });
-          } else {
-            // Playing update: isNew -> 0; existing inherits 0 ONLY if latest pending row has available_at_ms = 0, else currentCycleEndMs.
-            statements.push({
-              sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
-                    SELECT 'film_history', ?, 'upsert', 'pending',
-                      CASE
-                        WHEN NOT EXISTS (SELECT 1 FROM film_history WHERE target_id = ?) THEN 0
-                        WHEN (SELECT available_at_ms FROM sync_outbox_events
-                              WHERE domain = 'film_history' AND entity_key = ? AND state = 'pending'
-                              ORDER BY seq DESC LIMIT 1) = 0 THEN 0
-                        ELSE ?
-                      END,
-                      ?
-                    WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
-              params: [value.targetId, value.targetId, value.targetId, availableAtMs, nowMs],
-            });
-          }
+        if (value.paused === true) {
+          // Paused update: isNew -> 0; existing -> ALWAYS currentCycleEndMs (never inherits 0).
+          statements.push({
+            sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+                  SELECT 'film_history', ?, 'upsert', 'pending',
+                    CASE WHEN NOT EXISTS (SELECT 1 FROM film_history WHERE target_id = ?) THEN 0 ELSE ? END,
+                    ?
+                  WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
+            params: [value.targetId, value.targetId, availableAtMs, nowMs],
+          });
+        } else {
+          // Playing update: isNew -> 0; existing inherits 0 ONLY if latest pending row has available_at_ms = 0, else currentCycleEndMs.
+          statements.push({
+            sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+                  SELECT 'film_history', ?, 'upsert', 'pending',
+                    CASE
+                      WHEN NOT EXISTS (SELECT 1 FROM film_history WHERE target_id = ?) THEN 0
+                      WHEN (SELECT available_at_ms FROM sync_outbox_events
+                            WHERE domain = 'film_history' AND entity_key = ? AND state = 'pending'
+                            ORDER BY seq DESC LIMIT 1) = 0 THEN 0
+                      ELSE ?
+                    END,
+                    ?
+                  WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)`,
+            params: [value.targetId, value.targetId, value.targetId, availableAtMs, nowMs],
+          });
         }
-        statements.push({
-          sql: `INSERT INTO film_history(${historyColumns.join(',')}) VALUES(${values.map(() => '?').join(',')}) ` +
-            `ON CONFLICT(target_id) DO UPDATE SET ${updateSet}, row_revision=film_history.row_revision+1`,
-          params: values,
-          expectChanges: 1,
-        });
+        statements.push({ sql: upsertSql, params: values, expectChanges: 1 });
         const [existingRows] = await database.transaction(statements);
-        const isNew = existingRows.length === 0;
-        if (syncHooks && (isNew || immediate)) {
+        if (existingRows.length === 0) {
           syncHooks.onHistoryOutboxReady(value.targetId);
         }
-        return { isNew, targetId: value.targetId };
+        return { targetId: value.targetId };
       });
     },
     removeLibraryEntries(input) { return serialize(async () => {

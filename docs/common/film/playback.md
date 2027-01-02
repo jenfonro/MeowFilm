@@ -125,7 +125,7 @@ sequenceDiagram
 | operation | 输入与结果 |
 | --- | --- |
 | `play.resolve` | 会话、`mode`、动作、准确目录身份或目标季集／筛选；失败回执可带 `failureStatus`（仅 401／403／410）以失效持久路由 → `{sessionId,occurrenceId,candidateId,mode,play,sourceInfo,resumePosition,snapshot}` |
-| `play.progress` | 当前 `occurrenceId`、秒级位置（含第 0 秒）、时长与暂停态及可选 `ended:true` → `{ok:true}`，并更新真实观看历史／完播状态；仅结构变化推送 SSE 快照 |
+| `play.progress` | 当前 `occurrenceId`、秒级位置（含第 0 秒）、时长与暂停态及可选 `ended:true` → `{ok:true}`，并更新真实观看历史／完播状态；双端稳态连续播放按 10 秒周期上报，起播首帧确认、暂停／继续、用户 seek、切集／换源、完播、失败及停播／离页／退后台均即时落盘；无状态变化的重复心跳跳过写入，已落盘进度在停播或切集替换时归并去重；仅结构变化推送 SSE 快照 |
 | `play.block` | 当前 `occurrenceId`、可选 `wholeItem` → 持久屏蔽及 snapshot |
 | `play.chapters` | 当前 `occurrenceId` 与真实章节 → 标准片头／片尾区间，不自动 seek |
 
