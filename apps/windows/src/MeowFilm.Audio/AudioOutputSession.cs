@@ -440,7 +440,8 @@ internal sealed class AudioOutputSession : IAsyncDisposable
             lock (_gate)
             {
                 if (_output == IntPtr.Zero) return;
-                Marshal.ThrowExceptionForHR(meow_audio_output_set_volume(_output, Math.Clamp(value, 0, 100) / 100f));
+                float level = DebugLog.IsEnabled ? 0f : Math.Clamp(value, 0, 100) / 100f;
+                Marshal.ThrowExceptionForHR(meow_audio_output_set_volume(_output, level));
             }
         }
     }

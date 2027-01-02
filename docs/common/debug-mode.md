@@ -585,6 +585,7 @@ Windows 会话文件顶层包含 `sessionToken`；Control API 请求必须发送
 | 维度 | Windows | iOS | 共用 Node Runtime |
 | --- | --- | --- | --- |
 | 启动开关 | `meowfilm.exe --debug ...`（默认静默底层无焦点显示，不抢前台焦点且正常渲染/截图） | `simctl` / `devicectl` / Scheme 传 `--debug ...` | 仅接受宿主握手中的 `debug` 对象 |
+| 音频输出 | `--debug` 模式下物理音频输出始终静音（不干扰宿主机），同时保留逻辑音量／静音状态、界面显示、`/debug/v1/playback/state` 汇报、SQLite 持久化设置与真实解码／WASAPI 时钟同步链路；未传 `--debug` 零副作用 | 保持系统／设备原有音频输出行为，不强制静音 | 不直接拥有音视频输出设备，不适用 |
 | HTTP Server | .NET 内置监听（`HttpListener` / `TcpListener`） | `Network.framework` `NWListener` | 现有 `packages/runtime-bridge` HTTP server 扩展仅 debug 路由 |
 | Node 形态 | 独立 `node.exe` 子进程 + Named Pipe + stdout/stderr 落盘 | 进程内 `NodeMobile` 线程 + Unix socketpair FD | 同一份 `apps/runtime/bootstrap.mjs` 与 9 个业务模块 |
 | 默认监听 | `127.0.0.1` | 模拟器 `127.0.0.1`；真机支持 `--debug-bind 0.0.0.0` | `127.0.0.1`（随既有随机端口） |
