@@ -1779,7 +1779,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         if (input.EntityId is not { } entityId || playbackWindow is null || !videoCache.Enabled) return;
         double fraction = Duration > 0 ? Math.Clamp(Position / Duration, 0, 1) : 0;
         long positionByte = Math.Min(input.TotalBytes - 1, (long)(input.TotalBytes * fraction));
-        long block = positionByte / FilmVideoDiskCache.BlockSize;
+        int blockSize = videoCache.TryGetBlockSizeBytes(entityId) ?? FilmVideoDiskCache.ResolveBlockSizeBytes(input.TotalBytes);
+        long block = positionByte / blockSize;
         if (block == input.LastWindowBlock) return;
         input.LastWindowBlock = block;
         _ = Track(videoCache.UpdatePlaybackWindowAsync(entityId, positionByte, playbackWindow.Token,
@@ -2044,9 +2045,10 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                 },
                 PendingUpstream = source, PendingUpstreamIdentity = identity, PendingSourceInfo = resolved.Resolution.SourceInfo,
                 FastStartLifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token) };
+            int fastBlockSize = videoCache.TryGetBlockSizeBytes(identity.EntityId) ?? FilmVideoDiskCache.ResolveBlockSizeBytes(identity.TotalBytes);
             var newFast = new FilmVideoFastStartCandidate(fast.Record with { EntityId = identity.EntityId,
                 RouteKey = source.RouteKey, CandidateId = resolved.Resolution.CandidateId, DisplayUrl = sourceCandidate.DisplayAddress?.AbsoluteUri ?? sourceCandidate.Address.AbsoluteUri },
-                identity, Math.Min(fast.StartBlock, (identity.TotalBytes - 1) / FilmVideoDiskCache.BlockSize), false);
+                identity, Math.Min(fast.StartBlock, (identity.TotalBytes - 1) / fastBlockSize), false);
             var route = await videoCache.OpenPendingAsync(newFast, next.FastStartLifetime!.Token,
                 (entityId, address, activationToken) => HandleFastStartDownloadTriggeredAsync(next, client,
                     initialSnapshot.SessionId, capturedConnection, entityId, address, activationToken));

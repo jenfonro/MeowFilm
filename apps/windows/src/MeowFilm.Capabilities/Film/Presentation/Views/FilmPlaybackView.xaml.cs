@@ -1522,7 +1522,11 @@ public partial class FilmPlaybackView : UserControl
         PlayerChrome.IsHitTestVisible = visible;
         // Keep the measured control tree; opacity is composed with the picture, never in another window.
         PlayerChrome.Opacity = visible ? 1 : 0;
-        if (becomingVisible) UpdateControlLayout();
+        if (becomingVisible)
+        {
+            UpdatePlayerProgress();
+            UpdateControlLayout();
+        }
     }
     private void Player_MouseEnter(object sender, PointerRoutedEventArgs e)
     {
@@ -1993,33 +1997,43 @@ public partial class FilmPlaybackView : UserControl
     private void UpdatePlayerProgress()
     {
         if (boundPage is not { } page) return;
+        if (MediaInfoPanel.Visibility == Visibility.Visible) UpdateMediaInfoProgress(page);
+        if (PlayerChrome.Opacity <= 0.01 && seekingPage is null) return;
+
+        double cacheFraction = page.Session.BufferedFraction;
+        if (shortVideoMode)
+        {
+            if (ShortVideoSeek.CacheFraction != cacheFraction) ShortVideoSeek.CacheFraction = cacheFraction;
+            if (seekingPage is not null) return;
+            string progressLabel = page.Session.ProgressLabel;
+            if (!string.Equals(ShortVideoTime.Text, progressLabel, StringComparison.Ordinal)) ShortVideoTime.Text = progressLabel;
+            double maxDuration = Math.Max(0, page.Session.DisplayDuration);
+            if (ShortVideoSeek.Maximum != maxDuration) ShortVideoSeek.Maximum = maxDuration;
+            double displayPosition = page.Session.DisplayPosition;
+            if (ShortVideoSeek.Value != displayPosition) ShortVideoSeek.Value = displayPosition;
+            return;
+        }
+
         var skipIntroVis = page.Session.SkipIntroVisible ? Visibility.Visible : Visibility.Collapsed;
         if (SkipIntroButton.Visibility != skipIntroVis) SkipIntroButton.Visibility = skipIntroVis;
         var skipOutroVis = page.Session.SkipOutroVisible ? Visibility.Visible : Visibility.Collapsed;
         if (SkipOutroButton.Visibility != skipOutroVis) SkipOutroButton.Visibility = skipOutroVis;
-        double cacheFraction = page.Session.BufferedFraction;
         if (SeekSlider.CacheFraction != cacheFraction) SeekSlider.CacheFraction = cacheFraction;
-        if (ShortVideoSeek.CacheFraction != cacheFraction) ShortVideoSeek.CacheFraction = cacheFraction;
-
-        if (MediaInfoPanel.Visibility == Visibility.Visible) UpdateMediaInfoProgress(page);
         if (seekingPage is not null) return;
-        string progressLabel = page.Session.ProgressLabel;
+
+        string label = page.Session.ProgressLabel;
         int previousLength = PlayerTime.Text.Length;
-        if (!string.Equals(PlayerTime.Text, progressLabel, StringComparison.Ordinal)) PlayerTime.Text = progressLabel;
-        if (!string.Equals(ShortVideoTime.Text, progressLabel, StringComparison.Ordinal)) ShortVideoTime.Text = progressLabel;
-        double maxDuration = Math.Max(0, page.Session.DisplayDuration);
-        if (SeekSlider.Maximum != maxDuration) SeekSlider.Maximum = maxDuration;
-        if (ShortVideoSeek.Maximum != maxDuration) ShortVideoSeek.Maximum = maxDuration;
-        double displayPosition = page.Session.DisplayPosition;
-        if (SeekSlider.Value != displayPosition) SeekSlider.Value = displayPosition;
-        if (ShortVideoSeek.Value != displayPosition) ShortVideoSeek.Value = displayPosition;
-        if (!shortVideoMode && progressLabel.Length != previousLength) UpdateControlLayout();
+        if (!string.Equals(PlayerTime.Text, label, StringComparison.Ordinal)) PlayerTime.Text = label;
+        double duration = Math.Max(0, page.Session.DisplayDuration);
+        if (SeekSlider.Maximum != duration) SeekSlider.Maximum = duration;
+        double position = page.Session.DisplayPosition;
+        if (SeekSlider.Value != position) SeekSlider.Value = position;
+        if (label.Length != previousLength) UpdateControlLayout();
     }
 
     private void UpdatePlayerState()
     {
         if (boundPage is not { } page) return;
-        UpdatePlayerProgress();
         if (MediaInfoPanel.Visibility == Visibility.Visible) UpdateMediaInfo(page);
         bool suppressOverlay = IsShortVideoVisualTransitionActive;
         bool statusVisible = !suppressOverlay && page.PlayerStatusVisible;
@@ -2045,6 +2059,7 @@ public partial class FilmPlaybackView : UserControl
         ShortVideoChrome.Visibility = page.ShortVideo && !suppressOverlay ? Visibility.Visible : Visibility.Collapsed;
         UpdateTopControlBar();
         ShortVideoRateButton.Content = page.Session.PlaybackRate.ToString("0.##", CultureInfo.InvariantCulture) + "×";
+        UpdatePlayerProgress();
         if (!suppressOverlay && (wasPlaying != page.Session.IsPlaying || wasBusy != page.PlayerBusy || wasBuffering != page.PlayerBuffering || !page.Session.IsPlaying))
         {
             wasPlaying = page.Session.IsPlaying; wasBusy = page.PlayerBusy;

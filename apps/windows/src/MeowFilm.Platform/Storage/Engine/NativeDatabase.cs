@@ -118,12 +118,14 @@ public sealed class NativeDatabase : IStorageDatabase
                 }
                 if (commit is null) Commit(); else commit(Commit);
                 if (!committed) throw new StorageException(StorageError.Conflict, role);
-                if (SQLitePCL.raw.sqlite3_total_changes(session.Connection.Handle) != beforeChanges)
+                long afterChanges = SQLitePCL.raw.sqlite3_total_changes(session.Connection.Handle);
+                long deltaChanges = afterChanges - beforeChanges;
+                if (deltaChanges != 0)
                     commits++;
                 if (started != 0)
                 {
                     DebugLog.Trace(DebugCategories.Storage, "sqlite", "tx.commit",
-                        new { commitCount = commits },
+                        new { role = role == DatabaseRole.Cache ? "cache" : "data", commitCount = commits, deltaChanges },
                         durationMs: Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 }
                 return result;

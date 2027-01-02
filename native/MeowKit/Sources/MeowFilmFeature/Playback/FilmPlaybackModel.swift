@@ -3395,7 +3395,7 @@ extension FilmPlaybackModel {
         }()
         let startPositionBytes: Int64 = {
             if cached.admission.startBlock > 0 {
-                return Int64(cached.admission.startBlock) * Int64(FilmVideoDiskCache.blockSize)
+                return Int64(cached.admission.startBlock) * Int64(cached.entity.blockSizeBytes)
             }
             let dur = shortVideoSavedRecord.flatMap { $0.duration > 0 ? $0.duration : nil } ?? cached.binding.durationSec
             guard estimatedPosition > 0, dur.isFinite, dur > 0, cached.entity.totalBytes > 0 else { return 0 }
