@@ -482,7 +482,7 @@ internal sealed class FilmVideoStage : Grid, IDisposable
     {
         internal readonly FilmVideoSurface Surface = new();
         internal readonly ShortVideoSlotChrome Chrome = new() { Visibility = Visibility.Collapsed };
-        internal readonly Visual Visual;
+        private readonly Visual visual;
 
         internal SlotPanel()
         {
@@ -492,15 +492,27 @@ internal sealed class FilmVideoStage : Grid, IDisposable
             Background = new SolidColorBrush(Colors.Black);
             Children.Add(Surface);
             Children.Add(Chrome);
-            Visual = ElementCompositionPreview.GetElementVisual(this);
+            ElementCompositionPreview.SetIsTranslationEnabled(this, true);
+            visual = ElementCompositionPreview.GetElementVisual(this);
+            visual.Properties.InsertVector3("Translation", Vector3.Zero);
         }
+
+        internal void SetTranslationY(float y) =>
+            visual.Properties.InsertVector3("Translation", new Vector3(0, y, 0));
     }
 
     private readonly FilmPlayback media;
+    private readonly Grid stageTrack = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        VerticalAlignment = VerticalAlignment.Stretch
+    };
     private readonly SlotPanel[] slots;
     private SlotPanel logicalPrevious, logicalCurrent, logicalNext;
     private SlotPanel visualPrevious, visualCurrent, visualNext;
     private readonly Visual stageVisual;
+    private readonly Visual stageTrackVisual;
+    private CompositionClip? stageClip;
     private bool shortVideoMode;
     private bool disposed;
 
@@ -516,19 +528,27 @@ internal sealed class FilmVideoStage : Grid, IDisposable
         logicalPrevious = visualPrevious = slots[0];
         logicalCurrent = visualCurrent = slots[1];
         logicalNext = visualNext = slots[2];
-        foreach (var slot in slots) Children.Add(slot);
+        foreach (var slot in slots) stageTrack.Children.Add(slot);
+        Children.Add(stageTrack);
+        UpdateSlotZOrder();
 
         visualPrevious.Visibility = Visibility.Collapsed;
         visualNext.Visibility = Visibility.Collapsed;
         visualCurrent.Visibility = Visibility.Visible;
         stageVisual = ElementCompositionPreview.GetElementVisual(this);
+        ElementCompositionPreview.SetIsTranslationEnabled(stageTrack, true);
+        stageTrackVisual = ElementCompositionPreview.GetElementVisual(stageTrack);
+        stageTrackVisual.Properties.InsertVector3("Translation", Vector3.Zero);
         SizeChanged += (_, _) => { if (shortVideoMode) LayoutVisualSlots(); };
+        Loaded += (_, _) => { if (shortVideoMode) LayoutVisualSlots(); };
         media.AttachTargets(logicalCurrent.Surface, null, null);
     }
 
-    internal Visual StageVisual => stageVisual;
     internal bool ShortVideoMode => shortVideoMode;
-    internal float StageOffsetY => stageVisual.Offset.Y;
+    internal float StageOffsetY =>
+        stageTrackVisual.Properties.TryGetVector3("Translation", out var value) == CompositionGetValueStatus.Succeeded
+            ? value.Y
+            : 0f;
     internal bool IsCurrentSlotChromeVisible => visualCurrent.Chrome.Visibility == Visibility.Visible;
     internal string CurrentSlotTitle => visualCurrent.Chrome.CurrentTitle;
     internal string PreviousSlotTitle => visualPrevious.Chrome.CurrentTitle;
@@ -538,12 +558,15 @@ internal sealed class FilmVideoStage : Grid, IDisposable
     {
         if (disposed || shortVideoMode == enabled) return;
         shortVideoMode = enabled;
-        StopStageAnimationAndResetOffset();
+        SetStageOffsetY(0f);
         visualPrevious = logicalPrevious;
         visualCurrent = logicalCurrent;
         visualNext = logicalNext;
+        UpdateSlotZOrder();
         if (enabled)
         {
+            stageClip ??= stageVisual.Compositor.CreateInsetClip();
+            stageVisual.Clip = stageClip;
             foreach (var slot in slots) slot.Visibility = Visibility.Visible;
             visualCurrent.Chrome.SetLoadingSuppressed();
             visualCurrent.Chrome.Visibility = Visibility.Collapsed;
@@ -554,11 +577,12 @@ internal sealed class FilmVideoStage : Grid, IDisposable
         }
         else
         {
+            stageVisual.Clip = null;
             foreach (var slot in slots)
             {
                 slot.Chrome.SetLoadingSuppressed();
                 slot.Chrome.Visibility = Visibility.Collapsed;
-                slot.Visual.Offset = Vector3.Zero;
+                slot.SetTranslationY(0f);
             }
             visualPrevious.Visibility = Visibility.Collapsed;
             visualNext.Visibility = Visibility.Collapsed;
@@ -591,7 +615,7 @@ internal sealed class FilmVideoStage : Grid, IDisposable
     internal void CompleteVisualNormalization(ShortVideoSlotChromeSnapshot? retiredCurrentSnapshot = null)
     {
         if (disposed) return;
-        StopStageAnimationAndResetOffset();
+        SetStageOffsetY(0f);
         var oldCurrent = visualCurrent;
         if (retiredCurrentSnapshot is { } retired && !ReferenceEquals(oldCurrent, logicalCurrent))
         {
@@ -601,6 +625,7 @@ internal sealed class FilmVideoStage : Grid, IDisposable
         visualPrevious = logicalPrevious;
         visualCurrent = logicalCurrent;
         visualNext = logicalNext;
+        UpdateSlotZOrder();
         visualCurrent.Chrome.SetLoadingSuppressed();
         visualCurrent.Chrome.Visibility = Visibility.Collapsed;
         if (shortVideoMode) LayoutVisualSlots();
@@ -609,24 +634,53 @@ internal sealed class FilmVideoStage : Grid, IDisposable
     internal void CancelVisualTransition()
     {
         if (disposed) return;
-        StopStageAnimationAndResetOffset();
+        SetStageOffsetY(0f);
         visualCurrent.Chrome.SetLoadingSuppressed();
         visualCurrent.Chrome.Visibility = Visibility.Collapsed;
         if (shortVideoMode) LayoutVisualSlots();
     }
 
-    internal void StopStageAnimationAndResetOffset()
+    internal void SetStageOffsetY(float offset)
     {
-        stageVisual.StopAnimation("Offset");
-        stageVisual.Offset = Vector3.Zero;
+        stageTrackVisual.StopAnimation("Translation");
+        stageTrackVisual.Properties.InsertVector3("Translation", new Vector3(0, offset, 0));
+    }
+
+    internal async Task AnimateStageOffsetYAsync(float offset, int durationMs, CancellationToken token)
+    {
+        var compositor = stageTrackVisual.Compositor;
+        using var animation = compositor.CreateVector3KeyFrameAnimation();
+        animation.InsertKeyFrame(1f, new Vector3(0, offset, 0),
+            compositor.CreateCubicBezierEasingFunction(new Vector2(.22f, 1f), new Vector2(.36f, 1f)));
+        animation.Duration = TimeSpan.FromMilliseconds(Math.Clamp(durationMs, 110, 240));
+        using var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        batch.Completed += Completed;
+        stageTrackVisual.StartAnimation("Translation", animation);
+        batch.End();
+        try
+        {
+            await finished.Task.WaitAsync(token);
+            token.ThrowIfCancellationRequested();
+            SetStageOffsetY(offset);
+        }
+        finally { batch.Completed -= Completed; }
+        void Completed(object sender, CompositionBatchCompletedEventArgs args) => finished.TrySetResult();
+    }
+
+    private void UpdateSlotZOrder()
+    {
+        Canvas.SetZIndex(visualPrevious, 0);
+        Canvas.SetZIndex(visualNext, 0);
+        Canvas.SetZIndex(visualCurrent, 1);
     }
 
     private void LayoutVisualSlots()
     {
         float height = (float)Math.Max(1, ActualHeight);
-        visualPrevious.Visual.Offset = new Vector3(0, -height, 0);
-        visualCurrent.Visual.Offset = Vector3.Zero;
-        visualNext.Visual.Offset = new Vector3(0, height, 0);
+        visualPrevious.SetTranslationY(-height);
+        visualCurrent.SetTranslationY(0f);
+        visualNext.SetTranslationY(height);
     }
 
     private static void ApplyNeighborChrome(SlotPanel slot, ShortVideoSlotChromeSnapshot? snapshot)
@@ -647,7 +701,10 @@ internal sealed class FilmVideoStage : Grid, IDisposable
     {
         if (disposed) return;
         disposed = true;
-        StopStageAnimationAndResetOffset();
+        SetStageOffsetY(0f);
+        stageVisual.Clip = null;
+        stageClip?.Dispose();
+        stageClip = null;
         media.AttachTargets(null, null, null);
         foreach (var slot in slots)
         {
