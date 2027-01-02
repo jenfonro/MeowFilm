@@ -14,13 +14,6 @@ import AppKit
 
 #if os(iOS)
 @MainActor
-private final class DisplayLinkProxy: NSObject {
-    weak var owner: KSPlayerVideoSession?
-    init(owner: KSPlayerVideoSession) { self.owner = owner }
-    @objc func tick() { owner?.handleDisplayTick() }
-}
-
-@MainActor
 private final class KSPlayerContainerView: UIView {
     private struct SubtitleRenderKey: Equatable {
         let text: String
@@ -169,7 +162,8 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         return player.playbackRate
     }
     public func copyCurrentVideoFrame() -> CIImage? {
-        guard let buffer = player?.videoOutput?.pixelBuffer?.cvPixelBuffer else { return nil }
+        guard let buffer = displayLayer?.sampleBufferRenderer.displayedPixelBuffer()
+            ?? player?.videoOutput?.pixelBuffer?.cvPixelBuffer else { return nil }
         return CIImage(cvPixelBuffer: buffer)
     }
 
@@ -302,13 +296,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         var pausedSeekFrameTask: Task<Void, Never>?
     }
     private var seekOperation: SeekOperation?
-    #if os(iOS)
-    private var backgroundProgressTimer: Timer?
-    private var displayLink: CADisplayLink?
-    private var displayLinkProxy: DisplayLinkProxy?
-    #else
-    private var progressTimer: Timer?
-    #endif
+    nonisolated(unsafe) private var progressTimer: Timer?
     private var lastProgressEmitUptime: TimeInterval = 0
     private var lastPausedProgressEmitUptime: TimeInterval = 0
     private var confirmedPosition: Double = 0
@@ -350,11 +338,8 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         #if os(iOS)
         if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver) }
         if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
-        displayLink?.invalidate()
-        backgroundProgressTimer?.invalidate()
-        #else
-        progressTimer?.invalidate()
         #endif
+        progressTimer?.invalidate()
     }
 
     public func setVideoGravity(_ gravity: AVLayerVideoGravity) {
@@ -441,11 +426,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         core.onPlayableTimeChanged = { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.committed, !self.cancelled, !self.backgroundSuspended else { return }
-                #if os(iOS)
-                guard self.displayLink == nil else { return }
-                #else
                 guard self.progressTimer == nil else { return }
-                #endif
                 let now = ProcessInfo.processInfo.systemUptime
                 guard now - self.lastPausedProgressEmitUptime >= 0.25 else { return }
                 self.lastPausedProgressEmitUptime = now
@@ -747,7 +728,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         refreshMetadataSnapshots()
         if kind == .subtitle {
             activeSubtitleTrack = track as? KSSubtitleProtocol
-            updateSubtitleFrameRate()
+            restartClockLoopForSubtitleChange()
             updateSubtitleOverlay()
         }
     }
@@ -760,7 +741,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             }
             refreshMetadataSnapshots()
         }
-        updateSubtitleFrameRate()
+        restartClockLoopForSubtitleChange()
         containerView.clearSubtitle()
     }
 
@@ -877,67 +858,48 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     // MARK: - Clock & Subtitles
 
     private func startClockLoop() {
-        #if os(iOS)
-        guard !cancelled, committed else { return }
+        guard progressTimer == nil, !cancelled, !backgroundSuspended, committed else { return }
+        let timer: Timer
         if backgroundAudioOnly {
-            guard backgroundProgressTimer == nil else { return }
-            let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.publishRateIfChanged()
-                    self.onProgress?(self.position)
-                }
+            timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.emitProgress() }
             }
             timer.tolerance = 0.5
-            backgroundProgressTimer = timer
-            RunLoop.main.add(timer, forMode: .common)
-            return
+        } else if activeSubtitleTrack != nil {
+            timer = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handleSubtitleClockTick() }
+            }
+            timer.tolerance = 0.015
+        } else {
+            timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.emitProgress() }
+            }
+            timer.tolerance = 0.05
         }
-        guard displayLink == nil else { return }
-        let proxy = DisplayLinkProxy(owner: self)
-        displayLinkProxy = proxy
-        let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick))
-        link.add(to: .main, forMode: .common)
-        displayLink = link
-        updateSubtitleFrameRate()
-        #else
-        guard progressTimer == nil, !cancelled, committed else { return }
-        progressTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.handleClockTick() }
-        }
-        #endif
+        progressTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func stopClockLoop() {
-        #if os(iOS)
-        backgroundProgressTimer?.invalidate()
-        backgroundProgressTimer = nil
-        displayLink?.invalidate()
-        displayLink = nil
-        displayLinkProxy = nil
-        #else
         progressTimer?.invalidate()
         progressTimer = nil
-        #endif
     }
 
-    #if os(iOS)
-    @objc fileprivate func handleDisplayTick() {
-        handleClockTick()
-    }
-    #endif
-
-    private func updateSubtitleFrameRate() {
-        #if os(iOS)
-        displayLink?.preferredFrameRateRange = activeSubtitleTrack == nil
-            ? CAFrameRateRange(minimum: 4, maximum: 8, preferred: 4)
-            : CAFrameRateRange(minimum: 10, maximum: 30, preferred: 15)
-        #endif
+    private func restartClockLoopForSubtitleChange() {
+        guard progressTimer != nil, !backgroundAudioOnly else { return }
+        stopClockLoop()
+        startClockLoop()
     }
 
-    private func handleClockTick() {
+    private func emitProgress() {
         guard !cancelled, !backgroundSuspended, committed else { return }
-        if activeSubtitleTrack != nil { updateSubtitleOverlay() }
+        publishRateIfChanged()
+        onProgress?(position)
+    }
+
+    private func handleSubtitleClockTick() {
+        guard !cancelled, !backgroundSuspended, committed else { return }
+        updateSubtitleOverlay()
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastProgressEmitUptime >= 0.25 {
             lastProgressEmitUptime = now
