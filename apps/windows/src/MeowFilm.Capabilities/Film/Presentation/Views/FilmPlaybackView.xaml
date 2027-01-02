@@ -65,14 +65,16 @@
           <Button x:Name="SkipIntroButton" Content="跳过片头" Click="SkipIntro_Click" Style="{StaticResource Film.PlayerTextButton}" Visibility="Collapsed" AutomationProperties.Name="跳过片头" />
           <Button x:Name="SkipOutroButton" Content="跳过片尾" Click="SkipOutro_Click" Style="{StaticResource Film.PlayerTextButton}" Visibility="Collapsed" AutomationProperties.Name="跳过片尾" />
          </StackPanel>
-         <StackPanel x:Name="ControlBar" Canvas.ZIndex="2" VerticalAlignment="Bottom" Margin="0" Padding="10,8,10,8" Tapped="PlayerOverlay_Tapped" DoubleTapped="Controls_DoubleTapped">
-          <StackPanel.Background>
+         <Border x:Name="BottomGradientScrim" Canvas.ZIndex="1" VerticalAlignment="Bottom" MinHeight="140" IsHitTestVisible="False">
+          <Border.Background>
            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-            <GradientStop Color="#00000000" />
-            <GradientStop Color="#99000000" Offset="0.55" />
-            <GradientStop Color="#E0000000" Offset="1" />
+            <GradientStop Color="#00000000" Offset="0" />
+            <GradientStop Color="#85000000" Offset="0.5" />
+            <GradientStop Color="#D9000000" Offset="1" />
            </LinearGradientBrush>
-          </StackPanel.Background>
+          </Border.Background>
+         </Border>
+         <StackPanel x:Name="ControlBar" Canvas.ZIndex="2" Background="Transparent" VerticalAlignment="Bottom" Margin="0" Padding="10,8,10,8" SizeChanged="ControlBar_SizeChanged" Tapped="PlayerOverlay_Tapped" DoubleTapped="Controls_DoubleTapped">
            <desktop:SeekBar x:Name="SeekSlider" Style="{StaticResource Film.PlayerSeek}" Margin="2,0,2,6" TrackHeight="4" Minimum="0" IsEnabled="{x:Bind Page.Session.CanSeek, Mode=OneWay, FallbackValue=False}" SmallChange=".1" LargeChange="5" ScrubStarted="Seek_Begin" ScrubCommitted="Seek_End" ScrubCancelled="Seek_Cancelled" ValueChanged="Seek_Preview" AutomationProperties.Name="播放进度" />
           <Grid x:Name="ControlsRow" Margin="0">
            <Grid.RowDefinitions>
@@ -89,12 +91,11 @@
              <Button x:Name="NextButton" Click="Next_Click" Style="{StaticResource Film.PlayerButton}" Margin="8,0,0,0" IsEnabled="{x:Bind Page.CanNext, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="下一集">
               <desktop:DesktopIcon x:Name="NextIcon" Kind="Next" Size="15" />
              </Button>
-             <Button x:Name="DanmakuButton" Click="Danmaku_Click" Style="{StaticResource Film.PlayerButton}" AutomationProperties.Name="弹幕">
-              <Grid Width="20" Height="20"><TextBlock Text="弹" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+             <Button x:Name="DanmakuButton" Click="Danmaku_Click" Style="{StaticResource Film.PlayerButton}" Margin="8,0,0,0" AutomationProperties.Name="弹幕">
+              <Grid Width="20" Height="20"><TextBlock Text="弹" FontWeight="Normal" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                <Line x:Name="DanmakuSlash" X1="0" Y1="0" X2="20" Y2="20" Stroke="White" StrokeThickness="2" Visibility="Collapsed"/>
               </Grid>
              </Button>
-             <Button x:Name="DanmakuSettingsButton" Style="{StaticResource Film.PlayerButton}" Margin="4,0,0,0" Click="DanmakuSettings_Click" AutomationProperties.Name="弹幕设置"><Viewbox x:Name="DanmakuSettingsIconBox" Width="16" Height="16"><Canvas Width="24" Height="24"><Path Fill="#EBFFFFFF" Data="M3,6 H21 V8 H3 Z M3,11 H21 V13 H3 Z M3,16 H21 V18 H3 Z M8,4 A2,2 0 1 0 8,8 A2,2 0 1 0 8,4 M16,9 A2,2 0 1 0 16,13 A2,2 0 1 0 16,9 M11,14 A2,2 0 1 0 11,18 A2,2 0 1 0 11,14" /></Canvas></Viewbox></Button>
              <StackPanel x:Name="VolumeGroup" Orientation="Horizontal" Margin="8,0,0,0" PointerEntered="Volume_Enter" PointerExited="Volume_Leave">
               <Button x:Name="MuteButton" Click="Mute_Click" Style="{StaticResource Film.PlayerButton}" IsEnabled="{x:Bind Page.Session.HasOutput, Mode=OneWay, FallbackValue=False}" AutomationProperties.Name="静音">
                <desktop:DesktopIcon x:Name="VolumeIcon" Kind="Volume" Size="15" />
@@ -144,7 +145,7 @@
          <Border x:Name="ExtraMenuPanel" Canvas.ZIndex="3" Background="#EB121212" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="14" Padding="8" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,12,0,82" Visibility="Collapsed" MinWidth="128" MaxWidth="300" AutomationProperties.Name="播放筛选菜单" PointerPressed="Controls_MouseDown" Tapped="PlayerOverlay_Tapped" DoubleTapped="Controls_DoubleTapped"><Border.RenderTransform><TranslateTransform x:Name="ExtraMenuOffset" /></Border.RenderTransform>
           <ScrollViewer x:Name="ExtraMenuScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="ExtraMenuItems" Spacing="8" /></ScrollViewer>
          </Border>
-         <Border x:Name="SettingsPopover" Canvas.ZIndex="3" Style="{StaticResource Film.PlayerPopover}" HorizontalAlignment="Left" VerticalAlignment="Bottom" Width="320" Visibility="Collapsed" AutomationProperties.Name="播放器设置菜单" PointerPressed="Controls_MouseDown" Tapped="PlayerOverlay_Tapped" DoubleTapped="Controls_DoubleTapped"><Border.RenderTransform><TranslateTransform x:Name="SettingsPopoverOffset" /></Border.RenderTransform><ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="PlayerCards" Spacing="10">
+         <Border x:Name="SettingsPopover" Canvas.ZIndex="3" Style="{StaticResource Film.PlayerPopover}" HorizontalAlignment="Left" VerticalAlignment="Bottom" Width="320" Visibility="Collapsed" AutomationProperties.Name="播放器设置菜单" PointerPressed="Controls_MouseDown" Tapped="PlayerOverlay_Tapped" DoubleTapped="Controls_DoubleTapped"><Border.RenderTransform><TranslateTransform x:Name="SettingsPopoverOffset" /></Border.RenderTransform><ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><Grid><StackPanel x:Name="PlayerCards" Spacing="10">
              <StackPanel Spacing="10" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12">
               <Grid>
                <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xEC4A;" FontSize="16"/><TextBlock Text="当前倍速" VerticalAlignment="Center"/></StackPanel>
@@ -172,6 +173,12 @@
               </Grid>
               <Grid><TextBlock Text="信息面板" VerticalAlignment="Center"/><CheckBox UseSystemFocusVisuals="False" x:Name="ShowInfo" HorizontalAlignment="Right" Style="{StaticResource MeowFilm.Switch}" Click="Info_Click"/></Grid>
              </StackPanel>
+             <Button x:Name="OpenDanmakuSettingsButton" UseSystemFocusVisuals="False" Style="{StaticResource Film.PlayerMenuOption}" Height="44" Margin="0" Padding="12,0" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" FontWeight="Normal" Click="OpenDanmakuSettings_Click" AutomationProperties.Name="弹幕设置">
+              <Grid>
+               <TextBlock Text="弹幕设置" FontWeight="Normal" VerticalAlignment="Center" HorizontalAlignment="Left" />
+               <TextBlock Text="›" FontWeight="Normal" Foreground="#B3FFFFFF" VerticalAlignment="Center" HorizontalAlignment="Right" />
+              </Grid>
+             </Button>
             <StackPanel x:Name="AudioTrackSection" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12" Visibility="{x:Bind Page.Session.HasAudioTracks, Mode=OneWay, Converter={StaticResource MeowFilm.Visible}, FallbackValue=Collapsed}">
              <TextBlock Text="音轨" Style="{StaticResource Film.PlayerSettingsTitle}" Margin="2,0,0,6" />
              <ItemsControl x:Name="AudioTrackList" ItemTemplate="{StaticResource Film.TrackOption}" ItemsSource="{x:Bind Page.Session.AudioTracks, Mode=OneWay}" AutomationProperties.Name="音轨列表"></ItemsControl>
@@ -207,8 +214,14 @@
               </ItemsControl>
              </ContentControl>
             </StackPanel>
-            </StackPanel></ScrollViewer></Border>
-         <Border x:Name="DanmakuPopover" Canvas.ZIndex="3" Style="{StaticResource Film.PlayerPopover}" HorizontalAlignment="Left" VerticalAlignment="Bottom" Width="320" Visibility="Collapsed" AutomationProperties.Name="弹幕设置菜单" PointerPressed="Controls_MouseDown" Tapped="PlayerOverlay_Tapped" DoubleTapped="Controls_DoubleTapped"><Border.RenderTransform><TranslateTransform x:Name="DanmakuPopoverOffset" /></Border.RenderTransform><ScrollViewer x:Name="DanmakuScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="DanmakuSettingsContent" Spacing="10">
+            </StackPanel>
+            <StackPanel x:Name="DanmakuSettingsSubpage" Spacing="10" Visibility="Collapsed">
+             <Button x:Name="BackFromDanmakuSettingsButton" UseSystemFocusVisuals="False" Style="{StaticResource Film.PlayerMenuOption}" Height="38" Margin="0" Padding="12,0" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" FontWeight="Normal" Click="BackFromDanmakuSettings_Click" AutomationProperties.Name="返回播放器设置">
+              <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+               <TextBlock Text="‹" FontWeight="Normal" Foreground="#B3FFFFFF" VerticalAlignment="Center" />
+               <TextBlock Text="弹幕设置" FontWeight="Normal" VerticalAlignment="Center" />
+              </StackPanel>
+             </Button>
              <Grid Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="开启弹幕" FontWeight="Normal" VerticalAlignment="Center"/><CheckBox UseSystemFocusVisuals="False" x:Name="DanmakuEnabled" Grid.Column="1" Style="{StaticResource MeowFilm.Switch}" Click="DanmakuEnabled_Click"/></Grid>
              <StackPanel Spacing="10" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12"><Grid><TextBlock Text="显示区域" FontWeight="Normal"/><TextBlock x:Name="DanmakuAreaValue" HorizontalAlignment="Right"/></Grid><Grid x:Name="DanmakuAreaChoices" ColumnSpacing="4"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><Button UseSystemFocusVisuals="False" Content="25%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="25" Click="DanmakuArea_Click"/><Button UseSystemFocusVisuals="False" Grid.Column="1" Content="50%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="50" Click="DanmakuArea_Click"/><Button UseSystemFocusVisuals="False" Grid.Column="2" Content="75%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="75" Click="DanmakuArea_Click"/><Button UseSystemFocusVisuals="False" Grid.Column="3" Content="100%" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" MinWidth="0" Padding="0" Tag="100" Click="DanmakuArea_Click"/></Grid></StackPanel>
              <StackPanel Spacing="8" Background="#EB121212" BorderBrush="#FF2E2E2E" BorderThickness="1" Padding="12" CornerRadius="12"><Grid><TextBlock Text="不透明度" FontWeight="Normal"/><TextBlock x:Name="DanmakuOpacityValue" HorizontalAlignment="Right"/></Grid><Slider UseSystemFocusVisuals="False" x:Name="DanmakuOpacity" Minimum="10" Maximum="100" SmallChange="5" LargeChange="5" StepFrequency="5" SnapsTo="StepValues" ValueChanged="DanmakuOpacity_Changed" AutomationProperties.Name="不透明度"/></StackPanel>
@@ -220,7 +233,7 @@
               <Button UseSystemFocusVisuals="False" Grid.Column="3" x:Name="BlockAdvanced" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" HorizontalAlignment="Stretch" MinWidth="0" Padding="0" Height="56" CornerRadius="10" Tag="advanced" Click="DanmakuBlock_Click" AutomationProperties.Name="高级"><StackPanel HorizontalAlignment="Center"><Grid Width="24" Height="24"><Path Data="M12,2 L14,9 L21,12 L14,14 L12,22 L9,14 L2,12 L9,9 Z" Stroke="#FFA0A0A0" StrokeThickness="1.5"/><Line X1="4" Y1="4" X2="20" Y2="20" Stroke="White" StrokeThickness="2" Visibility="Collapsed"/></Grid><TextBlock Text="高级" FontWeight="Normal" FontSize="11" HorizontalAlignment="Center"/></StackPanel></Button>
               <Button UseSystemFocusVisuals="False" Grid.Column="4" x:Name="BlockRepeatCount" FontWeight="Normal" Style="{StaticResource Film.PlayerOption}" HorizontalAlignment="Stretch" MinWidth="0" Padding="0" Height="56" CornerRadius="10" Tag="repeat" Click="DanmakuBlock_Click" AutomationProperties.Name="计数"><StackPanel HorizontalAlignment="Center"><Grid Width="24" Height="24"><Path Data="M8,4 L8,20 M16,4 L16,20 M4,9 L20,9 M4,15 L20,15" Stroke="#FFA0A0A0" StrokeThickness="1.5"/><Line X1="4" Y1="4" X2="20" Y2="20" Stroke="White" StrokeThickness="2" Visibility="Collapsed"/></Grid><TextBlock Text="计数" FontWeight="Normal" FontSize="11" HorizontalAlignment="Center"/></StackPanel></Button>
              </Grid></StackPanel>
-            </StackPanel></ScrollViewer></Border>
+            </StackPanel></Grid></ScrollViewer></Border>
 
         </Grid>
          <Border x:Name="SwitchFeedbackCapsule" Canvas.ZIndex="4" HorizontalAlignment="Center" VerticalAlignment="Bottom" Background="#E0121212" BorderBrush="#FF2E2E2E" BorderThickness="1" CornerRadius="18" Height="36" Padding="12,0" Visibility="Collapsed" Margin="0,0,0,82" PointerPressed="SwitchFeedback_PointerPressed" Tapped="SwitchFeedback_Tapped" DoubleTapped="Controls_DoubleTapped">

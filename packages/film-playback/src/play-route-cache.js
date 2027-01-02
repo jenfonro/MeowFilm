@@ -48,10 +48,8 @@ export function createPlayRouteCache(dataRoot, openDatabase) {
   async function read(routeKey, at = now()) {
     check();
     await ready;
-    const [,, [route], urls, headers, comments] = await database.transaction([
-      { sql: 'DELETE FROM film_play_routes WHERE route_key=? AND expires_at_ms<=?', params: [routeKey, at] },
-      { sql: 'UPDATE film_play_routes SET updated_at_ms=? WHERE route_key=?', params: [at, routeKey] },
-      { sql: 'SELECT * FROM film_play_routes WHERE route_key=?', params: [routeKey], rows: true },
+    const [[route], urls, headers, comments] = await database.snapshot([
+      { sql: 'SELECT * FROM film_play_routes WHERE route_key=? AND expires_at_ms>?', params: [routeKey, at], rows: true },
       { sql: 'SELECT position,url,label,format FROM film_play_route_urls WHERE route_key=? ORDER BY position', params: [routeKey], rows: true },
       { sql: 'SELECT url_position,header_name,header_value FROM film_play_route_headers WHERE route_key=? ORDER BY url_position,header_name', params: [routeKey], rows: true },
       { sql: 'SELECT header_name,header_value FROM film_play_route_danmaku_headers WHERE route_key=?', params: [routeKey], rows: true },

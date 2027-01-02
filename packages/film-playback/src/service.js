@@ -190,7 +190,11 @@ export function createPlaybackService({
     open: (...args) => tracked(lifecycle.open(...args)),
     command: (input, options) => commands.command(input, options),
     inspectBrowse: (input, options) => commands.inspectBrowse(input, options),
-    async resolvePlay(input, options) { const res = await selection.resolvePlay(input, options); return { ...res, snapshot: snapshot.build(get(res.sessionId)) }; },
+    async resolvePlay(input, options) {
+      const res = await selection.resolvePlay(input, options);
+      if (input?.action === 'route.identity' || input?.action === 'refresh_upstream') return res;
+      return { ...res, snapshot: snapshot.build(get(res.sessionId)) };
+    },
     release: input => lifecycle.releaseSession(get(input.sessionId), input),
     reportProgress: (input, options) => commands.reportProgress(input, options),
     blockSource: (input, options) => commands.blockSource(input, options),

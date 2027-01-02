@@ -22,13 +22,19 @@ internal sealed class CatFilmHomeSource(IRuntimeClient runtime)
         var fields = await InvokeAsync("home", cat, video, new { }, ct).ConfigureAwait(false);
         var filterMap = fields.TryGetProperty("filters", out var filterValue) && filterValue.ValueKind == JsonValueKind.Object
             ? filterValue : default;
-        CatFilmCategoryDescriptor[] categories = fields.TryGetProperty("class", out var classValue) && classValue.ValueKind == JsonValueKind.Array
-            ? classValue.EnumerateArray().Select(row =>
+        var categoryList = new List<CatFilmCategoryDescriptor>();
+        if (fields.TryGetProperty("class", out var classValue) && classValue.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var row in classValue.EnumerateArray())
             {
-                string id = RequiredText(row, "type_id"), title = RequiredText(row, "type_name");
+                string? id = OptionalText(row, "type_id");
+                string? title = OptionalText(row, "type_name");
+                if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(title)) continue;
                 JsonElement rows = filterMap.ValueKind == JsonValueKind.Object && filterMap.TryGetProperty(id, out var value) ? value : default;
-                return new CatFilmCategoryDescriptor(id, title, ParseFilters(rows), cat, video);
-            }).ToArray() : [];
+                categoryList.Add(new CatFilmCategoryDescriptor(id, title, ParseFilters(rows), cat, video));
+            }
+        }
+        CatFilmCategoryDescriptor[] categories = categoryList.ToArray();
 
         var recommendations = ReadList(fields);
         Exception? recommendationError = null;
@@ -108,14 +114,25 @@ internal sealed class CatFilmHomeSource(IRuntimeClient runtime)
     private static IReadOnlyList<CatalogFilterRowDefinition> ParseFilters(JsonElement rows)
     {
         if (rows.ValueKind != JsonValueKind.Array) return [];
-        return rows.EnumerateArray().Select(row =>
+        var result = new List<CatalogFilterRowDefinition>();
+        foreach (var row in rows.EnumerateArray())
         {
-            string key = RequiredText(row, "key"), title = RequiredText(row, "name");
-            CatScriptTransport.Require(row.TryGetProperty("value", out var values) && values.ValueKind == JsonValueKind.Array);
-            var options = values.EnumerateArray().Select(option => new CatalogFilterOptionDefinition(
-                RequiredText(option, "n"), ScalarText(option.GetProperty("v")))).ToArray();
-            return new CatalogFilterRowDefinition(key, title, options.FirstOrDefault()?.Value ?? "", options);
-        }).Where(row => row.Options.Count > 0).ToArray();
+            string? key = OptionalText(row, "key");
+            string? title = OptionalText(row, "name");
+            if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(title)) continue;
+            if (!row.TryGetProperty("value", out var values) || values.ValueKind != JsonValueKind.Array) continue;
+            var options = new List<CatalogFilterOptionDefinition>();
+            foreach (var option in values.EnumerateArray())
+            {
+                string? name = OptionalText(option, "n");
+                string? val = OptionalText(option, "v");
+                if (name is null || val is null) continue;
+                options.Add(new CatalogFilterOptionDefinition(name, val));
+            }
+            if (options.Count == 0) continue;
+            result.Add(new CatalogFilterRowDefinition(key, title, options[0].Value, options.ToArray()));
+        }
+        return result;
     }
 
     private static IReadOnlyList<JsonElement> ReadList(JsonElement root) =>
@@ -129,14 +146,17 @@ internal sealed class CatFilmHomeSource(IRuntimeClient runtime)
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in rows)
         {
-            string title = RequiredText(row, "vod_name");
-            JsonElement detail = row.GetProperty("vod_id");
-            string id = ScalarText(detail), poster = OptionalText(row, "vod_pic") ?? "", remark = OptionalText(row, "vod_remarks") ?? "";
+            if (row.ValueKind != JsonValueKind.Object) continue;
+            string? title = OptionalText(row, "vod_name");
+            if (string.IsNullOrWhiteSpace(title) || !row.TryGetProperty("vod_id", out var detail)) continue;
+            string? id = TryScalarText(detail);
+            if (string.IsNullOrEmpty(id)) continue;
+            string poster = OptionalText(row, "vod_pic") ?? "", remark = OptionalText(row, "vod_remarks") ?? "";
             string detailKind = detail.ValueKind == JsonValueKind.String ? "text" : "number";
             string cardId = sourceKey + "|" + detailKind + ":" + id;
             if (!seen.Add(cardId)) continue;
             var site = new FilmSiteEntryRef(sourceKey, video.Key.InstallationId, video.Key.SiteKey, detail.Clone(), title, remark, poster);
-            string targetId = "work:" + NormalizeWorkKey(id);
+            string targetId = "work:" + NormalizeWorkKey(title);
             var entry = new FilmEntry(targetId, title, title, Poster: poster, TextBadge: remark,
                 SiteLabel: video.Name, SiteEntry: site);
             result.Add(new(cardId, title, poster, "") { TextBadge = remark, Entry = entry });
@@ -151,21 +171,16 @@ internal sealed class CatFilmHomeSource(IRuntimeClient runtime)
         var chars = normalized.Where(ch => !char.IsWhiteSpace(ch) && !char.IsPunctuation(ch) && !char.IsSymbol(ch)).ToArray();
         return chars.Length == 0 ? normalized : new string(chars);
     }
-    private static string RequiredText(JsonElement value, string key)
-    {
-        CatScriptTransport.Require(value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out _));
-        return ScalarText(value.GetProperty(key));
-    }
     private static string? OptionalText(JsonElement value, string key)
     {
         if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(key, out var found) ||
             found.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return null;
-        return ScalarText(found);
+        return TryScalarText(found);
     }
-    private static string ScalarText(JsonElement value) => value.ValueKind switch
+    private static string? TryScalarText(JsonElement value) => value.ValueKind switch
     {
-        JsonValueKind.String => value.GetString()!,
+        JsonValueKind.String => value.GetString(),
         JsonValueKind.Number => value.ToString(),
-        _ => throw new FilmSourceException("INVALID_RESPONSE")
+        _ => null
     };
 }

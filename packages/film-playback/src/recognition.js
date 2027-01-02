@@ -56,6 +56,39 @@ function parseEpisodeString(rawItem) {
   return { name: rawName || rest, id: rest };
 }
 
+function extractRawNameFromPlayId(playId) {
+  if (typeof playId !== 'string') return '';
+  const raw = playId.trim();
+  if (!raw) return '';
+  const fields = raw.split('*');
+  if (fields.length === 7 && /^https?:\/\//i.test(fields[0].trim())) return '';
+  const stripMeta = value => {
+    let out = typeof value === 'string' ? value.trim() : '';
+    if (!out) return '';
+    const dollarIdx = out.indexOf('$');
+    if (dollarIdx > 0) out = out.slice(0, dollarIdx);
+    out = out.replace(/#\[[^\]]*\]\s*$/g, '');
+    out = out.replace(/\s*\[\s*\d+(?:\.\d+)?\s*(?:[KMGT]?B)\s*\]\s*$/gi, '');
+    out = out.replace(/^【[^】]{1,16}】\s*/g, '');
+    return out.trim();
+  };
+  if (raw.includes('***')) {
+    const hit = raw.split('***').slice(1).map(stripMeta).find(Boolean);
+    if (hit) return hit;
+  }
+  if (raw.includes('|||')) {
+    const hit = raw.split('|||').slice(1).map(stripMeta).find(Boolean);
+    if (hit) return hit;
+  }
+  const pipeParts = raw.split('|').map(stripMeta).filter(Boolean);
+  if (pipeParts.length >= 4) return pipeParts[pipeParts.length - 1];
+  if (raw.includes('*') && !/^https?:\/\//i.test(raw)) {
+    const starParts = raw.split('*').map(stripMeta).filter(Boolean);
+    if (starParts.length) return starParts[starParts.length - 1];
+  }
+  return '';
+}
+
 function normalizeEpisode(item, index, { provider, source, panSettings, media } = {}) {
   if (typeof item === 'string') {
     item = parseEpisodeString(item);
@@ -78,6 +111,10 @@ function normalizeEpisode(item, index, { provider, source, panSettings, media } 
     index: item.index ?? index };
   delete result.file;
   if (media?.filename !== undefined && item.fileName === undefined) result.fileName = media.filename;
+  if (result.rawName === undefined && result.fileName === undefined && typeof playId === 'string') {
+    const extracted = extractRawNameFromPlayId(playId);
+    if (extracted) result.rawName = extracted;
+  }
   if (playId !== undefined) result.playId = playId;
   if (item.path !== undefined) result.path = item.path;
   if (share !== undefined) result.share = share;
@@ -324,6 +361,8 @@ export function normalizeDetail(raw, { source, panSettings = { providers: {} } }
 
   return {
     lines, navigationItems, raw, source,
+    normalized: true,
+    panRevision: panSettings?.revision ?? '',
     ...(detailId === undefined ? {} : { detailId }),
     ...(rawTitle ? { rawTitle } : {}),
     ...(remark ? { remark } : {}),
@@ -388,7 +427,13 @@ export async function recognizeCandidates(detail, {
   completeDirectory = true,
 } = {}) {
   if (!['movie', 'tv', 'source', 'group'].includes(kind) || !source?.key) invalidDetail();
-  const normalized = normalizeDetail(detail, { source, panSettings });
+  const alreadyNormalized = Boolean(
+    object(detail) &&
+    detail.normalized === true &&
+    Array.isArray(detail.lines) &&
+    (detail.panRevision ?? '') === (panSettings?.revision ?? ''),
+  );
+  const normalized = alreadyNormalized ? detail : normalizeDetail(detail, { source, panSettings });
   const detailId = normalized.detailId ?? source.detailId;
   if (detailId === undefined) invalidDetail();
   const sourceIdentity = [source.key, source.engine ?? null, source.installationId ?? null, source.siteId ?? null];
@@ -407,8 +452,10 @@ export async function recognizeCandidates(detail, {
       lines: normalized.lines.map(line => ({
         ...fields(line, ['season', 'label', 'flag', 'provider']),
         episodes: line.episodes.map(item => ({
-          ...fields(item, ['name', 'fileName', 'path', 'season', 'episode', 'quality', 'hdr', 'provider']),
+          ...fields(item, ['name', 'rawName', 'fileName', 'path', 'season', 'episode', 'quality', 'hdr', 'provider']),
           ...fields({ fps: item.fps }, ['fps']),
+          ...(Boolean(!item.path && item.name && /[\\/]/.test(item.name) && item.rawName && item.rawName !== item.name)
+            ? { hasListDirs: true } : {}),
         })),
       })),
     },
@@ -427,7 +474,10 @@ export async function recognizeCandidates(detail, {
     if (item.season === 1 && item.episode > season1Count) season1Count = item.episode;
   }
   const baselineMap = baselineMetadata ? buildEpisodeMap(baselineMetadata) : [];
+  const baselineLocal = baselineMap.length ? mapIndex(baselineMap, item => `${item.season}:${item.episode}`) : null;
+  const baselineGlobal = baselineMap.length ? mapIndex(baselineMap, item => item.globalEpisode) : null;
   const baselineSeasons = new Set(baselineMap.filter(item => item.season > 0).map(item => item.season));
+  const baselineSingleSeason = baselineSeasons.size === 1 && baselineSeasons.has(1);
   const allowSingleBaseline = multiSeason && (baselineSeasons.size === 1 || !baselineMetadata);
 
   const candidates = [];
@@ -474,6 +524,33 @@ export async function recognizeCandidates(detail, {
               const localMatch = local.get(`1:${episode}`);
               if (localMatch) { mapped = localMatch; implicitSeason = true; effectiveRank = 0; }
             }
+          }
+        }
+        if (!mapped && baselineMap.length > 0) {
+          let baselineHit;
+          if (explicitGlobal !== undefined) {
+            baselineHit = baselineGlobal.get(explicitGlobal);
+            if (baselineHit && (season !== undefined && season !== baselineHit.season || episode !== undefined && episode !== baselineHit.episode)) {
+              baselineHit = undefined;
+            }
+          }
+          if (!baselineHit && season !== undefined && episode !== undefined) {
+            const localHit = baselineLocal.get(`${season}:${episode}`);
+            if (localHit && (explicitGlobal === undefined || localHit.globalEpisode === explicitGlobal)) {
+              baselineHit = localHit;
+            }
+          } else if (!baselineHit && season === undefined && episode !== undefined && baselineSingleSeason) {
+            const localHit = baselineLocal.get(`1:${episode}`);
+            if (localHit && (explicitGlobal === undefined || localHit.globalEpisode === explicitGlobal)) {
+              baselineHit = localHit;
+              implicitSeason = true;
+              effectiveRank = 0;
+            }
+          }
+          if (baselineHit) {
+            mapped = (baselineHit.globalEpisode !== undefined ? global.get(baselineHit.globalEpisode) : undefined)
+              ?? local.get(`${baselineHit.season}:${baselineHit.episode}`)
+              ?? baselineHit;
           }
         }
       }

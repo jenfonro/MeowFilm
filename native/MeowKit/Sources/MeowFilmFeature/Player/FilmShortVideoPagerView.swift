@@ -207,9 +207,6 @@ final class FilmShortVideoPagerView: UIView {
             let animating = spinnerView.layer.animation(forKey: "spin") != nil
             if shouldSpin && !animating {
                 let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-                if #available(iOS 15, *) {
-                    spin.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-                }
                 spin.toValue = 2 * Double.pi
                 spin.duration = 0.9
                 spin.repeatCount = .infinity

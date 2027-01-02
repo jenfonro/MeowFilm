@@ -4,7 +4,7 @@ import { CookieJar, mergeCookie } from '@meowfilm/runtime-bridge/cookies';
 import {
   VIDEO_FILE_PATTERN as video, active, requireRecord as record, httpAddress as url,
   joinPath, fileSize, followRedirects, videoMetadata,
-  decodeBodyTextSafe, parseJsonBodySafe, classifyHttpFallback,
+  decodeBodyTextSafe, parseJsonBodySafe, classifyHttpFallback, traverseDirectoriesConcurrent,
 } from './shared.js';
 import { object, parseJSON, text } from '../values.js';
 
@@ -333,25 +333,25 @@ export const tianyi = {
     const rootId = text(info.fileId).trim() || '0';
     const rootName = info.fileName;
     requireValue(rootName === undefined || typeof rootName === 'string', 'UPSTREAM_FORMAT');
-    const files = [];
-    const emitted = new Set();
-    const addFile = (item, parent) => {
+    const buildFile = (item, parent) => {
       const fileId = identity(item.id);
       requireValue(typeof item.name === 'string' && item.name.length > 0, 'UPSTREAM_FORMAT');
-      if (!video.test(item.name.trim()) || emitted.has(fileId)) return;
-      emitted.add(fileId);
+      if (!video.test(item.name.trim())) return null;
       const path = joinPath(parent, item.name);
-      files.push({
-        ...videoMetadata(item),
-        name: item.name, rawName: item.name, path,
-        playId: encodePlayId({ fileId, shareCode: parsed.id, shareId, accessCode: parsed.password, name: item.name }),
-        ...(item.size === undefined ? {} : { size: fileSize(item.size) }),
-      });
+      return {
+        key: fileId,
+        entry: {
+          ...videoMetadata(item),
+          name: item.name, rawName: item.name, path,
+          playId: encodePlayId({ fileId, shareCode: parsed.id, shareId, accessCode: parsed.password, name: item.name }),
+          ...(item.size === undefined ? {} : { size: fileSize(item.size) }),
+        },
+      };
     };
     if (info.isFolder === false || info.isFolder === 0 || info.isFolder === '0' || info.isFolder === 'false') {
       identity(info.fileId);
-      addFile({ ...info, id: rootId, name: rootName, size: info.size }, '/');
-      return { share: parsed, files };
+      const single = buildFile({ ...info, id: rootId, name: rootName, size: info.size }, '/');
+      return { share: parsed, files: single ? [single.entry] : [] };
     }
     const first = await api(ctx, '/api/open/share/listShareDir.action', {
       key: 'noCache', noCache: String(ctx.now()), shareId, fileId: rootId, shareDirFileId: rootId,
@@ -380,15 +380,19 @@ export const tianyi = {
     });
     const unwrapped = rootFiles.length === 0 && rootFolders.length === 1;
     const startId = unwrapped ? identity(rootFolders[0].item.id) : rootId;
-    const queue = [{ id: startId, path: unwrapped ? '/' : rootName ? joinPath('/', rootName) : '/' }];
-    const directories = new Set([startId]);
     let rootEmpty = false;
-    for (let index = 0; index < queue.length; index++) {
-      const current = queue[index];
+    const files = await traverseDirectoriesConcurrent(ctx, [{
+      id: startId,
+      path: unwrapped ? '/' : rootName ? joinPath('/', rootName) : '/',
+      isRoot: true,
+    }], async (current, layerSignal) => {
+      const dirCtx = { ...ctx, signal: layerSignal };
       const seen = new Set();
+      const directories = [];
+      const foundFiles = [];
       let total;
       for (let page = 1; ; page++) {
-        const { value } = page === 1 && current.id === rootId && !unwrapped ? first : await api(ctx, '/api/open/share/listShareDir.action', {
+        const { value } = page === 1 && current.id === rootId && !unwrapped ? first : await api(dirCtx, '/api/open/share/listShareDir.action', {
           key: 'noCache', noCache: String(ctx.now()), shareId, fileId: current.id, shareDirFileId: current.id,
           isFolder: 'true', iconOption: '5', shareMode: text(info.shareMode).trim() || '3',
           pageNum: String(page), pageSize: String(pageSize), orderBy: 'lastOpTime', descending: 'true',
@@ -416,12 +420,10 @@ export const tianyi = {
           seen.add(fileId);
           added++;
           if (entry.directory) {
-            if (!directories.has(fileId)) {
-              directories.add(fileId);
-              queue.push({ id: fileId, path: joinPath(current.path, item.name) });
-            }
+            directories.push({ id: fileId, path: joinPath(current.path, item.name), isRoot: false });
           } else {
-            addFile(item, current.path);
+            const built = buildFile(item, current.path);
+            if (built) foundFiles.push(built);
           }
         }
         const count = list.count ?? list.Count;
@@ -434,10 +436,12 @@ export const tianyi = {
         if (more && total !== undefined && !added) break;
         if (!more) break;
       }
-      if (index === 0) rootEmpty = seen.size === 0;
-    }
+      if (current.isRoot) rootEmpty = seen.size === 0;
+      return { directories, files: foundFiles };
+    }, { concurrency: 4, fileKey: item => item.key });
     if (rootEmpty && info.isFolder == null && rootName && info.fileId !== undefined) {
-      addFile({ id: rootId, name: rootName, size: info.size }, '/');
+      const single = buildFile({ id: rootId, name: rootName, size: info.size }, '/');
+      if (single) files.push(single.entry);
     }
     return { share: parsed, files };
   },

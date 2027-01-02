@@ -39,3 +39,32 @@ export function qualityBadgeFromDimensions(width, height) {
   return shortEdge >= 4000 ? '8K' : shortEdge >= 2000 ? '4K' : shortEdge >= 1440 ? '2K'
     : shortEdge >= 1080 ? '1080P' : shortEdge >= 720 ? '720P' : '';
 }
+
+export function scoreCandidateQuality(candidate) {
+  const target = candidate && typeof candidate === 'object' ? candidate : {};
+  const qk = qualityKey(target.quality);
+  const hay = [target.name, target.displayName, target.rawName, target.fileName, target.quality]
+    .filter(value => typeof value === 'string' && value.trim())
+    .join(' ');
+  let base = 0;
+  if (qk === '8k' || /\b8k\b|4320p/i.test(hay)) base = 50;
+  else if (qk === '4k_hdr' || qk === '4k_fps' || qk === '4k' || /(?:2160p|2160|4k|uhd)/i.test(hay)) base = 40;
+  else if (qk === '2k' || /(?:^|[^a-z0-9])(?:2k|1440p|qhd)(?=$|[^a-z0-9])/i.test(hay)) base = 30;
+  else if (qk === '1080p' || /(?:^|[^a-z0-9])(?:1080[pi]|fhd)(?=$|[^a-z0-9])/i.test(hay)) base = 20;
+  else if (qk === '720p' || /(?:^|[^a-z0-9])720p(?=$|[^a-z0-9])/i.test(hay)) base = 10;
+  else if (/(?:2160p|1080|720|8k|4k)/i.test(hay) ||
+    /(?:bdrip|bluray|remux|web[- ]?dl|webrip|hdr|dv|dolby|原盘|蓝光|高码|超清|高清|臻彩|杜比|ddp|dd\+|e-?ac-?3|eac3)/i.test(hay)) base = 30;
+  if (!base) return 0;
+  const hasHdr = qk === '4k_hdr' || /\bhdr\b|hdr10|dolby\s*vision|\bdv\b|臻彩|杜比视界/i.test(hay);
+  const hasDdp = /\bddp\b|ddp\d(?:\.\d)?|dd\+|e-?ac-?3|eac3/i.test(hay);
+  let bonus = 0;
+  if (hasHdr && hasDdp) bonus = 6;
+  else if (hasHdr) bonus = 4;
+  else if (hasDdp) bonus = 2;
+  let score = base + bonus;
+  if (base === 40 && score >= 50) score = 49;
+  if (base === 30 && score >= 40) score = 39;
+  if (base === 20 && score >= 30) score = 29;
+  if (base === 10 && score >= 20) score = 19;
+  return score;
+}

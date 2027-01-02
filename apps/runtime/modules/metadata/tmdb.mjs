@@ -51,8 +51,10 @@ function rewriteImages(value, size, resource) {
   for (const key of imageFields) {
     const item = value[key];
     if (item === undefined || item === null || item === '') continue;
-    requireValue(typeof item === 'string' && !control.test(item) && filePattern.test(item),
-      'UPSTREAM_FORMAT');
+    if (typeof item !== 'string' || control.test(item) || !filePattern.test(item)) {
+      value[key] = null;
+      continue;
+    }
     value[key] = `${imagePrefix}${size}${item}`;
   }
   for (const key of entityLists) if (Array.isArray(value[key])) {
@@ -65,18 +67,7 @@ function rewriteImages(value, size, resource) {
         if (error?.code !== 'UPSTREAM_FORMAT') throw error;
       }
     }
-    if (items.length > 0 || value[key].length === 0) value[key] = items;
-    else {
-      const requested = resource !== undefined && (key === 'results' &&
-        (/\/(?:search|discover|trending)\//.test(resource) ||
-          ['popular', 'top_rated', 'now_playing', 'upcoming', 'airing_today', 'on_the_air',
-            'recommendations', 'similar'].includes(section)) || section === key ||
-        section?.endsWith('credits') && ['cast', 'crew', 'guest_stars'].includes(key) ||
-        section === 'images' && ['posters', 'backdrops', 'profiles', 'logos', 'stills'].includes(key) ||
-        key === 'episodes' && /\/season\/[^/]+\/?$/.test(resource));
-      requireValue(!requested, 'UPSTREAM_FORMAT');
-      delete value[key];
-    }
+    value[key] = items;
   }
   for (const key of entityRelations) if (object(value[key])) {
     try { rewriteImages(value[key], size, key); }

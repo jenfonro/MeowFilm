@@ -219,21 +219,34 @@ export function createSessionMetadata({ runtime }) {
         const sameSeasons = sameSeasonPartition(display, tmdbDisplay);
         const neededSeasons = new Set(sameSeasons ? [season]
           : matchEpisodeMaps(display, tmdbDisplay).filter(r => r.episode.season === season && r.match).map(r => r.match.season));
-        for (const num of neededSeasons) {
-          if (!canSchedule()) return display;
-          if (!session.metadata.views.get(tmdbRow.id)?.loadedSeasons.has(num)) {
-            const tmdbSeason = await data.seasonMetadataEntry(
-              { kind: 'tv', metadataProvider: 'tmdb', metadataId: tmdbRow.metadataId },
-              num,
-              { rules: session.candidates.rules, canSchedule, refresh },
-            ).catch(error => {
-              if (canSchedule()) recordMetadataError(session, error, tmdbRow, num);
-              return null;
-            });
-            if (tmdbSeason && canSchedule()) {
-              tmdbDisplay = mergeSeason('tmdb', tmdbDisplay, num, tmdbSeason.value);
-              acceptMetadataCache(session, tmdbRow.id, tmdbSeason, num, tmdbDisplay);
+        const pendingNums = [...neededSeasons].filter(num => !session.metadata.views.get(tmdbRow.id)?.loadedSeasons.has(num));
+        if (pendingNums.length > 0) {
+          const results = new Array(pendingNums.length).fill(null);
+          let cursor = 0;
+          const workerCount = Math.min(4, pendingNums.length);
+          await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (canSchedule()) {
+              const index = cursor;
+              if (index >= pendingNums.length) return;
+              cursor += 1;
+              const num = pendingNums[index];
+              results[index] = await data.seasonMetadataEntry(
+                { kind: 'tv', metadataProvider: 'tmdb', metadataId: tmdbRow.metadataId },
+                num,
+                { rules: session.candidates.rules, canSchedule, refresh },
+              ).catch(error => {
+                if (canSchedule()) recordMetadataError(session, error, tmdbRow, num);
+                return null;
+              });
             }
+          }));
+          if (!canSchedule()) return display;
+          for (let index = 0; index < pendingNums.length; index += 1) {
+            const tmdbSeason = results[index];
+            if (!tmdbSeason) continue;
+            const num = pendingNums[index];
+            tmdbDisplay = mergeSeason('tmdb', tmdbDisplay, num, tmdbSeason.value);
+            acceptMetadataCache(session, tmdbRow.id, tmdbSeason, num, tmdbDisplay);
           }
         }
         const mergedEpisodes = matchEpisodeMaps(display, tmdbDisplay)

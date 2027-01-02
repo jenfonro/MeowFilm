@@ -311,10 +311,17 @@ public sealed record FilmEntry(
             tmdb,
             douban,
             siteEntry);
-        if (card.TryGetProperty("posters", out var posterValues))
+        if (card.TryGetProperty("posters", out var posterValues) && posterValues.ValueKind == JsonValueKind.Array)
         {
-            if (posterValues.ValueKind != JsonValueKind.Array) throw new FilmPlaybackException("INVALID_RESPONSE");
-            entry = entry with { PosterCandidates = posterValues.EnumerateArray().Select(value => value.GetString() ?? throw new FilmPlaybackException("INVALID_RESPONSE")).Where(value => value.Length > 0).Distinct(StringComparer.Ordinal).ToArray() };
+            entry = entry with
+            {
+                PosterCandidates = posterValues.EnumerateArray()
+                    .Where(value => value.ValueKind == JsonValueKind.String)
+                    .Select(value => value.GetString()!)
+                    .Where(value => value.Length > 0)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray()
+            };
         }
         else entry = entry with { PosterCandidates = entry.Poster.Length > 0 ? [entry.Poster] : [] };
         entry.Validate();
@@ -371,8 +378,8 @@ internal static class FilmJson
     }
     internal static string Time(double seconds)
     {
-        if (!double.IsFinite(seconds) || seconds < 0 || seconds > TimeSpan.MaxValue.TotalSeconds) throw new FilmPlaybackException("INVALID_RESPONSE");
-        return TimeSpan.FromSeconds(seconds).ToString(seconds >= 3600 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture);
+        double safe = double.IsFinite(seconds) && seconds > 0 ? Math.Min(seconds, TimeSpan.MaxValue.TotalSeconds) : 0;
+        return TimeSpan.FromSeconds(safe).ToString(safe >= 3600 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.InvariantCulture);
     }
 
     internal static string Score(JsonElement value)
@@ -509,7 +516,7 @@ internal sealed record FilmWorkSnapshot(
     internal static FilmWorkSnapshot Read(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.Object) throw new FilmPlaybackException("INVALID_RESPONSE");
-        string? kind = FilmJson.Text(value, "kind") is { Length: > 0 } rawKind ? rawKind is "movie" or "tv" ? rawKind : throw new FilmPlaybackException("INVALID_RESPONSE") : null;
+        string? kind = FilmJson.Text(value, "kind") is ("movie" or "tv") and var rawKind ? rawKind : null;
         var genres = FilmJson.Array(value, "genres")
             .Select(FilmJson.String)
             .Where(g => g.Length > 0)
@@ -689,17 +696,20 @@ internal sealed record FilmChapterSegments(IReadOnlyList<FilmChapterSegment> Seg
 {
     internal static FilmChapterSegments Read(JsonElement value)
     {
-        if (FilmJson.Member(value, "segments").ValueKind != JsonValueKind.Array)
-            throw new FilmPlaybackException("INVALID_RESPONSE");
-        var segments = FilmJson.Array(value, "segments").Select(row =>
+        var segments = new List<FilmChapterSegment>();
+        foreach (var row in FilmJson.Array(value, "segments"))
         {
-            string kind = FilmJson.RequiredText(row, "kind");
-            double start = FilmJson.Number(row, "start");
-            double end = FilmJson.Number(row, "end");
-            if (kind is not ("intro" or "outro") || end <= start)
-                throw new FilmPlaybackException("INVALID_RESPONSE");
-            return new FilmChapterSegment(kind, start, end);
-        }).ToArray();
+            if (row.ValueKind != JsonValueKind.Object) continue;
+            string kind = FilmJson.Text(row, "kind");
+            if (kind is not ("intro" or "outro")) continue;
+            var startEl = FilmJson.Member(row, "start");
+            var endEl = FilmJson.Member(row, "end");
+            if (startEl.ValueKind != JsonValueKind.Number || !startEl.TryGetDouble(out double start) ||
+                !double.IsFinite(start) || start < 0) continue;
+            if (endEl.ValueKind != JsonValueKind.Number || !endEl.TryGetDouble(out double end) ||
+                !double.IsFinite(end) || end <= start) continue;
+            segments.Add(new FilmChapterSegment(kind, start, end));
+        }
         return new(segments);
     }
 }
@@ -824,6 +834,8 @@ internal sealed record FilmDirectorySnapshot(string Mode, bool Loading, bool Ref
         Seasons.SequenceEqual(other.Seasons) && FilmJson.Equal(Items, other.Items) && FilmJson.Equal(RawItems, other.RawItems);
 }
 
+internal sealed record FilmPlayerHistorySnapshot(bool HasSourceBinding);
+
 internal sealed record FilmPlayerSnapshot(bool ShortVideo, bool CanPrevious, bool CanNext, bool CanSwitchSource,
     bool CanAutoSwitch, bool CanBlockSource, string ActiveSourceLabel, string ActiveEpisodeLabel, string ActiveQuality, string ActivePan,
     string Mode, bool CanRetry, string ConstraintAction, string ConstraintProvider, string ConstraintQuality,
@@ -832,6 +844,7 @@ internal sealed record FilmPlayerSnapshot(bool ShortVideo, bool CanPrevious, boo
     internal int? ActiveSeason { get; init; }
     internal int? ActiveEpisode { get; init; }
     internal (double Position, double Duration)? ResumePreview { get; init; }
+    internal FilmPlayerHistorySnapshot? History { get; init; }
     internal static FilmPlayerSnapshot Read(JsonElement value)
     {
         var constraint = FilmJson.Member(value, "constraint");
@@ -844,7 +857,14 @@ internal sealed record FilmPlayerSnapshot(bool ShortVideo, bool CanPrevious, boo
                 FilmJson.Text(option, "label"), FilmJson.Bool(option, "active"))).ToArray(),
             FilmJson.Array(value, "availablePans").Select(option => new FilmPlayerOption(FilmJson.RequiredText(option, "provider"),
                 FilmJson.Text(option, "label"), FilmJson.Bool(option, "active"))).ToArray(), FilmPlayerCurrent.Read(FilmJson.Member(value, "current"))) with
-        { ActiveSeason = FilmJson.Integer(value, "activeSeason"), ActiveEpisode = FilmJson.Integer(value, "activeEpisode"), ResumePreview = ReadResumePreview(value) };
+        { ActiveSeason = FilmJson.Integer(value, "activeSeason"), ActiveEpisode = FilmJson.Integer(value, "activeEpisode"), ResumePreview = ReadResumePreview(value), History = ReadHistory(value) };
+    }
+    private static FilmPlayerHistorySnapshot? ReadHistory(JsonElement value)
+    {
+        var history = FilmJson.Member(value, "history");
+        if (history.ValueKind != JsonValueKind.Object) return null;
+        var binding = FilmJson.Member(history, "hasSourceBinding");
+        return new FilmPlayerHistorySnapshot(binding.ValueKind != JsonValueKind.False);
     }
     private static (double Position, double Duration)? ReadResumePreview(JsonElement value)
     {

@@ -46,6 +46,7 @@ class VideoToolboxDecode: DecodeProtocol {
     private var sessionEpoch: UInt64 = 0
     private var isShutdown = false
     private var decodedPixelFormat = ""
+    private var lastPixelFormatType: OSType?
     private var awaitingKeyFrameAfterRebuild = false
 
     var isHardwareDecoding: Bool { true }
@@ -156,7 +157,11 @@ class VideoToolboxDecode: DecodeProtocol {
                 result.handler(.failure(NSError(errorCode: .codecVideoReceiveFrame)))
                 continue
             }
-            decodedPixelFormat = Self.fourCC(CVPixelBufferGetPixelFormatType(imageBuffer))
+            let pixelFormatType = CVPixelBufferGetPixelFormatType(imageBuffer)
+            if lastPixelFormatType != pixelFormatType {
+                lastPixelFormatType = pixelFormatType
+                decodedPixelFormat = Self.fourCC(pixelFormatType)
+            }
             if result.meta.isKeyFrame, result.meta.isDiscard, lastPosition > 0 {
                 startTime = lastPosition - result.meta.timestamp
             }

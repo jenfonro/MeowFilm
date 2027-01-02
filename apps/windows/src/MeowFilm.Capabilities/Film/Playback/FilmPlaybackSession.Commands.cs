@@ -203,7 +203,8 @@ public sealed partial class FilmPlaybackSession
                 int neighborIndex = index + direction;
                 var neighbor = index >= 0 && neighborIndex >= 0 && neighborIndex < items.Count ? items[neighborIndex] : null;
                 string kind = state.Work.Kind == "movie" ? "movie" : "tv";
-                if (neighbor?.Number is int episode && episode > 0)
+                bool allowLocalCache = !(state.Player.Current is null && state.Player.History is { HasSourceBinding: false });
+                if (allowLocalCache && neighbor?.Number is int episode && episode > 0)
                 {
                     int season = neighbor.Season ?? state.Player.ActiveSeason ?? 0;
                     var fullyCached = await videoCache.TryFindFullyCachedEpisodeEntityAsync(state.TargetId, kind, season,
@@ -239,41 +240,40 @@ public sealed partial class FilmPlaybackSession
                 CacheSource? boundedSource = null;
                 if (candidates.Count > 0 && CanCache(IsDirectPlay(raw, candidates), prefetched.ProbeMeta, candidates[0].Address))
                 {
-                    var cached = new List<FilmPlaybackCandidate>(candidates.Count);
-                    for (int i = 0; i < candidates.Count; i++)
+                    var firstCandidate = candidates[0];
+                    bool localCenc = IsLocalProgressiveCenc(firstCandidate.Address);
+                    bool associate = !localCenc && prefetched.RouteKey.Length > 0;
+                    var source = new CacheSource(firstCandidate.Address, firstCandidate.Headers, localCenc ? "" : prefetched.RouteKey, firstCandidate.DisplayAddress);
+                    var identity = await TryIdentifyAsync(source, activeConnection.Revoked, associate, allowFailover: true);
+                    token.ThrowIfCancellationRequested();
+                    if (identity is not null)
                     {
-                        var candidate = candidates[i];
-                        bool localCenc = IsLocalProgressiveCenc(candidate.Address);
-                        bool associate = i == 0 && !localCenc && prefetched.RouteKey.Length > 0;
-                        var source = new CacheSource(candidate.Address, candidate.Headers, localCenc ? "" : prefetched.RouteKey, candidate.DisplayAddress);
-                        var identity = await TryIdentifyAsync(source, activeConnection.Revoked, associate, allowFailover: true);
-                        token.ThrowIfCancellationRequested();
-                        if (identity is null) { cached.Add(candidate); continue; }
-                        if (i == 0)
+                        boundedIdentity = identity;
+                        boundedSource = source;
+                        int order = FilmVideoDiskCache.EpisodeOrder(prefetched.Season, prefetched.Episode,
+                            prefetched.GlobalEpisode, currentOrder + direction);
+                        string scope = prefetched.Mode == "direct" ? $"direct:{prefetched.CandidateId}" : kind == "movie"
+                            ? "movie" : $"tv:s{prefetched.Season}:e{prefetched.Episode}";
+                        await videoCache.RecordEpisodeEntityAsync(new(state.TargetId, scope, identity.EntityId, kind,
+                            prefetched.Season, prefetched.Episode, prefetched.GlobalEpisode, prefetched.CandidateId, source.RouteKey,
+                            prefetched.SourceInfo.Quality, prefetched.SourceInfo.Pan ?? "", prefetched.SourceInfo.SourceKey,
+                            prefetched.SourceInfo.SourceLabel, "", "", neighbor?.Path ?? "", neighbor?.OriginalName ?? "",
+                            (firstCandidate.DisplayAddress ?? firstCandidate.Address).AbsoluteUri, 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), token);
+                        await videoCache.RegisterShortVideoEntityAsync(state.SessionId, identity.EntityId, order, false, null, token);
+                        if (associate)
+                            await client.CallAsync("play.resolve", new Dictionary<string, object?>
+                            {
+                                ["sessionId"] = state.SessionId.ToString(), ["mode"] = "smart", ["action"] = "route.identity",
+                                ["routeKey"] = source.RouteKey, ["entityId"] = identity.EntityId,
+                                ["probeMeta"] = new { contentType = identity.ContentType, totalBytes = identity.TotalBytes, acceptRanges = true }
+                            }, activeConnection.Revoked);
+                        var cached = new List<FilmPlaybackCandidate>(candidates.Count)
                         {
-                            boundedIdentity = identity;
-                            boundedSource = source;
-                            int order = FilmVideoDiskCache.EpisodeOrder(prefetched.Season, prefetched.Episode,
-                                prefetched.GlobalEpisode, currentOrder + direction);
-                            string scope = prefetched.Mode == "direct" ? $"direct:{prefetched.CandidateId}" : kind == "movie"
-                                ? "movie" : $"tv:s{prefetched.Season}:e{prefetched.Episode}";
-                            await videoCache.RecordEpisodeEntityAsync(new(state.TargetId, scope, identity.EntityId, kind,
-                                prefetched.Season, prefetched.Episode, prefetched.GlobalEpisode, prefetched.CandidateId, source.RouteKey,
-                                prefetched.SourceInfo.Quality, prefetched.SourceInfo.Pan ?? "", prefetched.SourceInfo.SourceKey,
-                                prefetched.SourceInfo.SourceLabel, "", "", neighbor?.Path ?? "", neighbor?.OriginalName ?? "",
-                                (candidate.DisplayAddress ?? candidate.Address).AbsoluteUri, 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), token);
-                            await videoCache.RegisterShortVideoEntityAsync(state.SessionId, identity.EntityId, order, false, null, token);
-                            if (associate)
-                                await client.CallAsync("play.resolve", new Dictionary<string, object?>
-                                {
-                                    ["sessionId"] = state.SessionId.ToString(), ["mode"] = "smart", ["action"] = "route.identity",
-                                    ["routeKey"] = source.RouteKey, ["entityId"] = identity.EntityId,
-                                    ["probeMeta"] = new { contentType = identity.ContentType, totalBytes = identity.TotalBytes, acceptRanges = true }
-                                }, activeConnection.Revoked);
-                        }
-                        cached.Add(candidate with { Address = await videoCache.OpenAsync(identity, source, token) });
+                            firstCandidate with { Address = await videoCache.OpenAsync(identity, source, token) }
+                        };
+                        for (int i = 1; i < candidates.Count; i++) cached.Add(candidates[i]);
+                        candidates = cached;
                     }
-                    candidates = cached;
                 }
                 if (candidates.Count == 0) continue;
                 string occurrenceId = boundedIdentity is not null && IsLocalProgressiveCenc(prefetched.Candidates[0].Address)

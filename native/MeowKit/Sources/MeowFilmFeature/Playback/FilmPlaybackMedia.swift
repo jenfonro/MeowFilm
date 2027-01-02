@@ -248,7 +248,6 @@ public final class FilmPlaybackMedia {
             }
         }
         if let active, matches(active), current === active { current = nil; lastAttempt = nil }
-        await playback.flushVolumePersistence()
         if let failure { throw failure }
     }
 
@@ -268,6 +267,9 @@ public final class FilmPlaybackMedia {
                 willCommit: @escaping @MainActor () -> (@MainActor () -> Void)?) throws {
         self.playback = playback; self.preferences = preferences
         self.videoCache = videoCache; self.videoProxy = videoProxy
+        playback.isLoopbackEntityExpired = { [weak videoCache] entityID in
+            videoCache?.isUpstreamExpired(entityID: entityID) ?? false
+        }
         lease = try playback.bindVideo(owner: "film", commands: .init(
             previous: { [weak self] attempt in self?.navigate(attempt, forward: false) ?? false },
             next: { [weak self] attempt in self?.navigate(attempt, forward: true) ?? false }
@@ -802,6 +804,7 @@ public final class FilmPlaybackMedia {
     #endif
     public func close() async throws {
         videoCache.setCoverageObserver(nil)
+        playback.isLoopbackEntityExpired = nil
         try await lease.close()
         warmRecords.removeAll()
         pending = nil; current = nil; lastAttempt = nil
@@ -870,7 +873,7 @@ public final class FilmPlaybackChapterModel: ObservableObject {
                         .object(["title": .string($0.title), "start": .number($0.start), "end": .number($0.end)])
                     }),
                 ]))
-                let result = try Self.decode(value, chapters: chapters)
+                let result = try Self.decode(value)
                 guard self.input == next else { return }
                 self.segments = result
             } catch {
@@ -889,23 +892,23 @@ public final class FilmPlaybackChapterModel: ObservableObject {
 
     func drain() async { await task?.value }
 
-    private static func decode(_ value: RuntimeValue, chapters: [PlaybackVideoChapter]) throws -> [FilmPlaybackSegment] {
+    private static func decode(_ value: RuntimeValue) throws -> [FilmPlaybackSegment] {
         let fields = try value.filmRequiredObject()
-        let rows = try fields.filmArray("segments")
-        guard rows.count <= chapters.count else { throw FilmPlaybackError.invalidResponse }
+        let rows = fields["segments"]?.filmArray ?? []
         var result: [FilmPlaybackSegment] = []
         for row in rows {
-            let fields = try row.filmRequiredObject()
-            guard let kind = FilmPlaybackSegment.Kind(rawValue: try fields.filmString("kind")) else {
-                throw FilmPlaybackError.invalidResponse
-            }
-            let start = try fields.filmNumber("start"), end = try fields.filmNumber("end")
-            guard end > start, chapters.contains(where: { $0.start == start && $0.end == end }) else {
-                throw FilmPlaybackError.invalidResponse
+            guard let fields = row.filmObject,
+                  let rawKind = fields["kind"]?.filmText,
+                  let kind = FilmPlaybackSegment.Kind(rawValue: rawKind),
+                  let start = fields["start"]?.filmNumber,
+                  let end = fields["end"]?.filmNumber,
+                  start.isFinite, start >= 0, end.isFinite, end > start else {
+                continue
             }
             let segment = FilmPlaybackSegment(kind: kind, start: start, end: end)
-            guard !result.contains(segment) else { throw FilmPlaybackError.invalidResponse }
-            result.append(segment)
+            if !result.contains(segment) {
+                result.append(segment)
+            }
         }
         return result
     }

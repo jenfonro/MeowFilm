@@ -51,8 +51,6 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             Entry = nextEntry.Own();
         }
         Item = item with { Entry = Entry };
-        Changed(nameof(ShortVideoTitle));
-        Changed(nameof(PlayerTopTitle));
         Changed("");
     }
 
@@ -285,6 +283,8 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             string previousTitle = Title;
             string previousEpisodeLabel = PlayerEpisodeLabel;
             int? previousActiveEpisode = previous?.Player.ActiveEpisode;
+            string previousBackdrop = DisplayBackdrop;
+            var previousBackdropCandidates = DisplayBackdropCandidates;
             var previousWork = workInfo;
 
             bool cachedLoading = usingCachedPresentation && (value.EntryResolution == "loading" ||
@@ -296,8 +296,9 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
                 previous.Player.SamePresentation(value.Player) && previous.NoSources == value.NoSources && previous.SourcesPending == value.SourcesPending;
             if (cachedLoading) return;
             snapshot = value;
-            Changed(nameof(DisplayBackdrop));
-            Changed(nameof(DisplayBackdropCandidates));
+            if (previousBackdrop != DisplayBackdrop) Changed(nameof(DisplayBackdrop));
+            if (!previousBackdropCandidates.SequenceEqual(DisplayBackdropCandidates, StringComparer.Ordinal))
+                Changed(nameof(DisplayBackdropCandidates));
             workInfo = value.Work;
             if (previousWork?.Logo != workInfo.Logo) { Changed(nameof(Logo)); Changed(nameof(HasLogo)); }
             if (value.NoSources || !string.IsNullOrEmpty(value.Directory.Error))
@@ -375,8 +376,7 @@ public sealed class FilmPlaybackPage : INotifyPropertyChanged
             if (previous?.ReportError != value.ReportError) Changed(nameof(ReportFailed));
             if (previous is null || previous.Player.ShortVideo != value.Player.ShortVideo) Changed(nameof(ShortVideo));
             if (previous is null || previousTitle != Title || previousEpisodeLabel != PlayerEpisodeLabel || previousActiveEpisode != value.Player.ActiveEpisode) Changed(nameof(ShortVideoTitle));
-            if (previousActiveEpisode != value.Player.ActiveEpisode) Changed(nameof(PlayerTopTitle));
-            if (previous is null || previousTitle != Title || previousEpisodeLabel != PlayerEpisodeLabel) Changed(nameof(PlayerTopTitle));
+            if (previous is null || previousTitle != Title || previousEpisodeLabel != PlayerEpisodeLabel || previousActiveEpisode != value.Player.ActiveEpisode) Changed(nameof(PlayerTopTitle));
             if (CanShortVideo != oldCanShortVideo) Changed(nameof(CanShortVideo));
             if (oldCanLoadMore != CanLoadMoreEpisodes) Changed(nameof(CanLoadMoreEpisodes));
             if (IsMovie != oldIsMovie) Changed(nameof(IsMovie));

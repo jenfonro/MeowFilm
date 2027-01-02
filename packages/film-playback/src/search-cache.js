@@ -74,10 +74,8 @@ export function createSearchCache(dataRoot, openDatabase) {
 
   async function restore(session) {
     const key = session.cacheKey, at = Date.now();
-    const [,, [row], cursors, sites, tmdb, orders] = await db.transaction([
-      { sql: 'DELETE FROM film_search_cache_sessions WHERE cache_key=? AND expires_at_ms<=?', params: [key, at] },
-      { sql: 'UPDATE film_search_cache_sessions SET last_used_at_ms=? WHERE cache_key=?', params: [at, key] },
-      { sql: 'SELECT * FROM film_search_cache_sessions WHERE cache_key=?', params: [key], rows: true },
+    const [[row], cursors, sites, tmdb, orders] = await db.snapshot([
+      { sql: 'SELECT * FROM film_search_cache_sessions WHERE cache_key=? AND expires_at_ms>?', params: [key, at], rows: true },
       ...['cursors', 'site_items', 'tmdb_items'].map(table => ({
         sql: `SELECT * FROM film_search_cache_${table} WHERE cache_key=? ORDER BY position`, params: [key], rows: true,
       })),

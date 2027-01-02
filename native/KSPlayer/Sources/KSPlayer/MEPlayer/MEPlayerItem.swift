@@ -78,6 +78,7 @@ public final class MEPlayerItem: @unchecked Sendable {
     private var maxFrameDuration = 10.0
     private var videoAudioTracks = [PlayerItemTrackProtocol]()
     private var videoDecodingPaused: Bool
+    private var tracksDiscardDirty = true
 
     private var isVideoDecodingPaused: Bool {
         lifecycleLock.lock()
@@ -115,10 +116,12 @@ public final class MEPlayerItem: @unchecked Sendable {
 
     func setVideoDecodingPaused(_ paused: Bool) {
         lifecycleLock.lock()
+        let changed = videoDecodingPaused != paused
         videoDecodingPaused = paused
         let track = videoTrack
         lifecycleLock.unlock()
         track?.setDecodingPaused(paused)
+        if changed { updateCapacityTimerState() }
         wakeReadThread()
     }
 
@@ -232,6 +235,8 @@ public final class MEPlayerItem: @unchecked Sendable {
     private var isPlaybackActive = false
     private var needsPlayableDelivery = true
     private var isCapacityTimerRunning = false
+    private var capacityTimer: Timer?
+    private var capacityTimerInterval: TimeInterval = 0
     private var sourceState = MESourceState.idle
     private var state: MESourceState {
         get {
@@ -254,16 +259,12 @@ public final class MEPlayerItem: @unchecked Sendable {
                 delegate?.sourceDidOpened()
             case .closed:
                 runOnMainThread { [weak self] in
-                    guard let self else { return }
-                    self.isCapacityTimerRunning = false
-                    self.timer.invalidate()
+                    self?.stopCapacityTimer(invalidate: true)
                 }
             case .failed:
                 delegate?.sourceDidFailed(error: error)
                 runOnMainThread { [weak self] in
-                    guard let self else { return }
-                    self.isCapacityTimerRunning = false
-                    self.timer.fireDate = Date.distantFuture
+                    self?.stopCapacityTimer(invalidate: false)
                 }
             case .idle, .opening, .reading, .seeking, .seekCancelled, .paused, .finished:
                 updateCapacityTimerState()
@@ -271,6 +272,17 @@ public final class MEPlayerItem: @unchecked Sendable {
                     scheduleCapacityChange()
                 }
             }
+        }
+    }
+
+    private func stopCapacityTimer(invalidate: Bool) {
+        isCapacityTimerRunning = false
+        if invalidate {
+            capacityTimer?.invalidate()
+            capacityTimer = nil
+            capacityTimerInterval = 0
+        } else {
+            capacityTimer?.fireDate = Date.distantFuture
         }
     }
 
@@ -282,24 +294,45 @@ public final class MEPlayerItem: @unchecked Sendable {
             let active = self.isPlaybackActive
             let pendingPlayable = self.needsPlayableDelivery || self.isFirst || self.isSeek
             let isShutdown = self.shutdownRequested
+            let audioOnlyBackground = self.videoDecodingPaused
             self.lifecycleLock.unlock()
-            guard !isShutdown, currentState != .closed else { return }
+            guard !isShutdown, currentState != .closed else {
+                self.stopCapacityTimer(invalidate: true)
+                return
+            }
             let shouldRun = currentState == .reading
                 || ((active || pendingPlayable) && (currentState == .paused || currentState == .finished))
-            if shouldRun {
-                if !self.isCapacityTimerRunning {
-                    self.isCapacityTimerRunning = true
-                    self.timer.fireDate = Date.distantPast
+            guard shouldRun else {
+                if self.isCapacityTimerRunning {
+                    self.stopCapacityTimer(invalidate: false)
                 }
-            } else if self.isCapacityTimerRunning {
-                self.isCapacityTimerRunning = false
-                self.timer.fireDate = Date.distantFuture
+                return
+            }
+            let desiredInterval: TimeInterval = audioOnlyBackground ? 1.0 : 0.15
+            let desiredTolerance: TimeInterval = audioOnlyBackground ? 0.25 : 0.05
+            if self.capacityTimer == nil || self.capacityTimerInterval != desiredInterval {
+                let wasRunning = self.isCapacityTimerRunning
+                self.capacityTimer?.invalidate()
+                let timer = Timer(timeInterval: desiredInterval, repeats: true) { [weak self] timer in
+                    guard let self else {
+                        timer.invalidate()
+                        return
+                    }
+                    self.codecDidChangeCapacity()
+                }
+                timer.tolerance = desiredTolerance
+                RunLoop.main.add(timer, forMode: .common)
+                self.capacityTimer = timer
+                self.capacityTimerInterval = desiredInterval
+                self.isCapacityTimerRunning = true
+                if !wasRunning || !audioOnlyBackground {
+                    timer.fireDate = Date.distantPast
+                }
+            } else if !self.isCapacityTimerRunning {
+                self.isCapacityTimerRunning = true
+                self.capacityTimer?.fireDate = Date.distantPast
             }
         }
-    }
-
-    private lazy var timer: Timer = .scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
-        self?.codecDidChangeCapacity()
     }
 
     lazy var dynamicInfo = DynamicInfo { [weak self] in
@@ -349,7 +382,6 @@ public final class MEPlayerItem: @unchecked Sendable {
         videoDecodingPaused = options.startWithVideoDecodingPaused
         runtimeMaxBufferDuration = options.maxBufferDuration
         runtimeMaxBufferBytes = options.maxBufferBytes
-        timer.fireDate = Date.distantFuture
         operationQueue.name = "KSPlayer_" + String(describing: self).components(separatedBy: ".").last!
         operationQueue.maxConcurrentOperationCount = 1
         operationQueue.qualityOfService = .userInteractive
@@ -359,6 +391,9 @@ public final class MEPlayerItem: @unchecked Sendable {
     func select(track: some MediaPlayerTrack, prepareAudioOutput: ((AVAudioFormat?) -> Void)? = nil) -> TrackSelectionResult {
         guard !track.isEnabled, let assetTrack = track as? FFmpegAssetTrack else { return .ignored }
         assetTracks.filter { $0.mediaType == track.mediaType }.forEach { $0.isEnabled = $0 === assetTrack }
+        lifecycleLock.lock()
+        tracksDiscardDirty = true
+        lifecycleLock.unlock()
         if assetTrack.mediaType == .audio, let audioTrack {
             lifecycleLock.lock()
             let seamless = !shutdownRequested && sourceState != .failed &&
@@ -719,6 +754,9 @@ public final class MEPlayerItem: @unchecked Sendable {
             videoAudioTracks.append(track)
             withClockState { $0.isAudioStalled = false; $0.acceptsAudio = true; $0.audioUnderrunFrozen = false }
         }
+        lifecycleLock.lock()
+        tracksDiscardDirty = false
+        lifecycleLock.unlock()
         assetTracks.forEach { $0.applyDiscardToStream() }
     }
 
@@ -828,9 +866,10 @@ public final class MEPlayerItem: @unchecked Sendable {
             lifecycleLock.unlock()
             return
         }
-        assetTracks.forEach { $0.applyDiscardToStream() }
+        tracksDiscardDirty = false
         interruptRequested = false
         lifecycleLock.unlock()
+        assetTracks.forEach { $0.applyDiscardToStream() }
 
         let liveVideoAbs = clockSnapshot().videoClock.time.seconds
         let splice = (videoTrack as? AsyncPlayerItemTrack<VideoVTBFrame>)?.prepareAudioSwitchVideoSplice(minTime: liveVideoAbs + 0.5, currentTime: liveVideoAbs)
@@ -884,6 +923,7 @@ public final class MEPlayerItem: @unchecked Sendable {
         }
         pendingSeek = nil
         activeSeek = request
+        tracksDiscardDirty = false
         interruptRequested = request.cancelled
         lifecycleLock.unlock()
 
@@ -958,8 +998,10 @@ public final class MEPlayerItem: @unchecked Sendable {
         guard sourceState == .reading, pendingAudioSwitch == nil else { lifecycleLock.unlock(); return 0 }
         let videoGen = inputGeneration
         let audioGen = audioInputGeneration
+        let shouldApplyDiscard = tracksDiscardDirty
+        if shouldApplyDiscard { tracksDiscardDirty = false }
         lifecycleLock.unlock()
-        assetTracks.forEach { $0.applyDiscardToStream() }
+        if shouldApplyDiscard { assetTracks.forEach { $0.applyDiscardToStream() } }
         let packet = Packet()
         lifecycleLock.lock()
         packet.decodeGeneration = videoGen
@@ -1470,9 +1512,7 @@ extension MEPlayerItem: CodecCapacityDelegate {
             }
             delegate?.sourceDidFinished()
             runOnMainThread { [weak self] in
-                guard let self else { return }
-                self.isCapacityTimerRunning = false
-                self.timer.fireDate = Date.distantFuture
+                self?.stopCapacityTimer(invalidate: false)
             }
             if options.isLoopPlay {
                 withClockState { $0.isAudioStalled = audioTrack == nil; if audioTrack == nil { $0.audioUnderrunFrozen = false; $0.acceptsAudio = false } }
@@ -1502,6 +1542,9 @@ extension MEPlayerItem: CodecCapacityDelegate {
         }
         assetTracks.first { $0.mediaType == .video && $0.bitRate == oldBitRate }?.isEnabled = false
         newFFmpegAssetTrack.isEnabled = true
+        lifecycleLock.lock()
+        tracksDiscardDirty = true
+        lifecycleLock.unlock()
         findBestAudio(videoTrack: newFFmpegAssetTrack)
         let bitRateState = VideoAdaptationState.BitRateState(bitRate: newBitrate, time: CACurrentMediaTime())
         videoAdaptation?.bitRateStates.append(bitRateState)
@@ -1516,6 +1559,9 @@ extension MEPlayerItem: CodecCapacityDelegate {
         if index != first.trackID {
             first.isEnabled = false
             assetTracks.first { $0.mediaType == .audio && $0.trackID == index }?.isEnabled = true
+            lifecycleLock.lock()
+            tracksDiscardDirty = true
+            lifecycleLock.unlock()
         }
     }
 }

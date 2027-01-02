@@ -195,7 +195,6 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
         let saved = try FilmPlaybackLibrary.items(values, kind: "manual", transform: FilmManualMatch.init)
         if library?.area == .manual { library?.manual = saved; if let library { cache(library, area: .manual) } }
         dirtyLibraries.removeAll { $0 == .manual }
-        try await refreshLibraryMetadata()
     }
 
     public func removeManual(id: String) async throws {
@@ -207,7 +206,6 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
         let saved = try FilmPlaybackLibrary.items(values, kind: "manual", transform: FilmManualMatch.init)
         if library?.area == .manual { library?.manual = saved; if let library { cache(library, area: .manual) } }
         dirtyLibraries.removeAll { $0 == .manual }
-        try await refreshLibraryMetadata()
     }
 
     public func removeBlock(_ block: FilmPlaybackBlock? = nil) async throws {
@@ -230,7 +228,6 @@ public final class FilmPlaybackSettingsModel: ObservableObject {
         let saved = try FilmPlaybackLibrary.items(values, kind: "manual", transform: FilmManualMatch.init)
         if library?.area == .manual { library?.manual = saved; if let library { cache(library, area: .manual) } }
         dirtyLibraries.removeAll { $0 == .manual }
-        try await refreshLibraryMetadata()
     }
 
     public func setManualEnabled(_ item: FilmManualMatch, enabled: Bool) async throws {

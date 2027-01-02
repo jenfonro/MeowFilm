@@ -155,7 +155,7 @@ private final class KSPlayerContainerView: NSView {
 /// container, explicit `0.5...8.0` rate validation, and Decision 4 seek failure
 /// position holding (no `recoverFeeding()` retry).
 @MainActor
-public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, PlaybackVideoOutput, MediaPlayerDelegate {
+public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, PlaybackVideoOutput, PlaybackVideoLoopbackExpiryConfigurable, MediaPlayerDelegate {
     public let engine: PlaybackVideoEngine = .ksplayer
     public var output: any PlaybackVideoOutput { self }
     public var presentationViewObject: AnyObject { containerView }
@@ -278,6 +278,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     public var onTransportRate: (@MainActor (Float) -> Void)?
     public var onPlaybackIntent: (@MainActor (Bool) -> Void)?
     public var onEnd: (@MainActor () -> Void)?
+    public var isLoopbackEntityExpired: ((String) -> Bool)?
 
     private let containerView = KSPlayerContainerView(frame: .zero)
     private var player: KSMEPlayer?
@@ -285,6 +286,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
     private var effectiveMaxDuration: TimeInterval = 20
     private var effectiveMaxBytes: Int64 = 64 * 1_048_576
     private var isLoopbackDiskCacheURL = false
+    private var loopbackEntityID: String?
     #if os(iOS)
     nonisolated(unsafe) private var memoryWarningObserver: NSObjectProtocol?
     nonisolated(unsafe) private var foregroundObserver: NSObjectProtocol?
@@ -401,7 +403,13 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         opts.inputFormat = format
         opts.maxBufferDuration = effectiveMaxDuration
         opts.maxBufferBytes = effectiveMaxBytes
-        isLoopbackDiskCacheURL = url.host == "127.0.0.1" && url.path.range(of: "^/[0-9a-fA-F]{64}$", options: .regularExpression) != nil
+        if url.host == "127.0.0.1", url.path.range(of: "^/[0-9a-fA-F]{64}$", options: .regularExpression) != nil {
+            isLoopbackDiskCacheURL = true
+            loopbackEntityID = String(url.path.dropFirst())
+        } else {
+            isLoopbackDiskCacheURL = false
+            loopbackEntityID = nil
+        }
         opts.startPlayTime = confirmedPosition
         let userAgent = headers.first { $0.key.lowercased() == "user-agent" }?.value.trimmingCharacters(in: .whitespacesAndNewlines)
         if let userAgent, !userAgent.isEmpty {
@@ -412,8 +420,6 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         if !remainingHeaders.isEmpty { opts.appendHeader(remainingHeaders) }
         opts.formatContextOptions["rw_timeout"] = 15_000_000
         opts.formatContextOptions["tls_verify"] = 1
-        opts.formatContextOptions["err_detect"] = "crccheck"
-        opts.decoderOptions["err_detect"] = "crccheck"
         opts.formatContextOptions["reconnect"] = 1
         opts.formatContextOptions["reconnect_streamed"] = 1
         opts.formatContextOptions["reconnect_delay_max"] = 5
@@ -533,7 +539,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         refreshActiveSubtitleTrack()
         updateSubtitleOverlay()
         try? setRate(rate)
-        startClockLoop()
+        if rate > 0 { startClockLoop() }
         if !backgroundAudioOnly, needsForegroundVideoResync { scheduleForegroundVideoResync() }
     }
 
@@ -791,6 +797,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         player = nil
         options = nil
         isLoopbackDiskCacheURL = false
+        loopbackEntityID = nil
         activeSubtitleTrack = nil
         let task = Task { @MainActor [self] in
             // Scrub transient ClearKey material from local options before releasing.
@@ -807,6 +814,7 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
             onTransportRate = nil
             onPlaybackIntent = nil
             onEnd = nil
+            isLoopbackEntityExpired = nil
         }
         closingTask = task
         await task.value
@@ -873,13 +881,14 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
         guard !cancelled, committed else { return }
         if backgroundAudioOnly {
             guard backgroundProgressTimer == nil else { return }
-            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.publishRateIfChanged()
                     self.onProgress?(self.position)
                 }
             }
+            timer.tolerance = 0.5
             backgroundProgressTimer = timer
             RunLoop.main.add(timer, forMode: .common)
             return
@@ -979,7 +988,12 @@ public final class KSPlayerVideoSession: NSObject, PlaybackVideoDecoding, Playba
 
     private func classify(_ error: Error) -> PlaybackVideoError {
         if error is CancellationError { return .cancelled }
-        if isLoopbackDiskCacheURL, (error as NSError).userInfo[NSUnderlyingErrorKey] as? KSPlayer.AVError == .httpOther4xx { return .urlExpired }
+        if isLoopbackDiskCacheURL,
+           let entityID = loopbackEntityID,
+           (error as NSError).userInfo[NSUnderlyingErrorKey] as? KSPlayer.AVError == .httpOther4xx,
+           isLoopbackEntityExpired?(entityID) == true {
+            return .urlExpired
+        }
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {
             if ns.code == NSURLErrorTimedOut { return .timedOut }

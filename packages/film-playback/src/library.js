@@ -259,12 +259,29 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
   async function readTargetMetadata(targetIds) {
     await ready;
     const ids = [...new Set(targetIds ?? [])].filter(value => typeof value === 'string' && value.length > 0);
+    if (!ids.length) return {};
+    const historyById = new Map();
+    const favoriteById = new Map();
+    const chunkSize = 400;
+    for (let offset = 0; offset < ids.length; offset += chunkSize) {
+      const chunk = ids.slice(offset, offset + chunkSize);
+      const placeholders = chunk.map(() => '?').join(',');
+      const [historyRows, favoriteRows] = await database.snapshot([
+        { sql: `SELECT target_id,title,poster,content_kind,year,tmdb_kind,tmdb_id FROM film_history WHERE target_id IN (${placeholders})`, params: chunk, rows: true },
+        { sql: `SELECT target_id,title,poster,content_kind,year,tmdb_kind,tmdb_id FROM film_favorites WHERE target_id IN (${placeholders})`, params: chunk, rows: true },
+      ]);
+      for (const row of historyRows) historyById.set(row.target_id, row);
+      for (const row of favoriteRows) favoriteById.set(row.target_id, row);
+    }
+    const manualById = new Map();
+    for (const value of committed.manual) {
+      if (!manualById.has(value.targetId) && text(value.title)) manualById.set(value.targetId, value);
+    }
     const result = {};
     for (const id of ids) {
-      const [historyRow] = await database.query('SELECT target_id,title,poster,content_kind,year,tmdb_kind,tmdb_id FROM film_history WHERE target_id=?', [id]);
-      const [favoriteRow] = await database.query('SELECT target_id,title,poster,content_kind,year,tmdb_kind,tmdb_id FROM film_favorites WHERE target_id=?', [id]);
-      const manual = committed.manual.find(value => value.targetId === id && text(value.title));
-      const row = historyRow ?? favoriteRow;
+      const historyRow = historyById.get(id);
+      const favoriteRow = favoriteById.get(id);
+      const manual = manualById.get(id);
       const title = text(historyRow?.title) || text(favoriteRow?.title) || text(manual?.title) || id.replace(/^work:/, '');
       const meta = { targetId: id, title, poster: normalizeSafePoster(text(historyRow?.poster) || favoriteRow?.poster) };
       const kind = historyRow?.content_kind ?? favoriteRow?.content_kind;
@@ -301,10 +318,11 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
     open();
     return ready.then(async () => { const [row] = await database.query(`SELECT ${historyColumns.join(',')} FROM film_history WHERE target_id=?`, [id]); return row ? historyProjection(row) : undefined; }).catch(error => { throw failure(error); });
   }
-  async function mutate(statements, result) {
+  async function mutate(statements, updater) {
     await ready;
     const gate = commitOwnerRevision(OWNER, revision);
-    try { await database.transaction([gate, ...statements]); }
+    let txResults;
+    try { txResults = await database.transaction([gate, ...statements]); }
     catch (error) {
       if (error?.code === 'STORAGE_CONFLICT') {
         await reload();
@@ -312,8 +330,13 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
       }
       throw error;
     }
-    await reload();
-    return typeof result === 'function' ? result() : result;
+    revision += 1;
+    if (typeof updater === 'function') {
+      committed = freeze(updater(committed));
+    } else {
+      await reload();
+    }
+    return txResults;
   }
   const targetId = value => { const raw = text(value); requireValue(raw.length > 0); return raw.startsWith('work:') ? `work:${normalizeWorkKey(raw.slice(5))}` : workTargetId(raw); };
   const preferencesOutboxStatements = nowMs => syncHooks ? [{
@@ -325,9 +348,13 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
   function removeBlock({ id = null, block = null }) {
     id ??= block?.id;
     const nowMs = Date.now();
-    if (id == null && block == null) return mutate([{ sql: 'DELETE FROM film_blocked_sources' }, ...preferencesOutboxStatements(nowMs)]);
-    return mutate([{ sql: 'DELETE FROM film_blocked_sources WHERE block_id=?',
-      params: [id ?? identity(fields(block, ['targetId', 'sourceKey', 'detailId', 'lineId']))] }, ...preferencesOutboxStatements(nowMs)]);
+    if (id == null && block == null) {
+      return mutate([{ sql: 'DELETE FROM film_blocked_sources' }, ...preferencesOutboxStatements(nowMs)],
+        current => ({ ...current, blocks: [] }));
+    }
+    const blockId = id ?? identity(fields(block, ['targetId', 'sourceKey', 'detailId', 'lineId']));
+    return mutate([{ sql: 'DELETE FROM film_blocked_sources WHERE block_id=?', params: [blockId] }, ...preferencesOutboxStatements(nowMs)],
+      current => ({ ...current, blocks: current.blocks.filter(row => row.id !== blockId) }));
   }
   return {
     ready, read, history, readTargetMetadata,
@@ -405,15 +432,26 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
       if (input.kind === 'blocks') {
         const target = text(input.targetId) ? targetId(input.targetId) : '';
         if (input.id == null && input.block == null && target) {
-          await mutate([{ sql: 'DELETE FROM film_blocked_sources WHERE target_id=?', params: [target] }, ...preferencesOutboxStatements(nowMs)]);
+          await mutate(
+            [{ sql: 'DELETE FROM film_blocked_sources WHERE target_id=?', params: [target] }, ...preferencesOutboxStatements(nowMs)],
+            current => ({ ...current, blocks: current.blocks.filter(row => row.targetId !== target) }),
+          );
           syncHooks?.onPreferencesOutboxReady?.();
           return;
         }
         let id = input.id ?? input.block?.id ?? null;
-        const statement = id == null && input.block == null
-          ? { sql: 'DELETE FROM film_blocked_sources' }
-          : { sql: 'DELETE FROM film_blocked_sources WHERE block_id=?', params: [id ?? identity(fields(input.block, ['targetId', 'sourceKey', 'detailId', 'lineId']))] };
-        await mutate([statement, ...preferencesOutboxStatements(nowMs)]);
+        if (id == null && input.block == null) {
+          await mutate(
+            [{ sql: 'DELETE FROM film_blocked_sources' }, ...preferencesOutboxStatements(nowMs)],
+            current => ({ ...current, blocks: [] }),
+          );
+        } else {
+          const blockId = id ?? identity(fields(input.block, ['targetId', 'sourceKey', 'detailId', 'lineId']));
+          await mutate(
+            [{ sql: 'DELETE FROM film_blocked_sources WHERE block_id=?', params: [blockId] }, ...preferencesOutboxStatements(nowMs)],
+            current => ({ ...current, blocks: current.blocks.filter(row => row.id !== blockId) }),
+          );
+        }
         syncHooks?.onPreferencesOutboxReady?.();
         return;
       }
@@ -455,16 +493,47 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
           );
         }
       }
-      await mutate([
+      await database.transaction([
         ...syncDeleteStatements,
         { sql: input.id == null ? 'DELETE FROM film_history' : 'DELETE FROM film_history WHERE target_id=?', params: input.id == null ? [] : [input.id] },
       ]);
       if (syncHooks) syncHooks.onHistoryOutboxReady(input.id ?? null);
       return { removed: true };
     }); },
-    upsertManual(item) { return serialize(async () => { validateManual(item); const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [item.id]); const value = manualRowValues(item, 0); const positionIndex = manualColumns.indexOf('position_order'); const placeholders = manualColumns.map((column, index) => index === positionIndex ? '(SELECT COALESCE(MAX(position_order),-1)+1 FROM film_manual_matches)' : '?'); await mutate([{ sql: `INSERT INTO film_manual_matches (${manualColumns.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT(match_id) DO UPDATE SET ${manualColumns.filter(column => column !== 'match_id' && column !== 'position_order').map(column => `${column}=excluded.${column}`).join(',')}`, params: value.filter((_, index) => index !== positionIndex) }, ...preferencesOutboxStatements(Date.now())]); syncHooks?.onPreferencesOutboxReady?.(); return { previous, updated: item }; }); },
-    removeManual(id) { return serialize(async () => { const [previous] = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE match_id=?`, [id]); await mutate([{ sql: 'DELETE FROM film_manual_matches WHERE match_id=?', params: [id] }, ...preferencesOutboxStatements(Date.now())]); syncHooks?.onPreferencesOutboxReady?.(); return { previous }; }); },
-    removeManualByTarget(value) { return serialize(async () => { const id = targetId(value); const previous = await database.query(`SELECT ${manualColumns.join(',')} FROM film_manual_matches WHERE target_id=?`, [id]); await mutate([{ sql: 'DELETE FROM film_manual_matches WHERE target_id=?', params: [id] }, ...preferencesOutboxStatements(Date.now())]); syncHooks?.onPreferencesOutboxReady?.(); return previous; }); },
+    upsertManual(item) { return serialize(async () => {
+      validateManual(item);
+      const value = manualRowValues(item, 0);
+      const positionIndex = manualColumns.indexOf('position_order');
+      const placeholders = manualColumns.map((column, index) => index === positionIndex ? '(SELECT COALESCE(MAX(position_order),-1)+1 FROM film_manual_matches)' : '?');
+      const stored = fields(item, manualFields);
+      await mutate([{
+        sql: `INSERT INTO film_manual_matches (${manualColumns.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT(match_id) DO UPDATE SET ${manualColumns.filter(column => column !== 'match_id' && column !== 'position_order').map(column => `${column}=excluded.${column}`).join(',')}`,
+        params: value.filter((_, index) => index !== positionIndex),
+      }, ...preferencesOutboxStatements(Date.now())], current => {
+        const index = current.manual.findIndex(row => row.id === stored.id);
+        const manual = [...current.manual];
+        if (index >= 0) manual[index] = stored;
+        else manual.push(stored);
+        return { ...current, manual };
+      });
+      syncHooks?.onPreferencesOutboxReady?.();
+      return { updated: item };
+    }); },
+    removeManual(id) { return serialize(async () => {
+      await mutate(
+        [{ sql: 'DELETE FROM film_manual_matches WHERE match_id=?', params: [id] }, ...preferencesOutboxStatements(Date.now())],
+        current => ({ ...current, manual: current.manual.filter(row => row.id !== id) }),
+      );
+      syncHooks?.onPreferencesOutboxReady?.();
+    }); },
+    removeManualByTarget(value) { return serialize(async () => {
+      const id = targetId(value);
+      await mutate(
+        [{ sql: 'DELETE FROM film_manual_matches WHERE target_id=?', params: [id] }, ...preferencesOutboxStatements(Date.now())],
+        current => ({ ...current, manual: current.manual.filter(row => row.targetId !== id) }),
+      );
+      syncHooks?.onPreferencesOutboxReady?.();
+    }); },
     recordManualOutcome(row, error) {
       if (error?.code === 'CANCELLED') return Promise.resolve();
       return serialize(async () => {
@@ -472,12 +541,83 @@ export function createPlaybackLibrary({ dataRoot, openDatabase, debug, syncHooks
         if (!current || current.enabled === false || manualIdentity(current) !== manualIdentity(row)) return;
         await mutate([{ sql: error
           ? 'UPDATE film_manual_matches SET failure_count=failure_count+1, enabled=CASE WHEN auto_disable=1 AND failure_count+1>=3 THEN 0 ELSE enabled END WHERE match_id=?'
-          : 'UPDATE film_manual_matches SET failure_count=0 WHERE match_id=?', params: [row.id] }]);
+          : 'UPDATE film_manual_matches SET failure_count=0 WHERE match_id=?', params: [row.id] }], state => ({
+          ...state,
+          manual: state.manual.map(item => {
+            if (item.id !== row.id) return item;
+            if (!error) return { ...item, failureCount: 0 };
+            const failureCount = item.failureCount + 1;
+            const enabled = item.autoDisable === true && failureCount >= 3 ? false : item.enabled;
+            return { ...item, failureCount, ...(enabled === undefined ? {} : { enabled }) };
+          }),
+        }));
       });
     },
-    addBlock(block) { return serialize(async () => { validateBlock(block); const values = blockRowValues(block, 0); const placeholders = blockColumns.map((_, index) => index === 1 ? '(SELECT COALESCE(MAX(position_order),-1)+1 FROM film_blocked_sources)' : '?'); await mutate([{ sql: `INSERT INTO film_blocked_sources (${blockColumns.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT(block_id) DO NOTHING`, params: values.filter((_, index) => index !== 1) }, ...preferencesOutboxStatements(Date.now())]); syncHooks?.onPreferencesOutboxReady?.(); }); },
+    addBlock(block) { return serialize(async () => {
+      validateBlock(block);
+      const nowMs = Date.now();
+      const values = blockRowValues(block, 0);
+      const blockId = values[0];
+      const placeholders = blockColumns.map((_, index) => index === 1 ? '(SELECT COALESCE(MAX(position_order),-1)+1 FROM film_blocked_sources)' : '?');
+      const hasLine = block.lineId !== undefined && block.lineId !== null;
+      const matchWhere = hasLine
+        ? 'target_id=? AND source_key=? AND detail_id_kind=? AND detail_id_text=? AND line_id_kind=? AND line_id_text=?'
+        : 'target_id=? AND source_key=? AND detail_id_kind=? AND detail_id_text=?';
+      const matchParams = hasLine
+        ? [block.targetId, block.sourceKey, detailKind(block.detailId), detailText(block.detailId), detailKind(block.lineId), detailText(block.lineId)]
+        : [block.targetId, block.sourceKey, detailKind(block.detailId), detailText(block.detailId)];
+      const statements = [
+        { sql: `SELECT 1 FROM film_history WHERE ${matchWhere}`, params: matchParams, rows: true },
+        { sql: `INSERT INTO film_blocked_sources (${blockColumns.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT(block_id) DO NOTHING`, params: values.filter((_, index) => index !== 1) },
+        ...(syncHooks ? [{
+          sql: `INSERT INTO sync_outbox_events(domain, entity_key, op, state, available_at_ms, updated_at_ms)
+                SELECT 'film_history', ?, 'upsert', 'pending', 0, ?
+                WHERE EXISTS (SELECT 1 FROM sync_profile WHERE singleton = 1 AND enabled = 1)
+                  AND EXISTS (SELECT 1 FROM film_history WHERE ${matchWhere})`,
+          params: [block.targetId, nowMs, ...matchParams],
+        }] : []),
+        {
+          sql: `UPDATE film_history
+                SET source_key='', detail_id_kind='text', detail_id_text='', line_id_kind='text', line_id_text='',
+                    line_label='', share_provider=NULL, share_url=NULL, share_password=NULL,
+                    candidate_id='', file_name='', updated_at_ms=?, row_revision=row_revision+1
+                WHERE ${matchWhere}`,
+          params: [nowMs, ...matchParams],
+        },
+        ...preferencesOutboxStatements(nowMs),
+      ];
+      const storedBlock = {
+        id: blockId,
+        targetId: block.targetId,
+        sourceKey: block.sourceKey,
+        detailId: block.detailId,
+        ...(hasLine ? { lineId: block.lineId } : {}),
+      };
+      const txResults = await mutate(statements, current => {
+        if (current.blocks.some(row => row.id === blockId)) return current;
+        return { ...current, blocks: [...current.blocks, storedBlock] };
+      });
+      const historyUnbound = Array.isArray(txResults?.[1]) && txResults[1].length > 0;
+      syncHooks?.onPreferencesOutboxReady?.();
+      if (historyUnbound) syncHooks?.onHistoryOutboxReady?.(block.targetId);
+      return { historyUnbound };
+    }); },
     removeBlock(input) { return serialize(async () => { const res = await removeBlock(input); syncHooks?.onPreferencesOutboxReady?.(); return res; }); },
-    setPreviewTarget(id, enabled) { return serialize(async () => { const key = targetId(id); await mutate([enabled ? { sql: 'INSERT INTO film_preview_targets(position_order,target_id) SELECT COALESCE(MAX(position_order),-1)+1,? FROM film_preview_targets WHERE true ON CONFLICT(target_id) DO NOTHING', params: [key] } : { sql: 'DELETE FROM film_preview_targets WHERE target_id=?', params: [key] }]); }); },
+    setPreviewTarget(id, enabled) { return serialize(async () => {
+      const key = targetId(id);
+      await mutate(
+        [enabled
+          ? { sql: 'INSERT INTO film_preview_targets(position_order,target_id) SELECT COALESCE(MAX(position_order),-1)+1,? FROM film_preview_targets WHERE true ON CONFLICT(target_id) DO NOTHING', params: [key] }
+          : { sql: 'DELETE FROM film_preview_targets WHERE target_id=?', params: [key] }],
+        current => {
+          if (enabled) {
+            if (current.previewTargets.includes(key)) return current;
+            return { ...current, previewTargets: [...current.previewTargets, key] };
+          }
+          return { ...current, previewTargets: current.previewTargets.filter(item => item !== key) };
+        },
+      );
+    }); },
     listHistory({ limit = 100, historyAfter } = {}) {
       open();
       return ready.then(async () => {

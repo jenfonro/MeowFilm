@@ -23,10 +23,10 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | `browse.inspect` | `{sessionId,sourceId,refresh?}` → `{sessionId,sourceId,kind,lines:[{id,label,provider,isPan,requiresPanExpand,episodeCount}],autoSelectLineId}`；仅探测具体站点或人工源线路清单，不触发 `data.expand`，不修改 `session.browsing`；接受调用方 `signal` |
 | `session.snapshot` | `{sessionId}` → 当前 snapshot |
 | `session.release` | `{sessionId,keepMedia?,forceDestroy?,attachmentId?}` → `{released:true}`、`{retained:true}` 或携带旧 `attachmentId` 时 `{released:false,superseded:true}` |
-| `play.resolve` | `{sessionId,mode?:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,candidateId?,position?,paused?,prewarm?,fastStartCache?}` → `{sessionId,occurrenceId,candidateId,routeKey?,mediaResolved,mode,canAutoSwitch,play,sourceInfo,resumePosition,snapshot}`；`action:'undo_switch'` 要求 `candidateId`；`action:'refresh_upstream'` 要求 `candidateId` 并返回刷新后的 `{sessionId,candidateId,routeKey,mediaResolved:true,play}`；合法非负 `position` 在换集（`next`/`previous`/`episode`/`play`/`direct`）与恢复（`retry`/`switch`/`undo_switch`）中均原样透传保留；请求中止时立即撤销当前解析令牌 |
+| `play.resolve` | `{sessionId,mode?:'smart'\|'direct',action?,itemId?,direct?,sourceKey?,detailId?,lineId?,playFlag?,playId?,season?,episode?,globalEpisode?,failedCandidateId?,failureCode?,pan?,quality?,candidateId?,position?,paused?,prewarm?,fastStartCache?}` → `{sessionId,occurrenceId,candidateId,routeKey?,mediaResolved,mode,canAutoSwitch,play,sourceInfo,resumePosition,snapshot}`；`action:'undo_switch'` 要求 `candidateId`；`action:'route.identity'` 与 `action:'refresh_upstream'` 直接返回对应回执（不附带全量 `snapshot`），其中 `refresh_upstream` 要求 `candidateId` 并返回 `{sessionId,candidateId,routeKey,mediaResolved:true,play}`；合法非负 `position` 在换集（`next`/`previous`/`episode`/`play`/`direct`）与恢复（`retry`/`switch`/`undo_switch`）中均原样透传保留；请求中止时立即撤销当前解析令牌 |
 | `play.danmaku` | `{sessionId,occurrenceId,descriptor?}` → `{sessionId,occurrenceId,items}`，见[弹幕读取](#弹幕读取) |
-| `play.progress` | `{sessionId,occurrenceId,position,duration,paused,ended?}` → snapshot；真实播放进度含 `position = 0` 也建立历史，`ended:true` 标记完播 |
-| `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}` |
+| `play.progress` | `{sessionId,occurrenceId,position,duration,paused,ended?}` → `{ok:true}`；真实播放进度含 `position = 0` 也建立历史，`ended:true` 标记完播；仅 `ended`、暂停态切换或退出 `prewarm` 等结构变化触发 SSE 快照推送，常规心跳不广播全量快照；`watchReport` 错误仅在 `reportError` 实际变更时推送 SSE |
+| `play.block` | `{sessionId,occurrenceId,wholeItem?}` → `{blocked:true,snapshot}`；同事务检查 `film_history` 命中被禁源时保留观看进度与季集，仅清空源绑定字段并同步更新会话内存历史与 `resumeCandidateId` |
 | `play.chapters` | `{sessionId,occurrenceId,chapters:[{title,start,end}]}` → `{segments:[{kind:'intro'\|'outro',start,end}]}` |
 | `history.get` | `{limit?,historyAfter?}` → 历史分页卡片；当页损坏整次返回 `CORRUPT_STORAGE` |
 | `library.get` | 人工匹配、屏蔽、偏好和点映资料；顶层附 `sourceNames`、`availableSources` 与 `targets` 展示投影；传入 `historyTargetLimit` 时附 `historyTargets`，可用 `includeFavorites:true` 合并收藏目标 |
@@ -52,7 +52,7 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 
 原生只持久化非空 pattern 和原始字段，运行器加载时归一化并在独立 QuickJS-NG 0.18.0 Runtime／Context 执行。执行 revision 包含规则及程序／内核／Unicode 身份，与存储 CAS revision 独立。新搜索捕获不可变快照，有效搜索交接继续用该快照，保存使旧搜索失效，不重置播放中的媒体，也不清原始来源缓存。
 
-相同规范化词、来源、规则与 TMDB 配置指纹只创建一个活跃搜索会话，并发打开共享创建过程。附着与 SSE 观察独立；最后一个活跃附着停止或释放才停止新调度，最后一个附着释放且观察者清空才回收。站点与 TMDB 并发回包，按微批发布投影。SQLite [搜索缓存](../common/settings-storage.md#搜索缓存)保存源游标、站点和 TMDB 的有序结构化项及最近结算的聚合与原始视图顺序，命中时先恢复顺序再投影并重建可交接的选择，只续跑未完成部分。
+相同规范化词、来源、规则与 TMDB 配置指纹只创建一个活跃搜索会话，并发打开共享创建过程。附着与 SSE 观察独立；最后一个活跃附着停止或释放才停止新调度，最后一个附着释放且观察者清空才回收。站点与 TMDB 并发回包，按微批发布投影。SQLite [搜索缓存](../common/settings-storage.md#搜索缓存)保存源游标、站点和 TMDB 的有序结构化项及最近结算的聚合与原始视图顺序，搜索进行中按尾随节流合并落盘、轮次收敛／停止／释放时立即落盘；恢复读取走纯只读快照，过期与容量裁剪由写入阶段承担；命中时先恢复顺序再投影并重建可交接的选择，只续跑未完成部分。
 
 猫源的进程内代次只约束活跃会话。持久查询按脚本内容、可搜索站点及顺序、已同步账号版本等计算来源指纹，恢复时绑定当前代次。启动期间来源分批就绪、账号初次同步和临时不完整的站点集合不清除其他指纹的缓存。只有匹配当前指纹且未过期的查询可恢复；真实路由或账号变更仍撤销旧查询。
 
@@ -64,13 +64,15 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 
 data owner 统一合并相同请求，在 32 MiB 有界内存缓存中管理成功结果、完整度与期限；超预算结果完整返回、不截页。来源详情、分享目录和短效地址分别按来源、账号及有效期复用；元数据另以缓存库 typed 实体、组件和关系持久化，细则见[元数据缓存](metadata-data.md#film-元数据缓存边界)。
 
+`pan-list` 分享目录缓存独立于站源维度，纯按 `(provider, account.revision, share.url, share.password)` 建键并即时单飞复用（零等待，不攒批）；已接管但显式未登录（`configured === false`）的网盘直接跳过，不发起 `pan.list`/`pan.play` 请求；未开启接管的网盘保持走脚本 `detail`/`play`。确定业务错误（`SHARE_EXPIRED`/`SHARE_NOT_FOUND`/`NOT_FOUND`/`SHARE_PASSWORD_REQUIRED`/`SHARE_PASSWORD_INVALID`/`INVALID_SHARE`/`INVALID_URL`）按目录 TTL 缓存复用且不计入网络连败；仅网络／超时／上游瞬时故障不写缓存、解除单飞并计入播放会话级同网盘连续失败计数（连续 3 次触发 10 分钟跳过冷却，成功或会话销毁清零）；账号与存储错误不缓存且不计入网络冷却。当 `pan.settings.get` 对某账号投影 `CORRUPT_STORAGE`（可能仅未使用字段损坏）时，不提前阻断且不补造数字 `revision`，交由 `pan-runtime` 惰性校验真实消费字段，并跳过长期 TTL 缓存与持久化路由读写。
+
 元数据组件区分 `ready/empty/missing/failed`，摘要不能冒充详情，季概要不能冒充逐集响应；正常空值是成功。`cache.status` 为 `fresh/stale`，可带 `error:{code}` 和 components，各组件保留自己的 fetchedAt。刷新失败保留旧展示与真实错误，不把旧值续期。电影稳定详情十四天，TV 按状态、排期及所需组件判断；搜索六小时，豆瓣热门列表一小时。`refresh:true` 仅绕过准确请求的有效期。
 
 公开 CatVod／CatVodOpen／TVBox 协议响应遵循宽松消费语义：
 
 - **空返回与分页解包**：`search`、`category` 与 `home` 遇到 `null`、`undefined`、空或纯空白字符串、`{}`、`{ list: null }` 等合法空形态时归一化为空结果，不归类为 `UPSTREAM_FORMAT`；字符串解析前去除首 UTF-8 BOM；分页列表统一兼容顶层数组、`list`/`items`/`vod_list` 与 `data` 嵌套包装，`page`/`pagecount`/`limit`/`total` 兼容正整数与数字字符串。
 - **多条详情与多级目录展开**：`detail` 兼容顶层数组、`list`/`items`、`data` 嵌套包装及单对象顶层；支持返回多条详情并按顺序归并全部有效可播线路（按线路标识与集数签名去重），不要求多条目列表必须存在与请求 `detailId` 一致的单条记录。识别三类可导航子节点：显式 `vod_navigation`、`vod_tag: "folder"` 目录项，以及无可播线路但携带有效且不同于当前请求 ID 的 `vod_id` 的中间分组／条目节点。展开按显式 `vod_navigation` → `vod_tag: "folder"`（优先 `category`，站点不支持或返回空时回退 `detail`）→ 无 `vod_tag` 中间项（调 `detail`）路由，以 `${action}:${canonicalPayload}` 防环，受深度（6 级）、并发度（8）、单分组子节点数（24）与总展开次数（64）预算约束；分组优先级优先直连／采集线路与已启用托管网盘分组、延后未托管网盘分组；归并后的网盘分享线路按 `(provider, shareId)` 去重并保留上游可读备注，同时保留根标题与备注以保证缓存二次归一化幂等。多级目录展开在详情共享单飞缓存的 producer 内仅受共享 producer 信号驱动，单调用方离页仅脱离自身等待而不截断共享展开结果写入缓存。
-- **线路与播放包全形态容错**：`vod_play_from`/`vod_play_url` 兼容缺失线路名（补默认序号名）、段数不齐（按较大长度对齐并跳过空段）、`|||` 二级子线路分隔、无 `$` 纯地址与多 `$` 片段（含分享链接附带提取码）、空 `#` 碎片跳过及标量／数组归一化。`play` 兼容 `{ data: ... }` 包装、单地址字符串、交替数组 `[label, url, ...]`、纯地址数组、对象映射 `{ label: url }`、单对象 `{ url, header }` 与对象数组 `[{ name, url, header }]`，跳过数组中的无效地址项并保留有效项；`header`/`headers` 接受对象或 JSON 字符串，忽略 `null`/`undefined` 并将数字／布尔标量化（本地流清洗头归一化遵循相同标量化与 CRLF 控制字符拒绝边界）；兼容透传弹幕与字幕等扩展协议字段。
+- **线路与播放包全形态容错**：`vod_play_from`/`vod_play_url` 兼容缺失线路名（补默认序号名）、段数不齐（按较大长度对齐并跳过空段）、`|||` 二级子线路分隔、无 `$` 纯地址与多 `$` 片段（含分享链接附带提取码）、空 `#` 碎片跳过及标量／数组归一化。`play` 兼容 `{ data: ... }` 包装、单地址字符串、交替数组 `[label, url, ...]`、纯地址数组、对象映射 `{ label: url }`、单对象 `{ url, header }` 与对象数组 `[{ name, url, header }]`，跳过数组中的无效地址项并保留有效项；`header`/`headers` 接受对象或 JSON 字符串，忽略 `null`/`undefined` 并将数字／布尔标量化；本地流清洗头归一化保留传输层自管头剔除与 CRLF／NUL 注入防护，非法单条请求头逐条跳过而不整批拒绝合法头；兼容透传弹幕与字幕等扩展协议字段。
 
 `browse.inspect` 仅针对具体站点或人工源拉取并缓存详情线路清单，绝不触发 `data.expand` 或修改 `session.browsing`；命中内存缓存或并发单飞时零重复上游请求。`browse.source`（支持具体站点／人工源的可选 `lineId`）与 `browse.line` 采用阶段化等待原子提交：先复用或读取详情、仅对选定目标线路按需列盘并完成识别，确认存在可播条目后再一次性更新 `session.browsing` 并返回最新 snapshot；目标线路或智能列表无有效可播内容时返回 `EMPTY_DIRECTORY`，任何失败、空目录或调用方取消均保持原 `session.browsing` 与已展示目录不变，并释放未提交切换令牌。`browse.season` 按真实资料读取季集；`browse.refresh` 刷新当前目录，`refresh:false` 只检查缺失／过期。目录读取不改变正在播放的 occurrence。已成功目录刷新期间以 `refreshing:true` 保留条目，失败保留展示，成功删除的文件不因后续展开失败复活。
 
@@ -110,7 +112,7 @@ SSE 只消费单值整数 `after >= -1`，未知查询项不改变观察位置�
 | `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择；站点选项含 `sourceKey/detailId`。`sourceMenu.options[]` 同时给出展开态 `label` 与收起态 `triggerLabel`：站点／手动来源按站源分组，同站源多于 1 条时按展示顺序追加 `①..⑳`（超出 20 用 `(n)`），`triggerLabel` 仅保留站源名与序号，`tmdb`／`douban`／`smart` 两者相同。`lineMenu.visible` 仅在可选线路多于 1 条时为真，单线路仍返回 `selectedId` 与 `options` |
 | `directory` | 真实所选季集、`items/rawItems`、loading／refreshing／error 与分页资格 |
 | `player` | `shortVideo/mode/canRetry/canPrevious/canNext/canSwitchSource/canBlockSource`，以及 `activeSourceLabel/activeEpisodeLabel/activeSeason/activeEpisode/resumePreview/activeQuality/activePan/constraint/availableQualities/availablePans/preferences/history/current`；季集字段与标签严格锚定当前 `playIntent`，匹配期间不随候选变化 |
-| `player.history` | 最近一次已保存的真实观看记录 `{candidateId,fileName,season,episode,globalEpisode,position,duration,ended}`，季集字段可为空；无记录时为 null。保存成功即更新，删除对应历史后清空并重置续播目标与位置 |
+| `player.history` | 最近一次已保存的真实观看记录 `{candidateId,fileName,season,episode,globalEpisode,position,duration,ended,hasSourceBinding}`，季集字段可为空，`hasSourceBinding` 表达该历史记录是否仍持有有效且未被屏蔽的来源与候选绑定；无记录时为 null。保存成功即更新，禁源命中历史时保留进度并清源绑定（`hasSourceBinding:false`），删除对应历史后清空并重置续播目标与位置 |
 | `player.current` | 当前 `id/occurrenceId/candidateId/position/duration/paused/prewarm/title/season/episode/globalEpisode/episodeLabel/sourceLabel/quality/provider`，以及纯展示字段 `siteLabel/lineLabel/path/fileName`（站源、网盘线路、目录路径与文件名）；无活跃播放时为 null |
 
 `session.open` 在发布首帧前预读单条 `library.history(targetId)`，无显式覆盖时将历史目标季集与有效续播位置种入播放意图；`resumePreview` 是按当前意图、正向位置、有效时长及未完播历史纯推导的只读投影。
@@ -180,7 +182,7 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 `history.get` 是历史页唯一分页入口，接收 `limit` 与 `historyAfter`，完整消费当页后返回 `{history,historyAfter}`；当页任一记录损坏或卡片投影失败，整次请求以 `CORRUPT_STORAGE` 失败，不返回部分卡片或游标。`library.get` 保持 `manual`、`blocks`、`preferences`、`previewTargets` 的既有形状，顶层附只读 `sourceNames`、`availableSources` 与 `targets`；后者只从历史、收藏及已提交人工匹配记录投影标题、海报和可用 TMDB 元数据。显式传 `historyTargetLimit` 时返回轻量 `historyTargets`（仅 `targetId`、`title`），`includeFavorites:true` 会把未重复的收藏目标并入该候选列表，不读取续播详情。
 
-`library.remove` 的历史删除成功返回 `{removed:true}`；屏蔽删除返回设置快照及只读展示投影。按 `targetId` 清除屏蔽项与 `manual.update` 的 `removeTarget` 都在单一 owner-revision CAS 事务中删除目标全部记录并写入偏好 outbox；后者在受影响的活跃会话存在时刷新来源，返回最新 `manual`。`source.search` 只对当前可用且启用的站点发起搜片，未找到或未启用分别返回 `NOT_FOUND` 与 `SOURCE_DISABLED`。
+`library.remove` 的历史删除走独立 SQLite 事务（不递增 `film.playback.session` 偏好 revision）并返回 `{removed:true}`；屏蔽删除返回设置快照及只读展示投影。按 `targetId` 清除屏蔽项与 `manual.update` 的 `removeTarget` 都在单一 owner-revision CAS 事务中删除目标全部记录并写入偏好 outbox；后者在受影响的活跃会话存在时刷新来源，返回最新 `manual`。`source.search` 只对当前可用且启用的站点发起搜片，未找到或未启用分别返回 `NOT_FOUND` 与 `SOURCE_DISABLED`。
 
 
 ## 播放所有权补充
@@ -203,7 +205,7 @@ B 站 XML 弹幕从 `d` 元素的 `p` 属性读取参数，属性等号两侧允
 
 `film.play.danmaku` 接受 `{sessionId:string,occurrenceId:string,descriptor?:{url?:string,headers?:Record<string,string>,format?:'xml'|'json'|'auto'}}`。只读取当前 occurrence 拥有的描述符，调用方可省略 descriptor，不能另指定上游。独立于起播解析 B 站 XML、DPlayer／Artplayer JSON 的 `danmuku` 或 `data.danmu`，返回 `{sessionId:string,occurrenceId:string,items:Array<{timeMs:number,mode:'scroll'|'top'|'bottom'|'advanced',color:number,text:string,weight?:number}>}`。按毫秒升序，颜色为 RGB 整数。空态或拉取失败返回空数组，不改变播放状态；接收方丢弃迟到的旧 occurrence 响应。
 
-`film_play_routes` 按来源引擎和安装身份失效，过期清理并按最近使用限制为 512 条。只保存首条非回环弹幕 URL、对应格式、开关与独立的 `film_play_route_danmaku_headers`，不持久化临时回环地址或内联内容。缓存未禁用但缺少可用弹幕，或当前回环线路失效且无其他可用结果时，按原候选重新取一次描述符以恢复线路，不替换在播媒体。
+`film_play_routes` 读取走纯只读快照，过期清理与按最近使用限制为 512 条由写入阶段承担，并按来源引擎和安装身份失效。只保存首条非回环弹幕 URL、对应格式、开关与独立的 `film_play_route_danmaku_headers`，不持久化临时回环地址或内联内容。正常 0 条弹幕直接返回空数组，不触发重解；仅在缓存或回环弹幕线路读取实际失败时，按原候选重新取一次描述符以恢复线路，不替换在播媒体。
 
 剧集标题展示剥离只消费标准季度标记；末尾数字仅在连续兄弟季集合中确认为季号。电影类型优先于季号推断并保留标题原值。具体站点单季非首季目录报告其真实季号，不过滤该目录文件；单季第 1 季不创建冗余季选择。
 

@@ -96,7 +96,6 @@ function rewriteDoubanImages(value, settings, path = '') {
         if (error?.code !== 'UPSTREAM_FORMAT') throw error;
       }
     }
-    requireValue(result.length > 0 || items.length === 0, 'UPSTREAM_FORMAT');
     return result;
   }
   function image(item) {
@@ -354,7 +353,6 @@ function searchPayload(payload, query, config) {
   } catch (error) {
     if (error?.code !== 'UPSTREAM_FORMAT') throw error;
   }
-  requireValue(items.length > 0 || payload.items.length === 0, 'UPSTREAM_FORMAT');
   return { banned: '', fuzzy: '', promotion: [], search_egg: null, smart_box: [],
     contents: { count: 0, start: 0, total: 0, items: [] },
     subjects: { target_name: '更多热门“' + (optionalText(payload.text).trim() || query) + '”书影音',

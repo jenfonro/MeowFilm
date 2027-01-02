@@ -218,15 +218,18 @@ public final class FilmPlaybackModel: ObservableObject {
     func playbackInputs(for payload: FilmPlayPayload, routeKey: Optional<String>, probeMeta: RuntimeObject?, resolution: FilmPlayResolution? = nil, activateWindow: Bool = false, allowReuseActiveEntity: Bool = false) async throws -> [FilmPreparedVideoInput] {
         guard let routeKey, let probeMeta, probeMeta["acceptRanges"] == .bool(true) else { return payload.preparedInputs }
         guard let sessionID = allocatedSessionID else { throw FilmPlaybackError(code: "STALE_SESSION") }
-        let statistics = try await videoCache.statistics()
-        let cacheEnabled = statistics.limitBytes > 0
-        guard cacheEnabled else { return payload.preparedInputs }
+        guard videoCache.isEnabledSnapshot else { return payload.preparedInputs }
         var result: [FilmPreparedVideoInput] = []
-        var windowActivated = false
+        result.reserveCapacity(payload.preparedInputs.count)
+        var identifiedPrimary = false
         for prepared in payload.preparedInputs {
             let input = prepared.input
-            guard input.format != .hls, input.format != .dash else { result.append(prepared); continue }
-            guard input.url.scheme == "http" || input.url.scheme == "https" else { result.append(prepared); continue }
+            guard !identifiedPrimary, input.format != .hls, input.format != .dash,
+                  input.url.scheme == "http" || input.url.scheme == "https" else {
+                result.append(prepared)
+                continue
+            }
+            identifiedPrimary = true
             let entity = try await videoCache.identify(input.url, headers: input.requestContext.headers)
             _ = try await transport.call("play.resolve", parameters: .object([
                 "sessionId": .string(sessionID.uuidString.lowercased()),
@@ -237,7 +240,7 @@ public final class FilmPlaybackModel: ObservableObject {
             let localURL: URL
             let isCurrentActiveEntity = allowReuseActiveEntity && activeVideoCacheEntityID == entity.id
                 && media.activeVideoCacheEntityID(for: self) == entity.id
-            if !activateWindow || windowActivated || isCurrentActiveEntity {
+            if !activateWindow || isCurrentActiveEntity {
                 localURL = try await videoProxy.open(entity, upstream: input.url, headers: input.requestContext.headers)
                 try await videoCache.bind(routeKey: routeKey, to: entity)
             } else {
@@ -248,7 +251,6 @@ public final class FilmPlaybackModel: ObservableObject {
                     throw CancellationError()
                 }
                 activeVideoCacheEntityID = entity.id
-                windowActivated = true
             }
             if let resolution {
                 try await upsertEpisodeBinding(resolution: resolution, entity: entity, routeKey: routeKey, displayURL: prepared.displayURL)
@@ -452,6 +454,7 @@ public final class FilmPlaybackModel: ObservableObject {
     func findFullyCachedShortVideoNeighbor(direction: Int) async throws -> (entity: FilmVideoDiskCache.Entity, binding: EpisodeCacheBinding, input: FilmPreparedVideoInput)? {
         guard direction == -1 || direction == 1, let snapshot,
               snapshot.player.shortVideo,
+              !(snapshot.current == nil && snapshot.player.history?.hasSourceBinding == false),
               let activeIndex = snapshot.directory.items.firstIndex(where: \.active) else { return nil }
         let targetIndex = activeIndex + direction
         guard snapshot.directory.items.indices.contains(targetIndex) else { return nil }
@@ -551,14 +554,17 @@ public final class FilmPlaybackModel: ObservableObject {
         }
         var result: [ShortVideoPreloadInput] = []
         result.reserveCapacity(payload.preparedInputs.count)
+        var identifiedPrimary = false
         for prepared in payload.preparedInputs {
             let input = prepared.input
             let localCENC = FilmPlaybackMedia.isLocalCENCURL(input.url)
-            guard input.url.scheme == "http" || input.url.scheme == "https" || localCENC,
+            guard !identifiedPrimary,
+                  input.url.scheme == "http" || input.url.scheme == "https" || localCENC,
                   input.format != .hls, input.format != .dash, input.decryption == nil else {
                 result.append(ShortVideoPreloadInput(prepared: prepared, cacheTarget: nil))
                 continue
             }
+            identifiedPrimary = true
             let entity = try await videoCache.identify(input.url, headers: input.requestContext.headers)
             let localURL = try await videoProxy.open(entity, upstream: input.url, headers: input.requestContext.headers)
             if !routeKey.isEmpty {
@@ -856,16 +862,24 @@ public final class FilmPlaybackModel: ObservableObject {
         }
         playbackPreferencesObservation = playbackPreferences?.$preferences.receive(on: RunLoop.main).compactMap { $0 }
             .sink { [weak self] _ in self?.schedulePurePrewarmIfNeeded() }
-        if let playbackPreferences {
-            playbackPreferencesLoad = Task { [weak self] in
-                guard let self else { return }
-                do { try await playbackPreferences.reloadPreferences() }
-                catch {
-                    guard !Task.isCancelled, !FilmPlaybackError.isCancelled(error) else { return }
-                    self.actionError = FilmPlaybackError.from(error)
-                }
+        _ = startPlaybackPreferencesLoadIfNeeded()
+    }
+
+    private func startPlaybackPreferencesLoadIfNeeded() -> Task<Void, Never>? {
+        guard let playbackPreferences, playbackPreferences.preferences == nil else { return nil }
+        if let existing = playbackPreferencesLoad { return existing }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { self.playbackPreferencesLoad = nil }
+            do { try await playbackPreferences.reloadPreferences() }
+            catch {
+                guard !self.closed, !Task.isCancelled, !FilmPlaybackError.isCancelled(error) else { return }
+                self.actionError = FilmPlaybackError.from(error)
+                DebugRuntime.logError(.filmPlayback, sub: "session", event: "preferences.reload.error", error: error)
             }
         }
+        playbackPreferencesLoad = task
+        return task
     }
 
     private func schedulePurePrewarmIfNeeded() {
@@ -950,13 +964,7 @@ public final class FilmPlaybackModel: ObservableObject {
             openingTask = Task { [weak self] in
                 guard let self else { return }
                 defer { self.openingTask = nil }
-                do { try await self.playbackPreferences?.reloadPreferences() }
-                catch {
-                    if !self.closed, !Task.isCancelled, !FilmPlaybackError.isCancelled(error) {
-                        self.actionError = FilmPlaybackError.from(error)
-                        DebugRuntime.logError(.filmPlayback, sub: "session", event: "preferences.reload.error", error: error)
-                    }
-                }
+                if let load = self.startPlaybackPreferencesLoadIfNeeded() { await load.value }
                 guard !self.closed, !Task.isCancelled else { return }
                 self.observeRuntimeClosure(); self.observe(); self.schedulePurePrewarmIfNeeded()
             }
@@ -975,7 +983,7 @@ public final class FilmPlaybackModel: ObservableObject {
             guard let self else { return }
             defer { self.opening = false; self.openingTask = nil }
             do {
-                try await self.playbackPreferences?.reloadPreferences()
+                _ = self.startPlaybackPreferencesLoadIfNeeded()
                 let previous = self.presentation
                 var request = try await self.makeRequest()
                 if !restoreOnly {
@@ -1977,7 +1985,8 @@ extension FilmPlaybackModel {
         failedExpiryRecoveryOccurrenceID = nil
         pendingPausedSeekPosition = nil
         clearSwitchFeedback()
-        let switchDonor = action == "switch" && hasVideoOutput ? liveResolution : nil
+        let isManualSwitchAction = ["switch", "pan", "quality"].contains(action)
+        let switchDonor = isManualSwitchAction && hasVideoOutput ? liveResolution : nil
         let switchStartPosition = mediaState.position
         if switchDonor != nil { switchFeedback = .searching }
         actionError = nil
@@ -2119,14 +2128,13 @@ extension FilmPlaybackModel {
             self.playbackTask = nil
             self.isPromotingHotShortVideoTarget = false
             self.resetShortVideoStepTracking()
-            if self.switchFeedback == .searching { self.switchFeedback = .none }
             if let error = failedError {
                 if !self.restoreMissingSession(error, id: sessionID),
                    !FilmPlaybackError.isCancelled(error),
                    self.allocatedSessionID == sessionID,
                    !FilmPlaybackError.isStaleSession(error) {
                     let failure = self.contextualError(error, action: action, isRecovery: recovery != nil)
-                    if action != "switch" || switchDonor == nil || !self.handleSwitchNoMatch(failure) {
+                    if !isManualSwitchAction || switchDonor == nil || !self.handleSwitchNoMatch(failure) {
                         self.actionError = failure
                     }
                 }
@@ -2134,6 +2142,7 @@ extension FilmPlaybackModel {
                     self.onShortVideoTransitionReset?(true)
                 }
             }
+            if self.switchFeedback == .searching { self.switchFeedback = .none }
             if self.snapshot?.current == nil, let snapshot = self.snapshot {
                 self.reconcileMediaState(with: snapshot)
             }
@@ -2158,11 +2167,21 @@ extension FilmPlaybackModel {
         }
     }
 
+    private static func switchNoMatchMessage(for code: String) -> String? {
+        switch code {
+        case "NO_MATCH": return "暂无匹配片源"
+        case "NO_MATCH_SWITCH": return "暂无其他可用片源"
+        case "NO_MATCH_PAN": return "暂无匹配网盘片源"
+        case "NO_MATCH_QUALITY": return "暂无匹配画质片源"
+        default: return nil
+        }
+    }
+
     private func handleSwitchNoMatch(_ error: FilmPlaybackError) -> Bool {
-        guard error.code == "NO_MATCH" || error.code == "NO_MATCH_SWITCH",
+        guard let message = Self.switchNoMatchMessage(for: error.code),
               !backgroundPaused, !needsRecoveryOnResume, hasVideoOutput,
-              switchFeedback == .searching || switchFeedback == .failed(message: "暂无匹配片源") else { return false }
-        showSwitchFeedback(.failed(message: "暂无匹配片源"), seconds: 3)
+              switchFeedback == .searching || switchFeedback == .failed(message: message) else { return false }
+        showSwitchFeedback(.failed(message: message), seconds: 3)
         return true
     }
 
@@ -2520,8 +2539,9 @@ extension FilmPlaybackModel {
             if let entity {
                 try? await upsertEpisodeBinding(resolution: resolved, entity: entity,
                                                 routeKey: resolved.routeKey, displayURL: displayURL)
+            } else {
+                try? await videoCache.updateEpisodeDisplayURL(entityID: entityID, url: displayURL)
             }
-            try? await videoCache.updateEpisodeDisplayURL(entityID: entityID, url: displayURL)
         }
         do {
             let updated = try await transport.upstreamActivated(sessionID: sessionID, occurrenceID: resolved.occurrenceID)
@@ -2674,9 +2694,6 @@ extension FilmPlaybackModel {
             backgroundPaused = false
             needsRecoveryOnResume = false
             mediaStopped = false
-            if let safeDisplayURL {
-                media.updateDisplayURL(forEntityID: identified.id, url: safeDisplayURL)
-            }
             videoProxy.closeEntity(oldEntityID)
             try? await videoCache.discardEntity(entityID: oldEntityID)
             if !oldRouteKey.isEmpty { try? await transport.invalidateRoute(sessionID: sessionID, routeKey: oldRouteKey) }
@@ -2913,10 +2930,6 @@ extension FilmPlaybackModel {
                     await videoProxy.swapUpstream(entityID: entityID, url: address.url,
                                                   headers: address.input.requestContext.headers,
                                                   displayURL: safeDisplayURL?.absoluteString ?? "")
-                    if let safeDisplayURL {
-                        media.updateDisplayURL(forEntityID: entityID, url: safeDisplayURL)
-                        try? await videoCache.updateEpisodeDisplayURL(entityID: entityID, url: safeDisplayURL)
-                    }
                     if let updated = try? await transport.upstreamActivated(sessionID: sessionID, occurrenceID: resolved.occurrenceID) {
                         accept(updated, reconcileMedia: false)
                     } else {
@@ -3038,6 +3051,7 @@ extension FilmPlaybackModel {
               parameters["refresh"] != .bool(true),
               parameters["failedCandidateId"] == nil,
               let currentSnapshot = snapshot else { return nil }
+        guard currentSnapshot.player.history?.hasSourceBinding != false else { return nil }
         let targetID = currentSnapshot.work.targetID.hasPrefix("work:")
             ? currentSnapshot.work.targetID : currentSnapshot.targetID
         guard targetID.hasPrefix("work:") else { return nil }
@@ -3770,8 +3784,8 @@ extension FilmPlaybackModel {
         if case .bool(let paused)? = fields["paused"] { requestedPaused = paused }
         else { requestedPaused = false }
         fields["paused"] = .bool(requestedPaused)
-        if let playbackPreferences, playbackPreferences.preferences == nil {
-            try await playbackPreferences.reloadPreferences()
+        if let load = startPlaybackPreferencesLoadIfNeeded() {
+            await load.value
             try Task.checkCancellation()
             guard self.allocatedSessionID == sessionID, self.playbackTask == owner,
                   !Task.isCancelled else { throw CancellationError() }
@@ -4267,7 +4281,7 @@ extension FilmPlaybackModel {
                     (liveResolution.map {
                         $0.sessionID == sessionID && media.isCurrent(sessionID: $0.sessionID, occurrenceID: $0.occurrenceID)
                     } ?? false)
-                if action == "switch", donorStillPlaying, handleSwitchNoMatch(resolvedError) { throw resolvedError }
+                if ["switch", "pan", "quality"].contains(action), donorStillPlaying, handleSwitchNoMatch(resolvedError) { throw resolvedError }
                 actionError = finalError
                 if activeVideoCacheEntityID != media.activeVideoCacheEntityID(for: self) || !donorStillPlaying {
                     clearActiveVideoCacheEntity()

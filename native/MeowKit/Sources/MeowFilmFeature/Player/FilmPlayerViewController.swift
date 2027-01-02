@@ -821,7 +821,7 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         configure(previous, title: "上一集", id: "previous", symbol: .backwardEndFill) { [weak model] in model?.send("previous") }
         configure(play, title: "播放", id: "play-pause", image: Self.playIcon) { [weak model] in model?.pauseOrResume() }
         configure(nextButton, title: "下一集", id: "next", symbol: .forwardEndFill) { [weak model] in model?.send("next") }
-        configure(danmakuButton, title: "弹", id: "danmaku") { [weak model] in
+        configure(danmakuButton, title: "弹", id: "danmaku", isIconOnly: true) { [weak model] in
             model?.preferencesStore.danmaku.change { $0.enabled.toggle() }
         }
         configure(rateButton, title: "倍速", id: "rate", image: UIImage(systemName: "speedometer")) {}
@@ -1297,7 +1297,11 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         }
         if infoPanel.isHidden == interaction.showsInfo {
             infoPanel.isHidden = !interaction.showsInfo
-            if infoPanel.isHidden { updateInfoPanel() }
+            if !infoPanel.isHidden {
+                updateInfoPanel()
+            } else {
+                videoAddress.address = nil
+            }
             view.setNeedsLayout()
         }
         let danmakuEnabled = model.preferencesStore.danmaku.preferences.enabled
@@ -1883,13 +1887,16 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
         return zip(lhs, rhs).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
     }
 
-    func configure(_ button: UIButton, title: String, id: String, symbol: PageIcon.SystemSymbol? = nil, image: UIImage? = nil, action: @escaping () -> Void) {
-        let isIconOnly = symbol != nil || image != nil
+    func configure(_ button: UIButton, title: String, id: String, symbol: PageIcon.SystemSymbol? = nil, image: UIImage? = nil, isIconOnly: Bool? = nil, action: @escaping () -> Void) {
+        let isIconOnly = isIconOnly ?? (symbol != nil || image != nil)
+        let isTextIconOnly = isIconOnly && symbol == nil && image == nil
         button.tintColor = .white
         var configuration = UIButton.Configuration.plain()
         configuration.cornerStyle = .capsule
         configuration.baseForegroundColor = .white
-        configuration.contentInsets = .init(top: 0, leading: isIconOnly ? 5 : 10, bottom: 0, trailing: isIconOnly ? 5 : 10)
+        configuration.contentInsets = isTextIconOnly
+            ? .zero
+            : .init(top: 0, leading: isIconOnly ? 5 : 10, bottom: 0, trailing: isIconOnly ? 5 : 10)
         configuration.background.backgroundInsets = .init(top: isIconOnly ? 4 : 5, leading: isIconOnly ? 4 : 0, bottom: isIconOnly ? 4 : 5, trailing: isIconOnly ? 4 : 0)
         configuration.background.strokeWidth = 1
         configuration.titleLineBreakMode = .byTruncatingTail
@@ -1912,7 +1919,14 @@ public final class FilmPlayerViewController: PageViewController, FilmPlaybackPag
             let width = button.widthAnchor.constraint(equalToConstant: 44)
             width.priority = UILayoutPriority(999)
             width.isActive = true
-        } else { configuration.title = title }
+        } else {
+            configuration.title = title
+            if isIconOnly {
+                let width = button.widthAnchor.constraint(equalToConstant: 44)
+                width.priority = UILayoutPriority(999)
+                width.isActive = true
+            }
+        }
         button.configuration = configuration
         button.configurationUpdateHandler = { button in
             var configuration = button.configuration!
@@ -2265,7 +2279,6 @@ private final class FilmBufferRingView: UIView {
     func startAnimating() {
         guard !isAnimating else { return }
         let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-        if #available(iOS 15, *) { spin.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
         spin.toValue = 2 * Double.pi; spin.duration = 0.9; spin.repeatCount = .infinity
         layer.add(spin, forKey: "spin")
     }

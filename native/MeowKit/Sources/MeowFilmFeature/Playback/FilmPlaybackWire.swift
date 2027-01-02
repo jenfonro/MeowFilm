@@ -629,6 +629,7 @@ public struct PlayerHistory: Equatable, Sendable {
     public let position: Double
     public let duration: Double
     public let ended: Bool
+    public let hasSourceBinding: Bool
 
     init?(_ value: RuntimeValue?) throws {
         guard let value, value != .null else { return nil }
@@ -641,6 +642,11 @@ public struct PlayerHistory: Equatable, Sendable {
         position = fields["position"]?.filmNumber ?? 0
         duration = fields["duration"]?.filmNumber ?? 0
         ended = fields["ended"] == .bool(true)
+        if case .bool(let flag)? = fields["hasSourceBinding"] {
+            hasSourceBinding = flag
+        } else {
+            hasSourceBinding = true
+        }
     }
 
     func matches(_ item: FilmDirectoryItem) -> Bool {

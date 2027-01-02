@@ -1,6 +1,6 @@
 import { providerFamily, qualityKey } from './rules.js';
 import { clone, text } from './identity.js';
-import { formatQualityBadge, formatEpisodeLabel, panDisplayLabel, resolveIntentDirectTarget, resolveIntentCoordinates, matchesPlayIntentHistory, samePlayIntent } from './session-helpers.js';
+import { formatQualityBadge, formatEpisodeLabel, historyHasSourceBinding, panDisplayLabel, resolveIntentDirectTarget, resolveIntentCoordinates, matchesPlayIntentHistory, samePlayIntent } from './session-helpers.js';
 
 import { SERVER_QUALITY_ORDER } from '@meowfilm/film-rules/quality';
 const PAN_ORDER = ['yidong', 'tianyi', 'quark', 'uc', 'baidu'];
@@ -233,6 +233,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
       : null;
 
     const history = session.entry.initialHistory;
+    const hasSourceBinding = history ? historyHasSourceBinding(history, runtime.library.read().blocks) : false;
     return {
       history: history ? {
         candidateId: history.candidateId,
@@ -243,6 +244,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
         position: history.position,
         duration: history.duration,
         ended: history.ended,
+        hasSourceBinding,
       } : null,
       shortVideo: session.playback.shortVideo,
       mode: session.playback.playIntent.mode,

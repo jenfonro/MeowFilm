@@ -5,7 +5,7 @@ import { qualityKey } from '@meowfilm/film-rules/quality';
 import { cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark, parseChineseNumeral, classifySiteContentKind, parseStandardSeasonTitle, stripDisplaySeasonTitle, parseTrailingNumericSeasonCandidate, resolveConsecutiveNumericSeasonSiblings } from '@meowfilm/film-rules/text';
 import { nativeKernelIdentity } from '@meowfilm/script-host/native-json';
 
-export { qualityKey, formatQualityBadge } from '@meowfilm/film-rules/quality';
+export { qualityKey, formatQualityBadge, scoreCandidateQuality } from '@meowfilm/film-rules/quality';
 export { cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark, parseChineseNumeral, classifySiteContentKind, parseStandardSeasonTitle, stripDisplaySeasonTitle, parseTrailingNumericSeasonCandidate, resolveConsecutiveNumericSeasonSiblings };
 
 const serializedRuleTextFunctions = [parseChineseNumeral, classifySiteContentKind, parseStandardSeasonTitle, stripDisplaySeasonTitle, parseTrailingNumericSeasonCandidate, resolveConsecutiveNumericSeasonSiblings, cleanKeywordFallback, normalizeTitleKey, extractMaxEpisodeFromRemark];

@@ -43,6 +43,8 @@ public sealed class FilmCatalogController : ICatalogBrowseController
     private readonly FilmHomeSection[] doubanSections;
     private readonly FilmDataSection[] doubanDataSections;
     private readonly Dictionary<FilmSourceKey, (long Generation, string Api, string State)> catStamps = [];
+    private FilmSourceKey? renderedSourceKey;
+    private (long Generation, string Api, string State)? renderedCatStamp;
     private string homeStatusText = "";
     private bool showHomeStatus;
     private bool homeLoading;
@@ -92,6 +94,8 @@ public sealed class FilmCatalogController : ICatalogBrowseController
         if (selected is null)
         {
             SelectedSourceKey = null;
+            renderedSourceKey = null;
+            renderedCatStamp = null;
             Sections.Clear(); DataSections.Clear();
             showHomeStatus = true; homeStatusText = "暂无已启用的首页视频源";
             homeLoading = false;
@@ -99,6 +103,8 @@ public sealed class FilmCatalogController : ICatalogBrowseController
             Changed(nameof(ShowHomeStatus)); Changed(nameof(HomeStatusText)); Changed(nameof(ShowHomeLoading)); Changed(nameof(CanRetryHome));
             return;
         }
+        (long Generation, string Api, string State)? selectedStamp = !selected.IsBuiltin && catStamps.TryGetValue(selected.Key, out var currentStamp)
+            ? currentStamp : null;
         if (!IsHome)
         {
             bool sourceChanged = SelectedSourceKey != selected.Key;
@@ -107,27 +113,35 @@ public sealed class FilmCatalogController : ICatalogBrowseController
                 SelectedSourceKey = selected.Key;
                 Changed(nameof(SelectedSourceKey));
             }
-            if (!sourceChanged && selected.IsBuiltin && Sections.Count > 0)
+            if (!sourceChanged && renderedSourceKey == selected.Key && renderedCatStamp == selectedStamp && Sections.Count > 0)
             {
                 Changed(nameof(HasSections));
                 return;
             }
             if (selected.IsBuiltin)
             {
-                Sections.Clear(); DataSections.Clear();
-                foreach (var section in doubanSections) Sections.Add(section);
-                foreach (var section in doubanDataSections) DataSections.Add(section);
-                ActiveData = DataSections[0];
+                SyncSections(doubanSections, doubanDataSections, preserveActiveKey: !sourceChanged);
+                renderedSourceKey = selected.Key;
+                renderedCatStamp = null;
+            }
+            else if (catSnapshots.TryGetValue(selected.Key, out var cachedSnap))
+            {
+                SyncCatSnapshot(cachedSnap, preserveActiveKey: !sourceChanged && renderedSourceKey == selected.Key);
+                renderedSourceKey = selected.Key;
+                renderedCatStamp = selectedStamp;
             }
             else
             {
+                renderedSourceKey = null;
+                renderedCatStamp = null;
                 Sections.Clear(); DataSections.Clear();
                 ActiveData = new FilmDataSection(new FilmSectionDefinition("empty", "影片数据", "cat", "", ""));
             }
             Changed(nameof(HasSections)); Changed("BrowseSections"); Changed(nameof(BrowseActiveData));
             return;
         }
-        if (IsHome && !stopping && !disposed && (SelectedSourceKey != selected.Key || !selected.IsBuiltin && !catSnapshots.ContainsKey(selected.Key)))
+        if (IsHome && !stopping && !disposed && (SelectedSourceKey != selected.Key || renderedSourceKey != selected.Key ||
+            renderedCatStamp != selectedStamp || (!selected.IsBuiltin && !catSnapshots.ContainsKey(selected.Key))))
             _ = SelectSourceAsync(selected.Key);
         Changed(nameof(HasSections));
     }
@@ -135,32 +149,47 @@ public sealed class FilmCatalogController : ICatalogBrowseController
     {
         var video = sources.Videos.FirstOrDefault(item => item.Key == key && item.Options.Enabled && item.Options.HomeVisible);
         if (video is null || video.IsConfigSite) return;
-        SelectedSourceKey = key; Changed(nameof(SelectedSourceKey));
+        bool sourceChanged = SelectedSourceKey != key;
+        SelectedSourceKey = key;
+        if (sourceChanged) Changed(nameof(SelectedSourceKey));
         RetireRequests();
         if (video.IsBuiltin)
         {
-            Sections.Clear(); DataSections.Clear();
-            foreach (var section in doubanSections) Sections.Add(section);
-            foreach (var section in doubanDataSections) DataSections.Add(section);
-            ActiveData = DataSections[0];
+            bool unchanged = renderedSourceKey == key && renderedCatStamp is null && Sections.Count > 0;
+            SyncSections(doubanSections, doubanDataSections, preserveActiveKey: unchanged);
+            renderedSourceKey = key;
+            renderedCatStamp = null;
             showHomeStatus = false; homeLoading = false; homeStatusText = "";
             Changed(nameof(ShowHomeStatus)); Changed(nameof(ShowHomeLoading)); Changed(nameof(HomeStatusText)); Changed(nameof(CanRetryHome));
             Changed(nameof(HasSections)); Changed("BrowseSections"); Changed(nameof(BrowseActiveData));
             if (IsHome) foreach (var section in Sections.Where(section => section.State != CatalogSectionState.Ready)) _ = StartSectionLoad(section);
             return;
         }
-        Sections.Clear(); DataSections.Clear();
-        ActiveData = new FilmDataSection(new FilmSectionDefinition("empty", "影片数据", "cat", "", ""));
-        Changed("BrowseSections"); Changed(nameof(HasSections)); Changed(nameof(BrowseActiveData));
         var cat = sources.Cats.FirstOrDefault(item => item.InstallationId == key.InstallationId);
+        (long Generation, string Api, string State)? stamp = cat is not null ? (cat.Generation, video.Api, cat.State) : null;
+        bool sameSourceAndStamp = renderedSourceKey == key && renderedCatStamp == stamp && Sections.Count > 0;
         if (cat is null || !cat.CanDetect)
         {
             if (SelectedSourceKey != key) return;
+            renderedSourceKey = null;
+            renderedCatStamp = null;
+            if (Sections.Count > 0) Sections.Clear();
+            if (DataSections.Count > 0) DataSections.Clear();
+            ActiveData = new FilmDataSection(new FilmSectionDefinition("empty", "影片数据", "cat", "", ""));
             showHomeStatus = true; homeLoading = false; homeStatusText = "视频源暂不可用";
+            Changed("BrowseSections"); Changed(nameof(HasSections)); Changed(nameof(BrowseActiveData));
             Changed(nameof(ShowHomeLoading)); Changed(nameof(ShowHomeStatus)); Changed(nameof(HomeStatusText)); Changed(nameof(CanRetryHome)); return;
         }
         if (!catSnapshots.TryGetValue(key, out var snap))
         {
+            if (!sameSourceAndStamp)
+            {
+                renderedSourceKey = null;
+                renderedCatStamp = null;
+                Sections.Clear(); DataSections.Clear();
+                ActiveData = new FilmDataSection(new FilmSectionDefinition("empty", "影片数据", "cat", "", ""));
+                Changed("BrowseSections"); Changed(nameof(HasSections)); Changed(nameof(BrowseActiveData));
+            }
             var request = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             homeRequest = request;
             operations.Add(request.Task);
@@ -190,15 +219,62 @@ public sealed class FilmCatalogController : ICatalogBrowseController
                 request.TrySetResult();
             }
         }
-        Sections.Clear(); DataSections.Clear();
-        foreach (var section in snap.Sections) Sections.Add(section);
-        foreach (var category in snap.Categories)
-            DataSections.Add(new FilmDataSection(new FilmSectionDefinition(category.Id, category.Title, "cat", "", ""), category));
-        ActiveData = DataSections.Count > 0 ? DataSections[0] :
-            new FilmDataSection(new FilmSectionDefinition("empty", "影片数据", "cat", "", ""));
+        SyncCatSnapshot(snap, preserveActiveKey: sameSourceAndStamp);
+        renderedSourceKey = key;
+        renderedCatStamp = stamp;
         showHomeStatus = Sections.Count == 0; homeLoading = false; if (!showHomeStatus) homeStatusText = "";
         Changed("BrowseSections"); Changed(nameof(HasSections)); Changed(nameof(ShowHomeStatus)); Changed(nameof(HomeStatusText)); Changed(nameof(BrowseActiveData));
         Changed(nameof(ShowHomeLoading)); Changed(nameof(CanRetryHome));
+    }
+
+    private void SyncCatSnapshot(CatFilmHomeSnapshot snap, bool preserveActiveKey)
+    {
+        var nextData = snap.Categories
+            .Select(category => new FilmDataSection(new FilmSectionDefinition(category.Id, category.Title, "cat", "", ""), category))
+            .ToArray();
+        SyncSections(snap.Sections, nextData, preserveActiveKey);
+    }
+
+    private void SyncSections(IReadOnlyList<FilmHomeSection> nextSections, IReadOnlyList<FilmDataSection> nextDataSections, bool preserveActiveKey)
+    {
+        SyncCollection(Sections, nextSections, static (left, right) => ReferenceEquals(left, right));
+        string? activeKey = preserveActiveKey ? ActiveData?.Key : null;
+        if (preserveActiveKey && DataSections.Count == nextDataSections.Count &&
+            DataSections.Select(item => item.Key).SequenceEqual(nextDataSections.Select(item => item.Key), StringComparer.Ordinal))
+        {
+            if (DataSections.Count == 0)
+                ActiveData = new FilmDataSection(new FilmSectionDefinition("empty", "影片数据", "cat", "", ""));
+            else if (ActiveData is null || !DataSections.Contains(ActiveData))
+                ActiveData = DataSections[0];
+            return;
+        }
+        SyncCollection(DataSections, nextDataSections, static (left, right) => ReferenceEquals(left, right));
+        if (DataSections.Count == 0)
+            ActiveData = new FilmDataSection(new FilmSectionDefinition("empty", "影片数据", "cat", "", ""));
+        else if (activeKey is not null && DataSections.FirstOrDefault(item => item.Key == activeKey) is { } matched)
+            ActiveData = matched;
+        else
+            ActiveData = DataSections[0];
+    }
+
+    private static void SyncCollection<T>(ObservableCollection<T> target, IReadOnlyList<T> next, Func<T, T, bool> equals)
+    {
+        if (target.Count == next.Count)
+        {
+            bool identical = true;
+            for (int index = 0; index < next.Count; index++)
+            {
+                if (!equals(target[index], next[index])) { identical = false; break; }
+            }
+            if (identical) return;
+        }
+        int common = Math.Min(target.Count, next.Count);
+        for (int index = 0; index < common; index++)
+        {
+            if (!equals(target[index], next[index])) target[index] = next[index];
+        }
+        while (target.Count > next.Count) target.RemoveAt(target.Count - 1);
+        for (int index = common; index < next.Count; index++) target.Add(next[index]);
     }
     public string OperationErrorText(Exception error) => error is ArgumentException ? "无法打开影片页面" : "影片内容加载失败";
     private void Changed(string name) => PropertyChanged?.Invoke(this, new(name));

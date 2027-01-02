@@ -145,7 +145,7 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
       const detailId = history?.detailId;
       const lineId = history?.lineId;
       if (!text(meta.sourceKey) || !text(meta.candidateId) || !isIdentifier(detailId) || !isIdentifier(lineId))
-        return snapshot.build(session);
+        return { ok: true };
       const position = playbackTime(input.position), duration = playbackTime(input.duration);
       requireValue(typeof input.paused === 'boolean');
       requireValue(input.ended === undefined || typeof input.ended === 'boolean');
@@ -163,7 +163,7 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
         } } : {}),
         position, duration, paused: input.paused, ended: input.ended === true, updatedAt: Date.now(),
       }, { immediate: true });
-      return snapshot.build(session);
+      return { ok: true };
     }
     requireValue(text(input.occurrenceId));
     const current = session.playback.current;
@@ -171,6 +171,7 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     const position = playbackTime(input.position), duration = playbackTime(input.duration);
     requireValue(typeof input.paused === 'boolean');
     requireValue(input.ended === undefined || typeof input.ended === 'boolean');
+    const wasPrewarm = Boolean(current.prewarm);
     current.hasProgress = true;
     current.prewarm = false;
     const changedPause = session.playback.paused !== input.paused;
@@ -202,11 +203,11 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
       const cycleEndMs = lifecycle.scheduleSyncTimer(session);
       await lifecycle.saveHistory(session, current, false, { immediate: false, availableAtMs: cycleEndMs });
     }
-    if (runtime.isClosed() || session.playback.released || session.playback.current !== current) return snapshot.build(session);
+    if (runtime.isClosed() || session.playback.released || session.playback.current !== current) return { ok: true };
     if (input.ended === true) session.playback.stage = 'ended';
     if (input.ended !== true || changedPause) lifecycle.report(session, 'progress', current, changedPause);
-    runtime.publish(session);
-    return snapshot.build(session);
+    if (input.ended === true || changedPause || wasPrewarm) runtime.publish(session);
+    return { ok: true };
   }
 
   async function blockSource(input) {
@@ -217,7 +218,21 @@ export function createSessionCommands({ runtime, metadata, candidates, browsing,
     const candidate = selected.candidate, wholeItem = input.wholeItem === true;
     const block = { targetId: session.identity.targetId, sourceKey: candidate.source.key,
       detailId: candidate.detailId ?? candidate.source.detailId, ...(wholeItem ? {} : { lineId: candidate.lineId }) };
-    await library.addBlock(block);
+    const blockResult = await library.addBlock(block);
+    if (blockResult?.historyUnbound && session.entry.initialHistory) {
+      const nextHistory = {
+        ...session.entry.initialHistory,
+        sourceKey: '',
+        detailId: '',
+        lineId: '',
+        lineLabel: '',
+        candidateId: '',
+        fileName: '',
+      };
+      delete nextHistory.share;
+      session.entry.initialHistory = nextHistory;
+      session.playback.resumeCandidateId = null;
+    }
     runtime.publish(session);
     await lifecycle.drainShortVideoNeighbors(session, entry =>
       entry.candidate.source.key === candidate.source.key &&

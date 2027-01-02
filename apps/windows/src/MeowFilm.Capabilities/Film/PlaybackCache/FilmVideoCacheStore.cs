@@ -35,12 +35,14 @@ internal sealed class FilmVideoCacheStore(IStorageDatabase database)
         return true;
     }, token);
 
-    internal Task SaveBlockAsync(FilmVideoCacheBlock block, CancellationToken token = default) => database.WriteAsync(db =>
+    internal Task<long> SaveBlockAsync(FilmVideoCacheBlock block, CancellationToken token = default) => database.WriteAsync(db =>
     {
+        long previous = db.TryQuerySingle("SELECT byte_length FROM film_video_cache_blocks WHERE entity_id=$id AND block_index=$index",
+            r => r.GetInt64(0), out var existing, ("$id", block.EntityId), ("$index", block.BlockIndex)) ? existing : 0;
         db.Execute("INSERT INTO film_video_cache_blocks(entity_id,block_index,filename,byte_length,pinned,last_accessed_at_ms) VALUES($id,$index,$file,$length,$pinned,$access) ON CONFLICT(entity_id,block_index) DO UPDATE SET filename=excluded.filename,byte_length=excluded.byte_length,pinned=excluded.pinned,last_accessed_at_ms=excluded.last_accessed_at_ms",
             ("$id", block.EntityId), ("$index", block.BlockIndex), ("$file", block.Filename), ("$length", block.ByteLength), ("$pinned", block.Pinned), ("$access", block.LastAccessedAtMs));
         db.Execute("UPDATE film_video_cache_entities SET stored_bytes=(SELECT coalesce(sum(byte_length),0) FROM film_video_cache_blocks WHERE entity_id=$id),last_accessed_at_ms=$access WHERE entity_id=$id", ("$id", block.EntityId), ("$access", block.LastAccessedAtMs));
-        return true;
+        return block.ByteLength - previous;
     }, token);
 
     internal Task TouchAsync(string entityId, long blockIndex, long now, CancellationToken token = default) => database.WriteAsync(db =>
@@ -50,8 +52,15 @@ internal sealed class FilmVideoCacheStore(IStorageDatabase database)
         return true;
     }, token);
 
-    internal Task<IReadOnlyList<FilmVideoCacheBlock>> ReadEvictionCandidatesAsync(CancellationToken token = default) =>
-        database.ReadAsync(db => db.Query("SELECT entity_id,block_index,filename,byte_length,pinned,last_accessed_at_ms FROM film_video_cache_blocks WHERE pinned=0 ORDER BY last_accessed_at_ms,entity_id,block_index", ReadBlock), token);
+    internal Task<IReadOnlyList<FilmVideoCacheBlock>> ReadEvictionCandidatesPageAsync(FilmVideoCacheBlock? cursor, int limit,
+        CancellationToken token = default) => database.ReadAsync(db =>
+    {
+        if (cursor is null)
+            return db.Query("SELECT entity_id,block_index,filename,byte_length,pinned,last_accessed_at_ms FROM film_video_cache_blocks WHERE pinned=0 ORDER BY last_accessed_at_ms,entity_id,block_index LIMIT $limit",
+                ReadBlock, ("$limit", limit));
+        return db.Query("SELECT entity_id,block_index,filename,byte_length,pinned,last_accessed_at_ms FROM film_video_cache_blocks WHERE pinned=0 AND (last_accessed_at_ms,entity_id,block_index)>($time,$entity,$block) ORDER BY last_accessed_at_ms,entity_id,block_index LIMIT $limit",
+            ReadBlock, ("$time", cursor.LastAccessedAtMs), ("$entity", cursor.EntityId), ("$block", cursor.BlockIndex), ("$limit", limit));
+    }, token);
 
     internal Task<IReadOnlyList<(string EntityId, int Season, int Episode, int GlobalEpisode)>> ListSeriesEntitiesAsync(
         string targetId, CancellationToken token) => database.ReadAsync(db => db.Query(
