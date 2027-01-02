@@ -139,6 +139,7 @@ public sealed partial class ShellWindow : DesktopWindow
     public IDesktopSyncService? SyncService { get; }
     internal IDesktopCachePreferences? CachePreferences { get; }
     internal event EventHandler? PresentationChanged;
+    internal event EventHandler? ShutdownStarting;
     public Func<string?>? ActivePlaybackOwnerProvider { get; set; }
     public IDebugShellHost DebugHost => _debugAdapter ??= new ShellDebugAdapter(this);
     public bool ShutdownSucceeded => _closeCoordinator.ShutdownSucceeded;
@@ -192,6 +193,7 @@ public sealed partial class ShellWindow : DesktopWindow
     internal void MarkClosingForRelease()
     {
         _isClosing = true; ApplyPresentationVisibility(); _state.IsInteractive = false;
+        ShutdownStarting?.Invoke(this, EventArgs.Empty);
         RetireHeaderPresentation(); _modules.CancelActive(); _modules.CancelPageActivation();
     }
 
@@ -464,6 +466,7 @@ public sealed partial class ShellWindow : DesktopWindow
         _closeCoordinator.DismissCloseChoice(restoreFocus: false);
         _search.CloseHistory();
         _isClosing = true; ApplyPresentationVisibility(); _state.IsInteractive = false;
+        ShutdownStarting?.Invoke(this, EventArgs.Empty);
         RetireHeaderPresentation(); _modules.CancelActive(); _modules.CancelPageActivation();
         _modules.CancelAllRequests();
         if (_closeCoordinator.IsSessionEnding)
@@ -483,6 +486,7 @@ public sealed partial class ShellWindow : DesktopWindow
         DesktopVisual.SetOverlayCanvas(Root, null);
         TransientOverlay.Children.Clear();
         _isClosed = true; _isClosing = true;
+        ShutdownStarting?.Invoke(this, EventArgs.Empty);
         _search.CloseHistory();
         QueueSurface.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, _queueVisibilityToken);
         _search.Dispose();
@@ -593,6 +597,7 @@ public sealed partial class ShellWindow : DesktopWindow
         if (!_userDataResetStarted || _userDataResetBusy || _isClosed || _closeCoordinator.IsSessionEnding || !_resetDialog.IsOpen) return;
         _userDataResetStarted = false;
         _isClosing = true;
+        ShutdownStarting?.Invoke(this, EventArgs.Empty);
         _ = _closeCoordinator.ShutdownAndCloseAsync();
     }
 
