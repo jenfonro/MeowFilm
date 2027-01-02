@@ -1200,6 +1200,15 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     return { ...snapshot.build(session), attachmentId: session.sse.attachmentId };
   }
 
+  function isProgressCommitted(selected, { position, duration, paused, ended }) {
+    const last = selected?.lastCommittedState;
+    return Boolean(last &&
+      last.position === position &&
+      last.duration === duration &&
+      last.paused === paused &&
+      last.ended === ended);
+  }
+
   async function saveHistory(session, selected = session.playback.current, ended = false, syncOptions = {}) {
     if (!selected || !selected.hasProgress) return;
     const candidate = selected.candidate;
@@ -1236,6 +1245,13 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     };
     await library.saveHistory(history, syncOptions);
     session.entry.initialHistory = history;
+    selected.lastCommittedState = {
+      position: history.position,
+      duration: history.duration,
+      paused: history.paused,
+      ended: history.ended,
+      immediate: Boolean(syncOptions.immediate || history.ended),
+    };
   }
 
   function report(session, event, selected = session.playback.current, force = false) {
@@ -1289,25 +1305,17 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
     let error;
     try {
       await release;
-      // F9: ended/stop coalescing — preserve ended=true on same occurrenceId and skip duplicate save/push if state unchanged.
-      if (current?.endedRecorded) {
-        const last = current.lastCommittedState;
-        const unchanged = Boolean(last &&
-          last.position === session.playback.position &&
-          last.duration === session.playback.duration &&
-          last.paused === session.playback.paused);
+      if (current?.hasProgress) {
+        const ended = Boolean(current.endedRecorded);
+        const unchanged = isProgressCommitted(current, {
+          position: session.playback.position,
+          duration: session.playback.duration,
+          paused: session.playback.paused,
+          ended,
+        });
         if (!unchanged) {
-          await saveHistory(session, current, true, { immediate: true });
-          current.lastCommittedState = {
-            position: session.playback.position,
-            duration: session.playback.duration,
-            paused: session.playback.paused,
-            ended: true,
-          };
-        }
-      } else {
-        await saveHistory(session, current, false, { immediate: true });
-        if (current?.hasProgress) {
+          await saveHistory(session, current, ended, { immediate: true });
+        } else if (!current.lastCommittedState?.immediate) {
           await runtime.syncHooks?.releaseHistoryOutbox?.(session.identity.targetId);
         }
       }
@@ -1775,6 +1783,7 @@ export function createSessionLifecycle({ runtime, metadata, candidates, browsing
   return {
     open,
     initialize,
+    isProgressCommitted,
     saveHistory,
     cancelSyncTimer,
     scheduleSyncTimer,

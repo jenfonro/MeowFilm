@@ -4,6 +4,8 @@ import MeowContracts
 
 @MainActor
 final class FilmPlaybackProgressReporter {
+    static let steadyStateInterval: Duration = .seconds(10)
+
     var lastSentAt: ContinuousClock.Instant?
     var lastPaused: Bool?
     private(set) var confirmedOccurrenceID: String?
@@ -100,14 +102,16 @@ extension FilmPlaybackModel {
            progressReporter.fastStartFallbackMeta != nil { return }
         let now = ContinuousClock.now
         if !force, progressReporter.lastPaused == state.paused,
-           let lastSentAt = progressReporter.lastSentAt, lastSentAt.duration(to: now) < .seconds(2) { return }
+           let lastSentAt = progressReporter.lastSentAt,
+           lastSentAt.duration(to: now) < FilmPlaybackProgressReporter.steadyStateInterval { return }
         progressReporter.lastSentAt = now; progressReporter.lastPaused = state.paused
         enqueue(.init(action: "play.progress", parameters: progressFields(resolution, state: state),
                       key: "play.progress.\(resolution.occurrenceID)", mediaIntent: false, ui: false))
     }
 
-    func reportProgress(force: Bool = false, ended: Bool = false) async throws {
-        guard reportsUserProgress, let resolution = liveResolution, let sessionID, resolution.sessionID == sessionID,
+    func reportProgress(force: Bool = false, ended: Bool = false, userInitiated: Bool? = nil) async throws {
+        guard reportsUserProgress(userInitiated: userInitiated ?? userInitiatedPlayback),
+              let resolution = liveResolution, let sessionID, resolution.sessionID == sessionID,
               progressReporter.isConfirmed(for: resolution.occurrenceID), !released,
               resolution.occurrenceID == mediaState.occurrenceID else { return }
         if let fastStartState, !fastStartState.phase.isOfflineComplete,
@@ -117,8 +121,8 @@ extension FilmPlaybackModel {
         progressReporter.lastSentAt = .now; progressReporter.lastPaused = mediaState.paused
     }
 
-    func flushProgress() async throws {
+    func flushProgress(userInitiated: Bool? = nil) async throws {
         guard !released, liveResolution != nil else { return }
-        try await reportProgress(force: true)
+        try await reportProgress(force: true, userInitiated: userInitiated)
     }
 }

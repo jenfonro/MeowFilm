@@ -159,9 +159,10 @@ public final class FilmPlaybackModel: ObservableObject {
     @Published public private(set) var switchingEngine: PlaybackVideoEngine?
     @Published public var requestedShortVideoMode: Bool = false
     var userInitiatedPlayback = false
-    var reportsUserProgress: Bool {
-        userInitiatedPlayback && !runtimeClosed && liveResolution != nil && liveResolution?.sessionID == allocatedSessionID
+    func reportsUserProgress(userInitiated: Bool) -> Bool {
+        userInitiated && !runtimeClosed && liveResolution != nil && liveResolution?.sessionID == allocatedSessionID
     }
+    var reportsUserProgress: Bool { reportsUserProgress(userInitiated: userInitiatedPlayback) }
     public var activeDisplayItem: FilmDirectoryItem? {
         guard let items = presentation?.directory.items else { return nil }
         return items.first(where: \.active) ?? items.first
@@ -1727,6 +1728,7 @@ public final class FilmPlaybackModel: ObservableObject {
         closed = true
         retained = allowSystemOwner && hasSystemOwner
         observationTask?.cancel()
+        let hadUserPlayback = userInitiatedPlayback
         if !retained {
             desiredPlaying = false
             userInitiatedPlayback = false
@@ -1741,7 +1743,7 @@ public final class FilmPlaybackModel: ObservableObject {
         reopeningTask?.cancel()
         reopeningTask = nil
         resumeSessionReadyWaiters()
-        await closeSession(allowSystemOwner: allowSystemOwner)
+        await closeSession(allowSystemOwner: allowSystemOwner, flushesUserProgress: hadUserPlayback)
     }
 
     /// Leaves the player back to the detail page: stops native output, reports the last
@@ -1757,6 +1759,7 @@ public final class FilmPlaybackModel: ObservableObject {
         endBackgroundTransitionTask()
         let keepForSystemOwner = hasSystemOwner
         if !keepForSystemOwner { clearBackgroundAudioOnly() }
+        let hadUserPlayback = userInitiatedPlayback
         let priorPlayback: Task<FilmPlaybackSnapshot, Error>?
         if keepForSystemOwner {
             priorPlayback = nil
@@ -1776,7 +1779,7 @@ public final class FilmPlaybackModel: ObservableObject {
             }
         }
         let task = Task { [self] in
-            await runPlayerExit(allowSystemOwner: true, capturedPlayback: priorPlayback, useCaptured: true)
+            await runPlayerExit(allowSystemOwner: true, capturedPlayback: priorPlayback, useCaptured: true, flushesUserProgress: hadUserPlayback)
             playerExitTask = nil
             if runtimeClosed, !closed, !presentationOwners.isEmpty { _ = recoverRuntime() }
         }
@@ -1789,13 +1792,14 @@ public final class FilmPlaybackModel: ObservableObject {
             await playerExitTask.value
             return
         }
-        await runPlayerExit(allowSystemOwner: allowSystemOwner, capturedPlayback: nil, useCaptured: false)
+        await runPlayerExit(allowSystemOwner: allowSystemOwner, capturedPlayback: nil, useCaptured: false, flushesUserProgress: userInitiatedPlayback)
     }
 
     private func runPlayerExit(
         allowSystemOwner: Bool,
         capturedPlayback: Task<FilmPlaybackSnapshot, Error>?,
-        useCaptured: Bool
+        useCaptured: Bool,
+        flushesUserProgress: Bool
     ) async {
         pendingPausedSeekPosition = nil
         cancelTemporaryRate()
@@ -1821,7 +1825,7 @@ public final class FilmPlaybackModel: ObservableObject {
         queuedCommands.removeAll { $0.mediaIntent || $0.action == "play.progress" }
         guard shouldStop else { return }
         var nativeStopError: Error?
-        if reportsUserProgress { try? await flushProgress() }
+        if flushesUserProgress { try? await flushProgress(userInitiated: true) }
         cancelFastStart()
         cancelExpiryRecovery()
         if let entityID = activeVideoCacheEntityID {
@@ -1860,7 +1864,8 @@ public final class FilmPlaybackModel: ObservableObject {
         }
     }
 
-    private func closeSession(allowSystemOwner: Bool = false) async {
+    private func closeSession(allowSystemOwner: Bool = false, flushesUserProgress: Bool? = nil) async {
+        let shouldFlushUserProgress = flushesUserProgress ?? userInitiatedPlayback
         if !allowSystemOwner || !hasSystemOwner { clearBackgroundAudioOnly() }
         pendingPausedSeekPosition = nil
         releaseBackgroundPause()
@@ -1905,7 +1910,7 @@ public final class FilmPlaybackModel: ObservableObject {
             _ = await commandWorker?.value; commandWorker = nil
             let releaseID = allocatedSessionID ?? liveResolution?.sessionID
             var failure: FilmPlaybackError?
-            do { if !keepNative, reportsUserProgress { try await flushProgress() } }
+            do { if !keepNative, shouldFlushUserProgress { try await flushProgress(userInitiated: true) } }
             catch { if !FilmPlaybackError.isCancelled(error), !FilmPlaybackError.isStaleSession(error) { failure = failure ?? FilmPlaybackError.from(error) } }
             if !keepNative {
                 cancelFastStart()
@@ -1926,7 +1931,7 @@ public final class FilmPlaybackModel: ObservableObject {
             }
             _ = await commandWorker?.value
             if keepNative {
-                do { if reportsUserProgress { try await flushProgress() } }
+                do { if shouldFlushUserProgress { try await flushProgress(userInitiated: true) } }
                 catch { if !FilmPlaybackError.isCancelled(error), !FilmPlaybackError.isStaleSession(error) { failure = failure ?? FilmPlaybackError.from(error) } }
             }
             if !keepNative { await clearShortVideoSessionCache() }

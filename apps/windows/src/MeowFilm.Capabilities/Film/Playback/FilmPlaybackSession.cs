@@ -53,7 +53,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         internal Uri? DisplayAddressOverride;
     }
 
-    private const long ProgressIntervalMs = 2000;
+    private const long ProgressIntervalMs = 10_000;
     private readonly Func<bool, CancellationToken, Task<RuntimeConnection>> connectRuntime;
     private readonly FilmPlayback media;
     private readonly FilmVideoStage videoStage;
@@ -96,6 +96,9 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
     private CommittedRecoverySnapshot? pendingRuntimeRecovery;
     private long lastProgressSentTick;
     private bool lastProgressPaused;
+    private double lastProgressPosition = double.NaN;
+    private double lastProgressDuration = double.NaN;
+    private string? lastProgressOccurrenceId;
     private MeowFilm.Desktop.DesktopWindow? retainedWindow;
     private Task? progress;
     private readonly FilmLibrary library;
@@ -898,7 +901,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             (!ReferenceEquals(expectedOwner, sessionOwner) || !ReferenceEquals(expectedRequest, playbackRequest))) return false;
         if (current is { Started: true } active && media.Identity == active.OccurrenceId)
         {
-            try { await FlushProgressLockedAsync(); } catch (Exception error) { DebugLog.Warn(DebugCategories.FilmPlayback, "session", "preempt.progress_failed", error: error); }
+            try { await FlushProgressAsync(); } catch (Exception error) { DebugLog.Warn(DebugCategories.FilmPlayback, "session", "preempt.progress_failed", error: error); }
             await media.SetPausedAsync(active.OccurrenceId, true);
             await media.StopAsync(active.OccurrenceId);
         }
@@ -1020,7 +1023,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             if (DebugLog.IsEnabled && snapshot is { } closingSnap)
                 DebugLog.Info(DebugCategories.FilmPlayback, "session", "session.close",
                     new { sessionId = closingSnap.SessionId.ToString(), hadOutput = current is not null });
-            await ReleaseRuntime(FlushProgressLockedAsync);
+            await ReleaseRuntime(FlushProgressAsync);
+            await DrainProgressAsync();
             if (current is { } active && media.Identity == active.OccurrenceId) await Drain(media.StopAsync(active.OccurrenceId));
             if (snapshot is { } state && rpc is { } client && connection is { } activeConnection)
                 await ReleaseRuntime(() => client.ReleaseAsync(state.SessionId, token: activeConnection.Revoked, attachmentId: closingAttachmentId));
@@ -1248,7 +1252,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             await control.WaitAsync(activeConnection.Revoked);
             try
             {
-                try { await FlushProgressLockedAsync(); }
+                try { await FlushProgressAsync(); }
                 catch (OperationCanceledException) when (activeConnection.Revoked.IsCancellationRequested) { }
                 catch (Exception) { }
                 var value = await client.CommandAsync(sessionId, "stop", token: activeConnection.Revoked);
@@ -1281,8 +1285,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         return Track(ControlMediaAsync(async input =>
         {
             await media.SetPausedAsync(input.OccurrenceId, paused);
-            await FlushProgressLockedAsync();
             NotifyMedia();
+            QueueProgress(immediate: true);
         }));
     }
 
@@ -1294,8 +1298,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         {
             await media.SeekAsync(input.OccurrenceId, position);
             input.ProgressConfirmed = true;
-            await FlushProgressLockedAsync();
             NotifyMedia();
+            QueueProgress(immediate: true);
         }));
     }
 
@@ -1710,6 +1714,10 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         var priorInput = current;
         if (!ReferenceEquals(priorInput, input))
         {
+            lastProgressOccurrenceId = null;
+            lastProgressPosition = double.NaN;
+            lastProgressDuration = double.NaN;
+            if (input is null) progressDirty = false;
             CancelShortVideoPrefetch();
             if (input is null && snapshot is { } stopped) ExitShortVideoSession(stopped.SessionId);
         }
@@ -2093,9 +2101,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             {
                 videoCache.ExpireBinding(fast.Identity.EntityId);
                 input.FastStartState = FastStartState.OfflineComplete;
-                if (input.FastStartMeta is { } meta)
-                    try { await client.ReportFastStartFallbackAsync(initialSnapshot.SessionId, input.LastConfirmedPosition,
-                        Math.Max(0, media.DurationSeconds), media.IsPaused, meta, capturedConnection.Revoked); } catch { }
+                if (ReferenceEquals(current, input)) QueueProgress(immediate: true);
             }
             else if (ReferenceEquals(current, input))
             {
@@ -2183,6 +2189,13 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     ? currentPan : initialSnapshot.Player.Current?.Provider;
             if (pan is { Length: > 0 }) VerifyPan?.Invoke(pan);
             bool forceRemote = requestedAction is "switch" or "quality" or "pan" or "undo_switch" or "refresh_upstream";
+            if (!preserveFrame && !initialSnapshot.Player.ShortVideo && current is { Started: true } && HasOutput)
+            {
+                try { await FlushProgressAsync(); }
+                catch (OperationCanceledException) when (runtimeOperation.IsCancellationRequested) { throw; }
+                catch (Exception) { }
+                if (!IsActive()) return;
+            }
             if (!forceRemote && videoCache.Enabled &&
                 await TryStartFastStartAsync(targetPage, request, client, capturedConnection, initialSnapshot, publication.Token)) return;
             var (resolution, direct) = await client.ResolvePlayAsync(initialSnapshot.SessionId, request, runtimeOperation.Token);
@@ -2299,12 +2312,6 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                 {
                     await priorNative;
                     if (!IsActive()) return;
-                    if (current is { Started: true } previous && media.Identity == previous.OccurrenceId &&
-                        snapshot?.Player.ShortVideo != true)
-                    {
-                        _ = Track(FlushProgressLockedAsync(), notifyError: false);
-                    }
-                    if (!IsActive()) return;
                     bool liveHandoff = preserveFrame && current is { Started: true } && HasOutput;
                     if (!liveHandoff && !pauseCommandSinceDispatch) SetPauseIntent(resolution.Paused);
                     double initialStartPosition = liveHandoff ? Position : resolution.ResumePosition;
@@ -2382,13 +2389,7 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     if (!IsActive() || !ReferenceEquals(current, input)) return;
                     ApplyChapterSegments(segments);
                 }
-                if (input.ProgressConfirmed)
-                {
-                    lastProgressSentTick = Environment.TickCount64;
-                    lastProgressPaused = MediaPaused;
-                    await client.ReportProgressAsync(initialSnapshot.SessionId, input.RuntimeOccurrenceId,
-                        Position, Duration, MediaPaused, capturedConnection.Revoked);
-                }
+                if (input.ProgressConfirmed) QueueProgress(immediate: true);
                 return;
             }
         }
@@ -2986,8 +2987,8 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
             }
             try
             {
-                if (input.ProgressConfirmed) await client.ReportProgressAsync(state.SessionId, input.RuntimeOccurrenceId,
-                    position, duration, paused, activeConnection.Revoked, ended: !failed);
+                if (input.ProgressConfirmed) await FlushTerminalProgressAsync(input, state, client, activeConnection,
+                    position, duration, paused, ended: !failed);
             }
             catch (OperationCanceledException) when (activeConnection.Revoked.IsCancellationRequested) { return; }
             catch (Exception) { }
@@ -3039,61 +3040,121 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         }
     }
 
-    private void QueueProgress(bool immediate = false)
+    private static string ProgressOccurrenceKey(Input input) =>
+        input.FastStartState == FastStartState.OfflineComplete ? input.OccurrenceId : input.RuntimeOccurrenceId;
+
+    private bool CanReportProgress(
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Input? input,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out FilmPlaybackSnapshot? state,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Transport? client,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out RuntimeConnection? activeConnection)
     {
-        if (!HasOutput || current is not { Started: true } input || rpc is null || snapshot is not { } state || connection is null ||
-            (input.FastStartState != FastStartState.OfflineComplete && (!input.ProgressConfirmed || state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId))) return;
-        long now = Environment.TickCount64;
-        if (!immediate && MediaPaused == lastProgressPaused && now - lastProgressSentTick < ProgressIntervalMs)
-            return;
-        progressDirty = true;
-        if (progress is null || progress.IsCompleted) progress = Track(ProgressCoreAsync(), notifyError: false);
+        if (current is { Started: true } currentInput && snapshot is { } currentState && rpc is { } currentClient &&
+            connection is { Revoked.IsCancellationRequested: false } currentConnection && HasOutput &&
+            (currentInput.FastStartState == FastStartState.OfflineComplete ||
+                (currentInput.ProgressConfirmed && currentState.Player.Current?.OccurrenceId == currentInput.RuntimeOccurrenceId)))
+        {
+            input = currentInput;
+            state = currentState;
+            client = currentClient;
+            activeConnection = currentConnection;
+            return true;
+        }
+        input = null;
+        state = null;
+        client = null;
+        activeConnection = null;
+        return false;
     }
 
-    private async Task FlushProgressLockedAsync()
+    private void QueueProgress(bool immediate = false)
     {
-        progressDirty = false;
-        if (current is not { Started: true } input || snapshot is not { } state || rpc is not { } client ||
-            (input.FastStartState != FastStartState.OfflineComplete && (state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId || !input.ProgressConfirmed)) ||
-            connection is not { Revoked.IsCancellationRequested: false } activeConnection || !HasOutput) return;
-        lastProgressSentTick = Environment.TickCount64;
-        lastProgressPaused = MediaPaused;
-        if (input.FastStartState == FastStartState.OfflineComplete && input.FastStartMeta is { } meta)
-            await client.ReportFastStartFallbackAsync(state.SessionId, Position, Duration, MediaPaused, meta, activeConnection.Revoked);
-        else
-            await client.ReportProgressAsync(state.SessionId, input.RuntimeOccurrenceId, Position, Duration, MediaPaused, activeConnection.Revoked);
+        if (closed || closing is not null) return;
+        if (!CanReportProgress(out var input, out _, out _, out _)) return;
+        string occKey = ProgressOccurrenceKey(input);
+        bool inflight = progress is { IsCompleted: false };
+        if (!inflight && occKey == lastProgressOccurrenceId && MediaPaused == lastProgressPaused &&
+            Position == lastProgressPosition && Duration == lastProgressDuration)
+            return;
+        if (!immediate && MediaPaused == lastProgressPaused && occKey == lastProgressOccurrenceId &&
+            Environment.TickCount64 - lastProgressSentTick < ProgressIntervalMs)
+            return;
+        progressDirty = true;
+        if (!inflight) progress = Track(ProgressCoreAsync(), notifyError: false);
     }
 
     private async Task ProgressCoreAsync()
     {
-        while (progressDirty)
+        while (progressDirty && !closed && closing is null)
         {
-            var activeConnection = connection;
-            if (activeConnection is null || activeConnection.Revoked.IsCancellationRequested)
-            {
-                progressDirty = false;
-                return;
-            }
-            await control.WaitAsync(activeConnection.Revoked);
-            try
-            {
-                if (!progressDirty || current is not { Started: true } input || snapshot is not { } state ||
-                    (input.FastStartState != FastStartState.OfflineComplete && (!input.ProgressConfirmed || state.Player.Current?.OccurrenceId != input.RuntimeOccurrenceId)) ||
-                    rpc is not { } client || !ReferenceEquals(connection, activeConnection) || !HasOutput)
-                {
-                    progressDirty = false;
-                    return;
-                }
-                progressDirty = false;
-                lastProgressSentTick = Environment.TickCount64;
-                lastProgressPaused = MediaPaused;
-                if (input.FastStartState == FastStartState.OfflineComplete && input.FastStartMeta is { } meta)
-                    await client.ReportFastStartFallbackAsync(state.SessionId, Position, Duration, MediaPaused, meta, activeConnection.Revoked);
-                else
-                    await client.ReportProgressAsync(state.SessionId, input.RuntimeOccurrenceId,
-                        Position, Duration, MediaPaused, activeConnection.Revoked);
-            }
-            finally { control.Release(); }
+            progressDirty = false;
+            if (!CanReportProgress(out var input, out var state, out var client, out var activeConnection)) return;
+            double position = Position;
+            double duration = Duration;
+            bool paused = MediaPaused;
+            string occKey = ProgressOccurrenceKey(input);
+            if (occKey == lastProgressOccurrenceId && paused == lastProgressPaused &&
+                position == lastProgressPosition && duration == lastProgressDuration)
+                continue;
+            await SendProgressAsync(input, state, client, activeConnection, position, duration, paused, ended: false);
+        }
+    }
+
+    private async Task SendProgressAsync(Input input, FilmPlaybackSnapshot state, Transport client,
+        RuntimeConnection activeConnection, double position, double duration, bool paused, bool ended)
+    {
+        lastProgressSentTick = Environment.TickCount64;
+        if (input.FastStartState == FastStartState.OfflineComplete && input.FastStartMeta is { } meta)
+            await client.ReportFastStartFallbackAsync(state.SessionId, position, duration, paused, meta, activeConnection.Revoked, ended);
+        else
+            await client.ReportProgressAsync(state.SessionId, input.RuntimeOccurrenceId, position, duration, paused, activeConnection.Revoked, ended);
+        lastProgressOccurrenceId = ProgressOccurrenceKey(input);
+        lastProgressPaused = paused;
+        lastProgressPosition = position;
+        lastProgressDuration = duration;
+    }
+
+    private async Task FlushProgressAsync()
+    {
+        await DrainProgressAsync();
+        if (!CanReportProgress(out var input, out var state, out var client, out var activeConnection)) return;
+        double position = Position;
+        double duration = Duration;
+        bool paused = MediaPaused;
+        string occKey = ProgressOccurrenceKey(input);
+        if (occKey == lastProgressOccurrenceId && paused == lastProgressPaused &&
+            position == lastProgressPosition && duration == lastProgressDuration)
+            return;
+        var flushTask = SendProgressAsync(input, state, client, activeConnection, position, duration, paused, ended: false);
+        progress = flushTask;
+        try { await flushTask; }
+        finally
+        {
+            if (progressDirty && ReferenceEquals(progress, flushTask) && !closed && closing is null)
+                progress = Track(ProgressCoreAsync(), notifyError: false);
+        }
+    }
+
+    private async Task FlushTerminalProgressAsync(Input input, FilmPlaybackSnapshot state, Transport client,
+        RuntimeConnection activeConnection, double position, double duration, bool paused, bool ended)
+    {
+        await DrainProgressAsync();
+        var flushTask = SendProgressAsync(input, state, client, activeConnection, position, duration, paused, ended);
+        progress = flushTask;
+        try { await flushTask; }
+        finally
+        {
+            if (progressDirty && ReferenceEquals(progress, flushTask) && !closed && closing is null)
+                progress = Track(ProgressCoreAsync(), notifyError: false);
+        }
+    }
+
+    private async Task DrainProgressAsync()
+    {
+        progressDirty = false;
+        while (progress is { IsCompleted: false } inflight)
+        {
+            try { await inflight; } catch { }
         }
     }
 
@@ -3551,8 +3612,9 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
         }
 
         internal Task<JsonElement> ReportFastStartFallbackAsync(Guid sessionId, double position, double duration,
-            bool paused, FastStartMeta meta, CancellationToken token = default) =>
-            CallAsync("play.progress", new Dictionary<string, object?>
+            bool paused, FastStartMeta meta, CancellationToken token = default, bool ended = false)
+        {
+            var parameters = new Dictionary<string, object?>
             {
                 ["sessionId"] = sessionId.ToString(), ["position"] = position, ["duration"] = duration,
                 ["paused"] = paused, ["fastStartFallback"] = true,
@@ -3562,7 +3624,10 @@ public sealed partial class FilmPlaybackSession : IAsyncDisposable, System.Compo
                     ["lineLabel"] = meta.LineLabel, ["fileName"] = meta.FileName,
                     ["season"] = meta.Season, ["episode"] = meta.Episode, ["globalEpisode"] = meta.GlobalEpisode
                 }
-            }, token);
+            };
+            if (ended) parameters["ended"] = true;
+            return CallAsync("play.progress", parameters, token);
+        }
 
         internal Task<JsonElement> BlockSourceAsync(Guid sessionId, string occurrenceId,
             bool wholeItem, CancellationToken token = default) =>

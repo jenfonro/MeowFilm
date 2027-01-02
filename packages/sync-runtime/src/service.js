@@ -1545,13 +1545,13 @@ export function createSyncService({ dataRoot, openDatabase, platform = 'windows'
   // Hooks injected into @meowfilm/film-playback (F7 + F9 + G6-fix2)
   const filmHooks = Object.freeze({
     isEnabled() {
-      return Boolean(store.cachedProfile?.enabled);
+      return store.cachedProfile === null ? true : Boolean(store.cachedProfile.enabled);
     },
     onHistoryOutboxReady() {
       scheduleNodeFilmPush();
     },
     async releaseHistoryOutbox(targetId) {
-      if (closed || !store.cachedProfile?.enabled) return;
+      if (closed || (store.cachedProfile !== null && !store.cachedProfile.enabled)) return;
       await store.releaseOutboxKey('film_history', targetId).catch(() => {});
       scheduleNodeFilmPush();
     },
