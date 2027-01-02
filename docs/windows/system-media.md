@@ -63,7 +63,7 @@
 
 音乐 Play／Pause／Next／Previous 通过 `MusicPlaybackCoordinator` 的强类型播放意图与 `MusicQueueService` 协作，系统媒体暂停与恢复不旁路直调音频内核；两入口更新同一播放意图，恢复前由协调器复核当前媒体的排除与启用授权，失去授权则停止并重新选源；真实位置由后台采样发布到 `MusicPlaybackClock`；`MusicQueueProjection` 只投影状态。底栏与全屏共用单一 `MusicPlayerView`，系统媒体不依赖视图实例或 Catalog。切歌只停止后续取链、歌词等短请求，已在途请求自然完成且旧回执不能覆盖新曲；未完成 `.part` 音频媒体流在切歌或换源时立即关闭释放。
 
-音乐 SMTC Stop 与影视输出抢占均经 `MusicPlaybackCoordinator.StopAsync()` 完成业务层停止及资源收尾；系统媒体附件不直接绕过协调器停止原生音乐内核。
+进入影视播放页（`film-playback`）时，应用装配层立即经 `MusicPlaybackCoordinator` 单向暂停活跃或待播音乐（不保存恢复状态、离开播放页后不自动恢复）；视频实际输出准入仍经 `AppPlaybackCoordinator` 完成最终所有权抢占。音乐 SMTC Stop 与影视输出抢占均经 `MusicPlaybackCoordinator.StopAsync()` 完成业务层停止及资源收尾；系统媒体附件不直接绕过协调器停止原生音乐内核。
 
 ## 次窗口快捷键接线
 

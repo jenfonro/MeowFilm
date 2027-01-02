@@ -132,6 +132,7 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         get => registerTrustedWindow;
         set { registerTrustedWindow = value; view.PlaybackViewControl.SetTrustedWindowRegistrar(value); }
     }
+    public Func<Task>? OnEnterPlaybackAsync { get; set; }
     internal Task<FilmCatConfigLauncher.OpenResult> OpenCatConfigAsync(string installationId) =>
         FilmCatConfigLauncher.OpenAsync(sources, installationId);
 
@@ -371,6 +372,8 @@ public sealed class FilmCapability : IDesktopModule, IDesktopNavigationSource, I
         Changed("");
         if (route == PlaybackRoute)
         {
+            if (OnEnterPlaybackAsync is { } onEnter) await onEnter();
+            cancellationToken.ThrowIfCancellationRequested();
             if (filmPlayback.Playback is not null && (!filmPlayback.HasSession || !filmPlayback.IsCurrentPage(filmPlayback.Playback)))
                 try { await filmPlayback.OpenPageSessionAsync(filmPlayback.Playback, cancellationToken, restoreOnly); }
                 catch when (filmPlayback.Playback.ConnectionFailed) { }

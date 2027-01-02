@@ -1524,7 +1524,6 @@ public partial class FilmPlaybackView : UserControl
         PlayerChrome.IsHitTestVisible = visible;
         // Keep the measured control tree; opacity is composed with the picture, never in another window.
         PlayerChrome.Opacity = visible ? 1 : 0;
-        UpdateSwitchFeedback();
         if (becomingVisible) UpdateControlLayout();
     }
     private void Player_MouseEnter(object sender, PointerRoutedEventArgs e)
@@ -2080,14 +2079,11 @@ public partial class FilmPlaybackView : UserControl
     {
         if (boundPage is not { } page) { SwitchFeedbackCapsule.Visibility = Visibility.Collapsed; return; }
         var kind = page.Session.SwitchFeedbackKind;
-        bool visible = kind != FilmSwitchFeedbackKind.None;
-        bool followsChrome = kind == FilmSwitchFeedbackKind.Searching;
+        bool visible = kind != FilmSwitchFeedbackKind.None && !IsShortVideoVisualTransitionActive;
         SwitchFeedbackCapsule.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        SwitchFeedbackCapsule.Opacity = followsChrome && PlayerChrome.Opacity == 0 ? 0 : 1;
         SwitchFeedbackLabel.Text = page.Session.SwitchFeedbackText;
         SwitchFeedbackCancelButton.Visibility = page.Session.SwitchFeedbackCanCancel ? Visibility.Visible : Visibility.Collapsed;
-        SwitchFeedbackCapsule.IsHitTestVisible = page.Session.SwitchFeedbackCanCancel && (!followsChrome || PlayerChrome.Opacity > 0);
-        if (kind == FilmSwitchFeedbackKind.Failed) SwitchFeedbackCapsule.IsHitTestVisible = false;
+        SwitchFeedbackCapsule.IsHitTestVisible = visible && page.Session.SwitchFeedbackCanCancel;
     }
     private void SwitchFeedback_PointerPressed(object sender, PointerRoutedEventArgs e) => e.Handled = true;
     private void SwitchFeedback_Tapped(object sender, TappedRoutedEventArgs e) => e.Handled = true;
