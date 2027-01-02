@@ -136,8 +136,7 @@ internal sealed class FilmVideoLoopbackProxy(FilmVideoDiskCache cache) : IAsyncD
             {
                 try
                 {
-                    long firstBlock = start / FilmVideoDiskCache.BlockSize;
-                    preparedFirst = await cache.PrepareFirstBlockAsync(route.Identity.EntityId, firstBlock, token);
+                    preparedFirst = await cache.PrepareFirstBlockAsync(route.Identity.EntityId, start, end, token);
                 }
                 catch (FilmVideoUpstreamExpiredException)
                 {

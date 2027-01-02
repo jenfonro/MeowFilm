@@ -497,17 +497,36 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
             let requestEnd = min(end, source.entity.totalBytes - 1)
             let requestHasRange = range != nil
             let length = requestEnd - requestStart + 1
-            let blockSize = Int64(FilmVideoDiskCache.blockSize)
-            func alignedChunkLength(from offset: Int64) -> Int {
-                let blockEnd = min(requestEnd, ((offset / blockSize) + 1) * blockSize - 1)
-                return Int(blockEnd - offset + 1)
-            }
+            let streamChunkSize = 64 * 1024
             var headersSent = false
+            var currentStream: FilmVideoDiskCache.BlockStream?
             do {
                 var initial = Data()
                 if method == "GET" {
-                    let count = alignedChunkLength(from: requestStart)
-                    initial = try await self.readWithRecovery(entityID: entityID, offset: requestStart, length: count)
+                    while true {
+                        let stream = try await self.prepareBlockStreamWithRecovery(
+                            entityID: entityID,
+                            offset: requestStart,
+                            maxLength: length
+                        )
+                        currentStream = stream
+                        do {
+                            if let firstChunk = try await stream.nextChunk(maxBytes: streamChunkSize) {
+                                initial = firstChunk
+                            }
+                            break
+                        } catch is FilmVideoDiskCache.UpstreamExpiredError {
+                            currentStream = nil
+                            await stream.close()
+                            try Task.checkCancellation()
+                            let recovered = await self.attemptUnrecoverableRecovery(entityID: entityID)
+                            guard recovered else { throw FilmVideoDiskCache.UpstreamExpiredError() }
+                            guard self.source(entityID) != nil, !self.cache.isUpstreamExpired(entityID: entityID) else {
+                                throw CancellationError()
+                            }
+                            continue
+                        }
+                    }
                 }
                 let contentRange = requestHasRange ? "Content-Range: bytes \(requestStart)-\(requestEnd)/\(source.entity.totalBytes)\r\n" : ""
                 let status = requestHasRange ? "206 Partial Content" : "200 OK"
@@ -516,17 +535,49 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
                 headersSent = true
                 if method == "GET" {
                     var offset = requestStart
-                    if !initial.isEmpty { try await self.send(initial, on: connection, id: entry.id); offset += Int64(initial.count) }
+                    if !initial.isEmpty {
+                        try await self.send(initial, on: connection, id: entry.id)
+                        offset += Int64(initial.count)
+                    }
+                    if let stream = currentStream {
+                        while offset <= requestEnd {
+                            try Task.checkCancellation()
+                            guard let chunk = try await stream.nextChunk(maxBytes: streamChunkSize) else { break }
+                            guard !chunk.isEmpty else { continue }
+                            try await self.send(chunk, on: connection, id: entry.id)
+                            offset += Int64(chunk.count)
+                        }
+                        currentStream = nil
+                        await stream.close()
+                    }
                     while offset <= requestEnd {
                         try Task.checkCancellation()
-                        let count = alignedChunkLength(from: offset)
-                        let body = try await self.readWithRecovery(entityID: entityID, offset: offset, length: count)
-                        guard !body.isEmpty else { break }
-                        try await self.send(body, on: connection, id: entry.id)
-                        offset += Int64(body.count)
+                        let remaining = requestEnd - offset + 1
+                        let stream = try await self.prepareBlockStreamWithRecovery(
+                            entityID: entityID,
+                            offset: offset,
+                            maxLength: remaining
+                        )
+                        currentStream = stream
+                        var advanced = false
+                        while offset <= requestEnd {
+                            try Task.checkCancellation()
+                            guard let chunk = try await stream.nextChunk(maxBytes: streamChunkSize) else { break }
+                            guard !chunk.isEmpty else { continue }
+                            try await self.send(chunk, on: connection, id: entry.id)
+                            offset += Int64(chunk.count)
+                            advanced = true
+                        }
+                        currentStream = nil
+                        await stream.close()
+                        if !advanced { break }
                     }
                 }
             } catch {
+                if let stream = currentStream {
+                    currentStream = nil
+                    await stream.close()
+                }
                 if error is CancellationError || Task.isCancelled || (error as? URLError)?.code == .cancelled
                     || headersSent || self.isConnectionDead(entry.id) || self.isStopped { return }
                 let response: Data
@@ -536,6 +587,10 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
                     response = Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
                 }
                 try? await self.send(response, on: connection, id: entry.id)
+            }
+            if let stream = currentStream {
+                currentStream = nil
+                await stream.close()
             }
         }
         self.install(task, for: entry)
@@ -618,12 +673,22 @@ public final class FilmVideoLoopbackProxy: @unchecked Sendable {
         drainGroup.leave()
     }
 
-    private func readWithRecovery(entityID: String, offset: Int64, length: Int) async throws -> Data {
+    private func prepareBlockStreamWithRecovery(
+        entityID: String,
+        offset: Int64,
+        maxLength: Int64
+    ) async throws -> FilmVideoDiskCache.BlockStream {
         while true {
             try Task.checkCancellation()
             guard let current = self.source(entityID) else { throw ProxyError.closed }
             do {
-                return try await self.cache.read(current.entity, url: current.url, headers: current.headers, offset: offset, length: length)
+                return try await self.cache.prepareBlockStream(
+                    current.entity,
+                    url: current.url,
+                    headers: current.headers,
+                    offset: offset,
+                    maxLength: maxLength
+                )
             } catch is FilmVideoDiskCache.UpstreamExpiredError {
                 try Task.checkCancellation()
                 let recovered = await self.attemptUnrecoverableRecovery(entityID: entityID)

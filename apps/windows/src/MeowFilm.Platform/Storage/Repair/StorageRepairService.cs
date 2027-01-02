@@ -1406,10 +1406,21 @@ public sealed class StorageRepairService(string dataRoot)
         return long.TryParse(indexSpan, NumberStyles.None, CultureInfo.InvariantCulture, out long index) && index >= 0;
     }
 
-    private static bool IsValidFilmBlockTransient(string name) =>
-        name.Length > 8 &&
-        name.EndsWith(".blk.tmp", StringComparison.Ordinal) &&
-        IsValidFilmBlockCommitted(name[..^4]);
+    private static bool IsValidFilmBlockTransient(string name)
+    {
+        if (name.Length < 103 || !name.EndsWith(".tmp", StringComparison.Ordinal)) return false;
+        ReadOnlySpan<char> withoutExt = name.AsSpan(0, name.Length - 4);
+        int dotIndex = withoutExt.Length - 33;
+        if (dotIndex < 66 || withoutExt[dotIndex] != '.') return false;
+        if (!IsLowerHex(withoutExt[(dotIndex + 1)..])) return false;
+        ReadOnlySpan<char> stem = withoutExt[..dotIndex];
+        if (stem[64] != '-' || !IsLowerHex(stem[..64])) return false;
+        ReadOnlySpan<char> indexSpan = stem[65..];
+        if (indexSpan.IsEmpty) return false;
+        foreach (char c in indexSpan)
+            if (!char.IsAsciiDigit(c)) return false;
+        return long.TryParse(indexSpan, NumberStyles.None, CultureInfo.InvariantCulture, out long index) && index >= 0;
+    }
 
     private static PathEntryKind GetEntryKind(string path)
     {

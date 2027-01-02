@@ -319,6 +319,7 @@ public sealed class DebugDiagnostics : IDisposable
         using var proc = Process.GetCurrentProcess();
         proc.Refresh();
         var gcInfo = GC.GetGCMemoryInfo();
+        long gcLohSizeBytes = gcInfo.GenerationInfo.Length > 3 ? gcInfo.GenerationInfo[3].SizeAfterBytes : 0;
         return new
         {
             workingSetBytes = proc.WorkingSet64,
@@ -332,6 +333,9 @@ public sealed class DebugDiagnostics : IDisposable
             gcGen0Count = GC.CollectionCount(0),
             gcGen1Count = GC.CollectionCount(1),
             gcGen2Count = GC.CollectionCount(2),
+            gcTotalPauseDurationMs = Math.Round(GC.GetTotalPauseDuration().TotalMilliseconds, 3),
+            gcTotalAllocatedBytes = GC.GetTotalAllocatedBytes(precise: false),
+            gcLohSizeBytes,
             threadCount = proc.Threads.Count,
             handleCount = proc.HandleCount
         };

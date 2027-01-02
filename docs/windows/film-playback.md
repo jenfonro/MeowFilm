@@ -86,7 +86,7 @@ Windows 历史页的分页唯一调用是 `history.get`；当页任一历史卡�
 
 ## 视频磁盘缓存与路由
 
-影视能力在 `<dataRoot>/resources-v1/film-video/` 持有分块视频缓存及元数据，按滑窗预读复用同文件的跨路由数据（常规态全局 LRU，短视频会话内按跨会话预填与统一集序执行两阶段滚动窗口淘汰），并做块长度截断校验；路由回执写入 `film_play_routes` 并在重启后按来源与账号 revision 恢复。已落盘块读取经读引用计数保护脱离全局写锁，使用随机流式分片读取与池化缓冲避免 LOH 分配；回环代理启用 TCP `NoDelay` 并消除首块双读，访问时间戳节流异步写入以保障边播边预载零阻塞。本地 ClearKey CENC 渐进流纳入盘缓存与按需 `refresh_upstream` 放行边界（不关联持久化路由）；明确 HTTP(S) 直链不进入 Node 回环代理，`MeowFilm.Media` 仅接收中性的 URL 与 headers。
+影视能力在 `<dataRoot>/resources-v1/film-video/` 持有分块视频缓存及元数据，按片源总大小自适应 `2 MiB / 8 MiB` 分块（既有持久化实体沿用库中 `block_size_bytes`），按滑窗预读复用同文件的跨路由数据（常规态批量原子 LRU，短视频会话内按跨会话预填与统一集序执行两阶段滚动窗口淘汰），并做块长度截断校验；路由回执写入 `film_play_routes` 并在重启后按来源与账号 revision 恢复。块下载与读取全程使用 `64 KiB` SOH 池化缓冲（零 LOH 分配），下载单飞按块自清理并经 `RandomAccess` 流式直写 `{entityId}-{index}.{32位小写hex}.tmp`，读端在已落盘块上持读引用计数保护脱离全局写锁，在途块以 `FileShare.ReadWrite | FileShare.Delete` 边下边流式推送（非块对齐 `offset > 512 KiB` 且在途未达时子段直通），写满关柄后原子 `File.Move` 提交 `.blk`；动态 3 路预取在 `64 MiB` 滑窗推进内保留在途任务并执行差集钉选。回环代理启用 TCP `NoDelay` 并消除首块双读，访问时间戳节流异步写入以保障边播边预载零阻塞。本地 ClearKey CENC 渐进流纳入盘缓存与按需 `refresh_upstream` 放行边界（不关联持久化路由）；明确 HTTP(S) 直链不进入 Node 回环代理，`MeowFilm.Media` 仅接收中性的 URL 与 headers。
 
 选集导航区仅在存在多季时显示可交互季切换；唯一非首季显示静态不可交互的「第X季」标签，唯一第 1 季或无季号不显示季标签。
 

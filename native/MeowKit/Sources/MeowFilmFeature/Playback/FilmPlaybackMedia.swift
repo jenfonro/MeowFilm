@@ -593,7 +593,8 @@ public final class FilmPlaybackMedia {
               state.duration > 0, state.duration.isFinite, state.position.isFinite else { return }
         let ratio = min(1, max(0, state.position / state.duration))
         let bytePosition = ratio == 1 ? total - 1 : Int64(Double(total) * ratio)
-        let block = Int(bytePosition / Int64(FilmVideoDiskCache.blockSize))
+        let blockSize = Int64(videoProxy.entity(forEntityID: entityID)?.blockSizeBytes ?? FilmVideoDiskCache.resolvedBlockSizeBytes(forTotalBytes: total))
+        let block = Int(bytePosition / blockSize)
         guard block != record.lastCacheBlock else { return }
         record.lastCacheBlock = block
         Task { [weak self, weak record] in
