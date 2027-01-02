@@ -250,9 +250,18 @@ public final class MusicPlaybackController: ObservableObject {
         }
     }
 
+    private var isPlaybackActive: Bool {
+        phase == .playing || phase == .buffering || (wantsPlay && (phase == .preparing || sourceSession.isResolving || queue.isChangingQueue))
+    }
+
+    public func pauseIfActive() {
+        guard !isClosed, !isClosing, isPlaybackActive else { return }
+        pause()
+    }
+
     public func togglePlayback() async throws {
         guard !isClosed, !isClosing else { throw MusicServiceError.closed }
-        if phase == .playing || phase == .buffering || (wantsPlay && (phase == .preparing || sourceSession.isResolving || queue.isChangingQueue)) {
+        if isPlaybackActive {
             pause()
             return
         }

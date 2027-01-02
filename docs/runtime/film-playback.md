@@ -42,7 +42,7 @@ App 由原生唯一写入共享 SQLite 规则和偏好，Node 直读同库，并
 | `data.metadata.entry` | 同上 → `{value,...}`、请求身份、成功时间、完整度和 cache 状态，刷新失败可带同身份旧成功值 |
 | `data.invalidate` | `{domain}` → 失效指定来源、账号或元数据域并排空 |
 
-`canAutoSwitch` 由运行器按本次解析的智能模式且未指定 `sourceFilter` 计算；播放器快照以 `player.canAutoSwitch` 提供同一能力状态。手动换源、切画质或切线路在解析开始时记录与令牌绑定的回滚上下文；同请求并发复用同一解析，不重复预跳过。取消或保留当前播放的解析失败会恢复解析前的排除项、播放意图、来源亲和与约束。`undo_switch` 精确解析指定候选，不尝试其他候选；成功时移除目标候选的跳过记录，不排除当前源。`retry` 同样精确锁定当前／最近失败候选，可从指定位置恢复。
+`canAutoSwitch` 由运行器按本次解析的智能模式且未指定 `sourceFilter` 计算；播放器快照以 `player.canAutoSwitch` 提供同一能力状态。`action:'switch'` 未携带 `lockQuality` 时建立 `switch` 约束（携带 `lockQuality` 时建立 `quality_locked` 约束）；`pan` 与 `switch` 解析启动写入新约束后立即重置 `discoveryComplete = false`，在全站发现完成前以不含 DDP 加分的画质档位分门控防止低画质抢跑与缓存首帧闪现，发现完成后置 `discoveryComplete = true` 解除门控按画质降序选择。手动换源、切画质或切线路在解析开始时记录与令牌绑定的回滚上下文；同请求并发复用同一解析，不重复预跳过。取消或保留当前播放的解析失败会恢复解析前的排除项、播放意图、来源亲和与约束。`undo_switch` 精确解析指定候选，不尝试其他候选；成功时移除目标候选的跳过记录，不排除当前源。`retry` 同样精确锁定当前／最近失败候选，可从指定位置恢复。
 
 `data.expand` 是内部惰性分享展开能力，没有独立 HTTP 注册端点。事件入口另为 `GET /v1/film/events/{sessionId}?after=<sequence>`。
 
@@ -93,7 +93,7 @@ data owner 统一合并相同请求，在 32 MiB 有界内存缓存中管理成�
 
 ## 读取恢复
 
-`session.open({...,restoreOnly:true})` 只恢复业务会话与展示，不自动取址或准备。会话丢失时可将最后一次 snapshot 的 `hydrate` 原样交回，包含元数据槽、浏览选择、播放意图、来源偏好、竖屏状态、进度与暂停状态。`siteResults` 只保留 `sourceKey` 及条目的 `detailId/rawTitle/remark/seasonHint/attachedDisplayOnly`；按当前来源重装目录，不接受旧媒体权限或爬虫原始行。迟到资料、关联或恢复回执不触发播放，也不覆盖后发选择。已成功原生展示可按[页面契约](../common/pages/data-requests.md#展示与执行生命周期)保留，执行仍核对当前 session、来源和文件资格。
+`session.open({...,restoreOnly:true})` 只恢复业务会话与展示，不自动取址或准备。会话丢失时可将最后一次 snapshot 的 `hydrate` 原样交回，包含元数据槽、浏览选择、播放意图、来源偏好、竖屏状态、进度与暂停状态。`siteResults` 只保留 `sourceKey` 及条目的 `detailId/rawTitle/remark/seasonHint/attachedDisplayOnly`；按当前来源重装目录，不接受旧媒体权限或爬虫原始行。若 `hydrate` 恢复时仍有已启用猫源处于启动中（`sourcesPending:true`），尚未就绪的 `siteResults` 与非元数据浏览目标（`smart` 或具体站点）会在会话内作为待恢复状态保留，期间维持 `browsing.loading:true` 与原浏览目标、不被元数据覆写且跳过空目录自动补搜；随来源分批就绪按批补灌候选，待目标可解析或全部来源启动完毕（`sourcesPending:false`）时一次性完成目录加载或回退，并结算 `entryResolution` 与 `stage`；用户主动切源、热重入覆写或会话停止／销毁时立即清理该暂存状态。迟到资料、关联或恢复回执不触发播放，也不覆盖后发选择。已成功原生展示可按[页面契约](../common/pages/data-requests.md#展示与执行生命周期)保留，执行仍核对当前 session、来源和文件资格。
 
 会话固定关键词；`session.release` 会把会话标记为已脱离并记录脱离时间，脱离超过 30 分钟或超出 24 个脱离热会话上限（按最近脱离顺序淘汰最久者）时销毁并撤销执行与清洗流。`session.open` 命中同关键词热会话时清除脱离标记并恢复附着；该会话已 `matched` 或 `unmatched` 且新入参没有覆写目标季集、类型、年份、元数据槽位或搜索交接内容时直接返回热会话快照，不重置阶段、不清空排除集合、不重跑初始化。恢复资料失败不构造旧文件权限，显式刷新可重跑业务初始化；初始化失败没有可重试的媒体候选。
 
@@ -111,7 +111,7 @@ SSE 只消费单值整数 `after >= -1`，未知查询项不改变观察位置�
 | `work` | 稳定主作品及完整 metadata，不随目录浏览替换身份；真实 TMDB 优先，可靠豆瓣可填空简介 |
 | `sourceMenu/lineMenu` | 可浏览来源、资料入口及准确 typed 线路与当前选择；站点选项含 `sourceKey/detailId`。`sourceMenu.options[]` 同时给出展开态 `label` 与收起态 `triggerLabel`：站点／手动来源按站源分组，同站源多于 1 条时按展示顺序追加 `①..⑳`（超出 20 用 `(n)`），`triggerLabel` 仅保留站源名与序号，`tmdb`／`douban`／`smart` 两者相同。`lineMenu.visible` 仅在可选线路多于 1 条时为真，单线路仍返回 `selectedId` 与 `options` |
 | `directory` | 真实所选季集、`items/rawItems`、loading／refreshing／error 与分页资格 |
-| `player` | `shortVideo/mode/canRetry/canPrevious/canNext/canSwitchSource/canBlockSource`，以及 `activeSourceLabel/activeEpisodeLabel/activeSeason/activeEpisode/resumePreview/activeQuality/activePan/constraint/availableQualities/availablePans/preferences/history/current`；季集字段与标签严格锚定当前 `playIntent`，匹配期间不随候选变化 |
+| `player` | `shortVideo/mode/canRetry/canPrevious/canNext/canSwitchSource/canBlockSource`，以及 `activeSourceLabel/activeEpisodeLabel/activeSeason/activeEpisode/resumePreview/activeQuality/activePan/constraint/availableQualities/availablePans/preferences/history/current`；季集字段与标签严格锚定当前 `playIntent`，匹配期间不随候选变化；`availablePans` 在非无源会话（`!noSources`，含 `smart` 与 `direct` 模式）下始终按 `panOrder` 投影全部 5 个支持网盘（不注入「其他」项），`noSources` 时为空数组 |
 | `player.history` | 最近一次已保存的真实观看记录 `{candidateId,fileName,season,episode,globalEpisode,position,duration,ended,hasSourceBinding}`，季集字段可为空，`hasSourceBinding` 表达该历史记录是否仍持有有效且未被屏蔽的来源与候选绑定；无记录时为 null。保存成功即更新，禁源命中历史时保留进度并清源绑定（`hasSourceBinding:false`），删除对应历史后清空并重置续播目标与位置 |
 | `player.current` | 当前 `id/occurrenceId/candidateId/position/duration/paused/prewarm/title/season/episode/globalEpisode/episodeLabel/sourceLabel/quality/provider`，以及纯展示字段 `siteLabel/lineLabel/path/fileName`（站源、网盘线路、目录路径与文件名）；无活跃播放时为 null |
 
@@ -121,7 +121,7 @@ snapshot 不含 URL、请求头、Cookie、分享密码、playId 或 DRM key。`
 
 `session.command({action:"select.item",itemId})` 只更新目录选中项和续播意图，不发起播放。`ep:`、`smart:` 对应季集，`cand:`、`raw:` 分别锁定候选与原始线路文件。更换选中项时静默释放旧项预热流。未指定 `mode`、`season` 或 `episode` 的 `play.resolve`（`play` 或 `prepare`）沿用所选意图，直解项不进入智能选源。
 
-`play.resolve` 同时指定 `prewarm:true` 和 `paused:true` 时，`player.current.prewarm` 为真。预热流被替换、停止或释放均不写历史、不上报 `stopped`；只有真实进度（含第 0 秒）之后才保存历史与报告停止。同一目标以 `paused:false` 起播或收到真实播放的 `play.progress` 时退出预热态。
+`play.resolve` 同时指定 `prewarm:true` 和 `paused:true` 时，`player.current.prewarm` 为真，属于静默后台取址准备：不修改 `stage`、`resolvingCandidate`、`error` 或 `lastFailed`，不向 SSE 广播瞬态阶段或失败（安装预热流时仅递增 `sequence` 供 RPC 返回快照消费），失败或中止仅通过 RPC 拒回或静默清理运行态。`stage` 保持 `'idle'` 直至同一目标以 `paused:false` 起播或收到真实播放的 `play.progress` 才退出预热态并晋升为 `'playing'`。预热流被替换、停止或释放均不写历史、不上报 `stopped`；只有真实进度（含第 0 秒）之后才保存历史与报告停止。
 
 `progress/block/chapters` 只接受当前 occurrence。历史来自真实播放回执；只有来源明确 `watchReport:true` 才调用正式 report action，并保留原 Cat flag/id，不接受任意回调 URL。上报失败独立进入 reportError。
 

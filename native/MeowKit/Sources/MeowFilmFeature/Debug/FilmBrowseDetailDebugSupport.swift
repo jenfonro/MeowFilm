@@ -590,7 +590,7 @@ extension FilmDetailViewController: DebugPageInspectable, DebugPageActionable, D
             target: "film.detail",
             moduleId: "film",
             route: "film/detail/\(originalDetail.item.id)",
-            title: model?.snapshot?.work.title ?? originalDetail.item.title,
+            title: effectivePresentation?.work.title ?? originalDetail.item.title,
             isBusy: isDirectoryLoading,
             statusText: model?.playbackStatus.title,
             isError: model?.actionError != nil || model?.observationError != nil,
@@ -1060,7 +1060,7 @@ extension FilmEpisodeListViewController: DebugPageInspectable, DebugPageActionab
             moduleId: "film",
             route: "film/episodes",
             title: seasonLabel ?? snapshot?.work.title ?? "选集",
-            isBusy: model?.playbackStatus.busy == true || snapshot?.directory.loading == true,
+            isBusy: snapshot?.directory.loading == true,
             statusText: model?.playbackStatus.title,
             isError: model?.actionError != nil || model?.observationError != nil,
             errorText: model?.actionError?.code ?? model?.observationError?.code

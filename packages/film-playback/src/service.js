@@ -165,7 +165,7 @@ export function createPlaybackService({
     for (const session of sessions.values()) {
       if (policyChanged) {
         for (const candidate of session.candidates.items.values()) {
-          if (!candidates.candidateAllowed(session, candidate)) session.candidates.excluded.add(candidate.id);
+          if (!candidates.candidateAllowed(session, candidate, { gate: false })) session.candidates.excluded.add(candidate.id);
         }
         runtime.publish(session);
       }

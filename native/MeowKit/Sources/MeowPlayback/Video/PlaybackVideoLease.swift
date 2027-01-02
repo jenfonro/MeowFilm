@@ -548,7 +548,8 @@ public final class PlaybackVideoLease {
         let systemOwnerEnded = terminal && matchedDeparting?.systemOwnerEnded == true
         if terminal && matchedDeparting != nil { departing = nil }
         emit(kind, transport: transport, attempt: event.attempt, snapshot: event.snapshot,
-             position: event.position, wantsPlayback: event.wantsPlayback, error: event.error.map(Self.error))
+             position: event.position, wantsPlayback: event.wantsPlayback, error: event.error.map(Self.error),
+             includeDiagnostics: event.kind != .progress)
         if systemOwnerEnded {
             emit(.systemOwnerEnded(.released), transport: transport, attempt: event.attempt, snapshot: event.snapshot,
                  position: event.position, wantsPlayback: event.wantsPlayback)
@@ -558,7 +559,7 @@ public final class PlaybackVideoLease {
     private func emit(
         _ kind: PlaybackVideoEvent.Kind, transport: PlaybackVideoLease.OutputSession, attempt: PlayAttempt? = nil,
         snapshot: PlaybackSnapshot? = nil, position: Double? = nil, wantsPlayback: Bool? = nil,
-        error: PlaybackVideoError? = nil
+        error: PlaybackVideoError? = nil, includeDiagnostics: Bool = true
     ) {
         let sample = snapshot ?? (attempt == nil
             ? PlaybackSnapshot(owner: owner, resourceID: transport.media.resourceID,
@@ -575,7 +576,8 @@ public final class PlaybackVideoLease {
             isBuffering: transport.kernel.isBuffering, videoSize: transport.kernel.videoSize,
             videoFPS: transport.kernel.videoFPS, engineVersion: transport.kernel.engineVersion,
             canSeek: transport.kernel.seekable && (transport.kernel.duration ?? 0) > 0,
-            diagnostics: transport.kernel.diagnostics, fileSizeBytes: transport.kernel.fileSizeBytes
+            diagnostics: includeDiagnostics ? transport.kernel.diagnostics : nil,
+            fileSizeBytes: transport.kernel.fileSizeBytes
         ))
     }
 

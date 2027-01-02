@@ -46,53 +46,446 @@ public enum FrameOutputError: Error {
     case presentationUnavailable
 }
 
+private enum SampleBufferEnqueueResult {
+    case enqueued
+    case backpressure
+    case failed
+}
+
+private final class VideoFrameFeeder: @unchecked Sendable {
+    struct FeedState {
+        var layerRef: AVSampleBufferDisplayLayer?
+        var timebase: CMTimebase?
+        var feedTimer: DispatchSourceTimer?
+        var feedTimerInterval: TimeInterval = 0
+        var isFeeding = false
+        var playbackRate: Float = 1
+        var fps: Float = 60
+        var isDovi = false
+        var formatDescription: CMVideoFormatDescription?
+        var lastEnqueuedZeroPTS: Double?
+        var lastEnqueuedZeroCMTime: CMTime?
+        var lastWallEnqueueTime: TimeInterval = 0
+        var lastEnqueuedPixelBuffer: PixelBufferProtocol?
+        var lastTimebaseRate: Double?
+        var usesMetalFallback = false
+        var useDisplayLayer = true
+        var isInvalidated = false
+        var isSuspended = false
+        weak var renderSource: OutputRenderSourceDelegate?
+        var options: KSOptions
+    }
+
+    let queue = DispatchQueue(label: "ks.video.feed", qos: .userInteractive)
+    private var state: FeedState
+    weak var owner: MetalPlayView?
+
+    init(options: KSOptions, useDisplayLayer: Bool) {
+        state = FeedState(useDisplayLayer: useDisplayLayer, options: options)
+    }
+
+    deinit {
+        state.feedTimer?.cancel()
+        state.feedTimer = nil
+    }
+
+    func sync<T>(_ body: (inout FeedState) -> T) -> T {
+        queue.sync {
+            body(&state)
+        }
+    }
+
+    func updatePlaybackRate(_ rate: Float) {
+        queue.sync {
+            state.playbackRate = rate
+            if state.isFeeding, !state.usesMetalFallback, let timebase = state.timebase {
+                if state.renderSource?.videoClockAnchor().isFrozen != true {
+                    CMTimebaseSetRate(timebase, rate: Double(rate))
+                    state.lastTimebaseRate = Double(rate)
+                }
+                updateFeedTimerIntervalOnQueue()
+            }
+        }
+    }
+
+    func startFeeding(useDisplayLayer: Bool, rate: Float, fallbackAnchor: CMTime?) {
+        queue.sync {
+            state.useDisplayLayer = useDisplayLayer
+            state.playbackRate = rate
+            if let timebase = state.timebase {
+                let hostCMTime = CMClockGetTime(CMClockGetHostTimeClock())
+                let clockAnchor = state.renderSource?.videoClockAnchor()
+                let anchorCMTime: CMTime
+                if let clockAnchor, clockAnchor.time.isFinite {
+                    anchorCMTime = CMTime(seconds: clockAnchor.time, preferredTimescale: 600)
+                } else if let fallbackAnchor, fallbackAnchor.isValid, fallbackAnchor.isNumeric {
+                    anchorCMTime = fallbackAnchor
+                } else {
+                    anchorCMTime = CMTimebaseGetTime(timebase)
+                }
+                let effectiveRate = (clockAnchor?.isFrozen == true) ? 0.0 : Double(rate)
+                try? timebase.setRateAndAnchorTime(rate: effectiveRate, anchorTime: anchorCMTime, referenceTime: hostCMTime)
+                state.lastTimebaseRate = effectiveRate
+            }
+            state.isFeeding = true
+            startFeedTimerOnQueue()
+        }
+    }
+
+    func pauseFeeding() -> (pixelBuffer: PixelBufferProtocol?, zeroCMTime: CMTime?) {
+        queue.sync {
+            stopFeedTimerOnQueue()
+            if let timebase = state.timebase {
+                CMTimebaseSetRate(timebase, rate: 0)
+            }
+            state.lastTimebaseRate = 0
+            return (state.lastEnqueuedPixelBuffer, state.lastEnqueuedZeroCMTime)
+        }
+    }
+
+    func flushFeeding(removingImage: Bool) -> Bool {
+        queue.sync {
+            let wasFeeding = state.isFeeding
+            stopFeedTimerOnQueue()
+            state.lastEnqueuedZeroPTS = nil
+            state.lastEnqueuedZeroCMTime = nil
+            state.lastWallEnqueueTime = 0
+            state.usesMetalFallback = false
+            state.lastTimebaseRate = nil
+            if removingImage {
+                state.lastEnqueuedPixelBuffer = nil
+            }
+            return wasFeeding
+        }
+    }
+
+    func invalidateFeeding() {
+        queue.sync {
+            state.isInvalidated = true
+            stopFeedTimerOnQueue()
+            state.layerRef = nil
+            state.timebase = nil
+            state.lastEnqueuedZeroPTS = nil
+            state.lastEnqueuedZeroCMTime = nil
+            state.lastWallEnqueueTime = 0
+            state.lastEnqueuedPixelBuffer = nil
+            state.renderSource = nil
+        }
+    }
+
+    private func feedInterval(fps: Float, rate: Float) -> TimeInterval {
+        min(0.025, max(0.012, 0.5 / max(Double(fps) * Double(rate), 1.0)))
+    }
+
+    private func startFeedTimerOnQueue() {
+        let interval = feedInterval(fps: state.fps, rate: state.playbackRate)
+        if let existing = state.feedTimer {
+            if abs(state.feedTimerInterval - interval) > 0.001 {
+                existing.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(2))
+                state.feedTimerInterval = interval
+            }
+            return
+        }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: interval, leeway: .milliseconds(2))
+        timer.setEventHandler { [weak self] in
+            self?.feedTick()
+        }
+        state.feedTimer = timer
+        state.feedTimerInterval = interval
+        timer.resume()
+    }
+
+    private func updateFeedTimerIntervalOnQueue() {
+        guard state.isFeeding, let timer = state.feedTimer else { return }
+        let interval = feedInterval(fps: state.fps, rate: state.playbackRate)
+        if abs(state.feedTimerInterval - interval) > 0.001 {
+            timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(2))
+            state.feedTimerInterval = interval
+        }
+    }
+
+    private func stopFeedTimerOnQueue() {
+        state.feedTimer?.cancel()
+        state.feedTimer = nil
+        state.feedTimerInterval = 0
+        state.isFeeding = false
+    }
+
+    static func zeroBasedTime(for cmtime: CMTime, startTime: CMTime) -> CMTime {
+        guard cmtime.isValid, cmtime.isNumeric else { return .zero }
+        guard startTime.isValid, startTime.isNumeric, startTime != .zero else { return cmtime }
+        let subtracted = CMTimeSubtract(cmtime, startTime)
+        return subtracted.isValid && subtracted.isNumeric ? subtracted : cmtime
+    }
+
+    static func sampleDuration(for frame: VideoVTBFrame) -> CMTime {
+        if frame.duration > 0, frame.timebase.num > 0, frame.timebase.den > 0 {
+            let dur = frame.timebase.cmtime(for: frame.duration)
+            if dur.isValid, dur.isNumeric, dur.seconds > 0, dur.seconds <= 10.0 {
+                return dur
+            }
+        }
+        return CMTime(seconds: 1.0 / max(Double(frame.fps), 1.0), preferredTimescale: 600)
+    }
+
+    private func feedTick() {
+        guard !state.isInvalidated,
+              !state.isSuspended,
+              state.isFeeding,
+              !state.usesMetalFallback,
+              let layerRef = state.layerRef,
+              let timebase = state.timebase,
+              let renderSource = state.renderSource else {
+            return
+        }
+
+        let needsRecovery: Bool
+        if #available(macOS 11.0, iOS 14, tvOS 14, *) {
+            needsRecovery = layerRef.status == .failed || layerRef.requiresFlushToResumeDecoding
+        } else {
+            needsRecovery = layerRef.status == .failed
+        }
+        if needsRecovery {
+            DispatchQueue.main.async { [weak owner = self.owner] in
+                MainActor.assumeIsolated {
+                    guard let owner, !owner.isInvalidatedOnMain else { return }
+                    owner.recoverDisplayLayerIfNeeded()
+                }
+            }
+            return
+        }
+
+        let anchor = renderSource.videoClockAnchor()
+        let hostCMTime = CMClockGetTime(CMClockGetHostTimeClock())
+        let hostNow = CMTimeGetSeconds(hostCMTime)
+        let clockTimeNow = anchor.isFrozen
+            ? anchor.time
+            : anchor.time + (hostNow - anchor.hostTime) * anchor.rate
+
+        var timebaseNow = CMTimeGetSeconds(CMTimebaseGetTime(timebase))
+        if !timebaseNow.isFinite {
+            timebaseNow = clockTimeNow
+        }
+
+        if anchor.isFrozen || anchor.rate <= 0 {
+            if state.lastTimebaseRate != 0 {
+                CMTimebaseSetRate(timebase, rate: 0)
+                state.lastTimebaseRate = 0
+            }
+            renderSource.updateVideoSyncDiff(timebaseNow - clockTimeNow)
+            return
+        }
+
+        let nominalRate = Double(state.playbackRate)
+        let drift = clockTimeNow - timebaseNow
+        if abs(drift) >= 0.08 {
+            let clockCMTime = CMTime(seconds: clockTimeNow, preferredTimescale: 600)
+            try? timebase.setRateAndAnchorTime(rate: nominalRate, anchorTime: clockCMTime, referenceTime: hostCMTime)
+            state.lastTimebaseRate = nominalRate
+            timebaseNow = clockTimeNow
+        } else if abs(drift) > 0.015 {
+            let adjustment = min(0.02, max(-0.02, drift * 0.5))
+            let adjustedRate = nominalRate * (1.0 + adjustment)
+            if state.lastTimebaseRate.map({ abs($0 - adjustedRate) > 1e-4 }) ?? true {
+                CMTimebaseSetRate(timebase, rate: adjustedRate)
+                state.lastTimebaseRate = adjustedRate
+            }
+        } else {
+            if state.lastTimebaseRate.map({ abs($0 - nominalRate) > 1e-4 }) ?? true {
+                CMTimebaseSetRate(timebase, rate: nominalRate)
+                state.lastTimebaseRate = nominalRate
+            }
+        }
+        renderSource.updateVideoSyncDiff(timebaseNow - clockTimeNow)
+
+        let fps = max(Double(state.fps), 1.0)
+        let effectiveRate = max(Double(state.playbackRate), 1.0)
+        let lookahead = min(0.16, max(0.08, 3.0 / fps)) * effectiveRate
+        let lateThreshold = max(0.06, 1.5 / fps)
+        let highRateDecimate = Double(state.fps) * Double(state.playbackRate) > 65.0
+        let minMediaStep = Double(state.playbackRate) / 60.0
+
+        var formatChanged = false
+        var updatedFPS = state.fps
+        var updatedIsDovi = state.isDovi
+        var updatedFormatDescription = state.formatDescription
+
+        while layerRef.isReadyForMoreMediaData {
+            let upTo = timebaseNow + lookahead
+            let dropBefore = timebaseNow - lateThreshold
+            guard var frame = renderSource.dequeueTimedVideoFrame(upTo: upTo, dropBefore: dropBefore) else {
+                break
+            }
+            guard let framePixelBuffer = frame.corePixelBuffer else {
+                continue
+            }
+            if framePixelBuffer.cvPixelBuffer == nil || !state.useDisplayLayer {
+                stopFeedTimerOnQueue()
+                state.usesMetalFallback = true
+                let handoffFrame = frame
+                DispatchQueue.main.async { [weak owner = self.owner] in
+                    MainActor.assumeIsolated {
+                        owner?.handoffToMetalFallback(firstFrame: handoffFrame)
+                    }
+                }
+                return
+            }
+
+            var zeroTime = Self.zeroBasedTime(for: frame.cmtime, startTime: anchor.startTime)
+            var zeroPTS = zeroTime.seconds
+
+            if highRateDecimate,
+               let lastZero = state.lastEnqueuedZeroPTS,
+               zeroPTS >= lastZero - 0.05,
+               (zeroPTS - lastZero) < minMediaStep {
+                while let nextFrame = renderSource.dequeueTimedVideoFrame(upTo: upTo, dropBefore: dropBefore) {
+                    guard let nextPB = nextFrame.corePixelBuffer else { continue }
+                    if nextPB.cvPixelBuffer == nil || !state.useDisplayLayer {
+                        stopFeedTimerOnQueue()
+                        state.usesMetalFallback = true
+                        let handoffFrame = nextFrame
+                        DispatchQueue.main.async { [weak owner = self.owner] in
+                            MainActor.assumeIsolated {
+                                owner?.handoffToMetalFallback(firstFrame: handoffFrame)
+                            }
+                        }
+                        return
+                    }
+                    frame = nextFrame
+                    zeroTime = Self.zeroBasedTime(for: frame.cmtime, startTime: anchor.startTime)
+                    zeroPTS = zeroTime.seconds
+                    if zeroPTS < lastZero - 0.05 || (zeroPTS - lastZero) >= minMediaStep {
+                        break
+                    }
+                }
+            }
+
+            guard let corePixelBuffer = frame.corePixelBuffer,
+                  let imageBuffer = corePixelBuffer.cvPixelBuffer else {
+                continue
+            }
+
+            if let lastZero = state.lastEnqueuedZeroPTS, zeroPTS < lastZero - 0.05 {
+                layerRef.flush()
+                let resetHost = CMClockGetTime(CMClockGetHostTimeClock())
+                try? timebase.setRateAndAnchorTime(rate: nominalRate, anchorTime: zeroTime, referenceTime: resetHost)
+                state.lastTimebaseRate = nominalRate
+                state.lastEnqueuedZeroPTS = nil
+                timebaseNow = zeroPTS
+            }
+
+            let par = corePixelBuffer.size
+            let sar = corePixelBuffer.aspectRatio
+            if let dar = state.options.customizeDar(sar: sar, par: par) {
+                imageBuffer.aspectRatio = CGSize(width: dar.width, height: dar.height * par.width / par.height)
+            }
+
+            if state.formatDescription == nil || !imageBuffer.matche(formatDescription: state.formatDescription!) {
+                state.formatDescription = imageBuffer.formatDescription
+                formatChanged = true
+            }
+            if state.fps != frame.fps || state.isDovi != frame.isDovi {
+                state.fps = frame.fps
+                state.isDovi = frame.isDovi
+                formatChanged = true
+            }
+            updatedFPS = state.fps
+            updatedIsDovi = state.isDovi
+            updatedFormatDescription = state.formatDescription
+
+            guard let formatDesc = state.formatDescription else { continue }
+            let frameDuration = Self.sampleDuration(for: frame)
+            let result = AVSampleBufferDisplayView.enqueue(
+                on: layerRef,
+                imageBuffer: imageBuffer,
+                formatDescription: formatDesc,
+                time: zeroTime,
+                duration: frameDuration,
+                displayImmediately: false
+            )
+            switch result {
+            case .enqueued:
+                state.lastEnqueuedZeroPTS = zeroPTS
+                state.lastEnqueuedZeroCMTime = zeroTime
+                state.lastWallEnqueueTime = CACurrentMediaTime()
+                state.lastEnqueuedPixelBuffer = corePixelBuffer
+                renderSource.setVideo(time: frame.cmtime, position: frame.position)
+            case .backpressure:
+                break
+            case .failed:
+                DispatchQueue.main.async { [weak owner = self.owner] in
+                    MainActor.assumeIsolated {
+                        guard let owner, !owner.isInvalidatedOnMain else { return }
+                        owner.recoverDisplayLayerIfNeeded()
+                    }
+                }
+                return
+            }
+            if result == .backpressure {
+                break
+            }
+        }
+
+        if formatChanged {
+            updateFeedTimerIntervalOnQueue()
+            DispatchQueue.main.async { [weak owner = self.owner] in
+                MainActor.assumeIsolated {
+                    guard let owner, !owner.isInvalidatedOnMain else { return }
+                    owner.applyMetadataOnMain(fps: updatedFPS, isDovi: updatedIsDovi, formatDescription: updatedFormatDescription)
+                }
+            }
+        }
+    }
+}
+
 public final class MetalPlayView: UIView, VideoOutput {
     private var lastAcceptedFrame: CMTime?
     private var lastPresentedFrame: CMTime?
     private var outputGeneration = UUID()
     private var waitGeneration = UUID()
     private var invalidated = false
+    fileprivate var isInvalidatedOnMain: Bool { invalidated }
     private var failed = false
     private var finished = false
     private var legacyPreview = false
+    private var isPlayingOnMain = false
+    private let feeder: VideoFrameFeeder
     public var displayLayer: AVSampleBufferDisplayLayer {
         displayView.displayLayer
     }
 
-    private var isDovi: Bool = false
-    private var formatDescription: CMFormatDescription? {
-        didSet {
-            options.updateVideo(refreshRate: fps, isDovi: isDovi, formatDescription: formatDescription)
-        }
+    var isUsingDisplayLayerForPresentation: Bool {
+        !displayView.isHidden && !feeder.sync { $0.usesMetalFallback }
     }
 
-    private var fps = Float(60) {
-        didSet {
-            if fps != oldValue {
-                updateDisplayLinkFrameRateRange()
-                options.updateVideo(refreshRate: fps, isDovi: isDovi, formatDescription: formatDescription)
-            }
-        }
-    }
+    private var isDovi: Bool = false
+    private var formatDescription: CMVideoFormatDescription?
+    private var fps = Float(60)
 
     public private(set) var pixelBuffer: PixelBufferProtocol?
-    /// 用displayLink会导致锁屏无法draw，
-    /// 用DispatchSourceTimer的话，在播放4k视频的时候repeat的时间会变长,
-    /// 用MTKView的draw(in:)也是不行，会卡顿
-    private var displayLink: CADisplayLink!
-    private var lastTimebaseTime: CMTime?
-    private var lastTimebaseRate: Double?
-//    private let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
-    public var options: KSOptions
-    public var playbackRate: Float = 1 {
+    private var metalDisplayLink: CADisplayLink?
+    public var options: KSOptions {
         didSet {
-            updateDisplayLinkFrameRateRange()
-            if let timebase = displayLayer.controlTimebase, !displayLink.isPaused {
-                CMTimebaseSetRate(timebase, rate: Double(playbackRate))
+            let useDisplayLayer = options.isUseDisplayLayer()
+            let currentOptions = options
+            feeder.sync {
+                $0.options = currentOptions
+                $0.useDisplayLayer = useDisplayLayer
             }
         }
     }
-    public weak var renderSource: OutputRenderSourceDelegate?
+    public var playbackRate: Float = 1 {
+        didSet {
+            feeder.updatePlaybackRate(playbackRate)
+        }
+    }
+    public weak var renderSource: OutputRenderSourceDelegate? {
+        didSet {
+            let source = renderSource
+            feeder.sync { $0.renderSource = source }
+        }
+    }
     // AVSampleBufferAudioRenderer AVSampleBufferRenderSynchronizer AVSampleBufferDisplayLayer
     var displayView = AVSampleBufferDisplayView() {
         didSet {
@@ -111,15 +504,21 @@ public final class MetalPlayView: UIView, VideoOutput {
     public weak var displayLayerDelegate: DisplayLayerDelegate?
     public init(options: KSOptions) {
         self.options = options
+        let useDisplayLayer = options.isUseDisplayLayer()
+        feeder = VideoFrameFeeder(options: options, useDisplayLayer: useDisplayLayer)
         super.init(frame: .zero)
+        feeder.owner = self
         addSubview(displayView)
         layoutVideoContentViews()
-        //        displayLink = CADisplayLink(block: renderFrame)
-        displayLink = CADisplayLink(target: self, selector: #selector(renderFrame(_:)))
-        // 一定要用common。不然在视频上面操作view的话，那就会卡顿了。
-        displayLink.add(to: .main, forMode: .common)
-        updateDisplayLinkFrameRateRange()
         videoOutputPaused = options.startWithVideoDecodingPaused
+        let initialLayer = displayView.displayLayer
+        let initialTimebase = initialLayer.controlTimebase
+        let suspended = videoOutputPaused
+        feeder.sync { state in
+            state.layerRef = initialLayer
+            state.timebase = initialTimebase
+            state.isSuspended = suspended
+        }
         pause()
     }
 
@@ -131,6 +530,8 @@ public final class MetalPlayView: UIView, VideoOutput {
     @MainActor
     public func setBackgroundSuspended(_ suspended: Bool) {
         backgroundSuspended = suspended
+        let isSuspended = backgroundSuspended || videoOutputPaused
+        feeder.sync { $0.isSuspended = isSuspended }
         if suspended {
             needsForegroundRestore = true
             pause()
@@ -147,6 +548,8 @@ public final class MetalPlayView: UIView, VideoOutput {
     @MainActor
     public func setVideoOutputPaused(_ paused: Bool) {
         videoOutputPaused = paused
+        let isSuspended = backgroundSuspended || videoOutputPaused
+        feeder.sync { $0.isSuspended = isSuspended }
         if paused {
             pause()
             cancelPendingFrame()
@@ -158,31 +561,41 @@ public final class MetalPlayView: UIView, VideoOutput {
 
     @MainActor
     public func recoverDisplayLayerIfNeeded() {
-        if displayLayer.requiresFlushToResumeDecoding { displayLayer.flush() }
-        if displayLayer.status == .failed { rebuildDisplayView() }
+        var didFlush = false
+        if #available(macOS 11.0, iOS 14, tvOS 14, *), displayLayer.requiresFlushToResumeDecoding {
+            displayLayer.flush()
+            didFlush = true
+        }
+        if displayLayer.status == .failed {
+            rebuildDisplayView()
+        } else if didFlush {
+            feeder.sync { $0.lastEnqueuedZeroPTS = nil }
+        }
     }
 
     public func play() {
-        guard !backgroundSuspended, !videoOutputPaused else { return }
-        let rate = Double(playbackRate)
-        if let timebase = displayLayer.controlTimebase {
-            let anchor = lastAcceptedFrame ?? lastTimebaseTime
-            if let anchor { CMTimebaseSetTime(timebase, time: anchor) }
-            CMTimebaseSetRate(timebase, rate: rate)
+        guard !invalidated, !backgroundSuspended, !videoOutputPaused else { return }
+        isPlayingOnMain = true
+        let useDisplayLayer = options.isUseDisplayLayer()
+        let shouldUseMetal = !useDisplayLayer || feeder.sync { $0.usesMetalFallback }
+        if shouldUseMetal {
+            let link = ensureMetalDisplayLink()
+            link.isPaused = false
+            return
         }
-        lastTimebaseRate = rate
-        if let lastAcceptedFrame { lastTimebaseTime = lastAcceptedFrame }
-        displayLink.isPaused = false
+        feeder.startFeeding(useDisplayLayer: useDisplayLayer, rate: playbackRate, fallbackAnchor: lastAcceptedFrame)
     }
 
     public func pause() {
-        displayLink.isPaused = true
-        if let timebase = displayLayer.controlTimebase {
-            let time = CMTimebaseGetTime(timebase)
-            if time.isValid { lastTimebaseTime = time }
-            CMTimebaseSetRate(timebase, rate: 0)
+        isPlayingOnMain = false
+        metalDisplayLink?.isPaused = true
+        let snapshot = feeder.pauseFeeding()
+        if let pb = snapshot.pixelBuffer {
+            pixelBuffer = pb
         }
-        lastTimebaseRate = 0
+        if let zeroCMTime = snapshot.zeroCMTime {
+            lastAcceptedFrame = zeroCMTime
+        }
     }
 
     @available(*, unavailable)
@@ -313,11 +726,15 @@ public final class MetalPlayView: UIView, VideoOutput {
     }
 
     public func flush(removingImage: Bool) {
+        let wasFeeding = feeder.flushFeeding(removingImage: removingImage)
+        metalDisplayLink?.isPaused = true
         outputGeneration = UUID()
         lastAcceptedFrame = nil
         lastPresentedFrame = nil
-        lastTimebaseTime = nil
-        if removingImage { pixelBuffer = nil }
+        if removingImage {
+            isPlayingOnMain = false
+            pixelBuffer = nil
+        }
         if legacyPreview {
             legacyPreview = false
             metalView?.isHidden = true
@@ -334,13 +751,19 @@ public final class MetalPlayView: UIView, VideoOutput {
             }
         } else {
             displayView.displayLayer.flush()
+            if wasFeeding && isPlayingOnMain && !invalidated && !backgroundSuspended && !videoOutputPaused {
+                play()
+            }
         }
     }
 
     public func invalidate() {
         invalidated = true
+        isPlayingOnMain = false
         outputGeneration = UUID()
-        displayLink.invalidate()
+        feeder.invalidateFeeding()
+        metalDisplayLink?.invalidate()
+        metalDisplayLink = nil
     }
 
     public func fail() {
@@ -442,8 +865,19 @@ public final class MetalPlayView: UIView, VideoOutput {
         } else {
             missing = false
         }
-        guard needsForegroundRestore || displayLayer.requiresFlushToResumeDecoding || displayLayer.status == .failed || missing else { return }
-        if displayLayer.status == .failed { rebuildDisplayView() } else { displayLayer.flush() }
+        let requiresFlush: Bool
+        if #available(macOS 11.0, iOS 14, tvOS 14, *) {
+            requiresFlush = displayLayer.requiresFlushToResumeDecoding
+        } else {
+            requiresFlush = false
+        }
+        guard needsForegroundRestore || requiresFlush || displayLayer.status == .failed || missing else { return }
+        if displayLayer.status == .failed {
+            rebuildDisplayView()
+        } else {
+            displayLayer.flush()
+            feeder.sync { $0.lastEnqueuedZeroPTS = nil }
+        }
         needsForegroundRestore = false
         guard let pixelBuffer else { return }
         let time = lastAcceptedFrame ?? .zero
@@ -451,7 +885,17 @@ public final class MetalPlayView: UIView, VideoOutput {
             displayView.isHidden = false
             metalView?.isHidden = true
             checkFormatDescription(pixelBuffer: pixelBuffer)
-            _ = set(pixelBuffer: imageBuffer, time: time)
+            let frameDuration = CMTime(seconds: 1.0 / max(Double(fps), 1.0), preferredTimescale: 600)
+            _ = set(pixelBuffer: imageBuffer, time: time, duration: frameDuration, displayImmediately: true)
+            let currentFormatDescription = formatDescription
+            feeder.sync { state in
+                state.lastEnqueuedZeroPTS = time.seconds
+                state.lastEnqueuedZeroCMTime = time
+                state.lastEnqueuedPixelBuffer = pixelBuffer
+                state.formatDescription = currentFormatDescription
+                state.lastTimebaseRate = 0
+                state.usesMetalFallback = false
+            }
         } else if let metalView = prepareMetalView() {
             displayView.isHidden = true
             metalView.isHidden = false
@@ -467,8 +911,6 @@ public final class MetalPlayView: UIView, VideoOutput {
     }
 
     private func rebuildDisplayView() {
-        lastTimebaseTime = nil
-        lastTimebaseRate = nil
         let contentMode = self.contentMode
         let timebase = displayLayer.controlTimebase
         displayView.removeFromSuperview()
@@ -477,6 +919,14 @@ public final class MetalPlayView: UIView, VideoOutput {
         if let timebase { displayLayer.controlTimebase = timebase }
         addSubview(displayView)
         layoutVideoContentViews()
+        let newLayer = displayView.displayLayer
+        let newTimebase = newLayer.controlTimebase
+        feeder.sync { state in
+            state.layerRef = newLayer
+            state.timebase = newTimebase
+            state.lastEnqueuedZeroPTS = nil
+            state.lastTimebaseRate = nil
+        }
     }
 
     private func sameStorage(_ displayed: CVPixelBuffer, _ accepted: CVPixelBuffer) -> Bool {
@@ -488,10 +938,16 @@ public final class MetalPlayView: UIView, VideoOutput {
         return IOSurfaceGetID(displayed.takeUnretainedValue()) == IOSurfaceGetID(accepted.takeUnretainedValue())
     }
 
-//    deinit {
-//        print()
-//    }
-    @objc private func renderFrame(_ displayLink: AnyObject) {
+    private func ensureMetalDisplayLink() -> CADisplayLink {
+        if let metalDisplayLink { return metalDisplayLink }
+        let link = CADisplayLink(target: self, selector: #selector(renderMetalFrame(_:)))
+        link.add(to: .main, forMode: .common)
+        link.isPaused = true
+        metalDisplayLink = link
+        return link
+    }
+
+    @objc private func renderMetalFrame(_ displayLink: AnyObject) {
         guard let link = displayLink as? CADisplayLink else { return }
         let measuredDuration = link.targetTimestamp > link.timestamp ? link.targetTimestamp - link.timestamp : link.duration
         let displayDuration = min(1.0 / 24.0, max(1.0 / 120.0, measuredDuration))
@@ -500,13 +956,69 @@ public final class MetalPlayView: UIView, VideoOutput {
 }
 
 extension MetalPlayView {
-    private func updateDisplayLinkFrameRateRange() {
-        let effectiveFPS = Float(min(120.0, max(24.0, ceil(Double(max(fps, 24)) * Double(max(playbackRate, 0.5))))))
-        if #available(iOS 15.0, tvOS 15.0, macOS 14.0, *) {
-            displayLink.preferredFrameRateRange = CAFrameRateRange(minimum: min(effectiveFPS, 24), maximum: 120, preferred: effectiveFPS)
-        } else {
-            displayLink.preferredFramesPerSecond = Int(effectiveFPS)
+    @MainActor
+    fileprivate func applyMetadataOnMain(fps: Float, isDovi: Bool, formatDescription: CMVideoFormatDescription?) {
+        self.fps = fps
+        self.isDovi = isDovi
+        self.formatDescription = formatDescription
+        options.updateVideo(refreshRate: fps, isDovi: isDovi, formatDescription: formatDescription)
+    }
+
+    @MainActor
+    fileprivate func handoffToMetalFallback(firstFrame: VideoVTBFrame) {
+        guard !invalidated, !backgroundSuspended, !videoOutputPaused else { return }
+        guard feeder.sync({ $0.usesMetalFallback }) else { return }
+        renderToMetalView(frame: firstFrame)
+        if isPlayingOnMain {
+            let link = ensureMetalDisplayLink()
+            link.isPaused = false
         }
+    }
+
+    private func renderToMetalView(frame: VideoVTBFrame) {
+        guard let framePixelBuffer = frame.corePixelBuffer else { return }
+        guard let metalView = prepareMetalView() else {
+            failed = true
+            return
+        }
+        pixelBuffer = framePixelBuffer
+        isDovi = frame.isDovi
+        fps = frame.fps
+        let startTime = renderSource?.videoClockAnchor().startTime ?? .zero
+        let zeroTime = VideoFrameFeeder.zeroBasedTime(for: frame.cmtime, startTime: startTime)
+        let par = framePixelBuffer.size
+        let sar = framePixelBuffer.aspectRatio
+        if !displayView.isHidden {
+            displayView.isHidden = true
+            metalView.isHidden = false
+            displayView.displayLayer.flushAndRemoveImage()
+        }
+        let size: CGSize
+        if options.display == .plane {
+            if let dar = options.customizeDar(sar: sar, par: par) {
+                size = CGSize(width: par.width, height: par.width * dar.height / dar.width)
+            } else {
+                size = CGSize(width: par.width, height: par.height * sar.height / sar.width)
+            }
+        } else {
+            size = KSOptions.sceneSize
+        }
+        checkFormatDescription(pixelBuffer: framePixelBuffer)
+        #if !os(tvOS)
+        if #available(iOS 16, *) {
+            metalView.metalLayer.edrMetadata = frame.edrMetadata
+        }
+        #endif
+        let generation = outputGeneration
+        guard metalView.draw(pixelBuffer: framePixelBuffer, display: options.display, size: size,
+                             onPresented: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, generation == self.outputGeneration else { return }
+                self.lastPresentedFrame = zeroTime
+            }
+        }) else { return }
+        lastAcceptedFrame = zeroTime
+        renderSource?.setVideo(time: frame.cmtime, position: frame.position)
     }
 
     private func draw(force: Bool, targetTimestamp: TimeInterval = CACurrentMediaTime(), displayDuration: TimeInterval = 1.0 / 60.0) {
@@ -515,94 +1027,103 @@ extension MetalPlayView {
             guard let frame = renderSource?.getVideoOutputRender(force: force, targetTimestamp: force || targetTimestamp <= 0 ? CACurrentMediaTime() : targetTimestamp, displayDuration: displayDuration) else {
                 return
             }
-            pixelBuffer = frame.corePixelBuffer
-            guard let pixelBuffer else {
+            guard let framePixelBuffer = frame.corePixelBuffer else {
                 return
             }
-            isDovi = frame.isDovi
-            fps = frame.fps
-            let cmtime = frame.cmtime
-            let par = pixelBuffer.size
-            let sar = pixelBuffer.aspectRatio
-            if let pixelBuffer = pixelBuffer.cvPixelBuffer, options.isUseDisplayLayer() {
+            let startTime = renderSource?.videoClockAnchor().startTime ?? .zero
+            let zeroTime = VideoFrameFeeder.zeroBasedTime(for: frame.cmtime, startTime: startTime)
+            if let imageBuffer = framePixelBuffer.cvPixelBuffer, options.isUseDisplayLayer(), force || !feeder.sync({ $0.usesMetalFallback }) {
+                pixelBuffer = framePixelBuffer
+                let metadataChanged = fps != frame.fps || isDovi != frame.isDovi
+                isDovi = frame.isDovi
+                fps = frame.fps
+                let par = framePixelBuffer.size
+                let sar = framePixelBuffer.aspectRatio
                 if displayView.isHidden {
                     displayView.isHidden = false
                     metalView?.isHidden = true
                     metalView?.clear()
                 }
                 if let dar = options.customizeDar(sar: sar, par: par) {
-                    pixelBuffer.aspectRatio = CGSize(width: dar.width, height: dar.height * par.width / par.height)
+                    imageBuffer.aspectRatio = CGSize(width: dar.width, height: dar.height * par.width / par.height)
                 }
-                checkFormatDescription(pixelBuffer: pixelBuffer)
-                guard set(pixelBuffer: pixelBuffer, time: cmtime) else { return }
+                let formatUpdated = checkFormatDescription(pixelBuffer: imageBuffer)
+                if metadataChanged && !formatUpdated {
+                    options.updateVideo(refreshRate: fps, isDovi: isDovi, formatDescription: formatDescription)
+                }
+                let frameDuration = VideoFrameFeeder.sampleDuration(for: frame)
+                guard set(pixelBuffer: imageBuffer, time: zeroTime, duration: frameDuration, displayImmediately: true) else { return }
+                let currentFormatDescription = formatDescription
+                let currentFPS = fps
+                let currentIsDovi = isDovi
+                feeder.sync { state in
+                    state.formatDescription = currentFormatDescription
+                    state.fps = currentFPS
+                    state.isDovi = currentIsDovi
+                    state.lastEnqueuedZeroPTS = zeroTime.seconds
+                    state.lastEnqueuedZeroCMTime = zeroTime
+                    state.lastWallEnqueueTime = CACurrentMediaTime()
+                    state.lastEnqueuedPixelBuffer = framePixelBuffer
+                    state.lastTimebaseRate = 0
+                    state.usesMetalFallback = false
+                }
+                lastAcceptedFrame = zeroTime
+                renderSource?.setVideo(time: frame.cmtime, position: frame.position)
             } else {
-                guard let metalView = prepareMetalView() else {
-                    failed = true
-                    return
+                feeder.sync { state in
+                    state.usesMetalFallback = true
+                    state.fps = frame.fps
+                    state.isDovi = frame.isDovi
+                    state.lastEnqueuedPixelBuffer = framePixelBuffer
+                    state.lastEnqueuedZeroCMTime = zeroTime
                 }
-                if !displayView.isHidden {
-                    displayView.isHidden = true
-                    metalView.isHidden = false
-                    displayView.displayLayer.flushAndRemoveImage()
-                }
-                let size: CGSize
-                if options.display == .plane {
-                    if let dar = options.customizeDar(sar: sar, par: par) {
-                        size = CGSize(width: par.width, height: par.width * dar.height / dar.width)
-                    } else {
-                        size = CGSize(width: par.width, height: par.height * sar.height / sar.width)
-                    }
-                } else {
-                    size = KSOptions.sceneSize
-                }
-                checkFormatDescription(pixelBuffer: pixelBuffer)
-                #if !os(tvOS)
-                if #available(iOS 16, *) {
-                    metalView.metalLayer.edrMetadata = frame.edrMetadata
-                }
-                #endif
-                let generation = outputGeneration
-                guard metalView.draw(pixelBuffer: pixelBuffer, display: options.display, size: size,
-                                     onPresented: { [weak self] in
-                    Task { @MainActor [weak self] in
-                        guard let self, generation == self.outputGeneration else { return }
-                        self.lastPresentedFrame = cmtime
-                    }
-                }) else { return }
+                renderToMetalView(frame: frame)
             }
-            lastAcceptedFrame = cmtime
-            renderSource?.setVideo(time: cmtime, position: frame.position)
         }
     }
 
-    private func checkFormatDescription(pixelBuffer: PixelBufferProtocol) {
+    @discardableResult
+    private func checkFormatDescription(pixelBuffer: PixelBufferProtocol) -> Bool {
+        var changed = false
         if formatDescription == nil || !pixelBuffer.matche(formatDescription: formatDescription!) {
             formatDescription = pixelBuffer.formatDescription
+            options.updateVideo(refreshRate: fps, isDovi: isDovi, formatDescription: formatDescription)
+            changed = true
         }
         if displayView.displayLayer.status == .failed {
             rebuildDisplayView()
         }
+        return changed
     }
 
-    private func set(pixelBuffer: CVPixelBuffer, time: CMTime) -> Bool {
+    private func set(pixelBuffer: CVPixelBuffer, time: CMTime, duration: CMTime, displayImmediately: Bool) -> Bool {
         guard let formatDescription else { return false }
-        if let timebase = displayView.displayLayer.controlTimebase {
-            let rate = displayLink.isPaused ? 0 : Double(playbackRate)
-            let needsAnchor = lastTimebaseTime == nil || lastTimebaseRate != rate
-                || abs(CMTimeGetSeconds(CMTimeSubtract(CMTimebaseGetTime(timebase), time))) > 0.25
-            if needsAnchor {
-                CMTimebaseSetTime(timebase, time: time)
-                CMTimebaseSetRate(timebase, rate: rate)
-                lastTimebaseTime = time
-                lastTimebaseRate = rate
-            }
+        if displayView.enqueue(
+            imageBuffer: pixelBuffer,
+            formatDescription: formatDescription,
+            time: time,
+            duration: duration,
+            displayImmediately: displayImmediately
+        ) {
+            return true
         }
-        if displayView.enqueue(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time) { return true }
-        replaceDisplayViewSeamlessly(imageBuffer: pixelBuffer, formatDescription: formatDescription, time: time)
+        replaceDisplayViewSeamlessly(
+            imageBuffer: pixelBuffer,
+            formatDescription: formatDescription,
+            time: time,
+            duration: duration,
+            displayImmediately: displayImmediately
+        )
         return true
     }
 
-    private func replaceDisplayViewSeamlessly(imageBuffer: CVPixelBuffer, formatDescription: CMVideoFormatDescription, time: CMTime) {
+    private func replaceDisplayViewSeamlessly(
+        imageBuffer: CVPixelBuffer,
+        formatDescription: CMVideoFormatDescription,
+        time: CMTime,
+        duration: CMTime,
+        displayImmediately: Bool
+    ) {
         let nextView = AVSampleBufferDisplayView()
         applyVideoLayout(to: nextView)
         switch contentMode {
@@ -611,20 +1132,30 @@ extension MetalPlayView {
         case .scaleAspectFill: nextView.displayLayer.videoGravity = .resizeAspectFill
         default: break
         }
-        let rate = displayLink.isPaused ? 0 : Double(playbackRate)
         if let timebase = displayView.displayLayer.controlTimebase ?? nextView.displayLayer.controlTimebase {
             nextView.displayLayer.controlTimebase = timebase
-            CMTimebaseSetTime(timebase, time: time)
-            CMTimebaseSetRate(timebase, rate: rate)
         }
-        lastTimebaseTime = time
-        lastTimebaseRate = rate
-        _ = nextView.enqueue(imageBuffer: imageBuffer, formatDescription: formatDescription, time: time)
+        _ = nextView.enqueue(
+            imageBuffer: imageBuffer,
+            formatDescription: formatDescription,
+            time: time,
+            duration: duration,
+            displayImmediately: displayImmediately
+        )
         addSubview(nextView)
         let oldView = displayView
         displayView = nextView
         layoutVideoContentViews()
         oldView.removeFromSuperview()
+        let newLayer = displayView.displayLayer
+        let newTimebase = newLayer.controlTimebase
+        feeder.sync { state in
+            state.layerRef = newLayer
+            state.timebase = newTimebase
+            state.lastEnqueuedZeroPTS = displayImmediately ? time.seconds : nil
+            state.lastEnqueuedZeroCMTime = displayImmediately ? time : nil
+            state.lastTimebaseRate = displayImmediately ? 0 : nil
+        }
     }
 
 }
@@ -727,24 +1258,74 @@ class AVSampleBufferDisplayView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func enqueue(imageBuffer: CVPixelBuffer, formatDescription: CMVideoFormatDescription, time: CMTime) -> Bool {
-        if displayLayer.status == .failed {
-            displayLayer.flushAndRemoveImage()
-            if displayLayer.status == .failed { return false }
+    nonisolated fileprivate static func enqueue(
+        on layer: AVSampleBufferDisplayLayer,
+        imageBuffer: CVPixelBuffer,
+        formatDescription: CMVideoFormatDescription,
+        time: CMTime,
+        duration: CMTime,
+        displayImmediately: Bool
+    ) -> SampleBufferEnqueueResult {
+        if layer.status == .failed {
+            if displayImmediately {
+                layer.flushAndRemoveImage()
+                if layer.status == .failed { return .failed }
+            } else {
+                return .failed
+            }
         }
-        if #available(macOS 11.0, iOS 14, tvOS 14, *), displayLayer.requiresFlushToResumeDecoding {
-            displayLayer.flush()
+        if #available(macOS 11.0, iOS 14, tvOS 14, *), layer.requiresFlushToResumeDecoding {
+            if displayImmediately {
+                layer.flush()
+            } else {
+                return .failed
+            }
         }
-        let timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+        if !displayImmediately && !layer.isReadyForMoreMediaData {
+            return .backpressure
+        }
+        let timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: time, decodeTimeStamp: .invalid)
         var sampleBuffer: CMSampleBuffer?
-        CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: imageBuffer, formatDescription: formatDescription, sampleTiming: [timing], sampleBufferOut: &sampleBuffer)
-        guard let sampleBuffer else { return false }
-        if let attachmentsArray = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) as? [NSMutableDictionary], let dictionary = attachmentsArray.first {
-            dictionary[kCMSampleAttachmentKey_DisplayImmediately] = true
+        CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: imageBuffer,
+            formatDescription: formatDescription,
+            sampleTiming: [timing],
+            sampleBufferOut: &sampleBuffer
+        )
+        guard let sampleBuffer else { return .failed }
+        if displayImmediately {
+            if let attachmentsArray = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) as? [NSMutableDictionary],
+               let dictionary = attachmentsArray.first {
+                dictionary[kCMSampleAttachmentKey_DisplayImmediately] = true
+            }
+            if let timebase = layer.controlTimebase {
+                CMTimebaseSetRate(timebase, rate: 0)
+                CMTimebaseSetTime(timebase, time: time)
+            }
+            if !layer.isReadyForMoreMediaData {
+                layer.flush()
+            }
         }
-        if !displayLayer.isReadyForMoreMediaData { displayLayer.flush() }
-        displayLayer.enqueue(sampleBuffer)
-        return displayLayer.status != .failed
+        layer.enqueue(sampleBuffer)
+        return layer.status == .failed ? .failed : .enqueued
+    }
+
+    func enqueue(
+        imageBuffer: CVPixelBuffer,
+        formatDescription: CMVideoFormatDescription,
+        time: CMTime,
+        duration: CMTime,
+        displayImmediately: Bool
+    ) -> Bool {
+        Self.enqueue(
+            on: displayLayer,
+            imageBuffer: imageBuffer,
+            formatDescription: formatDescription,
+            time: time,
+            duration: duration,
+            displayImmediately: displayImmediately
+        ) == .enqueued
     }
 }
 

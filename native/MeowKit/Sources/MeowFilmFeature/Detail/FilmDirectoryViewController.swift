@@ -32,9 +32,6 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
     override func viewDidLoad() {
         super.viewDidLoad()
         table.accessibilityIdentifier = "film.directory.list"
-        observeDistinct(model.$snapshot.removeDuplicates(by: { lhs, rhs in
-                switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSameDetailPresentation(as: rhs); default: false }
-            }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleUpdate() }
         observeDistinct(model.$presentation.removeDuplicates(by: { lhs, rhs in
                 switch (lhs, rhs) { case (nil, nil): true; case (let lhs?, let rhs?): lhs.hasSameDetailPresentation(as: rhs); default: false }
             }).eraseToAnyPublisher(), whenVisible: true) { [weak self] _ in self?.scheduleUpdate() }
@@ -90,7 +87,7 @@ final class FilmDirectoryViewController: SettingsListViewController, FilmPlaybac
         }
         displayedState = nil
         let entries = FilmPlaybackDirectory(files: selected.directory.rawItems).children(at: path)
-        let available = model.executionStage != nil && !model.restoringRead && !selected.noSources
+        let available = model.canSelectFromPresentation
         if entries == displayedEntries && playbackAvailable == available { return }
         displayedEntries = entries
         playbackAvailable = available

@@ -135,9 +135,7 @@ extension FilmDetailViewController {
             line: snapshot.lineMenu.selectedID,
             season: snapshot.directory.selectedSeason
         )
-        let available = model?.canSelectFromPresentation == true
-            || (model?.executionStage != nil && !snapshot.noSources && snapshot.directory.error == nil && !items.isEmpty)
-            || (cachedPresentation != nil && !items.isEmpty)
+        let available = model?.canSelectFromPresentation == true || (cachedPresentation != nil && !items.isEmpty)
         let episodes = FilmPlaybackPresentation.episodes(from: items, mode: snapshot.directory.mode,
                                                           fallbackArtworkURL: nil)
         var coordinateCounts: [String: Int] = [:]
@@ -159,7 +157,7 @@ extension FilmDetailViewController {
             if row.isPlayable {
                 handler = { [weak self] in
                     guard let self else { return }
-                    let active = (self.model?.presentation ?? self.model?.snapshot)?
+                    let active = self.model?.presentation?
                         .directory.items.first(where: { $0.id == itemID })?.active ?? fallbackActive
                     if active {
                         self.playSelection()

@@ -159,7 +159,6 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
     const activePan = providerFamily(override?.panProvider ?? activeCand?.panProvider) ?? '';
 
     const qualitySet = new Set();
-    const panSet = new Set();
     for (const cand of session.candidates.items.values()) {
       if (session.identity.kind === 'tv' && session.playback.playIntent.episode > 0) {
         if (cand.episode !== session.playback.playIntent.episode) continue;
@@ -171,8 +170,6 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
            session.playback.playIntent.sourceFilter.lineId !== undefined && cand.lineId !== session.playback.playIntent.sourceFilter.lineId)) continue;
       const qk = qualityKey(cand.quality);
       if (qk) qualitySet.add(qk);
-      const pf = providerFamily(cand.panProvider);
-      if (pf) panSet.add(pf);
     }
 
     const smart = session.playback.playIntent.mode === 'smart' && !session.candidates.noSources;
@@ -188,8 +185,7 @@ export function createSessionSnapshot({ runtime, metadata, browsing, selection }
 
     const preferences = runtime.preferences();
     const orderedPans = [...new Set([...(preferences.panOrder ?? []), ...PAN_ORDER])].filter(provider => PAN_ORDER.includes(provider));
-    const availablePans = orderedPans
-      .filter(provider => smart || panSet.has(provider))
+    const availablePans = session.candidates.noSources ? [] : orderedPans
       .map(provider => ({
         provider,
         label: panDisplayLabel(provider),

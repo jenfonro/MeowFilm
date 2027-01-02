@@ -578,13 +578,16 @@ public struct KSClock {
     private var anchorMediaTime = CACurrentMediaTime()
     private(set) var rate: Double
     var isFrozen = false
-    public internal(set) var time = CMTime.zero {
-        didSet {
+    private var _time = CMTime.zero
+    public internal(set) var time: CMTime {
+        get { _time }
+        set {
+            _time = newValue
             lastMediaTime = CACurrentMediaTime()
             // A video-only clock must not discard elapsed fractional frames
             // on every display tick. Audio timestamps remain its real anchor.
             if !continuous || rate == 0 {
-                anchorTime = time.seconds
+                anchorTime = newValue.seconds
                 anchorMediaTime = lastMediaTime
             }
         }
@@ -608,27 +611,39 @@ public struct KSClock {
         let target = time.seconds
         let current = getTime(at: hostTime)
         let difference = target - current
-        self.time = time
+        _time = time
         lastMediaTime = hostTime
-        if force || !anchorTime.isFinite || abs(difference) >= 0.08 {
+        if force || isFrozen || !anchorTime.isFinite || abs(difference) >= 0.08 {
             anchorTime = target
-        } else {
-            anchorTime = current + difference * 0.25
+            anchorMediaTime = hostTime
+        } else if abs(difference) >= 0.004 {
+            anchorTime = current + difference * 0.05
+            anchorMediaTime = hostTime
         }
-        anchorMediaTime = hostTime
     }
-
 
     mutating func synchronizeAnchor(to time: TimeInterval, hostTime: TimeInterval) {
         let current = getTime(at: hostTime)
         let difference = time - current
-        anchorTime = abs(difference) >= 0.08 ? time : current + difference * 0.25
-        anchorMediaTime = hostTime
+        if isFrozen || !anchorTime.isFinite || abs(difference) >= 0.08 {
+            anchorTime = time
+            anchorMediaTime = hostTime
+        } else if abs(difference) >= 0.004 {
+            anchorTime = current + difference * 0.05
+            anchorMediaTime = hostTime
+        }
     }
+
     mutating func freeze(at now: TimeInterval) {
         anchorTime = getTime(at: now)
         anchorMediaTime = now
         isFrozen = true
+    }
+
+    mutating func unfreeze(at now: TimeInterval) {
+        guard isFrozen else { return }
+        anchorMediaTime = now
+        isFrozen = false
     }
 
     mutating func synchronize(to time: TimeInterval) {

@@ -165,10 +165,6 @@ private final class AetherSessionCleanupBox: @unchecked Sendable {
         return engine
     }
 }
-#if os(iOS)
-@MainActor private final class DisplayLinkProxy: NSObject { weak var owner: AetherVideoSession?; init(owner: AetherVideoSession) { self.owner = owner }; @objc func tick() { owner?.handleDisplayTick() } }
-#endif
-
 /// The dynamic-library boundary owns Aether's FFmpeg symbols. No upstream type
 /// or network credential crosses into the application's playback coordinator.
 @MainActor
@@ -193,16 +189,8 @@ public final class AetherVideoSession {
     private var seekOperation: Task<Double, Error>?
     private var renderings: [UUID: Task<Void, Error>] = [:]
     private var closing: Task<Void, Never>?
-    #if os(iOS)
-    nonisolated(unsafe) private var displayLink: CADisplayLink?
-    nonisolated(unsafe) private var backgroundProgressTimer: Timer?
-    nonisolated(unsafe) private var displayLayerReadyObserver: NSObjectProtocol?
-    private var displayLinkProxy: DisplayLinkProxy?
-    #else
     nonisolated(unsafe) private var progressTimer: Timer?
     nonisolated(unsafe) private var displayLayerReadyObserver: NSObjectProtocol?
-    #endif
-    private var lastProgressEmitUptime: TimeInterval = 0
     private var confirmedPosition: Double = 0
     private var cancelled = false
     private var committed = false
@@ -231,12 +219,7 @@ public final class AetherVideoSession {
     public var onDisplayLayerChanged: (() -> Void)?
 
     nonisolated deinit {
-        #if os(iOS)
-        displayLink?.invalidate()
-        backgroundProgressTimer?.invalidate()
-        #else
         progressTimer?.invalidate()
-        #endif
         if let observer = cleanupBox.takeDisplayLayerReadyObserver() {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -353,6 +336,7 @@ public final class AetherVideoSession {
             if case .error = state {
                 let error = Self.classify(info: self.engine.errorInfo)
                 self.failure = error
+                self.stopProgressLoop()
                 self.wakeFirstFrameWaiters()
                 if self.committed { self.onFailure?(error) }
             } else if state == .ended {
@@ -684,10 +668,6 @@ public final class AetherVideoSession {
         backgroundSuspended = suspended
         guard suspended else { return }
         stopProgressLoop()
-        #if os(iOS)
-        backgroundProgressTimer?.invalidate()
-        backgroundProgressTimer = nil
-        #endif
         seekOperation?.cancel()
         renderings.values.forEach { $0.cancel() }
         wakeFirstFrameWaiters()
@@ -812,56 +792,22 @@ public final class AetherVideoSession {
     }
 
     private func startProgressLoop() {
-        #if os(iOS)
-        guard !cancelled, committed else { return }
-        if backgroundAudioOnly {
-            guard backgroundProgressTimer == nil else { return }
-            let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.emitProgressIfDue() }
-            }
-            timer.tolerance = 0.5
-            backgroundProgressTimer = timer
-            RunLoop.main.add(timer, forMode: .common)
-            return
+        guard progressTimer == nil, !cancelled, !backgroundSuspended, committed else { return }
+        let timer = Timer(timeInterval: backgroundAudioOnly ? 2.0 : 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.emitProgress() }
         }
-        guard displayLink == nil else { return }
-        let proxy = DisplayLinkProxy(owner: self); displayLinkProxy = proxy
-        let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 4, maximum: 8, preferred: 4)
-        link.add(to: .main, forMode: .common)
-        displayLink = link
-        #else
-        guard progressTimer == nil, !cancelled, committed else { return }
-        progressTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.emitProgressIfDue() }
-        }
-        #endif
+        timer.tolerance = backgroundAudioOnly ? 0.5 : 0.05
+        progressTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func stopProgressLoop() {
-        #if os(iOS)
-        backgroundProgressTimer?.invalidate()
-        backgroundProgressTimer = nil
-        displayLink?.invalidate()
-        displayLink = nil
-        displayLinkProxy = nil
-        #else
         progressTimer?.invalidate()
         progressTimer = nil
-        #endif
     }
 
-    #if os(iOS)
-    @objc fileprivate func handleDisplayTick() {
-        emitProgressIfDue()
-    }
-    #endif
-
-    private func emitProgressIfDue() {
+    private func emitProgress() {
         guard !cancelled, !backgroundSuspended, committed else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastProgressEmitUptime >= 0.25 else { return }
-        lastProgressEmitUptime = now
         publishRateIfChanged()
         onProgress?(position)
     }

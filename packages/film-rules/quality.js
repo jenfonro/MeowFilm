@@ -40,7 +40,7 @@ export function qualityBadgeFromDimensions(width, height) {
     : shortEdge >= 1080 ? '1080P' : shortEdge >= 720 ? '720P' : '';
 }
 
-export function scoreCandidateQuality(candidate) {
+function evaluateCandidateQuality(candidate) {
   const target = candidate && typeof candidate === 'object' ? candidate : {};
   const qk = qualityKey(target.quality);
   const hay = [target.name, target.displayName, target.rawName, target.fileName, target.quality]
@@ -54,17 +54,19 @@ export function scoreCandidateQuality(candidate) {
   else if (qk === '720p' || /(?:^|[^a-z0-9])720p(?=$|[^a-z0-9])/i.test(hay)) base = 10;
   else if (/(?:2160p|1080|720|8k|4k)/i.test(hay) ||
     /(?:bdrip|bluray|remux|web[- ]?dl|webrip|hdr|dv|dolby|原盘|蓝光|高码|超清|高清|臻彩|杜比|ddp|dd\+|e-?ac-?3|eac3)/i.test(hay)) base = 30;
-  if (!base) return 0;
+  if (!base) return { tier: 0, total: 0 };
   const hasHdr = qk === '4k_hdr' || /\bhdr\b|hdr10|dolby\s*vision|\bdv\b|臻彩|杜比视界/i.test(hay);
+  const hasFps60 = qk === '4k_fps' || Number(target.fps) >= 59 || /(?:^|[^a-z0-9])60\s*(?:fps|帧)(?=$|[^a-z0-9])/i.test(hay);
   const hasDdp = /\bddp\b|ddp\d(?:\.\d)?|dd\+|e-?ac-?3|eac3/i.test(hay);
-  let bonus = 0;
-  if (hasHdr && hasDdp) bonus = 6;
-  else if (hasHdr) bonus = 4;
-  else if (hasDdp) bonus = 2;
-  let score = base + bonus;
-  if (base === 40 && score >= 50) score = 49;
-  if (base === 30 && score >= 40) score = 39;
-  if (base === 20 && score >= 30) score = 29;
-  if (base === 10 && score >= 20) score = 19;
-  return score;
+  const tier = base + (hasHdr ? 4 : hasFps60 ? 2 : 0);
+  const total = tier + (hasDdp ? 1 : 0);
+  return { tier, total };
+}
+
+export function scoreCandidateQualityTier(candidate) {
+  return evaluateCandidateQuality(candidate).tier;
+}
+
+export function scoreCandidateQuality(candidate) {
+  return evaluateCandidateQuality(candidate).total;
 }

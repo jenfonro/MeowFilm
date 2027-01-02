@@ -201,7 +201,8 @@ public final class FilmPlaybackModel: ObservableObject {
 
     public var playbackStatus: FilmPlaybackStatus {
         if let nativeStatus { return nativeStatus }
-        if snapshot?.noSources == true { return .unavailable }
+        if restorePresentation != nil { return .idle }
+        if snapshot?.noSources == true { return snapshot?.sourcesPending == true ? .idle : .unavailable }
         switch executionStage {
         case "loading", "cached", "history", "manual": return .loading
         case "searching": return .searching
@@ -691,14 +692,23 @@ public final class FilmPlaybackModel: ObservableObject {
         canControlPlayback || (!runtimeClosed && (committingResolution != nil || playbackTask != nil || playbackStatus.busy))
     }
 
+    var isSilentlyRecoveringPresentation: Bool {
+        guard !closed, observationError == nil, actionError == nil,
+              let presentation, !presentation.noSources else { return false }
+        return recoveryTask != nil || foregroundCheck != nil || reopeningTask != nil ||
+            openingTask != nil || restoringRead || runtimeClosed
+    }
+
     public var canStartPlayback: Bool {
-        guard executionStage != nil, !restoringRead, snapshot?.noSources != true else { return false }
-        return true
+        if isSilentlyRecoveringPresentation { return true }
+        guard executionStage != nil, !restoringRead else { return false }
+        return !(snapshot?.noSources == true && snapshot?.sourcesPending != true)
     }
 
     public var canSelectFromPresentation: Bool {
-        guard executionStage != nil, !restoringRead, let presentation, !presentation.noSources else { return false }
-        return !presentation.directory.loading && presentation.directory.error == nil
+        guard let presentation, !presentation.directory.loading, presentation.directory.error == nil else { return false }
+        guard !(presentation.noSources && !presentation.sourcesPending) else { return false }
+        return (executionStage != nil && !restoringRead) || isSilentlyRecoveringPresentation
     }
 
     public var canRetryMedia: Bool {
@@ -730,7 +740,7 @@ public final class FilmPlaybackModel: ObservableObject {
     var restoringRead: Bool { restorePresentation != nil }
     public var executionStage: String? {
         guard !closed, !runtimeClosed, observationError == nil else { return nil }
-        if restorePresentation != nil { return snapshot?.directory.loading == true ? "loading" : nil }
+        if restorePresentation != nil { return nil }
         return snapshot?.stage
     }
     public var isReleased: Bool { released && mediaStopped }
@@ -792,7 +802,15 @@ public final class FilmPlaybackModel: ObservableObject {
     private var activeEngineSwitchTask: Task<FilmPlaybackSnapshot, Error>?
     var isChangingPlaybackTarget = false
     internal private(set) var isPromotingHotShortVideoTarget = false
-    var pendingOpenActionTask: Task<Void, Never>?
+    var pendingOpenActionTask: Task<Void, Never>? {
+        didSet {
+            if (oldValue != nil) != (pendingOpenActionTask != nil) {
+                mediaStore.notifyChange()
+            }
+        }
+    }
+    private var pendingOpenActionID: UUID?
+    private var sessionReadyWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     var stoppingMedia: Task<Void, Never>?
     private var playerExitTask: Task<Void, Never>?
     var shortVideoEpisodeCache: FilmPlayPayloadCache?
@@ -888,7 +906,7 @@ public final class FilmPlaybackModel: ObservableObject {
         guard playbackPreferences?.preferences?.iosAutoPrepare == true,
               hasSessionBeenOpened, !suspended, !hasSystemOwner, !userInitiatedPlayback,
               liveResolution == nil, playbackTask == nil, restorePresentation == nil,
-              snapshot?.noSources != true, !closed, !runtimeClosed,
+              snapshot?.noSources != true, snapshot?.sourcesPending != true, !closed, !runtimeClosed,
               let snapshot, snapshot.stage == "idle", snapshot.current == nil else { return }
         let target = PrewarmTarget.from(snapshot)
         guard initialPrewarmConsumedSessionID != snapshot.sessionID else { return }
@@ -949,6 +967,77 @@ public final class FilmPlaybackModel: ObservableObject {
         if resetSessionLatch { initialPrewarmConsumedSessionID = nil }
     }
 
+    private func resumeSessionReadyWaiters() {
+        guard !sessionReadyWaiters.isEmpty else { return }
+        let waiters = Array(sessionReadyWaiters.values)
+        sessionReadyWaiters.removeAll()
+        for continuation in waiters {
+            continuation.resume()
+        }
+    }
+
+    private func waitInSessionReadyWaiters(while predicate: () -> Bool) async {
+        while predicate() {
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if Task.isCancelled || !predicate() {
+                        continuation.resume()
+                    } else {
+                        self.sessionReadyWaiters[id] = continuation
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.sessionReadyWaiters.removeValue(forKey: id)?.resume()
+                }
+            }
+        }
+    }
+
+    private func waitForSessionExecutionReadyIfNeeded() async {
+        await waitInSessionReadyWaiters {
+            !Task.isCancelled && (!closed || retained) && !released && observationError == nil && actionError == nil &&
+                (runtimeClosed || recoveryTask != nil || foregroundCheck != nil || reopeningTask != nil || openingTask != nil)
+        }
+    }
+
+    private func waitForRestoreSettlementIfNeeded() async {
+        await waitInSessionReadyWaiters {
+            !Task.isCancelled && hasActivePlaybackSession && observationError == nil && restorePresentation != nil
+        }
+    }
+
+    private func waitForPendingSourcesIfNeeded() async {
+        await waitInSessionReadyWaiters {
+            !Task.isCancelled && hasActivePlaybackSession && observationError == nil && snapshot?.sourcesPending == true
+        }
+    }
+
+    private func cancelPendingOpenAction() {
+        pendingOpenActionID = nil
+        pendingOpenActionTask?.cancel()
+        pendingOpenActionTask = nil
+    }
+
+    @discardableResult
+    private func replacePendingOpenAction(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let token = UUID()
+        pendingOpenActionTask?.cancel()
+        pendingOpenActionID = token
+        let task = Task { [weak self] in
+            defer {
+                if let self, self.pendingOpenActionID == token {
+                    self.pendingOpenActionID = nil
+                    self.pendingOpenActionTask = nil
+                }
+            }
+            await operation()
+        }
+        pendingOpenActionTask = task
+        return task
+    }
+
     @discardableResult
     public func open(restoreOnly: Bool = false) -> Task<Void, Never>? {
         acknowledgedErrorTokens.removeAll()
@@ -963,7 +1052,10 @@ public final class FilmPlaybackModel: ObservableObject {
         if snapshot != nil {
             openingTask = Task { [weak self] in
                 guard let self else { return }
-                defer { self.openingTask = nil }
+                defer {
+                    self.openingTask = nil
+                    self.resumeSessionReadyWaiters()
+                }
                 if let load = self.startPlaybackPreferencesLoadIfNeeded() { await load.value }
                 guard !self.closed, !Task.isCancelled else { return }
                 self.observeRuntimeClosure(); self.observe(); self.schedulePurePrewarmIfNeeded()
@@ -981,13 +1073,15 @@ public final class FilmPlaybackModel: ObservableObject {
         if liveResolution == nil { userInitiatedPlayback = false }
         openingTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.opening = false; self.openingTask = nil }
+            defer {
+                self.opening = false
+                self.openingTask = nil
+                self.resumeSessionReadyWaiters()
+            }
             do {
                 _ = self.startPlaybackPreferencesLoadIfNeeded()
                 let previous = self.presentation
                 var request = try await self.makeRequest()
-                if !restoreOnly {
-                }
                 request.restoreOnly = restoreOnly || previous != nil
                 var hydrate = (previous?.hydrate ?? self.presentation?.hydrate)?.filmObject ?? [:]
                 let position = self.pendingPausedSeekPosition ?? self.mediaState.position
@@ -1017,6 +1111,9 @@ public final class FilmPlaybackModel: ObservableObject {
                 }
                 let snapshot = try FilmPlaybackSnapshot(value: value)
                 self.allocatedSessionID = snapshot.sessionID
+                if request.restoreOnly {
+                    self.initialPrewarmConsumedSessionID = snapshot.sessionID
+                }
                 self.hasSessionBeenOpened = true
                 DebugRuntime.log(.filmPlayback, sub: "session", event: "open.ok", level: .debug, data: .object([
                     "sessionId": .string(snapshot.sessionID.uuidString.lowercased()),
@@ -1048,6 +1145,7 @@ public final class FilmPlaybackModel: ObservableObject {
             guard let self else { return }
             defer {
                 if !Task.isCancelled { self.reopeningTask = nil }
+                self.resumeSessionReadyWaiters()
             }
             while let closingTask = self.closingTask {
                 await closingTask.value
@@ -1090,6 +1188,7 @@ public final class FilmPlaybackModel: ObservableObject {
         mediaState = FilmMediaState(); nativeStatus = nil
         userInitiatedPlayback = false; acknowledgedErrorTokens.removeAll()
         clearSwitchFeedback(); requestedShortVideoMode = false
+        resumeSessionReadyWaiters()
     }
 
     public func switchEngine(to target: PlaybackVideoEngine) async {
@@ -1234,6 +1333,7 @@ public final class FilmPlaybackModel: ObservableObject {
     }
 
     public func runtimeDidBecomeAvailable() {
+        guard foregroundCheck == nil else { return }
         guard needsRuntimeConnection, !suspended, runtimeAvailabilityTask == nil else { return }
         runtimeAvailabilityTask = Task { [weak self] in
             guard let self else { return }
@@ -1263,7 +1363,10 @@ public final class FilmPlaybackModel: ObservableObject {
         if let recoveryTask { return recoveryTask }
         recoveryTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.recoveryTask = nil }
+            defer {
+                self.recoveryTask = nil
+                self.resumeSessionReadyWaiters()
+            }
             await self.closingTask?.value
             guard !Task.isCancelled, !self.suspended, self.canLeave || self.keepsNativePlayback else { return }
             let keepingNative = self.keepsNativePlayback
@@ -1273,6 +1376,8 @@ public final class FilmPlaybackModel: ObservableObject {
                 let playback = self.playbackTask
                 playback?.cancel()
                 self.queuedCommands.removeAll()
+                self.commandWorker?.cancel()
+                self.resumeSessionReadyWaiters()
                 await self.observationTask?.value
                 _ = await playback?.result
                 if self.playbackTask == playback {
@@ -1305,6 +1410,9 @@ public final class FilmPlaybackModel: ObservableObject {
                 guard self.hasSessionBeenOpened else {
                     self.runtimeClosed = true
                     self.pendingPausedSeekPosition = nil
+                    if !Task.isCancelled, self.actionError == nil, self.observationError == nil {
+                        self.observationError = FilmPlaybackError.closed
+                    }
                     return
                 }
                 guard keepingNative, self.hasActivePlaybackSession else { return }
@@ -1336,7 +1444,10 @@ public final class FilmPlaybackModel: ObservableObject {
             } catch {
                 if let self, !Task.isCancelled {
                     self.runtimeClosureTask = nil
-                    if !FilmPlaybackError.from(error).isCancellationError { self.observationError = FilmPlaybackError.from(error) }
+                    if !FilmPlaybackError.from(error).isCancellationError {
+                        self.observationError = FilmPlaybackError.from(error)
+                        self.resumeSessionReadyWaiters()
+                    }
                 }
                 return
             }
@@ -1358,6 +1469,7 @@ public final class FilmPlaybackModel: ObservableObject {
         if keepsNativePlayback {
             if usesNodeLoopbackStream { needsRecoveryOnResume = true }
         } else { mediaStopped = true }
+        resumeSessionReadyWaiters()
     }
 
     private func restoreMissingSession(_ error: Error, id: UUID) -> Bool {
@@ -1391,6 +1503,7 @@ public final class FilmPlaybackModel: ObservableObject {
                             guard !self.singleStreamReconnectPending else {
                                 self.observationTask = nil
                                 self.observationError = FilmPlaybackError.from(error)
+                                self.resumeSessionReadyWaiters()
                                 return
                             }
                             self.singleStreamReconnectPending = true
@@ -1411,6 +1524,7 @@ public final class FilmPlaybackModel: ObservableObject {
                                 if !self.restoreMissingSession(error, id: current.sessionID) {
                                     self.observationTask = nil
                                     self.observationError = FilmPlaybackError.from(error)
+                                    self.resumeSessionReadyWaiters()
                                 }
                             }
                         case .rebound, .restarted:
@@ -1418,9 +1532,11 @@ public final class FilmPlaybackModel: ObservableObject {
                             return
                         case .unavailable:
                             self.observationError = FilmPlaybackError.from(error)
+                            self.resumeSessionReadyWaiters()
                         }
                     } else if !self.runtimeClosed && !self.isSilentRuntimeRecoveryError(error) {
                         self.observationError = FilmPlaybackError.from(error)
+                        self.resumeSessionReadyWaiters()
                     }
                     DebugRuntime.logError(.filmPlayback, sub: "session", event: "observe.error", error: error)
                 }
@@ -1490,7 +1606,7 @@ public final class FilmPlaybackModel: ObservableObject {
             }
         }
         if let previous = restorePresentation {
-            if !displayedValue.directory.loading {
+            if displayedValue.isSettledForDetailRestore || displayedValue.directory.error != nil {
                 restorePresentation = nil
                 if let error = displayedValue.directory.error ?? (displayedValue.noSources ? nil : displayedValue.error) {
                     actionError = FilmPlaybackError(code: error)
@@ -1517,6 +1633,7 @@ public final class FilmPlaybackModel: ObservableObject {
         }
         updateChapters()
         schedulePurePrewarmIfNeeded()
+        resumeSessionReadyWaiters()
     }
 
     private func reconcileMediaState(with value: FilmPlaybackSnapshot) {
@@ -1613,7 +1730,7 @@ public final class FilmPlaybackModel: ObservableObject {
         if !retained {
             desiredPlaying = false
             userInitiatedPlayback = false
-            pendingOpenActionTask?.cancel()
+            cancelPendingOpenAction()
             recoveryTask?.cancel()
             foregroundCheck?.cancel()
             foregroundCheck = nil
@@ -1623,6 +1740,7 @@ public final class FilmPlaybackModel: ObservableObject {
         runtimeAvailabilityTask = nil
         reopeningTask?.cancel()
         reopeningTask = nil
+        resumeSessionReadyWaiters()
         await closeSession(allowSystemOwner: allowSystemOwner)
     }
 
@@ -1645,7 +1763,7 @@ public final class FilmPlaybackModel: ObservableObject {
         } else {
             desiredPlaying = false
             userInitiatedPlayback = false
-            pendingOpenActionTask?.cancel()
+            cancelPendingOpenAction()
             cancelShortVideoPrewarm()
             priorPlayback = playbackTask
             priorPlayback?.cancel()
@@ -1682,7 +1800,8 @@ public final class FilmPlaybackModel: ObservableObject {
         pendingPausedSeekPosition = nil
         cancelTemporaryRate()
         if allowSystemOwner && hasSystemOwner { return }
-        pendingOpenActionTask?.cancel()
+        defer { resumeSessionReadyWaiters() }
+        cancelPendingOpenAction()
         cancelShortVideoPrewarm()
         clearPurePrewarm()
         let targetPlayback = useCaptured ? capturedPlayback : playbackTask
@@ -1767,6 +1886,8 @@ public final class FilmPlaybackModel: ObservableObject {
             activePlayback?.cancel()
         }
         observationTask?.cancel()
+        commandWorker?.cancel()
+        resumeSessionReadyWaiters()
         let keepNative = retained
         closingTask = Task { [self] in
             await playerExitTask?.value; playerExitTask = nil
@@ -1779,6 +1900,8 @@ public final class FilmPlaybackModel: ObservableObject {
                 if playbackTask == activePlayback { playbackTask = nil }
             }
             queuedCommands.removeAll { $0.ui || $0.action == "play.progress" || !keepNative && $0.mediaIntent }
+            commandWorker?.cancel()
+            resumeSessionReadyWaiters()
             _ = await commandWorker?.value; commandWorker = nil
             let releaseID = allocatedSessionID ?? liveResolution?.sessionID
             var failure: FilmPlaybackError?
@@ -1844,7 +1967,7 @@ public final class FilmPlaybackModel: ObservableObject {
         await closingTask?.value
     }
 
-    static let mediaActions: Set<String> = ["play", "select.item", "pan", "quality", "switch", "block", "next", "previous", "media.retry", "stop"]
+    static let mediaActions: Set<String> = ["play", "select.item", "pan", "quality", "switch", "undo_switch", "block", "next", "previous", "media.retry", "stop"]
     nonisolated deinit {
         MainActor.assumeIsolated {
             self.fastStartTask?.cancel()
@@ -1853,9 +1976,11 @@ public final class FilmPlaybackModel: ObservableObject {
             self.runtimeAvailabilityTask?.cancel()
             self.recoveryTask?.cancel()
             self.runtimeClosureTask?.cancel()
+            self.pendingOpenActionTask?.cancel()
             self.shortVideoPrewarmTask?.cancel()
             self.drainingShortVideoPrewarmTask?.cancel()
             self.observationTask?.cancel(); self.commandWorker?.cancel()
+            self.resumeSessionReadyWaiters()
         }
     }
 }
@@ -1869,7 +1994,6 @@ extension FilmPlaybackModel {
         acknowledgedErrorTokens.removeAll()
         if Self.mediaActions.contains(action) {
             pendingPausedSeekPosition = nil
-            pendingOpenActionTask?.cancel()
         }
         DebugRuntime.log(.filmPlayback, sub: "session", event: "action.\(action)", level: .debug, data: .object([
             "action": .string(action),
@@ -1878,40 +2002,64 @@ extension FilmPlaybackModel {
         if Self.resolveActions.contains(action) || action == "block" { cancelTemporaryRate() }
         if action == "stop" { desiredPlaying = false }
         if action == "stop", closed || closingTask != nil || openingTask != nil || reopeningTask != nil {
+            cancelPendingOpenAction()
             return Task { [weak self] in
                 guard let self else { return }
                 await self.close()
             }
         }
-        if openingTask == nil, restorePresentation != nil {
-            restorePresentation = nil
-        }
         if action == "pause" { pausePlayback(); return nil }
         if action == "resume" { activatePlayback(); return nil }
         let ui = !Self.mediaActions.contains(action)
-        if runtimeClosed || recoveryTask != nil || openingTask != nil || reopeningTask != nil ||
-            (!ui && foregroundCheck != nil) {
-            pendingOpenActionTask?.cancel()
-            let pending = Task { [weak self] in
+        if ui {
+            guard !closed, !released,
+                  hasActivePlaybackSession || runtimeClosed || recoveryTask != nil ||
+                  foregroundCheck != nil || reopeningTask != nil || openingTask != nil else { return nil }
+            return enqueueAction(action, parameters: parameters, ui: true)
+        }
+        let waitsForSourcePool = !["stop", "undo_switch", "media.retry"].contains(action)
+        let needsWait = runtimeClosed || recoveryTask != nil || openingTask != nil ||
+            reopeningTask != nil || foregroundCheck != nil ||
+            (action != "stop" && restoringRead) ||
+            (waitsForSourcePool && snapshot?.sourcesPending == true)
+        if needsWait {
+            return replacePendingOpenAction { [weak self] in
                 guard let self else { return }
                 await self.ensureSessionReadyForRestore()
                 await self.reopeningTask?.value
                 await self.openingTask?.value
+                await self.commandWorker?.value
+                if action != "stop" {
+                    await self.waitForRestoreSettlementIfNeeded()
+                }
+                if waitsForSourcePool {
+                    await self.waitForPendingSourcesIfNeeded()
+                }
                 guard !Task.isCancelled else { return }
-                guard self.hasActivePlaybackSession, !ui || !self.closed else {
+                let terminalNoSources = self.snapshot?.noSources == true && self.snapshot?.sourcesPending != true
+                guard self.hasActivePlaybackSession, action == "stop" || !terminalNoSources else {
                     if !self.hasVideoOutput { self.onShortVideoTransitionReset?(true) }
                     return
                 }
-                if await self.enqueueAction(action, parameters: parameters, ui: ui)?.value == nil,
+                if await self.enqueueAction(action, parameters: parameters, ui: false)?.value == nil,
                    !self.hasVideoOutput {
                     self.onShortVideoTransitionReset?(true)
                 }
             }
-            pendingOpenActionTask = pending
-            return pending
         }
-        guard hasActivePlaybackSession, !ui || !closed else { return nil }
-        return enqueueAction(action, parameters: parameters, ui: ui)
+        let previousToken = pendingOpenActionID
+        let previousTask = pendingOpenActionTask
+        guard hasActivePlaybackSession else {
+            cancelPendingOpenAction()
+            return nil
+        }
+        let result = enqueueAction(action, parameters: parameters, ui: false)
+        if let previousToken, pendingOpenActionID == previousToken {
+            previousTask?.cancel()
+            pendingOpenActionID = nil
+            pendingOpenActionTask = nil
+        }
+        return result
     }
 
     public func navigateFromSystem(forward: Bool) -> Bool {
@@ -1934,6 +2082,10 @@ extension FilmPlaybackModel {
         let mediaIntent = action == "stop"
         if mediaIntent { pendingPausedSeekPosition = nil; cancelPlaybackAdmission() }
         let browsing = action.hasPrefix("browse.")
+        if browsing, restorePresentation != nil {
+            restorePresentation = nil
+            resumeSessionReadyWaiters()
+        }
         let key = browsing ? "browse.selection" : !mediaIntent ? action : "media.intent"
         enqueue(.init(action: action, parameters: parameters, key: key, mediaIntent: mediaIntent, ui: ui))
         return commandWorker
@@ -2244,9 +2396,26 @@ extension FilmPlaybackModel {
     }
 
     private func runCommands() async {
-        while !queuedCommands.isEmpty, let sessionID = allocatedSessionID, !released {
+        defer { commandWorker = nil }
+        while !queuedCommands.isEmpty, !released, (!closed || retained), !Task.isCancelled {
+            if runtimeClosed || recoveryTask != nil || foregroundCheck != nil || reopeningTask != nil || openingTask != nil {
+                await waitForSessionExecutionReadyIfNeeded()
+                guard !Task.isCancelled, !released, (!closed || retained) else { break }
+            }
+            if queuedCommands.first?.action == "select.item", restorePresentation != nil {
+                await waitForRestoreSettlementIfNeeded()
+                guard !Task.isCancelled, !released, (!closed || retained) else { break }
+            }
+            if let headAction = queuedCommands.first?.action,
+               ["shortvideo", "episodes.more", "search.more"].contains(headAction),
+               snapshot?.sourcesPending == true {
+                await waitForPendingSourcesIfNeeded()
+                guard !Task.isCancelled, !released, (!closed || retained) else { break }
+            }
+            guard !queuedCommands.isEmpty else { break }
+            guard let sessionID = allocatedSessionID, hasActivePlaybackSession else { break }
             let command = queuedCommands.removeFirst()
-            if !hasActivePlaybackSession || (command.ui && closed) { continue }
+            if command.ui && closed { continue }
             do {
                 if command.action == "play.progress" {
                     guard reportsUserProgress else { continue }
@@ -2278,7 +2447,6 @@ extension FilmPlaybackModel {
                 }
             }
         }
-        commandWorker = nil
     }
 
     private func makeResolveRequest(_ action: String, parameters: RuntimeObject) -> (String, RuntimeObject) {
@@ -2412,6 +2580,10 @@ extension FilmPlaybackModel {
         try Task.checkCancellation()
         guard allocatedSessionID == sessionID, !closed || retained else {
             throw FilmPlaybackError(code: "CANCELLED")
+        }
+        if restorePresentation != nil {
+            restorePresentation = nil
+            resumeSessionReadyWaiters()
         }
         accept(next, reconcileMedia: false)
     }
@@ -4363,13 +4535,17 @@ extension FilmPlaybackModel {
         case .state(let state):
             guard state.sessionID == resolution.sessionID, state.occurrenceID == resolution.occurrenceID else { return }
             let justConfirmed = confirmProgressIfReady(state)
+            let previousState = mediaState
             mediaState = state
             if activeVideoCacheEntityID == nil, matches(liveResolution),
                media.isCurrent(sessionID: resolution.sessionID, occurrenceID: resolution.occurrenceID) {
                 activeVideoCacheEntityID = media.activeVideoCacheEntityID(for: self)
             }
             if state.failed { nativeStatus = .failed } else if nativeStatus != .failed { nativeStatus = state.buffering ? .buffering : state.paused ? .paused : .playing }
-            if matches(liveResolution), reportsUserProgress, !isChangingPlaybackTarget { queueProgress(state, force: justConfirmed) }
+            if matches(liveResolution), reportsUserProgress, !isChangingPlaybackTarget,
+               justConfirmed || state.paused != previousState.paused || state.position != previousState.position {
+                queueProgress(state, force: justConfirmed)
+            }
             if !isChangingPlaybackTarget || matches(committingResolution) { considerShortVideoPrewarm(state, resolution: resolution) }
         case .started(let occurrenceID):
             guard occurrenceID == resolution.occurrenceID else { return }
@@ -4510,7 +4686,7 @@ extension FilmPlaybackModel {
             retained = false
             desiredPlaying = false
             pendingPausedSeekPosition = nil
-            pendingOpenActionTask?.cancel()
+            cancelPendingOpenAction()
             recoveryTask?.cancel()
             cancelPlaybackAdmission()
             queuedCommands.removeAll { $0.mediaIntent }
@@ -4597,10 +4773,10 @@ extension FilmPlaybackModel {
         playbackTask = nil
         let pending = shortVideo || snapshot?.player.shortVideo == true
             ? command("shortvideo", parameters: ["enabled": .bool(shortVideo)]) : commandWorker
-        Task { [weak self] in
+        replacePendingOpenAction { [weak self] in
             await self?.playerExitTask?.value
             await pending?.value
-            guard let self, !self.closed, !self.suspended, self.userInitiatedPlayback else { return }
+            guard let self, !Task.isCancelled, !self.closed, !self.suspended, self.userInitiatedPlayback else { return }
             if let item = self.activeDisplayItem, !item.active, self.presentation?.directory.selectedSeason != nil {
                 self.selectItem(item.id)
             } else {
@@ -4620,19 +4796,36 @@ extension FilmPlaybackModel {
 
     public func activatePlayback() {
         pendingPausedSeekPosition = nil
-        pendingOpenActionTask?.cancel()
         desiredPlaying = true
         userInitiatedPlayback = true
-        if playerExitTask != nil || runtimeClosed || recoveryTask != nil || foregroundCheck != nil {
-            pendingOpenActionTask = Task { [weak self] in
+        let needsAsyncWait = playerExitTask != nil || runtimeClosed || recoveryTask != nil ||
+            foregroundCheck != nil || reopeningTask != nil || openingTask != nil ||
+            restoringRead || commandWorker != nil ||
+            (liveResolution == nil && snapshot?.sourcesPending == true)
+        if needsAsyncWait {
+            replacePendingOpenAction { [weak self] in
                 guard let self else { return }
                 await self.playerExitTask?.value
                 await self.ensureSessionReadyForRestore()
+                await self.reopeningTask?.value
+                await self.openingTask?.value
+                await self.commandWorker?.value
+                await self.waitForRestoreSettlementIfNeeded()
+                if self.liveResolution == nil {
+                    await self.waitForPendingSourcesIfNeeded()
+                }
                 guard !Task.isCancelled, self.hasActivePlaybackSession, self.desiredPlaying, !self.suspended else { return }
                 self.resumeOrReplace()
             }
         } else {
+            let previousToken = pendingOpenActionID
+            let previousTask = pendingOpenActionTask
             resumeOrReplace()
+            if let previousToken, pendingOpenActionID == previousToken {
+                previousTask?.cancel()
+                pendingOpenActionID = nil
+                pendingOpenActionTask = nil
+            }
         }
     }
 
@@ -4680,7 +4873,9 @@ extension FilmPlaybackModel {
             media.resume(sessionID: sessionID, userInitiated: true)
         } else if let preparing = committingResolution, media.isCurrent(sessionID: preparing.sessionID, occurrenceID: preparing.occurrenceID) {
             media.resume(sessionID: preparing.sessionID, userInitiated: true)
-        } else if canStartPlayback { _ = send("play", parameters: ["paused": .bool(false)]) }
+        } else if hasActivePlaybackSession, !(snapshot?.noSources == true && snapshot?.sourcesPending != true) {
+            _ = send("play", parameters: ["paused": .bool(false)])
+        }
     }
 
     public func pauseOrResume() {
@@ -4820,8 +5015,7 @@ extension FilmPlaybackModel {
         if needsRecoveryOnResume {
             replacePausedStream()
         } else if let foregroundCheck, usesNodeLoopbackStream || isUsingDiskCacheLoopback {
-            pendingOpenActionTask?.cancel()
-            pendingOpenActionTask = Task { [weak self] in
+            replacePendingOpenAction { [weak self] in
                 await foregroundCheck.value
                 guard let self, !Task.isCancelled, self.controlIdentity == identity,
                       let target = self.pendingPausedSeekPosition else { return }
@@ -4852,8 +5046,7 @@ extension FilmPlaybackModel {
     private func replacePausedStream() {
         guard pendingPausedSeekPosition != nil, !desiredPlaying else { return }
         needsRecoveryOnResume = true
-        pendingOpenActionTask?.cancel()
-        pendingOpenActionTask = Task { [weak self] in
+        replacePendingOpenAction { [weak self] in
             guard let self else { return }
             await self.ensureSessionReadyForRestore()
             guard !Task.isCancelled, let target = self.pendingPausedSeekPosition else { return }
@@ -5009,10 +5202,11 @@ extension FilmPlaybackModel {
         clearBackgroundAudioOnly()
         endBackgroundTransitionTask()
         pendingPausedSeekPosition = nil
-        pendingOpenActionTask?.cancel()
+        cancelPendingOpenAction()
         desiredPlaying = false
         onShortVideoTransitionReset?(false)
         suspended = true
+        resumeSessionReadyWaiters()
         clearPurePrewarm()
         cancelTemporaryRate()
         let prewarm = cancelShortVideoPrewarm()
@@ -5050,6 +5244,12 @@ extension FilmPlaybackModel {
         }
         foregroundCheck?.cancel()
         foregroundCheck = Task { [weak self] in
+            defer {
+                if let self {
+                    if !Task.isCancelled { self.foregroundCheck = nil }
+                    self.resumeSessionReadyWaiters()
+                }
+            }
             _ = await healthCheck?.value
             let proxyResult = await proxyHealthCheck?.value
             guard let self, !Task.isCancelled else { return }
@@ -5095,7 +5295,6 @@ extension FilmPlaybackModel {
             }
             if !Task.isCancelled {
                 if let active = self.liveResolution { self.considerShortVideoPrewarm(self.mediaState, resolution: active) }
-                self.foregroundCheck = nil
             }
         }
     }
