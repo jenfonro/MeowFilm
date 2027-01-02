@@ -7,6 +7,7 @@ import { image } from '../model.mjs';
 import { wyProvider } from '../providers/wy/index.mjs';
 import { txProvider } from '../providers/tx.mjs';
 import { settleWrite } from '../write.mjs';
+import { mapConcurrent } from '../concurrency.mjs';
 import { kgMixRow, kgProvider } from '../providers/kg.mjs';
 const PREPARATION_TTL_MS = 5 * 60 * 1000;
 const providers = { wy: wyProvider, tx: txProvider, kg: kgProvider };
@@ -231,13 +232,14 @@ export function createSyncWriteOperations(prepared) {
               try { return { hash, hint: songs[hash]?.musicInfo ?? songs[hash]?.sources?.find(row => row.source === 'kg')?.musicInfo ?? songs[hash] ?? {} }; }
               catch { fail('INVALID_REQUEST'); }
             });
-            path = '/cloudlist.service/v6/add_song'; router = null;
-            query = { last_time: Math.floor(Date.now() / 1000), last_area: 'gztx' };
-            const values = [];
-            body = { ...credential, listid: input(listId), list_ver: 0, type: 0, slow_upload: 1, scene: 'false;null', data: values };
+            const targetListId = input(listId);
+            const usable = value => value != null && value !== '' && scalar(value) !== '0';
             for (const { hash, hint } of requested) {
-              const exact = hash.toUpperCase(), usable = value => value != null && value !== '' && scalar(value) !== '0';
+              const exact = hash.toUpperCase();
               if (first(hint.hash, hint.songmid) && scalar(first(hint.hash, hint.songmid)).toUpperCase() !== exact) fail('REMOTE_CHANGED');
+            }
+            const values = await mapConcurrent(requested, 5, async ({ hash, hint }) => {
+              const exact = hash.toUpperCase();
               let nameValue = text(hint.name);
               let albumId = usable(hint.albumId) ? scalar(hint.albumId) : '';
               let albumAudioId = usable(hint.albumAudioId) ? scalar(hint.albumAudioId) : '';
@@ -257,9 +259,12 @@ export function createSyncWriteOperations(prepared) {
                 }
               }
               if (!nameValue || nameValue === '未知歌曲' || !albumId || !albumAudioId) fail('NOT_FOUND');
-              values.push({ number: 1, name: input(nameValue), hash, size: 0, sort: 0, timelen: 0, bitrate: 0,
-                album_id: protocolInteger(albumId), mixsongid: protocolInteger(albumAudioId) });
-            }
+              return { number: 1, name: input(nameValue), hash, size: 0, sort: 0, timelen: 0, bitrate: 0,
+                album_id: protocolInteger(albumId), mixsongid: protocolInteger(albumAudioId) };
+            });
+            path = '/cloudlist.service/v6/add_song'; router = null;
+            query = { last_time: Math.floor(Date.now() / 1000), last_area: 'gztx' };
+            body = { ...credential, listid: targetListId, list_ver: 0, type: 0, slow_upload: 1, scene: 'false;null', data: values };
             break;
           }
           case 'remove': {

@@ -32,12 +32,16 @@
 - **零序号空洞与确定性裁剪**：凡推进 `latest_seq` 均写入 `user_events`；`user_device_cursors.last_pulled_seq` 仅由 `GET /v1/sync/pull` 的已确认 `sinceSeq` 推进（60s 节流），`push` 不预推游标；裁剪旧事件同事务推进 `min_retained_seq`，90 天旧墓碑按服务端接收时间清理。
 - **快照与增量衔接**：`GET /v1/sync/pull` 在 `(sinceSeq == 0 && latest_seq > 0) || (sinceSeq > 0 && sinceSeq < latest_seq && sinceSeq + 1 < min_retained_seq)` 时返回 `snapshot`（锚定第 1 页 `latestSeq` 分页拉完清理本地非脏缺失项，随即紧跟一次 `delta`）；空增量（`sinceSeq >= latest_seq`）返回 `mode: "delta", events: [], hasMore: false, nextSeq: sinceSeq`。
 - **多批覆盖固定锚点**：`use_local` 批数 `N <= 1` 走单次 `replaceAll: true, forceOverwrite: true`；`N > 1` 在发送第 1 批前根据首连探测预持久化 `http.replace_anchor_seq = probe.latestSeq + 1`，失败重试复用同一预锚点，全批完成后发送 `pruneMissingBeforeSeq: anchorSeq` 收尾。
+- **独立 5 键并发发布**：`PUT /v1/shared/{key}` 下 5 份共享配置各自持有独立 `expectedSha256` 乐观锁、无跨键清单锁；管理员端可在 HTTP 模式下并发发布多个共享配置键，等待全部在途请求物理落定后逐键提交成功项游标/出箱并回退失败项，存在多项错误时优先传播 `ACCOUNT_IDENTITY_CHANGED`，其余按规范键序上报首个错误。
 
 ## 3. 文件后端引擎与全局迁移锁状态机
 
 - **分轨增量与不可变快照**：增量事件按 `device_id` 分轨写入 `events/<device_id>/<seq_from>-<seq_to>.json.gz`。压缩在短租约（`_compact_lock.json` + 回读确认）下将历史快照与事件按四元组 LWW 合并写入新版本不可变文件 `snapshots/<domain>-<rev>.json.gz`，提交 `snapshots/manifest.json`（含 `rev`、`replaceEpoch`、`files`、`coveredPeerSeqs`）后再按活跃设备水位删旧事件文件与旧版快照。
 - **权威覆盖与慢端回补**：`replaceEpoch` 仅在显式 `use_local` 覆盖时递增 `+1`；拉取先查 `manifest.json`，若 `manifest.replaceEpoch > local.file.replace_epoch` 或任意对端 `coveredPeerSeqs` 超前且事件目录（含空目录）缺少对应事件文件，即全量回补快照。候选水位仅在原生与运行器全部落盘并调用 `sync.pull.ack` 后提交 `sync_peer_cursors` 与 `file.replace_epoch`。
 - **删号与建号目录卫生**：OpenList 与 WebDAV 的 `deleteUser` 均删除目标用户目录 `<serverRoot>/users/<username>/` 及共享 VIP Cookie；`createUser` 建号前先清理残留目标目录再创建干净目录（OpenList 空 `_shared/manifest.json` 仅冷建服缺失时创建，建号复制既有 `_shared/*` 与 `_shared/manifest.json` 不覆盖清单）。
+- **受限并发拉取与排空语义**：文件后端对快照分片、对端事件目录列表、待拉增量事件文件、多份共享配置、双平台队列槽及 WebDAV 共享 VIP Cookie 采用受限并发拉取，拉取完成后按确定顺序执行四元组 LWW 归并；任意缺失或损坏分片/事件文件仍严格抛 `SNAPSHOT_INCOMPLETE` / `UPSTREAM_FORMAT` 并拒绝推进水位。断连或关闭进入排空态后，立即停止派发新请求并等待已在途短请求物理落定，落定后终止于 `CANCELLED`，不继续写入设备游标、压缩快照、消费 Cookie 收件箱或落盘个人与共享数据。
+- **共享清单 CAS 与同设备进程内串行**：WebDAV 与 OpenList 的 5 份共享配置共用单一 `manifest.json` CAS 与 `_shared_lock.json` 跨设备租约；客户端对文件后端保持逐键串行发布，文件后端运行器亦在进程内串行化所有 `_shared_lock.json` 临界区，杜绝同设备并发重入导致的伪 `CAS_MISMATCH` 或 `manifest.json` 静默覆盖。
+- **广播与目录迁移并发因果顺序**：OpenList 共享配置广播、收件箱消费与 OpenList／WebDAV 目录树复制／校验均采用受限并发并保持严格因果栅栏：建父目录先于写子文件、写数据文件先于写 `manifest.json`；任一写锁、切换或删锁阶段失败时，须待全部已在途操作物理落定后，先将迁移锁标为 `failed`，再执行已切换用户回滚。
 - **安全目录迁移**：
   - OpenList 在 `<oldRoot>/_admin/`、`_shared/` 与全部托管 `users/<username>/` 写入 `_migration_lock.json`（WebDAV 写 `<oldRoot>/_migration_lock.json`）并回读仲裁 `initiatorDeviceId`。
   - 缓冲 2.5s 后整份复制到 `<newRoot>` 并核验完备，**保留 `<newRoot>` 的 `in_progress` 锁直至 OpenList 全部托管用户 `base_path` 切换完成后才删除 `<newRoot>` 锁**，再把 `<oldRoot>` 锁标为 `completed` + `toRoot`（**绝不清理 `<oldRoot>`**）。

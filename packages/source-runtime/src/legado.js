@@ -11,6 +11,11 @@ import {
 } from './rules.js';
 
 const textEncoder = new TextEncoder();
+const TOC_PAGE_CONCURRENCY = 5;
+const DYNAMIC_SCRIPT_RE = /@(?:js|webjs):|<(?:js|webjs)>|\{\{/i;
+const TOC_STATEFUL_DIRECTIVE_RE = /@(?:put|get|webjs):|<webjs>/i;
+const TOC_INIT_DYNAMIC_RE = /@(?:put|get|js|webjs):|<(?:js|webjs)>|\{\{/i;
+const TOC_STATEFUL_SCRIPT_RE = /\b(?:java\.(?:put|get|getVariable|putMemory|getFromMemory|setCookie|removeCookie|clearCookie|ajax|aJax|ajaxAll|head|post|postForm|postJson|fetch|connect|connectUrl|startBrowser|startBrowserAwait|showBrowser|openUrl|getVerificationCode|webView|webViewGetSource|webViewGetOverrideUrl)|book\.(?:putVariable|setVariable|getVariable)|source\.(?:put|get|setVariable|putVariable|getVariable|putLoginInfo|removeLoginInfo|putLoginHeader|removeLoginHeader)|cache\.(?:put|get|delete|remove|putMemory|getFromMemory|deleteMemory)|cookie\.(?:setCookie|removeCookie)|Jsoup\.connect|(?:globalThis|window|self)\.fetch)\b|(?:^|[^\w$.])fetch\s*\(/i;
 const standardActions = Object.freeze([
   'search',
   'exploreKinds',
@@ -69,6 +74,69 @@ function scriptBody(value) {
   return script.trim();
 }
 
+function hasDynamicRequestTemplate(value) {
+  if (typeof value !== 'string') return false;
+  if (/^(?:@js:|<js>)/i.test(value.trim())) return true;
+  for (const match of value.matchAll(/\{\{([\s\S]*?)\}\}/g)) {
+    const expression = match[1].trim();
+    if (expression !== 'key' && expression !== 'page') return true;
+  }
+  return false;
+}
+
+function renderStaticTemplate(value, payload) {
+  if (value && typeof value === 'object') return value;
+  const source = String(value ?? '');
+  const matches = [...source.matchAll(/\{\{([\s\S]*?)\}\}/g)];
+  if (!matches.length) return source;
+  let output = '', cursor = 0;
+  for (const match of matches) {
+    output += source.slice(cursor, match.index);
+    const expression = match[1].trim();
+    if (expression === 'key') output += String(payload.keyword ?? payload.key ?? '');
+    else if (expression === 'page') output += String(payload.page ?? 1);
+    cursor = match.index + match[0].length;
+  }
+  return output + source.slice(cursor);
+}
+
+function staticTocRequestDescriptor(template, baseUrl, payload, sourceUrl) {
+  if ((!template || typeof template !== 'object') && hasDynamicRequestTemplate(template)) return null;
+  const rendered = renderStaticTemplate(template, payload);
+  const { url, options } = parseLegadoRequestParts(rendered);
+  if (!url || options.js ||
+      (typeof options.body === 'string' && hasDynamicRequestTemplate(options.body)) ||
+      enabled(options.webView ?? options.webview)) {
+    return null;
+  }
+  const method = String(options.method ?? (options.body === undefined ? 'GET' : 'POST')).toUpperCase();
+  const resolvedBase = baseUrl ?? payload.baseUrl ?? payload.bookUrl ?? sourceUrl;
+  const requestUrl = absolute(url, resolvedBase);
+  if (!requestUrl) return null;
+  return { requestIdentity: `${method}:${requestUrl}` };
+}
+
+function canConcurrentlyFetchToc(tocRule, sourceHeader, library) {
+  if (typeof sourceHeader === 'string' && hasDynamicRequestTemplate(sourceHeader)) return false;
+  if (tocRule.init && TOC_INIT_DYNAMIC_RE.test(String(tocRule.init))) return false;
+  let hasScript = false;
+  for (const key of ['chapterList', 'chapterName', 'chapterUrl', 'isVolume', 'isVip', 'isPay',
+    'updateTime', 'chapterInfo', 'nextTocUrl']) {
+    const raw = tocRule[key];
+    if (raw === undefined || raw === null || raw === '') continue;
+    const rule = String(raw);
+    if (TOC_STATEFUL_DIRECTIVE_RE.test(rule)) return false;
+    if (DYNAMIC_SCRIPT_RE.test(rule)) {
+      if (TOC_STATEFUL_SCRIPT_RE.test(rule)) return false;
+      hasScript = true;
+    }
+  }
+  if (hasScript && library) {
+    if (library.startsWith('{') || TOC_STATEFUL_SCRIPT_RE.test(library)) return false;
+  }
+  return true;
+}
+
 export class LegadoAdapter {
   constructor({ source, kernel, limits, importedProtocol }) {
     Object.assign(this, { source, kernel, limits, importedProtocol });
@@ -108,13 +176,19 @@ export class LegadoAdapter {
         let mapping;
         try { mapping = JSON.parse(library); } catch { /* Inline script. */ }
         if (mapping && typeof mapping === 'object' && !Array.isArray(mapping)) {
-          const chunks = [];
-          for (const url of Object.values(mapping)) {
-            if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) continue;
-            const response = await this.kernel.startupText({ kind: 'legado.jsLib', url });
-            chunks.push(response.data);
-          }
-          library = chunks.join('\n;\n');
+          const urls = Object.values(mapping)
+            .filter(url => typeof url === 'string' && /^https?:\/\//i.test(url));
+          const pending = new Map();
+          const responses = await Promise.all(urls.map(url => {
+            const key = absolute(url);
+            let work = pending.get(key);
+            if (!work) {
+              work = this.kernel.startupText({ kind: 'legado.jsLib', url });
+              pending.set(key, work);
+            }
+            return work;
+          }));
+          library = responses.map(response => response.data).join('\n;\n');
         }
       }
       this.library = library;
@@ -524,20 +598,10 @@ export class LegadoAdapter {
     const processedPages = new Set();
     const extractedChapterUrls = new Set();
     let firstPage = true;
-    while (queue.length) {
-      if (invocation.signal.aborted) throw sourceSafeError(invocation.signal.reason, 'CANCELLED');
-      const { template, baseUrl } = queue.shift();
-      const url = resolveLegadoUrl(template, baseUrl);
-      if (processedPages.has(url)) continue;
-      const response = firstPage && transientTocHtml &&
-          resolveLegadoUrl(book.tocUrl ?? payload.bookUrl, payload.bookUrl) === url
-        ? { data: transientTocHtml, url, bodylessGet: true }
-        : await this.request(template, payload, invocation, { baseUrl }, requestedPages);
-      firstPage = false;
-      transientTocHtml = undefined;
-      if (!response) continue;
+    const processPage = async response => {
+      if (!response) return;
       if (response.bodylessGet) {
-        if (processedPages.has(response.url)) continue;
+        if (processedPages.has(response.url)) return;
         processedPages.add(response.url);
       }
       const content = await this.initialized(this.tocRule, response.data, payload, invocation, {
@@ -615,6 +679,96 @@ export class LegadoAdapter {
             queue.push({ template, baseUrl: response.url });
           }
         }
+      }
+    };
+    const runSinglePage = async ({ template, baseUrl }) => {
+      const url = resolveLegadoUrl(template, baseUrl);
+      if (processedPages.has(url)) return;
+      const response = firstPage && transientTocHtml &&
+          resolveLegadoUrl(book.tocUrl ?? payload.bookUrl, payload.bookUrl) === url
+        ? { data: transientTocHtml, url, bodylessGet: true }
+        : await this.request(template, payload, invocation, { baseUrl }, requestedPages);
+      firstPage = false;
+      transientTocHtml = undefined;
+      await processPage(response);
+    };
+    while (queue.length) {
+      if (invocation.signal.aborted) throw sourceSafeError(invocation.signal.reason, 'CANCELLED');
+      if (firstPage || queue.length === 1 ||
+          !canConcurrentlyFetchToc(this.tocRule, this.source.header, this.library)) {
+        await runSinglePage(queue.shift());
+        continue;
+      }
+      const batch = [];
+      const batchUrls = new Set();
+      const batchIdentities = new Set();
+      while (queue.length) {
+        const entry = queue[0];
+        const url = resolveLegadoUrl(entry.template, entry.baseUrl);
+        if (processedPages.has(url) || extractedChapterUrls.has(url) || batchUrls.has(url)) {
+          queue.shift();
+          continue;
+        }
+        const desc = staticTocRequestDescriptor(entry.template, entry.baseUrl, payload, this.source.bookSourceUrl);
+        if (!desc) break;
+        if (requestedPages.has(desc.requestIdentity) || batchIdentities.has(desc.requestIdentity)) {
+          queue.shift();
+          continue;
+        }
+        queue.shift();
+        batchUrls.add(url);
+        batchIdentities.add(desc.requestIdentity);
+        batch.push({ ...entry, url });
+      }
+      if (batch.length === 0) {
+        if (queue.length) await runSinglePage(queue.shift());
+        continue;
+      }
+      if (batch.length === 1) {
+        await runSinglePage(batch[0]);
+        continue;
+      }
+      const batchController = new AbortController();
+      const onAbort = () => batchController.abort(invocation.signal.reason);
+      if (invocation.signal.aborted) batchController.abort(invocation.signal.reason);
+      else invocation.signal.addEventListener('abort', onAbort, { once: true });
+      const batchInvocation = { ...invocation, signal: batchController.signal };
+      const results = new Array(batch.length);
+      let firstError = null;
+      let cursor = 0;
+      const workerCount = Math.min(TOC_PAGE_CONCURRENCY, batch.length);
+      try {
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          while (cursor < batch.length && !batchController.signal.aborted) {
+            const index = cursor++;
+            const item = batch[index];
+            try {
+              results[index] = await this.request(
+                item.template,
+                payload,
+                batchInvocation,
+                { baseUrl: item.baseUrl },
+                requestedPages,
+              );
+            } catch (error) {
+              if (!firstError && !batchController.signal.aborted) {
+                firstError = error;
+                batchController.abort(error);
+              }
+              return;
+            }
+          }
+        }));
+      } finally {
+        invocation.signal.removeEventListener('abort', onAbort);
+      }
+      if (invocation.signal.aborted) throw sourceSafeError(invocation.signal.reason, 'CANCELLED');
+      if (firstError) throw firstError;
+      for (let index = 0; index < batch.length; index++) {
+        if (invocation.signal.aborted) throw sourceSafeError(invocation.signal.reason, 'CANCELLED');
+        const item = batch[index];
+        if (processedPages.has(item.url) || extractedChapterUrls.has(item.url)) continue;
+        await processPage(results[index]);
       }
     }
     const shouldReverse = reverseFromRule || enabled(this.tocRule.reverseToc ?? this.tocRule.isReverse);

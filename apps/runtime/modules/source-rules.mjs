@@ -26,10 +26,15 @@ const nativeCodes = {
 
 /** Pure computation only. Rule configuration and chapter publication stay native-owned. */
 export function createSourceRules({ debug = null } = {}) {
-  const program = new NativeJsonProgram(novelRuleSource, {
+  const interactiveProgram = new NativeJsonProgram(novelRuleSource, {
     allowDeadlineControl: true,
     debug,
-    name: 'novel-rules',
+    name: 'novel-rules:interactive',
+  });
+  const transformProgram = new NativeJsonProgram(novelRuleSource, {
+    allowDeadlineControl: true,
+    debug,
+    name: 'novel-rules:transform',
   });
   const jobs = new Set();
   let closed = false, closing;
@@ -39,8 +44,9 @@ export function createSourceRules({ debug = null } = {}) {
   }
   async function invoke(request, signal, timeoutMs = 3_000) {
     open(signal);
+    const target = request.operation === 'transform' ? transformProgram : interactiveProgram;
     try {
-      const result = await program.invoke(request, { signal, timeoutMs });
+      const result = await target.invoke(request, { signal, timeoutMs });
       open(signal);
       return result;
     } catch (error) {
@@ -78,17 +84,26 @@ export function createSourceRules({ debug = null } = {}) {
       finally { jobs.delete(work); }
     },
     diagnostics() {
+      const interactive = interactiveProgram.stats();
+      const transform = transformProgram.stats();
       return {
         closed,
         activeJobs: jobs.size,
-        program: program.stats(),
+        program: {
+          name: 'novel-rules',
+          live: interactive.live || transform.live,
+          liveCount: Number(interactive.live) + Number(transform.live),
+          queued: interactive.queued + transform.queued,
+          running: interactive.running || transform.running,
+          lanes: { interactive, transform },
+        },
       };
     },
     close() {
       if (!closing) {
         closed = true;
         closing = (async () => {
-          await program.close();
+          await Promise.all([interactiveProgram.close(), transformProgram.close()]);
           await Promise.allSettled([...jobs]);
         })();
       }

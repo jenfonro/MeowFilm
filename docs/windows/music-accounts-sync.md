@@ -30,7 +30,7 @@
 
 同步一轮的事务边界为：
 
-1. 捕获当前账号租约、设置 revision 和本地基线，按通道读取已启用平台（只开歌单时也只读合入收藏）；每次只有一个 round。
+1. 捕获全部已启用平台的账号租约、设置 revision 和本地基线后，并发拉取各已启用平台（只开歌单时也只读合入收藏），全部结清并核验后按确定平台顺序合入；覆盖计划与常规订阅推送所需的只读 `sync.target` 预解析以并发度 4 保序执行，写围栏仍串行推进；每次只有一个 round。
 2. 完整拉取后，在歌曲采用（`AdoptMembers`）和合并前只读核验证据。普通 Pull 仅对 `EMPTY_REMOTE`／`BULK_REMOTE_DELETE` 生成单槽待确认清单；各平台的 `approved_confirmation_token` 绑定账号 ID 与 scope，依次批准不相互覆盖。普通本地编辑 Push 不再追加同步删除确认。
 3. 先耐久保存 pending fence，再结束本地事务，随后执行真实远端写。网易订阅准备得到短期 `preparationId`，token 留在 Node。
 4. 分别处理 `confirmed/notSent/rejected/unknown`。未知保留围栏，不自动重放；只读核对目标效果，观测到 desired 状态才清 fence。仍为 before 状态不能排除迟到写，保留围栏并返回 `WRITE_UNCONFIRMED`。

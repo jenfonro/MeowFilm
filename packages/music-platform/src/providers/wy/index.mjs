@@ -3,6 +3,7 @@
 import { array, record, images, collection, encodeProtocolJSON, first, hasMoreFlag, image, input, mediaURL, number, optionalNumber, page, pageNumber, protocolInteger, required, roundedInteger, rows, scalar, text, wySong, decodeJSON } from '../../model.mjs';
 import { browseCard, browsePage, browseSection, channelDescriptor, songCard } from '../../content.mjs';
 import { fail } from '../../errors.mjs';
+import { mapConcurrent } from '../../concurrency.mjs';
 import { randomInt } from 'node:crypto';
 import { wyDetails } from './details.mjs';
 import { wyHome, wyChannels, wyChannelPage } from './browse.mjs';
@@ -110,14 +111,15 @@ export const wyProvider = {
   },
   async 'playlists'(c, { ids }) {
     if (!Array.isArray(ids)) fail('INVALID_REQUEST');
-    const requested = ids.map(input), items = [];
-    for (let at = 0; at < requested.length; at += 100) {
-      const data = await c.wy('/api/tag/tab/playlists', { ids: requested.slice(at, at + 100).join(',') }, false,
+    const requested = ids.map(input), chunks = [];
+    for (let at = 0; at < requested.length; at += 100) chunks.push(requested.slice(at, at + 100));
+    const groups = await mapConcurrent(chunks, 4, async chunk => {
+      const data = await c.wy('/api/tag/tab/playlists', { ids: chunk.join(',') }, false,
         { dataStatus: raw => first(raw.data) !== undefined || first(raw.playlists) === undefined });
       const source = first(data?.data, data?.playlists);
-      items.push(...array(source).map(row => collection('wy', row)));
-    }
-    return { platform: 'wy', items };
+      return array(source).map(row => collection('wy', row));
+    });
+    return { platform: 'wy', items: groups.flat() };
   },
   async artistActivity(c, { before }) {
     if (!c.account) return browsePage({ platform: 'wy', id: 'wy:artistActivity', sections: [], more: false, continuation: null });

@@ -31,62 +31,101 @@ const isEmptyResult = (operation, value) => {
 
 export async function runNovelSourceProbe({ invoke, actions, checkKeyword = '', signal, debug } = {}) {
   const declared = new Set(actions);
-  const steps = [];
-  const verifiedBookUrls = new Set();
-  const call = async (operation, payload) => {
-    if (signal?.aborted) throw new ScriptHostError('CANCELLED');
+  const branchController = new AbortController();
+  const activeSignal = signal ? AbortSignal.any([signal, branchController.signal]) : branchController.signal;
+  const bookVerifications = new Map();
+  const call = async (operation, payload, branchSteps) => {
+    if (activeSignal.aborted) throw new ScriptHostError('CANCELLED');
     try {
-      const value = await invoke(operation, payload, signal);
+      const value = await invoke(operation, payload, activeSignal);
+      if (activeSignal.aborted) throw new ScriptHostError('CANCELLED');
       const empty = isEmptyResult(operation, value);
-      steps.push({ operation, state: empty ? 'empty' : 'success' });
+      branchSteps.push({ operation, state: empty ? 'empty' : 'success' });
       return value;
     } catch (error) {
-      if (signal?.aborted || FATAL_CODES.has(error?.code)) throw error;
-      steps.push({ operation, state: error?.code === 'CAPABILITY_UNAVAILABLE' ? 'unsupported' : 'failed',
+      if (activeSignal.aborted || FATAL_CODES.has(error?.code)) throw error;
+      branchSteps.push({ operation, state: error?.code === 'CAPABILITY_UNAVAILABLE' ? 'unsupported' : 'failed',
         ...(typeof error?.code === 'string' ? { error: error.code } : {}) });
       return null;
     }
   };
-  const verifyReadable = async books => {
-    for (const found of books.filter(book => text(book.bookUrl ?? book.book_url) && text(book.name)).slice(0, 2)) {
+  const verifyBook = (found, branchSteps) => {
+    const bookUrl = text(found.bookUrl ?? found.book_url);
+    if (bookVerifications.has(bookUrl)) return bookVerifications.get(bookUrl);
+    const work = (async () => {
       let book = found;
-      const bookUrl = text(book.bookUrl ?? book.book_url);
-      if (verifiedBookUrls.has(bookUrl)) return true;
       if (declared.has('bookInfo')) {
-        const info = await call('bookInfo', { bookUrl });
+        const info = await call('bookInfo', { bookUrl }, branchSteps);
         if (object(info)) book = { ...book, ...(object(info.book) ? info.book : info) };
       }
       const tocUrl = text(book.tocUrl ?? book.toc_url) || bookUrl;
-      if (!tocUrl || !declared.has('toc')) continue;
-      const tocReply = await call('toc', { bookUrl, tocUrl, book });
+      if (!tocUrl || !declared.has('toc')) return false;
+      const tocReply = await call('toc', { bookUrl, tocUrl, book }, branchSteps);
       const chapters = list(tocReply);
       const chapter = chapters.find(item => text(item.chapterUrl ?? item.chapter_url) &&
         !item.isVolume && !item.isVip && !item.is_vip) ?? chapters.find(item => text(item.chapterUrl ?? item.chapter_url));
       const chapterUrl = text(chapter?.chapterUrl ?? chapter?.chapter_url);
-      if (!chapterUrl || !declared.has('content')) continue;
-      const content = await call('content', { bookUrl, chapterUrl, chapter, book });
+      if (!chapterUrl || !declared.has('content')) return false;
+      const content = await call('content', { bookUrl, chapterUrl, chapter, book }, branchSteps);
       const blocks = list(content?.blocks ?? content);
-      if (blocks.some(block => text(block.text) || text(block.src))) {
-        verifiedBookUrls.add(bookUrl);
-        return true;
-      }
+      return blocks.some(block => text(block.text) || text(block.src));
+    })();
+    bookVerifications.set(bookUrl, work);
+    return work;
+  };
+  const verifyReadable = async (books, branchSteps) => {
+    for (const found of books.filter(book => text(book.bookUrl ?? book.book_url) && text(book.name)).slice(0, 2)) {
+      if (await verifyBook(found, branchSteps)) return true;
     }
     return false;
   };
   const hasExplore = declared.has('exploreKinds') && declared.has('explore');
-  let exploreOk = false;
-  if (hasExplore) {
-    const kinds = list(await call('exploreKinds', {}));
-    const kind = kinds.find(item => text(item.url));
-    if (kind) exploreOk = await verifyReadable(list(await call('explore', { url: text(kind.url), page: 1 })));
-    else steps.push({ operation: 'explore', state: 'empty' });
-  }
   const hasSearch = declared.has('search');
-  let searchOk = false;
-  if (hasSearch) {
+  const exploreSteps = [];
+  const searchSteps = [];
+  let fatalError = null;
+  const runBranch = async fn => {
+    try {
+      return await fn();
+    } catch (error) {
+      if (!fatalError || (fatalError.code === 'CANCELLED' && error?.code && error.code !== 'CANCELLED')) {
+        fatalError = error;
+      }
+      if (!branchController.signal.aborted) branchController.abort(error);
+      throw error;
+    }
+  };
+  const runExplore = async () => {
+    if (!hasExplore) return false;
+    const kinds = list(await call('exploreKinds', {}, exploreSteps));
+    const kind = kinds.find(item => text(item.url));
+    if (kind) return verifyReadable(list(await call('explore', { url: text(kind.url), page: 1 }, exploreSteps)), exploreSteps);
+    exploreSteps.push({ operation: 'explore', state: 'empty' });
+    return false;
+  };
+  const runSearch = async () => {
+    if (!hasSearch) {
+      searchSteps.push({ operation: 'search', state: 'unsupported', error: 'CAPABILITY_UNAVAILABLE' });
+      return false;
+    }
     const keyword = text(checkKeyword).split('::')[0].trim() || '斗破';
-    searchOk = await verifyReadable(list(await call('search', { keyword, page: 1 })));
-  } else steps.push({ operation: 'search', state: 'unsupported', error: 'CAPABILITY_UNAVAILABLE' });
+    return verifyReadable(list(await call('search', { keyword, page: 1 }, searchSteps)), searchSteps);
+  };
+  const [exploreOutcome, searchOutcome] = await Promise.allSettled([
+    runBranch(runExplore),
+    runBranch(runSearch),
+  ]);
+  const rejected = [exploreOutcome, searchOutcome]
+    .filter(outcome => outcome.status === 'rejected')
+    .map(outcome => outcome.reason);
+  if (fatalError) throw fatalError;
+  const nonCancelled = rejected.find(error => error?.code && error.code !== 'CANCELLED');
+  if (nonCancelled) throw nonCancelled;
+  if (rejected.length) throw rejected[0];
+  if (signal?.aborted) throw new ScriptHostError('CANCELLED');
+  const exploreOk = exploreOutcome.value;
+  const searchOk = searchOutcome.value;
+  const steps = [...exploreSteps, ...searchSteps];
   const result = hasExplore && hasSearch
     ? exploreOk && searchOk ? 'valid' : !exploreOk && searchOk ? 'explore_error' : exploreOk && !searchOk ? 'search_error' : 'invalid'
     : hasSearch ? searchOk ? 'valid' : 'invalid' : hasExplore ? exploreOk ? 'valid' : 'invalid' : 'invalid';

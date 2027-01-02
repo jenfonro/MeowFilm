@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { createTransport } from '@meowfilm/runtime-bridge/transport';
+import { FILE_WRITE_CONCURRENCY, mapBounded } from '../concurrency.js';
 import { SyncError, fail, object, requireValue } from '../errors.js';
 import {
   canonicalSha256,
@@ -69,6 +70,14 @@ export function createOpenListProvider({
 
   let reloginInFlight = null;
   let lastCursorWriteMs = 0;
+  let draining = false;
+  let sharedOpTail = Promise.resolve();
+
+  function serializeSharedOp(fn) {
+    const work = sharedOpTail.then(fn, fn);
+    sharedOpTail = work.catch(() => {});
+    return work;
+  }
 
   async function endpointBase() {
     const profile = await getProfile();
@@ -95,10 +104,13 @@ export function createOpenListProvider({
     return parsed.data.token;
   }
 
-  async function reloginSingleFlight() {
+  async function reloginSingleFlight(failedToken) {
     if (reloginInFlight) return reloginInFlight;
     reloginInFlight = (async () => {
       const profile = await getProfile();
+      if (failedToken !== undefined && profile.cachedToken && profile.cachedToken !== failedToken) {
+        return profile.cachedToken;
+      }
       if (!profile.username || !profile.password) {
         await saveProfile({ cachedToken: '' });
         fail('AUTH_FAILED', { message: 'Missing OpenList credentials' });
@@ -140,13 +152,13 @@ export function createOpenListProvider({
     };
 
     const profile = await getProfile();
-    let token = profile.cachedToken;
-    if (!token) token = await reloginSingleFlight();
+    let token = profile.cachedToken || '';
+    if (!token) token = await reloginSingleFlight('');
 
     let res = await run(token);
     let parsed = res.body?.length ? (() => { try { return JSON.parse(res.body.toString('utf8')); } catch { return null; } })() : null;
     if (res.status === 401 || parsed?.code === 401) {
-      token = await reloginSingleFlight();
+      token = await reloginSingleFlight(token);
       res = await run(token);
       parsed = res.body?.length ? (() => { try { return JSON.parse(res.body.toString('utf8')); } catch { return null; } })() : null;
     }
@@ -191,11 +203,11 @@ export function createOpenListProvider({
         return names.some(n => nameStr.includes(n));
       });
       if (!stillRunning) {
-        // Verify each copied top-level entry actually exists in dstDir.
-        for (const name of names) {
-          const st = await adapter.stat(joinRemotePath(normDst, name));
-          if (!st.exists) {
-            fail('MIGRATION_FAILED', { message: `OpenList copy did not produce target entry: ${name}` });
+        // Verify each copied top-level entry actually exists in dstDir (<= 4 entries).
+        const stats = await Promise.all(names.map(name => adapter.stat(joinRemotePath(normDst, name))));
+        for (let i = 0; i < names.length; i++) {
+          if (!stats[i].exists) {
+            fail('MIGRATION_FAILED', { message: `OpenList copy did not produce target entry: ${names[i]}` });
           }
         }
         return;
@@ -245,6 +257,20 @@ export function createOpenListProvider({
       const normalized = normalizeRemotePath(remotePath);
       if (normalized === '/') return;
       const parts = normalized.split('/').filter(Boolean);
+      if (parts.length > 1) {
+        try {
+          await apiRequest({ method: 'POST', path: '/api/fs/mkdir', bodyObj: { path: normalized } });
+          return;
+        } catch (error) {
+          if (error?.code === 'UPSTREAM_ERROR' || error?.code === 'PERMISSION_DENIED') {
+            const st = await this.stat(normalized).catch(() => null);
+            if (st?.exists && st.isDir) return;
+          }
+          if (error?.code !== 'NOT_FOUND' && error?.code !== 'UPSTREAM_ERROR') {
+            throw error;
+          }
+        }
+      }
       let cur = '';
       for (const part of parts) {
         cur += '/' + part;
@@ -252,7 +278,7 @@ export function createOpenListProvider({
           await apiRequest({ method: 'POST', path: '/api/fs/mkdir', bodyObj: { path: cur } });
         } catch (error) {
           // Ignore already-exists errors during recursive mkdir.
-          if (error?.code !== 'UPSTREAM_ERROR') throw error;
+          if (error?.code !== 'UPSTREAM_ERROR' && error?.code !== 'PERMISSION_DENIED') throw error;
           const st = await this.stat(cur).catch(() => null);
           if (!st?.exists || !st.isDir) throw error;
         }
@@ -324,17 +350,23 @@ export function createOpenListProvider({
       const normSrc = normalizeRemotePath(srcDir);
       const normDst = normalizeRemotePath(dstDir);
       await this.mkdir(normDst);
-      const ordered = [
-        ...names.filter(name => name !== 'manifest.json'),
-        ...names.filter(name => name === 'manifest.json'),
-      ];
-      for (const name of ordered) {
+      const dataNames = names.filter(name => name !== 'manifest.json');
+      const hasManifest = names.includes('manifest.json');
+      await mapBounded(dataNames, FILE_WRITE_CONCURRENCY, async name => {
         const srcPath = joinRemotePath(normSrc, name);
         const loaded = await this.readBytes(srcPath);
         if (!loaded) {
           fail('NOT_FOUND', { message: `Missing source file during copy: ${srcPath}` });
         }
         await this.writeBytes(joinRemotePath(normDst, name), loaded.bytes);
+      });
+      if (hasManifest) {
+        const srcPath = joinRemotePath(normSrc, 'manifest.json');
+        const loaded = await this.readBytes(srcPath);
+        if (!loaded) {
+          fail('NOT_FOUND', { message: `Missing source file during copy: ${srcPath}` });
+        }
+        await this.writeBytes(joinRemotePath(normDst, 'manifest.json'), loaded.bytes);
       }
     },
   };
@@ -386,35 +418,35 @@ export function createOpenListProvider({
   async function distributeSharedToManagedUsers(layout, filenames) {
     const users = await listManagedUsersInternal(layout.serverRoot);
     if (!users.length) return;
+    let targetNames;
     if (filenames && filenames.length) {
-      // BUG-05: Read each shared file once from _shared/ and overwrite PUT to every managed user's shared/ dir (manifest.json last).
-      const ordered = [
-        ...filenames.filter(name => name !== 'manifest.json'),
-        ...filenames.filter(name => name === 'manifest.json'),
-      ];
-      const blobs = [];
-      for (const name of ordered) {
-        const srcPath = joinRemotePath(layout.sharedDir, name);
-        const loaded = await adapter.readBytes(srcPath);
-        if (!loaded) {
-          fail('NOT_FOUND', { message: `Missing shared file during distribution: ${srcPath}` });
-        }
-        blobs.push({ name, bytes: loaded.bytes });
-      }
-      for (const user of users) {
-        const dstDir = layout.userSharedDir(user.username);
-        await adapter.mkdir(dstDir);
-        for (const { name, bytes } of blobs) {
-          await adapter.writeBytes(joinRemotePath(dstDir, name), bytes);
-        }
-      }
-      return;
+      targetNames = filenames;
+    } else {
+      const entries = await adapter.listDir(layout.sharedDir);
+      targetNames = entries
+        .filter(e => !e.isDir && e.name !== '_shared_lock.json' && e.name !== '_migration_lock.json')
+        .map(e => e.name);
     }
-    for (const user of users) {
+    if (!targetNames.length) return;
+    // BUG-05: Read each shared file once from _shared/ and overwrite PUT to every managed user's shared/ dir (manifest.json last).
+    const dataNames = targetNames.filter(name => name !== 'manifest.json');
+    const hasManifest = targetNames.includes('manifest.json');
+    const orderedNames = hasManifest ? [...dataNames, 'manifest.json'] : dataNames;
+    const blobs = await mapBounded(orderedNames, FILE_WRITE_CONCURRENCY, async name => {
+      const srcPath = joinRemotePath(layout.sharedDir, name);
+      const loaded = await adapter.readBytes(srcPath);
+      if (!loaded) {
+        fail('NOT_FOUND', { message: `Missing shared file during distribution: ${srcPath}` });
+      }
+      return { name, bytes: loaded.bytes };
+    });
+    await mapBounded(users, FILE_WRITE_CONCURRENCY, async user => {
       const dstDir = layout.userSharedDir(user.username);
       await adapter.mkdir(dstDir);
-      await copySharedDirContents(adapter, layout.sharedDir, dstDir);
-    }
+      for (const { name, bytes } of blobs) {
+        await adapter.writeBytes(joinRemotePath(dstDir, name), bytes);
+      }
+    });
   }
 
   // R1-12: Propagate non-NOT_FOUND read/parse errors on music-cookies.json (only null means file missing).
@@ -468,6 +500,8 @@ export function createOpenListProvider({
 
   return Object.freeze({
     kind: 'openlist',
+    beginDrain() { draining = true; },
+    isDraining() { return draining; },
     clearCache() {},
     getClockSkewMs() { return 0; },
 
@@ -643,19 +677,20 @@ export function createOpenListProvider({
       await adapter.deletePath(layout.userDir(username));
 
       // Remove deleted user's shared VIP cookies and redistribute under _shared_lock.json (R1-12).
-      await withSharedLock(adapter, { sharedDir: layout.sharedDir, lockPath: layout.sharedLock, deviceId: profile.deviceId }, async () => {
+      await serializeSharedOp(() => withSharedLock(adapter, { sharedDir: layout.sharedDir, lockPath: layout.sharedLock, deviceId: profile.deviceId }, async () => {
         const byOwner = await readAndMergeAdminCookies(layout);
         if (Object.hasOwn(byOwner, username)) {
           delete byOwner[username];
           await writeAndDistributeAdminCookiesUnlocked(layout, byOwner, Date.now());
         }
-      });
+      }));
       return { deleted: true, username };
     },
 
     async checkRemoteHasData() {
+      if (draining) fail('CANCELLED');
       const { personalRoot } = await resolveContext();
-      return checkFileRemoteHasData(adapter, personalRoot);
+      return checkFileRemoteHasData(adapter, personalRoot, { shouldStop: () => draining });
     },
 
     async pushEvents({ deviceId, events = [] }) {
@@ -695,8 +730,16 @@ export function createOpenListProvider({
     },
 
     async pullEvents({ deviceId, peerCursors = {}, localReplaceEpoch = 0, includeSelf = false }) {
+      if (draining) fail('CANCELLED');
       const { personalRoot } = await resolveContext();
-      const result = await pullTrackEvents(adapter, personalRoot, { deviceId, peerCursors, localReplaceEpoch, includeSelf });
+      const result = await pullTrackEvents(adapter, personalRoot, {
+        deviceId,
+        peerCursors,
+        localReplaceEpoch,
+        includeSelf,
+        shouldStop: () => draining,
+      });
+      if (draining) fail('CANCELLED');
       // R1-06: Read-only devices also report their throttled cursor watermark so compaction respects active readers.
       const storedSeq = (await getDomainCursor('file.local_event_seq'))?.remoteCursor;
       const lastEventSeq = storedSeq && /^\d+$/.test(storedSeq) ? Number(storedSeq) : 0;
@@ -729,7 +772,7 @@ export function createOpenListProvider({
       validateSharedKey(key);
       const { profile, isAdmin, layout } = await resolveContext();
       requireValue(isAdmin, 'FORBIDDEN');
-      return writeSharedConfigWithCas(adapter, {
+      return serializeSharedOp(() => writeSharedConfigWithCas(adapter, {
         sharedDir: layout.sharedDir,
         manifestPath: layout.sharedManifest,
         lockPath: layout.sharedLock,
@@ -742,7 +785,7 @@ export function createOpenListProvider({
         afterCommit: async () => {
           await distributeSharedToManagedUsers(layout, [`${key}.json`, 'manifest.json']);
         },
-      });
+      }));
     },
 
     /** R1-12: Entire read-merge-write-distribute chain wrapped in _shared_lock.json; only delete successfully parsed inbox files AFTER distribution succeeds! */
@@ -750,59 +793,64 @@ export function createOpenListProvider({
       const { profile, isAdmin, layout } = await resolveContext();
       if (!isAdmin) return { consumedCount: 0 };
       const managed = await listManagedUsersInternal(profile.basePath);
-      return withSharedLock(adapter, { sharedDir: layout.sharedDir, lockPath: layout.sharedLock, deviceId: profile.deviceId }, async () => {
+      return serializeSharedOp(() => withSharedLock(adapter, { sharedDir: layout.sharedDir, lockPath: layout.sharedLock, deviceId: profile.deviceId }, async () => {
         const byOwner = await readAndMergeAdminCookies(layout);
         const consumedFiles = [];
         let changed = false;
 
-        for (const user of managed) {
+        const perUserFiles = await mapBounded(managed, FILE_WRITE_CONCURRENCY, async user => {
           const eventsDir = layout.userEventsDir(user.username);
           const entries = await adapter.listDir(eventsDir);
-          const cookieFiles = entries.filter(e => !e.isDir && INBOX_COOKIE_FILE_RE.test(e.name));
-          if (!cookieFiles.length) continue;
+          return entries
+            .filter(e => !e.isDir && INBOX_COOKIE_FILE_RE.test(e.name))
+            .map(e => ({ username: user.username, fullPath: joinRemotePath(eventsDir, e.name), name: e.name }))
+            .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        });
 
-          let latestSnap = byOwner[user.username] ?? null;
-          for (const file of cookieFiles) {
-            const fullPath = joinRemotePath(eventsDir, file.name);
-            let loaded;
-            try {
-              loaded = await readPlainJSON(adapter, fullPath);
-            } catch {
-              // R1-12: Do NOT add unread/unparsed files to consumedFiles so they are never silently deleted!
-              continue;
-            }
-            if (!loaded?.value || typeof loaded.value !== 'object') continue;
-            const snap = {
-              ownerUsername: user.username,
+        const inboxFiles = perUserFiles.flat();
+        const loadedSnaps = await mapBounded(inboxFiles, FILE_WRITE_CONCURRENCY, async item => {
+          try {
+            const loaded = await readPlainJSON(adapter, item.fullPath);
+            if (!loaded?.value || typeof loaded.value !== 'object') return null;
+            return {
+              ownerUsername: item.username,
               updatedAtMs: Number(loaded.value.updatedAtMs ?? 0),
               deviceId: String(loaded.value.deviceId ?? ''),
               accounts: Array.isArray(loaded.value.accounts) ? loaded.value.accounts : [],
             };
-            if (!latestSnap || compareVersionStamp(snap, latestSnap) > 0) {
-              latestSnap = snap;
-              changed = true;
-            }
-            consumedFiles.push(fullPath);
+          } catch {
+            // R1-12: Do NOT add unread/unparsed files to consumedFiles so they are never silently deleted!
+            return null;
           }
-          if (latestSnap) {
-            byOwner[user.username] = latestSnap;
+        });
+
+        for (let i = 0; i < inboxFiles.length; i++) {
+          const snap = loadedSnaps[i];
+          if (!snap) continue;
+          const item = inboxFiles[i];
+          const latestSnap = byOwner[item.username] ?? null;
+          if (!latestSnap || compareVersionStamp(snap, latestSnap) > 0) {
+            byOwner[item.username] = snap;
+            changed = true;
           }
+          consumedFiles.push(item.fullPath);
         }
 
         // S1-05 (#8): Whenever consumedFiles > 0 (even if changed === false after a prior partial retry),
         // complete write + distribution BEFORE deleting inbox files!
         if (consumedFiles.length > 0) {
           await writeAndDistributeAdminCookiesUnlocked(layout, byOwner, Date.now());
-        }
-        // Only reached if write + distribute succeeded completely!
-        for (const path of consumedFiles) {
-          await adapter.deletePath(path).catch(() => {});
+          // Only reached if write + distribute succeeded completely!
+          await mapBounded(consumedFiles, FILE_WRITE_CONCURRENCY, async path => {
+            await adapter.deletePath(path).catch(() => {});
+          });
         }
         return { consumedCount: consumedFiles.length, changed };
-      });
+      }));
     },
 
     async readSharedMusicCookies() {
+      if (draining) fail('CANCELLED');
       const { isAdmin, layout } = await resolveContext();
       if (isAdmin) {
         // S1-05 (#12): Only tolerate transient CAS_MISMATCH lock contention; propagate MIGRATION_IN_PROGRESS / AUTH_FAILED / I/O errors!
@@ -837,7 +885,7 @@ export function createOpenListProvider({
       };
 
       if (isAdmin) {
-        return withSharedLock(adapter, { sharedDir: layout.sharedDir, lockPath: layout.sharedLock, deviceId }, async () => {
+        return serializeSharedOp(() => withSharedLock(adapter, { sharedDir: layout.sharedDir, lockPath: layout.sharedLock, deviceId }, async () => {
           const byOwner = await readAndMergeAdminCookies(layout);
           const existing = byOwner[profile.username];
           if (existing && compareVersionStamp(snapshot, existing) < 0) {
@@ -846,7 +894,7 @@ export function createOpenListProvider({
           byOwner[profile.username] = snapshot;
           const { sha256 } = await writeAndDistributeAdminCookiesUnlocked(layout, byOwner, nowMs);
           return { appliedCount: snapshot.accounts.length, unchanged: false, stale: false, musicCookiesEtag: sha256 };
-        });
+        }));
       }
 
       // Standard user writes to relative path /events/music-cookies-<deviceId>-<updatedAtMs>.json (F6 + F8).
@@ -858,15 +906,19 @@ export function createOpenListProvider({
 
     async readQueues({ summaryOnly = false } = {}) {
       const { layout } = await resolveContext();
+      const platforms = ['ios', 'windows'];
+      const loaded = await mapBounded(platforms, 2, async platform =>
+        readPlainJSON(adapter, joinRemotePath(layout.queuesDir, `${platform}.json`)),
+      { shouldStop: () => draining });
       const queues = { ios: null, windows: null };
-      for (const platform of ['ios', 'windows']) {
-        const res = await readPlainJSON(adapter, joinRemotePath(layout.queuesDir, `${platform}.json`));
+      for (let i = 0; i < platforms.length; i++) {
+        const res = loaded[i];
         if (!res?.value || typeof res.value !== 'object') continue;
         if (summaryOnly) {
           const { payload: _omit, ...summary } = res.value;
-          queues[platform] = summary;
+          queues[platforms[i]] = summary;
         } else {
-          queues[platform] = res.value;
+          queues[platforms[i]] = res.value;
         }
       }
       return { notModified: false, etag: '', serverTimeMs: Date.now(), queues };
